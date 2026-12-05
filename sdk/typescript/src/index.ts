@@ -122,26 +122,32 @@ export type CustomCommandReceipt = context.CustomCommandReceipt;
 export type CustomMutation = context.CustomMutation;
 export type ThreadCustomManifest = context.ThreadCustomManifest;
 
-/** @deprecated Use context.CustomKey. */
-export type AgentRomKey = context.CustomKey;
-/** @deprecated Use context.PutCustomCommand. */
-export type PutAgentRomCommand = context.PutCustomCommand;
-/** @deprecated Use context.Custom. */
-export type AgentRomRecord = context.Custom;
-/** @deprecated Use context.CustomCommandReceipt. */
-export type AgentRomCommandReceipt = context.CustomCommandReceipt;
-/** @deprecated Use context.CustomMutation. */
-export type AgentRomMutation = context.CustomMutation;
-/** @deprecated Use context.ThreadCustomManifest. */
-export type ThreadRomManifest = context.ThreadCustomManifest;
-
 export type SessionStatus = "active" | "archived";
 
 export interface UpdateSessionInput {
   title?: string;
   status?: SessionStatus;
-  /** Omit to preserve the current override; null restores Runtime inheritance. */
-  permission_mode?: "request_approval" | "auto_review" | "full_access" | null;
+  model_alias?: string;
+  reasoning_effort?: string;
+}
+
+export type SessionPermissionModePatch =
+  | "inherit"
+  | "request_approval"
+  | "auto_review"
+  | "full_access";
+
+export type SessionSandboxMode = "workspace-write" | "danger-full-access";
+
+export type SessionContextSharing = "shared" | "isolated";
+
+export interface UpdateSessionPolicyInput {
+  permission_mode?: SessionPermissionModePatch;
+  sandbox_mode?: SessionSandboxMode;
+  /** `"inherit"` (or empty string) restores Runtime inheritance. */
+  default_target_id?: string;
+  /** Operator-only (`403 Forbidden` for non-operator Session Principals). */
+  context_sharing?: SessionContextSharing;
 }
 
 export interface SessionRecord {
@@ -381,67 +387,21 @@ export class MorphzClient {
     principalScope?: string,
     options: ProductPageOptions = {},
   ): Promise<CustomPage> {
-    return this.listCustomAt("custom", agentId, principalScope, options);
-  }
-
-  getCustomAsOperator(key: context.CustomKey): Promise<context.Custom> {
-    return this.call(this.customPath("custom", key), undefined);
-  }
-
-  /** Conflict is a 409 MorphzHttpError; retries must reuse the same command_id. */
-  putCustomAsOperator(
-    command: context.PutCustomCommand,
-  ): Promise<context.CustomMutation> {
-    return this.putCustomAt("custom", command);
-  }
-
-  threadCustomAsOperator(
-    threadId: string,
-  ): Promise<context.ThreadCustomManifest> {
+    const query = pageQuery(options, 8192);
+    if (options.limit !== undefined) boundedInteger(options.limit, "limit", 1, 100);
+    if (principalScope !== undefined) query.set("principal_scope", principalScope);
     return this.call(
-      `/api/threads/${encodeURIComponent(threadId)}/custom`,
+      `/api/admin/agents/${encodeURIComponent(agentId)}/custom${query.size ? `?${query}` : ""}`,
       undefined,
     );
   }
 
-  /** @deprecated Use listCustomAsOperator. Routes to the canonical /custom endpoint. */
-  async listAgentRomAsOperator(
-    agentId: string,
-    principalScope?: string,
-    options: ProductPageOptions = {},
-  ): Promise<CustomPage> {
-    return this.listCustomAsOperator(agentId, principalScope, options);
+  getCustomAsOperator(key: context.CustomKey): Promise<context.Custom> {
+    return this.call(this.customPath(key), undefined);
   }
 
-  /** @deprecated Use getCustomAsOperator. Routes to the canonical /custom endpoint. */
-  getAgentRomAsOperator(key: AgentRomKey): Promise<AgentRomRecord> {
-    return this.getCustomAsOperator(key);
-  }
-
-  /** @deprecated Use putCustomAsOperator. Routes to the canonical /custom endpoint. */
-  putAgentRomAsOperator(
-    command: PutAgentRomCommand,
-  ): Promise<AgentRomMutation> {
-    return this.putCustomAsOperator(command);
-  }
-
-  /** @deprecated Use threadCustomAsOperator. Routes to the canonical /custom endpoint. */
-  threadRomAsOperator(threadId: string): Promise<ThreadRomManifest> {
-    return this.threadCustomAsOperator(threadId);
-  }
-
-  private listCustomAt(
-    resource: "custom", agentId: string, principalScope: string | undefined,
-    options: ProductPageOptions,
-  ): Promise<CustomPage> {
-    const query = pageQuery(options,8192);
-    if (options.limit !== undefined) boundedInteger(options.limit, "limit", 1, 100);
-    if (principalScope !== undefined) query.set("principal_scope", principalScope);
-    return this.call(`/api/agents/${encodeURIComponent(agentId)}/${resource}${query.size ? `?${query}` : ""}`, undefined);
-  }
-
-  private putCustomAt(
-    resource: "custom",
+  /** Conflict is a 409 MorphzHttpError; retries must reuse the same command_id. */
+  putCustomAsOperator(
     command: context.PutCustomCommand,
   ): Promise<context.CustomMutation> {
     if (
@@ -449,21 +409,27 @@ export class MorphzClient {
       command.expected_revision < 0
     )
       throw new Error("expected_revision must be a nonnegative safe integer");
-    return this.call(this.customPath(resource, command.key), undefined, {
+    return this.call(this.customPath(command.key), undefined, {
       method: "PUT",
       body: JSON.stringify(command),
     });
   }
 
-  private customPath(
-    resource: "custom" | "rom",
-    key: context.CustomKey,
-  ): string {
+  threadCustomAsOperator(
+    threadId: string,
+  ): Promise<context.ThreadCustomManifest> {
+    return this.call(
+      `/api/admin/threads/${encodeURIComponent(threadId)}/custom`,
+      undefined,
+    );
+  }
+
+  private customPath(key: context.CustomKey): string {
     const query =
       key.principal_scope === undefined
         ? ""
         : `?${new URLSearchParams({ principal_scope: key.principal_scope })}`;
-    return `/api/agents/${encodeURIComponent(key.agent_id)}/${resource}/${encodeURIComponent(key.namespace)}${query}`;
+    return `/api/admin/agents/${encodeURIComponent(key.agent_id)}/custom/${encodeURIComponent(key.namespace)}${query}`;
   }
 
   async createSession(
@@ -531,6 +497,30 @@ export class MorphzClient {
     return this.call(
       `/api/sessions/${encodeURIComponent(sessionId)}`,
       principal,
+      { method: "PATCH", body: JSON.stringify(input) },
+    );
+  }
+
+  updateSessionPolicy(
+    principal: MorphzPrincipal,
+    sessionId: string,
+    input: UpdateSessionPolicyInput,
+  ): Promise<SessionRecord> {
+    return this.call(
+      `/api/sessions/${encodeURIComponent(sessionId)}/policy`,
+      principal,
+      { method: "PATCH", body: JSON.stringify(input) },
+    );
+  }
+
+  /** Operator/trusted Host only. Required when updating `context_sharing`. */
+  updateSessionPolicyAsOperator(
+    sessionId: string,
+    input: UpdateSessionPolicyInput,
+  ): Promise<SessionRecord> {
+    return this.call(
+      `/api/sessions/${encodeURIComponent(sessionId)}/policy`,
+      undefined,
       { method: "PATCH", body: JSON.stringify(input) },
     );
   }

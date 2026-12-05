@@ -393,7 +393,7 @@ test("多对话使用不同 Session 与同一授权 Context；旧路由不变，
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(data));
     };
-    if (path === "/api/status") return send(200, { model: "fixture" });
+    if (path === "/api/admin/status") return send(200, { model: "fixture" });
     if (path === "/api/session-io/capabilities")
       return send(200, { enabled: true, client_metadata: true });
     if (path === "/api/sessions" && req.method === "POST") {
@@ -405,7 +405,7 @@ test("多对话使用不同 Session 与同一授权 Context；旧路由不变，
       sessions.set(s.id, s);
       return send(201, s);
     }
-    if (path === "/api/approvals") return send(200, { approvals: [] });
+    if (path === "/api/admin/approvals") return send(200, { approvals: [] });
     if (!sessions.has(id)) return send(404, {});
     if (path.endsWith("/execution-records")) {
       queried.push(id);

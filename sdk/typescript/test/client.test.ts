@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MorphzClient, MorphzHttpError } from "../src/index.ts";
-import type { context, PutAgentRomCommand } from "../src/index.ts";
+import type { context } from "../src/index.ts";
 
 test("Custom operator SDK keeps exact private scope, authoring state and command identity separate from authentication", async () => {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
@@ -44,11 +44,11 @@ test("Custom operator SDK keeps exact private scope, authoring state and command
   assert.deepEqual(
     calls.slice(0, 5).map((call) => new URL(call.url).pathname),
     [
-      "/api/agents/agent%20one/custom",
-      "/api/agents/agent%20one/custom",
-      "/api/agents/agent%20one/custom/example.profile",
-      "/api/agents/agent%20one/custom/example.profile",
-      "/api/threads/thread%20one/custom",
+      "/api/admin/agents/agent%20one/custom",
+      "/api/admin/agents/agent%20one/custom",
+      "/api/admin/agents/agent%20one/custom/example.profile",
+      "/api/admin/agents/agent%20one/custom/example.profile",
+      "/api/admin/threads/thread%20one/custom",
     ],
   );
   assert.equal(calls[2].init?.method, "PUT");
@@ -81,67 +81,6 @@ test("Custom operator SDK keeps exact private scope, authoring state and command
   assert.equal(calls.length, 6, "Invalid revisions must not dispatch requests");
 });
 
-test("legacy ROM methods forward cleanly to canonical /custom Runtime paths and wire types", async () => {
-  const calls: Array<{ url: string; init?: RequestInit }> = [];
-  const client = new MorphzClient({
-    baseUrl: "https://runtime.example",
-    serviceToken: "operator-secret",
-    fetch: async (url, init) => {
-      calls.push({ url: String(url), init });
-      return Response.json({ entries: [], status: "committed" });
-    },
-  });
-  const command: PutAgentRomCommand = {
-    command_id: "legacy-save",
-    expected_revision: 0,
-    key: {
-      agent_id: "agent/one",
-      namespace: "example/profile",
-      principal_scope: "human/@1",
-    },
-    schema_tag: "profile/v1",
-    body_sexpr: "(profile (name Nora))",
-    enabled: true,
-  };
-  const canonicalCommand: context.PutCustomCommand = command;
-  await client.listAgentRomAsOperator(
-    command.key.agent_id,
-    command.key.principal_scope,
-  );
-  await client.getAgentRomAsOperator(command.key);
-  await client.putAgentRomAsOperator(canonicalCommand);
-  await client.threadRomAsOperator("thread/one");
-  assert.deepEqual(
-    calls.map((call) => new URL(call.url).pathname),
-    [
-      "/api/agents/agent%2Fone/custom",
-      "/api/agents/agent%2Fone/custom/example%2Fprofile",
-      "/api/agents/agent%2Fone/custom/example%2Fprofile",
-      "/api/threads/thread%2Fone/custom",
-    ],
-  );
-  assert.deepEqual(JSON.parse(String(calls[2].init?.body)), command);
-  assert.equal(
-    "authoring_state_sexpr" in JSON.parse(String(calls[2].init?.body)),
-    false,
-  );
-  for (const call of calls) {
-    assert.equal(
-      new Headers(call.init?.headers).get("x-morphz-principal"),
-      null,
-    );
-    assert.equal(
-      new Headers(call.init?.headers).get("authorization"),
-      "Bearer operator-secret",
-    );
-  }
-  assert.throws(
-    () => client.putAgentRomAsOperator({ ...command, expected_revision: 0.5 }),
-    /safe integer/,
-  );
-  assert.equal(calls.length, 4);
-});
-
 test("a failed Custom write never retries after 404", async () => {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const client = new MorphzClient({
@@ -162,32 +101,22 @@ test("a failed Custom write never retries after 404", async () => {
     body_sexpr: "(profile (name Nora))",
     enabled: true,
   };
-  for (const put of [
+  await assert.rejects(
     () => client.putCustomAsOperator(command),
-    () => client.putAgentRomAsOperator(command),
-  ]) {
-    const count = calls.length;
-    await assert.rejects(
-      put,
-      (error: unknown) =>
-        error instanceof MorphzHttpError &&
-        error.status === 404 &&
-        error.code === "not_found",
-    );
-    assert.equal(
-      calls.length,
-      count + 1,
-      "A write must issue exactly one HTTP request even after 404",
-    );
-  }
+    (error: unknown) =>
+      error instanceof MorphzHttpError &&
+      error.status === 404 &&
+      error.code === "not_found",
+  );
+  assert.equal(
+    calls.length,
+    1,
+    "A write must issue exactly one HTTP request even after 404",
+  );
   assert.deepEqual(
     calls.map((call) => new URL(call.url).pathname),
-    [
-      "/api/agents/agent-one/custom/example.profile",
-      "/api/agents/agent-one/custom/example.profile",
-    ],
+    ["/api/admin/agents/agent-one/custom/example.profile"],
   );
-  assert.equal(calls[0].init?.body, calls[1].init?.body);
 });
 
 test("Session approval methods use the same Principal and preserve the exact decision on retry", async () => {
@@ -326,15 +255,54 @@ test("Context control calls use service authority while Session mutations carry 
   assert.equal(calls[1].init?.method, "PATCH");
 });
 
-test("Session permission updates preserve explicit null and the participant identity", async () => {
-  const calls: RequestInit[] = [];
-  const client = new MorphzClient({ baseUrl: "https://runtime.example", serviceToken: "gateway-secret",
-    fetch: async (_url, init) => { calls.push(init!); return Response.json({ id: "session-a" }); },
+test("Session policy updates use /policy with canonical enum values and separate participant vs operator authority", async () => {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const client = new MorphzClient({
+    baseUrl: "https://runtime.example",
+    serviceToken: "gateway-secret",
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init: init! });
+      return Response.json({ id: "session-a" });
+    },
   });
-  for (const permission_mode of ["request_approval", null] as const) {
-    await client.updateSession({ id: "site-user-42" }, "session-a", { permission_mode });
-    assert.deepEqual(JSON.parse(String(calls.at(-1)?.body)), { permission_mode });
-    assert.equal(new Headers(calls.at(-1)?.headers).get("x-morphz-principal"), "site-user-42");
+  for (const permission_mode of [
+    "request_approval",
+    "auto_review",
+    "full_access",
+    "inherit",
+  ] as const) {
+    await client.updateSessionPolicy(
+      { id: "site-user-42" },
+      "session-a",
+      { permission_mode },
+    );
+    const last = calls.at(-1)!;
+    assert.equal(new URL(last.url).pathname, "/api/sessions/session-a/policy");
+    assert.equal(last.init.method, "PATCH");
+    assert.deepEqual(JSON.parse(String(last.init.body)), { permission_mode });
+    assert.equal(
+      new Headers(last.init.headers).get("x-morphz-principal"),
+      "site-user-42",
+    );
+  }
+  for (const sandbox_mode of ["workspace-write", "danger-full-access"] as const) {
+    await client.updateSessionPolicy(
+      { id: "site-user-42" },
+      "session-a",
+      { sandbox_mode, default_target_id: "inherit" },
+    );
+    const last = calls.at(-1)!;
+    assert.deepEqual(JSON.parse(String(last.init.body)), {
+      sandbox_mode,
+      default_target_id: "inherit",
+    });
+  }
+  for (const context_sharing of ["isolated", "shared"] as const) {
+    await client.updateSessionPolicyAsOperator("session-a", { context_sharing });
+    const last = calls.at(-1)!;
+    assert.equal(new URL(last.url).pathname, "/api/sessions/session-a/policy");
+    assert.deepEqual(JSON.parse(String(last.init.body)), { context_sharing });
+    assert.equal(new Headers(last.init.headers).get("x-morphz-principal"), null);
   }
 });
 

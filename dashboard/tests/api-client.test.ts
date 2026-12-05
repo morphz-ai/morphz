@@ -34,7 +34,7 @@ test('DashboardApiClient preserves status and Runtime error detail', async () =>
   })
 
   await assert.rejects(
-    client.get('/api/contexts/missing'),
+    client.get('/api/admin/contexts/missing'),
     (error: unknown) => error instanceof DashboardApiError
       && error.status === 404
       && error.message === 'Context 不存在',
@@ -53,7 +53,7 @@ test('DashboardApiClient reads the structured SDK error envelope', async () => {
   })
 
   await assert.rejects(
-    client.command('/api/contexts/context-default', 'PATCH', { status: 'archived' }),
+    client.command('/api/admin/contexts/context-default', 'PATCH', { status: 'archived' }),
     (error: unknown) => error instanceof DashboardApiError
       && error.status === 409
       && error.message === '根 Context 不能归档',
@@ -74,7 +74,7 @@ test('DashboardApiClient invokes a host fetch without rebinding its receiver', a
     fetchImpl: hostFetch,
   })
 
-  assert.deepEqual(await client.get('/api/status'), { ok: true })
+  assert.deepEqual(await client.get('/api/admin/status'), { ok: true })
 })
 
 test('DashboardApiClient accepts an empty successful command response', async () => {
@@ -123,9 +123,9 @@ test('DashboardApiClient can replace its credential without rebuilding the clien
     }) as typeof fetch,
   })
 
-  await client.get('/api/status')
+  await client.get('/api/admin/status')
   client.setToken('new-secret')
-  await client.get('/api/status')
+  await client.get('/api/admin/status')
 
   assert.equal(client.currentToken(), 'new-secret')
   assert.deepEqual(authorizations, ['Bearer old-secret', 'Bearer new-secret'])
@@ -141,7 +141,7 @@ test('DashboardApiClient reports unauthorized responses to the login gate', asyn
   })
   client.setUnauthorizedHandler(error => { captured = error })
 
-  await assert.rejects(client.get('/api/status'), DashboardApiError)
+  await assert.rejects(client.get('/api/admin/status'), DashboardApiError)
   assert.equal(captured?.status, 401)
   assert.equal(captured?.message, 'Authentication is required')
 })

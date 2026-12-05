@@ -104,7 +104,7 @@ async function withClient(
         },
       };
     }
-    if (path.startsWith("/api/delegations?"))
+    if (path.startsWith("/api/admin/delegations?"))
       return { delegations: [], has_more: false };
     return originalRequest(path, method, body);
   };

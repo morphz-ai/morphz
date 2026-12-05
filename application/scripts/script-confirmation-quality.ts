@@ -1088,7 +1088,7 @@ export async function runScriptConfirmationQuality() {
       "Runtime connection",
     );
     const bound = await fetch(
-      `http://127.0.0.1:${port}/api/agents/default-agent/provider-accounts/lab`,
+      `http://127.0.0.1:${port}/api/admin/agents/default-agent/provider-accounts/lab`,
       { method: "PUT", headers: { Authorization: `Bearer ${token}` } },
     );
     assert.ok(bound.ok, `Isolated account binding failed: ${bound.status}`);

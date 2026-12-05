@@ -36,7 +36,7 @@ const environment = execFileSync("ps", ["eww", "-p", pid, "-o", "command="], {
 });
 const token = environment.match(/(?:^|\s)MORPHZ_DASHBOARD_TOKEN=([^\s]+)/)?.[1];
 if (!token) throw new Error("该进程没有可复用的 Dashboard 凭据。");
-const response = await fetch(origin.origin + "/api/status", {
+const response = await fetch(origin.origin + "/api/admin/status", {
   headers: { Authorization: `Bearer ${token}` },
   redirect: "error",
   signal: AbortSignal.timeout(5000),

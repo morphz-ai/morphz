@@ -1062,7 +1062,7 @@ test("actual RuntimeBridge persists upload readiness, causality and terminal res
       },
       "request",
       async (path: string, method?: string) => {
-        if (path === "/api/status") return { model: "controlled" };
+        if (path === "/api/admin/status") return { model: "controlled" };
         if (path === "/api/session-io/capabilities")
           return {
             enabled: true,
@@ -1123,7 +1123,7 @@ test("actual RuntimeBridge persists upload readiness, causality and terminal res
             ],
           };
         if (path.includes("/scheduler?")) return { threads: [] };
-        if (path === "/api/approvals") return { approvals: [] };
+        if (path === "/api/admin/approvals") return { approvals: [] };
         throw new Error(`Unexpected controlled Runtime read ${path}`);
       },
     );

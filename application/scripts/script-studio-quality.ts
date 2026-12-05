@@ -222,7 +222,7 @@ try {
     "Runtime connection",
   );
   const bound = await fetch(
-    `http://127.0.0.1:${port}/api/agents/default-agent/provider-accounts/quality`,
+    `http://127.0.0.1:${port}/api/admin/agents/default-agent/provider-accounts/quality`,
     { method: "PUT", headers: { Authorization: `Bearer ${runtimeToken}` } },
   );
   assert.ok(bound.ok, `Test-only account binding failed: ${bound.status}`);

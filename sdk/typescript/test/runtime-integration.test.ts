@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { MorphzClient } from "../src/index.ts";
+import { MorphzClient, MorphzHttpError } from "../src/index.ts";
 
 const repoRoot = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const binaryPath =
@@ -46,12 +46,13 @@ function openWebSocket(url: string): Promise<WebSocket> {
 }
 
 test(
-  "TypeScript SDK connects and reconnects WebSocket via single-use tickets and routes ROM aliases to live /custom",
+  "TypeScript SDK connects and reconnects WebSocket via single-use tickets and manages Custom and Session policy against live Runtime",
   { skip: !existsSync(binaryPath) },
   async () => {
     const workDir = mkdtempSync(join(tmpdir(), "morphz-ts-sdk-live-"));
     const port = await freePort();
-    const token = "sdk-live-test-token";
+    const operatorToken = "sdk-live-operator-token";
+    const gatewayToken = "sdk-live-gateway-token";
     const child = spawn(
       binaryPath,
       ["serve", "--bind", `127.0.0.1:${port}`, "--cwd", workDir, "--log-level", "error"],
@@ -62,7 +63,10 @@ test(
           ...process.env,
           MORPHZ_HOME: join(workDir, "home"),
           MORPHZ_STORAGE_SQLITE_PATH: join(workDir, "runtime.sqlite"),
-          MORPHZ_DASHBOARD_TOKEN: token,
+          MORPHZ_SERVER_IDENTITY_MODE: "trusted-gateway",
+          MORPHZ_SERVER_IDENTITY_PROVIDER_ID: "sdk-live-gateway",
+          MORPHZ_API_TOKEN: gatewayToken,
+          MORPHZ_DASHBOARD_TOKEN: operatorToken,
         },
       },
     );
@@ -85,13 +89,14 @@ test(
       }
       assert.equal(ready, true, "Real Morphz Runtime must become ready via GET /ready");
 
-      const client = new MorphzClient({ baseUrl, serviceToken: token });
+      const gatewayClient = new MorphzClient({ baseUrl, serviceToken: gatewayToken });
+      const operatorClient = new MorphzClient({ baseUrl, serviceToken: operatorToken });
       const principal = { id: "sdk-live-user", displayName: "SDK Live" };
-      const ensured = await client.ensureAuthenticatedPrincipal(principal);
-      const created = await client.createSession(principal, { title: "Live WS & Custom" });
+      const ensured = await gatewayClient.ensureAuthenticatedPrincipal(principal);
+      const created = await gatewayClient.createSession(principal, { title: "Live WS & Custom" });
 
       // 1. First WebSocket connection succeeds via single-use ticket.
-      const wsUrl1 = await client.sessionWebSocketUrl(principal, created.id);
+      const wsUrl1 = await gatewayClient.sessionWebSocketUrl(principal, created.id);
       assert.equal(new URL(wsUrl1).searchParams.has("token"), false);
       assert.equal(new URL(wsUrl1).searchParams.has("ticket"), true);
       const ws1 = await openWebSocket(wsUrl1);
@@ -101,34 +106,77 @@ test(
       await assert.rejects(() => openWebSocket(wsUrl1), /rejected/);
 
       // 3. Reconnecting mints a fresh single-use ticket and succeeds.
-      const wsUrl2 = await client.sessionWebSocketUrl(principal, created.id);
+      const wsUrl2 = await gatewayClient.sessionWebSocketUrl(principal, created.id);
       assert.notEqual(wsUrl1, wsUrl2);
       const ws2 = await openWebSocket(wsUrl2);
       ws2.close();
 
-      // 4. Legacy ROM compatibility methods succeed against the live /custom routes.
-      const put = await client.putAgentRomAsOperator({
-        command_id: "rom-compat-1",
+      // 4. Canonical Custom operator methods require Operator token (rejected for Gateway token).
+      await assert.rejects(
+        () => gatewayClient.listCustomAsOperator(created.agent_id, ensured.principal_id),
+        (err: unknown) => err instanceof MorphzHttpError && err.status === 401,
+      );
+      const put = await operatorClient.putCustomAsOperator({
+        command_id: "custom-live-1",
         expected_revision: 0,
         key: {
           agent_id: created.agent_id,
-          namespace: "sdk.compat",
+          namespace: "sdk.custom",
           principal_scope: ensured.principal_id,
         },
-        schema_tag: "compat/v1",
-        body_sexpr: '(compat (ok true))',
+        schema_tag: "custom/v1",
+        body_sexpr: "(custom (ok true))",
         enabled: true,
       });
       assert.equal(put.status, "committed");
-      const got = await client.getAgentRomAsOperator({
+      const got = await operatorClient.getCustomAsOperator({
         agent_id: created.agent_id,
-        namespace: "sdk.compat",
+        namespace: "sdk.custom",
         principal_scope: ensured.principal_id,
       });
-      assert.equal(got.canonical_sexpr, '(compat (ok true))');
-      const listed = await client.listAgentRomAsOperator(created.agent_id, ensured.principal_id);
+      assert.equal(got.canonical_sexpr, "(custom (ok true))");
+      const listed = await operatorClient.listCustomAsOperator(
+        created.agent_id,
+        ensured.principal_id,
+      );
       assert.equal(listed.entries.length, 1);
-      assert.equal(listed.entries[0].key.namespace, "sdk.compat");
+      assert.equal(listed.entries[0].key.namespace, "sdk.custom");
+
+      // 5. Verify every public Session policy value & authority boundary against live Runtime.
+      for (const mode of ["request_approval", "auto_review", "full_access"] as const) {
+        const updated = await gatewayClient.updateSessionPolicy(principal, created.id, {
+          permission_mode: mode,
+        });
+        assert.equal(updated.permission_mode, mode);
+      }
+      const policyReset = await gatewayClient.updateSessionPolicy(principal, created.id, {
+        permission_mode: "inherit",
+        default_target_id: "inherit",
+      });
+      assert.equal(policyReset.permission_mode ?? null, null);
+      assert.equal(policyReset.default_target_id ?? null, null);
+
+      for (const sandbox of ["workspace-write", "danger-full-access"] as const) {
+        const updated = await gatewayClient.updateSessionPolicy(principal, created.id, {
+          sandbox_mode: sandbox,
+        });
+        assert.equal(updated.sandbox_mode, sandbox);
+      }
+
+      // Non-operator Principal is forbidden (403) from mutating context_sharing; Operator succeeds.
+      await assert.rejects(
+        () =>
+          gatewayClient.updateSessionPolicy(principal, created.id, {
+            context_sharing: "isolated",
+          }),
+        (err: unknown) => err instanceof MorphzHttpError && err.status === 403,
+      );
+      for (const sharing of ["isolated", "shared"] as const) {
+        const updated = await operatorClient.updateSessionPolicyAsOperator(created.id, {
+          context_sharing: sharing,
+        });
+        assert.equal(updated.context_sharing, sharing);
+      }
     } finally {
       child.kill("SIGTERM");
       await new Promise<void>((resolvePromise) => {

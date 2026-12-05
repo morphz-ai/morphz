@@ -9,8 +9,8 @@ export function executionRecordsPeer(
 ): RuntimeRequest {
   return async (path, method, body) => {
     const url = new URL(path, "http://controlled.invalid");
-    if (url.pathname.startsWith("/api/approvals/") && !method) {
-      const inventory = (await peer("/api/approvals")) as {
+    if (url.pathname.startsWith("/api/admin/approvals/") && !method) {
+      const inventory = (await peer("/api/admin/approvals")) as {
         approvals: { request: { approval_id: string } }[];
       };
       return inventory.approvals.find(
@@ -53,7 +53,7 @@ export function executionRecordsPeer(
     const read = async (id: string) => {
       if (!rows.has(id)) {
         const value = (await peer(
-          `/api/contexts/${encodeURIComponent(contextId)}/threads/${encodeURIComponent(id)}`,
+          `/api/admin/contexts/${encodeURIComponent(contextId)}/threads/${encodeURIComponent(id)}`,
         )) as any;
         rows.set(id, value.snapshot);
       }

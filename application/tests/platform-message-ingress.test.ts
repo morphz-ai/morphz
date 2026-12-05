@@ -178,7 +178,7 @@ test("Platform-only project sends a durable Runtime input without a legacy works
       response.writeHead(status);
       response.end(JSON.stringify(result));
     };
-    if (path === "/api/status") return send(200, { model: "test-model" });
+    if (path === "/api/admin/status") return send(200, { model: "test-model" });
     if (path === "/api/session-io/capabilities") {
       if (capabilityProbeStatus !== 200)
         return send(capabilityProbeStatus, {
@@ -219,7 +219,10 @@ test("Platform-only project sends a durable Runtime input without a legacy works
       response.on("close", () => subscribers.delete(response));
       return;
     }
-    if (/^\/api\/sessions\/[^/]+$/.test(path) && request.method === "PATCH") {
+    if (
+      /^\/api\/sessions\/[^/]+\/policy$/.test(path) &&
+      request.method === "PATCH"
+    ) {
       const session = sessions.get(sessionId);
       if (!session) return send(404, { error: "Unknown Runtime session" });
       session.permission_mode = body.permission_mode;
@@ -792,7 +795,7 @@ test("Platform-only project sends a durable Runtime input without a legacy works
           },
         })),
       });
-    if (path === "/api/approvals")
+    if (path === "/api/admin/approvals")
       return send(200, {
         approvals: [...sentSessions].map(([inputId, scopedSessionId]) => ({
           requested_at: "2030-01-01T00:00:00.000Z",
@@ -807,7 +810,7 @@ test("Platform-only project sends a durable Runtime input without a legacy works
           },
         })),
       });
-    if (path.startsWith("/api/approvals/") && request.method === "GET") {
+    if (path.startsWith("/api/admin/approvals/") && request.method === "GET") {
       const inputId = decodeURIComponent(path.split("/").at(-1)!).replace(
         /^approval-/,
         "",
@@ -826,7 +829,7 @@ test("Platform-only project sends a durable Runtime input without a legacy works
         },
       });
     }
-    if (path.startsWith("/api/approvals/") && request.method === "POST") {
+    if (path.startsWith("/api/admin/approvals/") && request.method === "POST") {
       approvalDecisions.push(decodeURIComponent(path.split("/").at(-1)!));
       return send(200, { accepted: true });
     }

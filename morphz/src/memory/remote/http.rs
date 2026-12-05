@@ -231,6 +231,20 @@ impl RemoteStoreTransport for HttpRemoteStoreTransport {
         )
         .await
     }
+    async fn table_keys(
+        &self,
+        fence: &Fence,
+        revision: u64,
+        table: &str,
+        after_key: Option<&str>,
+    ) -> Result<KeyPage, StoreError> {
+        self.rpc(
+            "table_keys",
+            fence,
+            json!({ "revision": revision, "table": table, "afterKey": after_key }),
+        )
+        .await
+    }
     async fn commit(&self, fence: &Fence, request: &Commit) -> Result<Head, StoreError> {
         self.rpc("commit", fence, json!({ "request": request }))
             .await

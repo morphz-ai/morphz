@@ -222,7 +222,7 @@ try {
   );
   await startRuntime();
   const accountBinding = await fetch(
-    `${runtimeURL}/api/agents/default-agent/provider-accounts/stub`,
+    `${runtimeURL}/api/admin/agents/default-agent/provider-accounts/stub`,
     {
       method: "PUT",
       headers: { Authorization: `Bearer ${token}` },

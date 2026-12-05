@@ -28075,11 +28075,7 @@ mod tests {
         );
         assert_eq!(
             historical.system_rule().unwrap(),
-            crate::agent_rom::ROM_SYSTEM_RULE
-        );
-        assert_eq!(
-            historical.context_custom().unwrap(),
-            historical.context_rom().unwrap(),
+            crate::context::custom::LEGACY_ROM_SYSTEM_RULE
         );
         assert!(historical
             .context_custom()

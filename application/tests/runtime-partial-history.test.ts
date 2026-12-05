@@ -38,10 +38,10 @@ test("Runtime 已公开的部分回复通过授权历史保留原身份，Host �
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(value));
     };
-    if (url.pathname === "/api/status") return send(200, { model: "fixture" });
+    if (url.pathname === "/api/admin/status") return send(200, { model: "fixture" });
     if (url.pathname === "/api/session-io/capabilities")
       return send(200, { enabled: true, client_metadata: true });
-    if (url.pathname === "/api/approvals") return send(200, { approvals: [] });
+    if (url.pathname === "/api/admin/approvals") return send(200, { approvals: [] });
     if (url.pathname === "/api/sessions" && req.method === "POST") {
       const value = { id: body.id, context_id: body.mount.context_id };
       sessions.set(value.id, value);

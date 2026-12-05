@@ -61,12 +61,12 @@ test("Runtime 断开或拒绝凭据不阻断已授权 Platform，只展示本 Ho
       return send(503, { error: "Controlled timeline unavailable" });
     if (mode === "head" && url.pathname.endsWith("/events"))
       return send(503, { error: "Controlled head unavailable" });
-    if (url.pathname === "/api/status") return send(200, { model: "fixture" });
+    if (url.pathname === "/api/admin/status") return send(200, { model: "fixture" });
     if (url.pathname === "/api/admin/inference")
       return send(200, { model: "fixture", models: [] });
     if (url.pathname === "/api/session-io/capabilities")
       return send(200, { enabled: true, client_metadata: true });
-    if (url.pathname === "/api/approvals") return send(200, { approvals: [] });
+    if (url.pathname === "/api/admin/approvals") return send(200, { approvals: [] });
     if (url.pathname === "/api/sessions" && req.method === "POST") {
       const value = { id: body.id, context_id: body.mount.context_id };
       sessions.set(value.id, value);

@@ -102,7 +102,7 @@ test("pause and resume preserve the exact original Thread and use its displayed 
         method: "GET",
       },
       {
-        path: "/api/contexts/original-context/threads/selected-thread",
+        path: "/api/admin/contexts/original-context/threads/selected-thread",
         method: "POST",
       },
       {
@@ -110,7 +110,7 @@ test("pause and resume preserve the exact original Thread and use its displayed 
         method: "GET",
       },
       {
-        path: "/api/contexts/original-context/threads/selected-thread",
+        path: "/api/admin/contexts/original-context/threads/selected-thread",
         method: "POST",
       },
     ],
@@ -173,7 +173,7 @@ test("supersede submits explicit revised intent and requires a new generation of
   const write = calls.find((c) => c.method === "POST")!;
   assert.equal(
     write.path,
-    "/api/contexts/original-context/threads/selected-thread/supersede",
+    "/api/admin/contexts/original-context/threads/selected-thread/supersede",
   );
   assert.equal((write.body as Record<string, unknown>).expected_revision, 7);
   assert.equal(

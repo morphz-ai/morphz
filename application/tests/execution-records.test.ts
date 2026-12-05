@@ -62,7 +62,7 @@ test("one bounded native projection feeds 13 branches/100 Jobs without full Thre
       "inspector cannot submit or stop a task",
     );
     reads.push(path);
-    if (path.split("?")[0] === "/api/approvals") return { approvals: [] };
+    if (path.split("?")[0] === "/api/admin/approvals") return { approvals: [] };
     const url = new URL(path, "http://controlled.invalid");
     assert.equal(
       url.pathname,
@@ -175,7 +175,7 @@ test("approval continuation reads one native page without reopening Jobs and ret
         threads: [],
         jobs: [],
       };
-    assert.equal(url.pathname, "/api/approvals");
+    assert.equal(url.pathname, "/api/admin/approvals");
     assert.equal(url.searchParams.get("limit"), "50");
     const second = url.searchParams.get("cursor") === "native-approval-next";
     return {

@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 pub const CUSTOM_FORMAT_VERSION: u32 = 1;
 pub const CUSTOM_COMPILER_VERSION: &str = "context-custom-sexpr-v1";
 pub const LEGACY_ROM_COMPILER_VERSION: &str = "agent-rom-sexpr-v1";
+pub(crate) const AGENT_CUSTOM_TABLES_MIGRATION: &str = "20261206_01_agent_custom_tables";
 pub const CUSTOM_MAX_ENTRY_BYTES: usize = 8 * 1024;
 pub const CUSTOM_MAX_SELECTED_BYTES: usize = 32 * 1024;
 pub const CUSTOM_MAX_SELECTED_ENTRIES: usize = 32;
@@ -527,11 +528,6 @@ impl ThreadCustomManifest {
         }
         Ok(Some(SExpr::List(result)))
     }
-
-    /// Legacy method name follows the manifest's frozen compiler, not its caller.
-    pub fn context_rom(&self) -> Result<Option<SExpr>, CustomError> {
-        self.context_custom()
-    }
 }
 
 #[cfg(test)]
@@ -664,7 +660,7 @@ mod tests {
             bound_at: Utc::now(),
             entries,
         };
-        let compiled = manifest.context_rom().unwrap().unwrap().to_string();
+        let compiled = manifest.context_custom().unwrap().unwrap().to_string();
         assert!(!compiled.contains("PRIVATE_EDITOR_TEXT"));
         let clean = manifest.clone().without_authoring_state();
         assert_eq!(
@@ -673,8 +669,8 @@ mod tests {
         );
         assert_eq!(manifest.compiler_hash, clean.compiler_hash);
         assert_eq!(
-            manifest.context_rom().unwrap(),
-            clean.context_rom().unwrap()
+            manifest.context_custom().unwrap(),
+            clean.context_custom().unwrap()
         );
         assert!(!serde_json::to_string(&clean)
             .unwrap()
@@ -795,11 +791,11 @@ mod tests {
             entries: vec![empty],
         }
         .without_authoring_state();
-        let bytes = historical.context_rom().unwrap().unwrap().to_string();
+        let bytes = historical.context_custom().unwrap().unwrap().to_string();
         assert!(bytes.contains("(body (agent-profile (version 2)))"));
         assert!(!bytes.contains("RETAIN_INACTIVE_ONLY"));
         assert_eq!(
-            historical.context_rom().unwrap().unwrap().to_string(),
+            historical.context_custom().unwrap().unwrap().to_string(),
             bytes
         );
         assert_eq!(
@@ -865,20 +861,9 @@ mod tests {
             current.context_custom().unwrap().unwrap().to_string(),
             format!("(custom {suffix})")
         );
-        assert_eq!(
-            legacy.context_rom().unwrap(),
-            legacy.context_custom().unwrap()
-        );
-        assert_eq!(
-            current.context_rom().unwrap(),
-            current.context_custom().unwrap()
-        );
         assert!(legacy.is_legacy_compiler());
         assert!(!current.is_legacy_compiler());
-        assert_eq!(
-            legacy.system_rule().unwrap(),
-            crate::agent_rom::ROM_SYSTEM_RULE
-        );
+        assert_eq!(legacy.system_rule().unwrap(), LEGACY_ROM_SYSTEM_RULE);
         assert_eq!(current.system_rule().unwrap(), CUSTOM_SYSTEM_RULE);
         assert_eq!(
             CUSTOM_SYSTEM_RULE,
@@ -886,7 +871,7 @@ mod tests {
                 .replace("Installed agent-rom", "Installed custom")
                 .replace("ROM", "Custom")
         );
-        assert_eq!(legacy.compiler_hash, crate::agent_rom::compiler_hash());
+        assert_eq!(legacy.compiler_hash, legacy_compiler_hash());
         assert_eq!(
             legacy.compiler_hash,
             "c54ad92d754c807683785039e8cac75ca9f906f3e4260b2da6bbbe47b5dcfb65"
@@ -895,10 +880,7 @@ mod tests {
             legacy_manifest_hash(&[]),
             "4826a5b336540559b6b8bf671351b89e09b0b83350105dffcac090c20c5d0d47"
         );
-        assert_eq!(
-            legacy.manifest_hash,
-            crate::agent_rom::manifest_hash(&legacy.entries)
-        );
+        assert_eq!(legacy.manifest_hash, legacy_manifest_hash(&legacy.entries));
         assert_ne!(legacy.compiler_hash, current.compiler_hash);
         assert_ne!(legacy.manifest_hash, current.manifest_hash);
         assert!(!current

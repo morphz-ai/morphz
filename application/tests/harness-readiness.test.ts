@@ -32,7 +32,7 @@ test("应用执行包未加载或无法核实时不发送；加载精确版本�
       response.writeHead(code, { "Content-Type": "application/json" });
       response.end(JSON.stringify(value));
     };
-    if (path === "/api/status") return send(200, { model: "synthetic" });
+    if (path === "/api/admin/status") return send(200, { model: "synthetic" });
     if (path === "/api/session-io/capabilities")
       return send(200, {
         enabled: true,
@@ -46,7 +46,12 @@ test("应用执行包未加载或无法核实时不发送；加载精确版本�
       return send(201, session);
     }
     const session = sessions.get(path.split("/")[3]!);
-    if (session && path === `/api/sessions/${session.id}`) {
+    if (
+      session &&
+      (path === `/api/sessions/${session.id}` ||
+        (request.method === "PATCH" &&
+          path === `/api/sessions/${session.id}/policy`))
+    ) {
       if (request.method === "PATCH") {
         assert.deepEqual(body, { permission_mode: "request_approval" });
         policyWrites++;

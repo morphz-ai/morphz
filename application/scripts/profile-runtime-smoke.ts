@@ -124,7 +124,7 @@ async function stop() {
   clearTimeout(deadline);
   processHandle = undefined;
 }
-function count(table: "sessions" | "agent_rom_heads") {
+function count(table: "sessions" | "agent_custom_heads") {
   const database = new DatabaseSync(runtimeDatabase, { readOnly: true });
   try {
     return Number(
@@ -144,7 +144,7 @@ async function getRom(
   scope?: string,
 ) {
   const response = await fetch(
-    `${runtimeUrl}/api/agents/${encodeURIComponent(agentId)}/custom/${profileCustom[subject].namespace}${scope ? "?principal_scope=" + encodeURIComponent(scope) : ""}`,
+    `${runtimeUrl}/api/admin/agents/${encodeURIComponent(agentId)}/custom/${profileCustom[subject].namespace}${scope ? "?principal_scope=" + encodeURIComponent(scope) : ""}`,
     { headers: { Authorization: "Bearer " + operator } },
   );
   return {
@@ -287,7 +287,7 @@ try {
     ),
     /已更新/,
   );
-  const beforeProposal = count("agent_rom_heads");
+  const beforeProposal = count("agent_custom_heads");
   assert.throws(() => hostOperations.invoke("profile.update", humanCommand));
   const suggestion = hostOperations.invoke("profile.propose", {
     change: {
@@ -307,7 +307,7 @@ try {
     (proposal as { code: string }).code,
     "requires_human_confirmation",
   );
-  assert.equal(count("agent_rom_heads"), beforeProposal);
+  assert.equal(count("agent_custom_heads"), beforeProposal);
 
   // Existing Team gateway remains insufficient for Custom administration.
   const teamConfig = {
@@ -384,7 +384,7 @@ try {
     404,
   );
   const gatewayRom = await fetch(
-    `${runtimeUrl}/api/agents/${initial.agent.id}/custom`,
+    `${runtimeUrl}/api/admin/agents/${initial.agent.id}/custom`,
     {
       headers: {
         Authorization: "Bearer " + gateway,

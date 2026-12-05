@@ -925,7 +925,7 @@ try {
       return false;
     }
   });
-  await runtimeAPI("/api/agents/default-agent/provider-accounts/fixture", {
+  await runtimeAPI("/api/admin/agents/default-agent/provider-accounts/fixture", {
     method: "PUT",
   });
   await wait(

@@ -58,7 +58,7 @@ export async function platformMessageFixture(
         };
   const server = createServer((request, response) => {
     response.setHeader("Content-Type", "application/json");
-    if (request.method === "GET" && request.url === "/api/status") {
+    if (request.method === "GET" && request.url === "/api/admin/status") {
       response.end(JSON.stringify({ model: options.model ?? "" }));
     } else if (
       request.method === "GET" &&

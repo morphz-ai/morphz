@@ -71,13 +71,13 @@ async function cancelledRootFixture() {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(value));
     };
-    if (url.pathname === "/api/status")
+    if (url.pathname === "/api/admin/status")
       return send(200, { model: "controlled" });
     if (url.pathname === "/api/admin/inference")
       return send(200, { model: "controlled", models: [] });
     if (url.pathname === "/api/session-io/capabilities")
       return send(200, { enabled: true, client_metadata: true });
-    if (url.pathname === "/api/approvals") return send(200, { approvals: [] });
+    if (url.pathname === "/api/admin/approvals") return send(200, { approvals: [] });
     if (url.pathname.endsWith("/timeline"))
       return send(200, { entries: [], next_before: null });
     if (url.pathname === "/api/sessions" && req.method === "GET")

@@ -27,7 +27,7 @@ test("Host私有管理凭据：环境注入仍要求可信配置，重连只保�
     response.setHeader("Content-Type", "application/json");
     response.end(
       JSON.stringify(
-        request.url === "/api/status"
+        request.url === "/api/admin/status"
           ? { model: "fixture-model", identity_mode: "default" }
           : { model: "fixture-model", models: ["fixture-model"] },
       ),

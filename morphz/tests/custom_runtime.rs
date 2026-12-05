@@ -170,7 +170,7 @@ async fn empty_enabled_agent_profile_saves_switch_without_model_custom_or_author
         .await
         .unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM thread_rom_bindings")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM thread_custom_bindings")
             .fetch_one(&pool)
             .await
             .unwrap(),

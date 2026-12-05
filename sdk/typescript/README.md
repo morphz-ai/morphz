@@ -40,8 +40,8 @@ The Rust Facade uses the existing `list_sessions_page` API. The unbounded
 `list_sessions` / `list_principal_sessions` chain has been removed rather than
 silently truncating it or making it drain every page.
 
-`listCustomAsOperator(agentId, principalScope?, options?)` (and its explicit ROM
-alias) returns `{ entries, has_more, next_cursor }`. Entries are metadata;
+`listCustomAsOperator(agentId, principalScope?, options?)` returns
+`{ entries, has_more, next_cursor }`. Entries are metadata;
 `getCustomAsOperator(key)` or its exact revision path opens the body and editor
 state. A configuration directory read never silently loads every body. The
 Agent's existing maximum of 32 Custom heads and frozen manifest rules remain.
@@ -78,8 +78,8 @@ const installed: context.Custom = await client.getCustomAsOperator(command.key);
 ```
 
 The canonical client methods are `listCustomAsOperator`, `getCustomAsOperator`,
-`putCustomAsOperator`, and `threadCustomAsOperator`. They request `/custom`
-endpoints. `CustomKey`, `PutCustomCommand`, `CustomCommandReceipt`,
+`putCustomAsOperator`, and `threadCustomAsOperator`. They request `/api/admin/agents/.../custom`
+and `/api/admin/threads/.../custom` endpoints. `CustomKey`, `PutCustomCommand`, `CustomCommandReceipt`,
 `CustomMutation`, and `ThreadCustomManifest` are all part of `context`.
 
 These are trusted operator APIs, not model or participant write authority.
@@ -92,10 +92,11 @@ raises a 409 `MorphzHttpError`. If a response is lost, retry the identical comma
 and ID rather than creating a new command. The SDK never changes endpoints or
 automatically retries a write after a 404.
 
-The deprecated `listAgentRomAsOperator`, `getAgentRomAsOperator`,
-`putAgentRomAsOperator`, and `threadRomAsOperator` methods forward directly to
-the canonical `/custom` endpoints, while keeping `AgentRom*`, `PutAgentRomCommand`,
-and `ThreadRomManifest` type aliases for source compatibility.
+`updateSession(principal, sessionId, input)` updates regular Session attributes and
+model preferences (`PATCH /api/sessions/:session_id`), while
+`updateSessionPolicy(principal, sessionId, input)` updates execution/permission
+policy (`PATCH /api/sessions/:session_id/policy`, using `"inherit"` to restore
+Runtime defaults).
 
 `sessionWebSocketUrl(principal, sessionId)` is asynchronous and exchanges the
 service token via `POST /api/auth/ticket` for a short-lived single-use `?ticket=`

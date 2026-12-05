@@ -2,8 +2,8 @@
 
 > 本文描述适合外部客户端和 AI agent 使用的稳定最小接口面：Context、Session、Message、Event 和单 Session WebSocket；同时定义只面向 Runtime Operator 的只读全局 Overview。
 > 实现依据：`morphz/src/web.rs`、`morphz/src/sdk.rs`、`sdk/typescript/src/index.ts`。  
-> 基础导出：2026-09-02；分页与订阅说明按实现核对：2026-11-16。
-> `/api/execution-*`、`/api/edge/*`、`/api/objectives`、Inspector/调度/记忆维护等端点属于内部控制面，不在本文的兼容性承诺内。
+> 基础导出：2026-09-02；Clean-Slate 架构收口核对：2026-12-06。
+> `/api/execution-*`、`/api/edge/*`、`/api/objectives` 以及全部 `/api/admin/*` 控制面端点属于扩展或管理控制面。所有需要 `is_operator_authorized` 的管理接口 100% 位于 `/api/admin/*` 下。
 
 ## 1. 给调用方的最短说明
 
@@ -40,13 +40,13 @@ Morphz 是异步会话 Runtime。调用方应：
 
 ### 服务认证
 
-HTTP 请求使用 Bearer token：
+HTTP 请求统一使用 Bearer token：
 
 ```http
 Authorization: Bearer <service-token>
 ```
 
-服务也接受 `?token=...`，主要供无法设置 Header 的 WebSocket 握手使用。不应在日志、提示词或普通错误信息中暴露 token。
+**严禁在 URL Query 中传递 `?token=...`**（所有 `/api/*` 与 `/ws` 收到 `?token=` 均立即拒绝并返回 `400 Bad Request` / `url_token_forbidden`，防止长效令牌泄露到代理或浏览器日志）。对于无法设置自定义 Header 的浏览器 WebSocket 或直接资源下载，必须先以 Header 调 `POST /api/auth/ticket`（传 `{"purpose":"ws"}` 或 `{"purpose":"resource"}`）换取 30 秒单次票据，再携带 `?ticket=<one-time-ticket>`。
 
 令牌分为两个互不替代的凭证：
 
@@ -67,17 +67,17 @@ X-Morphz-Principal: <stable-principal-id>
 X-Morphz-Principal-Name: <optional-ascii-display-name>
 ```
 
-Principal ID 必须来自 Gateway 已认证身份，不能由最终用户文本或模型输出推断。WebSocket 通常无法设置自定义 Header，因此使用：
+Principal ID 必须来自 Gateway 已认证身份，不能由最终用户文本或模型输出推断。浏览器 WebSocket 先由服务端或客户端凭 Header 换取单次 `ticket`，再连接：
 
 ```text
-/ws?session_id=<id>&principal_id=<principal-id>&token=<service-token>
+/ws?session_id=<id>&ticket=<one-time-ws-ticket>
 ```
 
-`principal_id` 与 Header 同时存在时必须一致。Principal 只能访问已绑定给自己的 Session。
+（非浏览器服务端直连 `/ws` 可直接携带 `Authorization: Bearer <service-token>` 与 `X-Morphz-Principal: <principal-id>` Header。）Principal 只能访问已绑定给自己的 Session。
 
-Dashboard/Operator 管理令牌通过默认管理身份访问控制面，不允许借助 query 中的 `principal_id` 冒充某个最终用户发送消息。
+Dashboard/Operator 管理令牌通过默认管理身份访问 `/api/admin/*` 控制面，不允许借助 query 中的 `principal_id` 冒充某个最终用户发送消息。
 
-`GET /api/overview` 是 Runtime Operator 的全局投影，只接受 Dashboard/Operator 管理令牌。在 `trusted_gateway` 模式下，Gateway 服务令牌即使携带合法 Principal 也会收到 `401`，不能借此枚举其他 Principal、Context 或 Session。
+`GET /api/admin/overview` 是 Runtime Operator 的全局投影，只接受 Dashboard/Operator 管理令牌。在 `trusted_gateway` 模式下，Gateway 服务令牌即使携带合法 Principal 也会收到 `401`，不能借此枚举其他 Principal、Context 或 Session。
 
 ### 错误
 
@@ -172,13 +172,14 @@ Provider 账号／路由的读取测试与目录刷新在发起上游请求前�
 
 ## 4. 核心端点
 
-### 健康检查
+### 健康与就绪检查
 
 ```http
 GET /health
+GET /ready
 ```
 
-成功返回 `200`，无 JSON 契约。
+`/health` 为进程存活探针（`200`）；`/ready` 为就绪探针（存储与租约正常且未处于优雅停机/parking 时返回 `200 {"ready":true}`，否则返回 `503`）。
 
 ### 创建 Context
 
@@ -273,16 +274,32 @@ SDK 不展开为全量数组。
 ```http
 GET /api/sessions/{session_id}
 PATCH /api/sessions/{session_id}
+PATCH /api/sessions/{session_id}/policy
 ```
 
-PATCH Body：
+常规元数据与模型更新 `PATCH /api/sessions/{session_id}`（`deny_unknown_fields`）：
 
 ```json
 {
   "title": "new title",
-  "status": "active | archived"
+  "status": "active | archived",
+  "model_alias": "optional-model-alias",
+  "reasoning_effort": "optional-effort"
 }
 ```
+
+安全策略与执行目标更新已独立拆分为 `PATCH /api/sessions/{session_id}/policy`（`deny_unknown_fields`）：
+
+```json
+{
+  "permission_mode": "inherit | request_approval | auto_review | full_access",
+  "sandbox_mode": "workspace-write | danger-full-access",
+  "default_target_id": "target-id | inherit",
+  "context_sharing": "shared | isolated"
+}
+```
+
+其中 `context_sharing` 仅允许 Operator 管理令牌修改（普通 Session Principal 请求会收到 `403 Forbidden`）。
 
 ### 发送消息
 
@@ -520,8 +537,8 @@ GET /api/sessions/{session_id}/events?before_sequence=1000&limit=200
 2. `after_sequence` 用于初始/重连缺口的有限补读，按 `sequence` 更新已接受游标；
    健康空闲没有新的读取需求，不定时调用 Event History。
 3. 用户向上阅读时才用 `before_sequence=next_before_sequence` 请求更早的一页。
-4. `scope=main` 只读主对话；`scope=discussion&discussion_id=...` 只读指定讨论；
-   身份仍来自经过认证的入口，游标或 discussion ID 不能授予读取权限。
+4. `lane=main` 只读主对话；`lane=<lane_id>` 只读指定并行车道（Session Lane）；
+   身份仍来自经过认证的入口，游标或 lane ID 不能授予读取权限。
 5. TypeScript `sessionEvents` 返回完整页；省略的限制使用 Runtime 默认值。未知结果、
    故障或权限错误应保留原游标与诊断，不转换成「没有更多消息」。
 6. 用 `root_turn_id` 分清并发回合；`chat/reply`、`chat/no_reply` 和明确失败分别处理。
@@ -583,10 +600,10 @@ POST /api/sessions/{session_id}/cancel
 
 取消是协作式的；`was_running: false` 表示当时没有运行中的前台执行。
 
-### 按输入读取执行及批量承接
+### 按输入读取执行、精确取消及批量承接
 
 `GET /api/sessions/{session_id}/turns/{root_turn_id}/thread` 返回原输入的
-Thread 状态，并包含必有的可空 `input_handoff`。旧 DialogueTurn 被打断
+Thread 状态，并包含必有的可空 `input_handoff`。如需按单轮根精确协作取消该 Thread（而非整段 Session 取消），调用 `POST /api/sessions/{session_id}/turns/{root_turn_id}/cancel` 并传 `{"expected_revision": <revision>}`。旧 DialogueTurn 被打断
 不等于用户输入被取消；只有 Runtime 的持久 Signal 已转交另一 Thread，
 才能返回承接证明：`input_event_id`、`signal_id`、`context_id`、`session_id`、
 `source_thread_id`、`destination_thread_id`、`destination_root_turn_id` 和
@@ -601,15 +618,16 @@ Thread 状态，并包含必有的可空 `input_handoff`。旧 DialogueTurn 被�
 不是新一轮执行的控制授权。原消息不能借此停止整个后续批次。旧的错误
 取消投影只读复核，禁止重发、回放或用同 Session 推断归属。
 
-### 读取 Context（诊断用途）
+### 读取 Context 投影与编码
 
 ```http
 GET /api/sessions/{session_id}/context
-GET /api/sessions/{session_id}/context/projection
-GET /api/sessions/{session_id}/context/encoding
+GET /api/admin/sessions/{session_id}/context-encoding
 ```
 
-`encoding` 端点返回：
+`GET /api/sessions/{session_id}/context` 按 Session Principal 鉴权，直接返回结构化 `ContextProjectionView`（包含当前活动 `frames`、`relations`、`retired` 与 `mind_revision`）。
+
+`GET /api/admin/sessions/{session_id}/context-encoding` 仅面向 Operator 管理令牌开放，返回底层原始 S-Expr 编码：
 
 ```json
 {
@@ -620,12 +638,12 @@ GET /api/sessions/{session_id}/context/encoding
 }
 ```
 
-这些接口适合诊断和审计，不应成为发送消息的前置依赖。
+这些接口适合认知观察、诊断和审计，不应成为发送消息的前置依赖。
 
 ### Runtime 全局 Overview（Operator）
 
 ```http
-GET /api/overview
+GET /api/admin/overview
 ```
 
 可选 query：
@@ -639,7 +657,7 @@ GET /api/overview
 示例：
 
 ```http
-GET /api/overview?context_limit=40&sessions_per_context=6
+GET /api/admin/overview?context_limit=40&sessions_per_context=6
 Authorization: Bearer <dashboard-operator-token>
 ```
 
@@ -732,11 +750,11 @@ Authorization: Bearer <dashboard-operator-token>
 以下接口只接受 Dashboard/Operator 管理令牌。`trusted_gateway` 服务令牌即使携带合法 Principal 也无权读取或修改凭证目录。
 
 ```http
-GET    /api/runtime/secrets
-POST   /api/runtime/secrets
-POST   /api/runtime/secrets/import
-GET    /api/runtime/secrets/scope-options
-DELETE /api/runtime/secrets/{name}
+GET    /api/admin/secrets
+POST   /api/admin/secrets
+POST   /api/admin/secrets/import
+GET    /api/admin/secrets/scope-options
+DELETE /api/admin/secrets/{name}
 ```
 
 读取响应只包含凭证别名和非敏感元数据：
@@ -785,7 +803,7 @@ DELETE /api/runtime/secrets/{name}
 写入或轮换一项凭证：
 
 ```http
-POST /api/runtime/secrets
+POST /api/admin/secrets
 Content-Type: application/json
 
 {
@@ -802,7 +820,7 @@ Content-Type: application/json
 已有 `$MORPHZ_HOME/.env`（或 `$MORPHZ_ENV_FILE`）变量必须显式导入后才能被 Agent 发现：
 
 ```http
-POST /api/runtime/secrets/import
+POST /api/admin/secrets/import
 Content-Type: application/json
 
 {
@@ -815,12 +833,12 @@ Content-Type: application/json
 
 导入只把别名、作用域和值后端写入 Catalog，不复制或返回值。未导入的进程环境和 `.env` 变量名不会出现在模型可见的 `list_secrets` 结果中。
 
-作用域可取 `runtime | context | session | objective | execution_target`。除 `runtime` 外必须提供 `scope_id`。Dashboard 使用 `GET /api/runtime/secrets/scope-options` 获取实体列表，避免要求 Operator 手抄内部 ID。
+作用域可取 `runtime | context | session | objective | execution_target`。除 `runtime` 外必须提供 `scope_id`。Dashboard 使用 `GET /api/admin/secrets/scope-options` 获取实体列表，避免要求 Operator 手抄内部 ID。
 
 撤销：
 
 ```http
-DELETE /api/runtime/secrets/DEPLOY_TOKEN
+DELETE /api/admin/secrets/DEPLOY_TOKEN
 ```
 
 成功返回 `204`。删除会移除 Catalog 条目和其指定值后端中的值。API 不提供读取凭证原值的端点。
@@ -881,7 +899,7 @@ Base URL 由 MORPHZ_BASE_URL 提供，默认 http://127.0.0.1:18804。
 若 MORPHZ_TOKEN 非空，对所有 HTTP 请求发送 Authorization: Bearer <token>。
 trusted_gateway 模式下该值必须是 Gateway 服务令牌，而不是 Dashboard/Operator 管理令牌。
 若 MORPHZ_PRINCIPAL 非空，对 Session HTTP 请求发送 X-Morphz-Principal: <principal>；
-WebSocket 则把 principal_id 和 token 放进 query string。
+浏览器 WebSocket 则先调 POST /api/auth/ticket {"purpose":"ws"} 换取单次 ticket 再连 /ws?session_id={id}&ticket={ticket}（服务端 WebSocket 可直接带 Authorization 与 X-Morphz-Principal Header）。
 
 核心流程：
 1. POST /api/sessions，body {"title":"..."}，保存响应的 id。
@@ -913,4 +931,4 @@ WebSocket 则把 principal_id 和 token 放进 query string。
 - `docs/morphz_sdk_and_trusted_gateway_identity_v1.md`：SDK 与身份边界。
 - `sdk/typescript/src/index.ts`：可用的 TypeScript Session Service v1 Client。
 
-当前没有自动生成的 OpenAPI schema，也没有 Swagger UI。本文已于 2026-07-31 按当前路由、请求结构、Runtime 限制和测试重新核对；它仍是人工契约。TypeScript v1 Client 当前只封装纯文本 `sendMessage`，使用图片附件或 Operator Overview 时请直接调用对应 HTTP 端点。若需要让多语言 SDK 自动生成，下一步应把本文稳定接口面编码为 OpenAPI 3.1，并增加 CI 测试防止路由、schema 与实现漂移。
+OpenAPI 3.1 规范见 `docs/openapi.yaml`；TypeScript SDK 见 `sdk/typescript/src/index.ts`。本文已于 2026-12-06 按 Clean-Slate 路由架构、请求结构、Runtime 限制和测试重新核对。

@@ -213,7 +213,7 @@ test("满200条终态历史和丢失旧来源不阻止证明当前开放工作�
     let schedulerReads = 0;
     let rootReads = 0;
     internal.request = async (path) => {
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       if (path.includes("/events/")) {
         rootReads++;
@@ -249,7 +249,7 @@ test("先核验开放线程和目标来源，200条历史不抢占原16次来源
     const roots: string[] = [];
     let schedulerReads = 0;
     internal.request = async (path) => {
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       if (path.includes("/events/")) {
         const rootId = path.split("/").at(-1)!;
@@ -421,7 +421,7 @@ test("scheduled root不是Event时使用Runtime确认的原输入，保留运行
     let eventReads = 0;
     let schedulerReads = 0;
     internal.request = async (path) => {
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       if (path.includes("/events/")) {
         eventReads++;
@@ -676,7 +676,7 @@ test("自主目标使用Runtime创建来源，创建线程不在历史页也照�
     const calls: string[] = [];
     internal.request = async (path) => {
       calls.push(path);
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       assert.ok(
         !path.includes("/events/"),
@@ -700,7 +700,7 @@ test("自主目标使用Runtime创建来源，创建线程不在历史页也照�
       2,
     );
     assert.equal(
-      calls.filter((path) => path.startsWith("/api/delegations?")).length,
+      calls.filter((path) => path.startsWith("/api/admin/delegations?")).length,
       2,
     );
     assert.deepEqual(
@@ -797,7 +797,7 @@ test("同一运行root的冲突来源与A→B→A持久来源环均有界拒绝"
       let eventReads = 0;
       let schedulerReads = 0;
       internal.request = async (path) => {
-        if (path.startsWith("/api/delegations?"))
+        if (path.startsWith("/api/admin/delegations?"))
           return { delegations: [], has_more: false };
         if (path.includes("/events/")) {
           eventReads++;

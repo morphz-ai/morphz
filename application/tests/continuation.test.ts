@@ -55,7 +55,7 @@ async function fixture() {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(value));
     };
-    if (path === "/api/status") return send(200, { model: "fixture" });
+    if (path === "/api/admin/status") return send(200, { model: "fixture" });
     if (path.startsWith("/api/objectives/")) {
       const objective = objectives.get(path.split("/").at(-1)!);
       return send(objective ? 200 : 404, { objective });
@@ -232,7 +232,7 @@ async function fixture() {
         next_before: null,
       });
     if (path.endsWith("/events")) return send(200, { events: [] });
-    if (path === "/api/approvals") return send(200, { approvals: [] });
+    if (path === "/api/admin/approvals") return send(200, { approvals: [] });
     return send(sessions.has(sid) ? 200 : 404, sessions.get(sid) ?? {});
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));

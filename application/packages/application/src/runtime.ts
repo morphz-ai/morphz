@@ -1134,7 +1134,7 @@ export class RuntimeBridge {
       // The personal operator may read the Runtime default. Team readers must
       // never borrow that token's global configuration or invent an inherited preset.
       const defaults = permissionStatusSchema.parse(
-        await this.request("/api/status", "GET", undefined, access),
+        await this.request("/api/admin/status", "GET", undefined, access),
       );
       mode = defaults.permission_mode;
       sandbox = defaults.sandbox_mode;
@@ -1254,7 +1254,7 @@ export class RuntimeBridge {
       // Runtime switches the whole preset and clears a legacy sandbox override.
       // This is not Runtime CAS: other Runtime clients can still race the PATCH.
       await this.request(
-        `/api/sessions/${route.id}`,
+        `/api/sessions/${route.id}/policy`,
         "PATCH",
         { permission_mode: request.permissionMode },
         access,
@@ -1347,7 +1347,7 @@ export class RuntimeBridge {
       })
       .parse(
         await this.request(
-          `/api/contexts/${contextId}/token-budget?session_id=${encodeURIComponent(sessionId)}`,
+          `/api/admin/contexts/${contextId}/token-budget?session_id=${encodeURIComponent(sessionId)}`,
           "GET",
           undefined,
           access,
@@ -1367,7 +1367,7 @@ export class RuntimeBridge {
         .object({ events: z.array(z.unknown()).max(32) })
         .parse(
           await this.request(
-            `/api/contexts/${contextId}/events?${query}`,
+            `/api/admin/contexts/${contextId}/events?${query}`,
             "GET",
             undefined,
             access,
@@ -1446,7 +1446,7 @@ export class RuntimeBridge {
       })
       .parse(
         await this.request(
-          `/api/contexts/${before.contextId}/token-budget`,
+          `/api/admin/contexts/${before.contextId}/token-budget`,
           "PATCH",
           {
             requested_hard_token_limit: request.requestedTokens,
@@ -2426,7 +2426,7 @@ export class RuntimeBridge {
       })
       .parse(
         await this.request(
-          `/api/contexts/${encodeURIComponent(session.context_id)}/threads/${encodeURIComponent(ref.threadId)}`,
+          `/api/admin/contexts/${encodeURIComponent(session.context_id)}/threads/${encodeURIComponent(ref.threadId)}`,
           "GET",
           undefined,
           access,
@@ -2611,7 +2611,7 @@ export class RuntimeBridge {
         ),
       );
       await this.request(
-        `/api/contexts/${encodeURIComponent(session.context_id)}/threads/${encodeURIComponent(thread.thread_id)}`,
+        `/api/admin/contexts/${encodeURIComponent(session.context_id)}/threads/${encodeURIComponent(thread.thread_id)}`,
         "POST",
         {
           action: "cancel",
@@ -2669,7 +2669,7 @@ export class RuntimeBridge {
     );
     if (status.thread.lifecycle === "open") {
       await this.request(
-        `/api/contexts/${encodeURIComponent(session.context_id)}/threads/${encodeURIComponent(pending.runtime.threadId)}`,
+        `/api/admin/contexts/${encodeURIComponent(session.context_id)}/threads/${encodeURIComponent(pending.runtime.threadId)}`,
         "POST",
         {
           action: "cancel",
@@ -3829,7 +3829,7 @@ export class RuntimeBridge {
     );
     const readPath = `/api/sessions/${encodeURIComponent(scope.runtime.sessionId)}/threads/${encodeURIComponent(scope.threadId)}`;
     const recordsPath = `/api/sessions/${encodeURIComponent(scope.runtime.sessionId)}/execution-records?${new URLSearchParams({ limit: "100", headers_only: "true", thread_id: scope.threadId, metadata_only: "true" })}`;
-    const writePath = `/api/contexts/${encodeURIComponent(scope.runtime.contextId)}/threads/${encodeURIComponent(scope.threadId)}${action.type === "supersede-thread" ? "/supersede" : ""}`;
+    const writePath = `/api/admin/contexts/${encodeURIComponent(scope.runtime.contextId)}/threads/${encodeURIComponent(scope.threadId)}${action.type === "supersede-thread" ? "/supersede" : ""}`;
     let mutation: unknown;
     const request: RuntimeRequest = async (path, method = "GET", body) => {
       active();
@@ -3942,7 +3942,7 @@ export class RuntimeBridge {
       facts?.record ??
       delegationRecordSchema.parse(
         await this.request(
-          `/api/delegations/${encodeURIComponent(reference.id)}`,
+          `/api/admin/delegations/${encodeURIComponent(reference.id)}`,
           "GET",
           undefined,
           access,
@@ -4198,7 +4198,7 @@ export class RuntimeBridge {
         })
         .parse(
           await this.request(
-            `/api/delegations/${encodeURIComponent(reference.id)}/cancel`,
+            `/api/admin/delegations/${encodeURIComponent(reference.id)}/cancel`,
             "POST",
             undefined,
             access,
@@ -4903,7 +4903,7 @@ export class RuntimeBridge {
           )
         : approvalSchema.parse(
             await request(
-              `/api/approvals/${encodeURIComponent(target.approvalId!)}`,
+              `/api/admin/approvals/${encodeURIComponent(target.approvalId!)}`,
             ),
           ).request;
       if (!owner)
@@ -5243,7 +5243,7 @@ export class RuntimeBridge {
       })
       .parse(
         await this.request(
-          `/api/sessions/${route.session_id}/context/projection`,
+          `/api/sessions/${route.session_id}/context`,
         ),
       );
     const frame = view.state.frames.find((f) => f.id === frameId);
@@ -5323,7 +5323,7 @@ export class RuntimeBridge {
           ? (await this.observedRead("status", "/api/sessions"), null)
           : z
               .object({ model: z.string() })
-              .parse(await this.observedRead("status", "/api/status"));
+              .parse(await this.observedRead("status", "/api/admin/status"));
         this.state.connected = true;
         if (status) this.state.model = status.model;
         this.state.error = "";
@@ -8277,7 +8277,7 @@ export class RuntimeBridge {
           try {
             const value = schema.parse(
               await this.request(
-                `/api/contexts/${encodeURIComponent(contextId)}/scheduler?include_terminal=${terminal}&limit=${demand?.limit ?? (terminal ? 50 : 200)}&include_job_details=false` +
+                `/api/admin/contexts/${encodeURIComponent(contextId)}/scheduler?include_terminal=${terminal}&limit=${demand?.limit ?? (terminal ? 50 : 200)}&include_job_details=false` +
                   (demand
                     ? "&" +
                       new URLSearchParams({
@@ -9170,7 +9170,7 @@ export class RuntimeBridge {
         };
         const records = new Map<string, DelegationRecord>();
         for (const terminal of [true, false]) {
-          const path = `/api/delegations?${new URLSearchParams({ context_id: contextId, include_terminal: String(terminal), limit: "64" })}`;
+          const path = `/api/admin/delegations?${new URLSearchParams({ context_id: contextId, include_terminal: String(terminal), limit: "64" })}`;
           if (
             terminal &&
             !historyDemand.has(contextId) &&
@@ -9205,7 +9205,7 @@ export class RuntimeBridge {
           })
           .parse(
             await this.request(
-              `/api/contexts/${encodeURIComponent(contextId)}/events?topic=chat%2Fdelegate&limit=200`,
+              `/api/admin/contexts/${encodeURIComponent(contextId)}/events?topic=chat%2Fdelegate&limit=200`,
             ),
           );
         for (const record of [...records.values()].sort(
@@ -9262,7 +9262,7 @@ export class RuntimeBridge {
             [true, false].map(async (terminal) =>
               childView.parse(
                 await (terminal ? readRetained : this.request.bind(this))(
-                  `/api/contexts/${encodeURIComponent(record.child_context_id)}/scheduler?include_terminal=${terminal}&limit=64&include_job_details=false`,
+                  `/api/admin/contexts/${encodeURIComponent(record.child_context_id)}/scheduler?include_terminal=${terminal}&limit=64&include_job_details=false`,
                 ),
               ),
             ),
@@ -9394,7 +9394,7 @@ export class RuntimeBridge {
             .optional()
             .default(null),
         })
-        .parse(await this.request(`/api/approvals${query}`));
+        .parse(await this.request(`/api/admin/approvals${query}`));
       if (data.has_more && !data.next_cursor)
         throw new DomainError("invalid", "审批续页凭据缺失。");
       const sessions = this.activeSessions();
@@ -9716,7 +9716,7 @@ export class RuntimeBridge {
     let detail: unknown;
     try {
       detail = await this.request(
-        `/api/contexts/${this.contextId(projectId)}/threads/${target.threadId}`,
+        `/api/admin/contexts/${this.contextId(projectId)}/threads/${target.threadId}`,
       );
     } catch (e) {
       if (e instanceof UpstreamError && e.status === 404)
@@ -10572,7 +10572,7 @@ export class RuntimeBridge {
     }
     if (binding.permissionInitializationRequired) {
       if (session.permission_mode == null && session.sandbox_mode == null) {
-        await this.request(`/api/sessions/${id}`, "PATCH", {
+        await this.request(`/api/sessions/${id}/policy`, "PATCH", {
           permission_mode: "request_approval",
         });
         const policy = permissionSessionSchema.parse(
@@ -10665,13 +10665,13 @@ export class RuntimeBridge {
         revision: z.number().int().positive(),
         lifecycle: z.enum(["open", "completed", "failed", "cancelled"]),
       });
-      const path = `/api/sessions/${encodeURIComponent(delivery.sessionId)}/turns/${encodeURIComponent(delivery.rootId)}/thread`;
+      const turnBase = `/api/sessions/${encodeURIComponent(delivery.sessionId)}/turns/${encodeURIComponent(delivery.rootId)}`;
       const source = delivery.platformSource;
       if (!source) continue;
       const access = source.author;
       try {
         const read = await this.request(
-          path,
+          `${turnBase}/thread`,
           "GET",
           undefined,
           access,
@@ -10690,7 +10690,7 @@ export class RuntimeBridge {
         if (view.lifecycle === "open")
           view = viewSchema.parse(
             await this.request(
-              path,
+              `${turnBase}/cancel`,
               "POST",
               {
                 expected_revision: view.revision,
@@ -11111,7 +11111,7 @@ export class RuntimeBridge {
         : z
             .object({ model: z.string() })
             .passthrough()
-            .parse(await this.observedRead("status", "/api/status"));
+            .parse(await this.observedRead("status", "/api/admin/status"));
       this.state.connected = true;
       this.state.model = status.model;
       this.state.error = "";

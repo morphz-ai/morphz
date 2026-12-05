@@ -238,7 +238,7 @@ try {
     await delay(100);
   }
   const binding = await fetch(
-    `${runtimeURL}/api/agents/default-agent/provider-accounts/stub`,
+    `${runtimeURL}/api/admin/agents/default-agent/provider-accounts/stub`,
     { method: "PUT", headers: { Authorization: `Bearer ${operator}` } },
   );
   assert.ok(
@@ -408,10 +408,10 @@ try {
   );
   for (const [path, status] of [
     [`/api/sessions/${privateSession.id}/context`, 403],
-    [`/api/sessions/${privateSession.id}/context/projection`, 403],
+    [`/api/admin/sessions/${privateSession.id}/context-encoding`, 401],
     // Frame recall is management-plane-only, not a user gateway endpoint.
     [
-      `/api/contexts/${privateContext.context_id}/frames/test-reading-memory/recall`,
+      `/api/admin/contexts/${privateContext.context_id}/frames/test-reading-memory/recall`,
       401,
     ],
   ])

@@ -147,7 +147,7 @@ while (Date.now() < deadline) {
       "Runtime exited before readiness; existing databases and configuration retained",
     );
   try {
-    const response = await fetch(config.url + "/api/status", {
+    const response = await fetch(config.url + "/api/admin/status", {
       headers: { Authorization: `Bearer ${config.token}` },
       redirect: "error",
       signal: AbortSignal.timeout(1000),

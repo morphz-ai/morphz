@@ -243,7 +243,7 @@ test(
         const errors: string[] = [];
         page.on("pageerror", (error) => errors.push(error.message));
         await page.route(
-          /\/api\/(?:contexts|sessions|objectives)\//,
+          /\/api\/(?:admin\/contexts|sessions|objectives)\//,
           async (route) => {
             const value = await page.evaluate(
               ({ path, body }) =>

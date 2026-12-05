@@ -172,7 +172,7 @@ try {
   assert.ok(
     (
       await fetch(
-        `http://127.0.0.1:${port}/api/agents/default-agent/provider-accounts/stub`,
+        `http://127.0.0.1:${port}/api/admin/agents/default-agent/provider-accounts/stub`,
         { method: "PUT", headers: { Authorization: `Bearer ${token}` } },
       )
     ).ok,

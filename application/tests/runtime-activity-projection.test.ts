@@ -163,7 +163,7 @@ async function logicalRootSource() {
       response.end(JSON.stringify(value));
     };
     if (request.method !== "GET") return send(405, {});
-    if (path === "/api/status") return send(200, { model: "isolated-model" });
+    if (path === "/api/admin/status") return send(200, { model: "isolated-model" });
     if (path === "/api/admin/inference")
       return send(200, { model: "isolated-model", models: ["isolated-model"] });
     if (path.endsWith("/events/root-input"))
@@ -289,10 +289,10 @@ async function assertDelegatedSource(rootKind: "event" | "logical-turn") {
     let wrongOwner = false;
     internal.request = async (path, method = "GET") => {
       if (method !== "GET") writes.push(path);
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [record], has_more: false };
-      if (path === `/api/delegations/${record.id}`) return record;
-      if (path.startsWith(`/api/contexts/${contextId}/events?`))
+      if (path === `/api/admin/delegations/${record.id}`) return record;
+      if (path.startsWith(`/api/admin/contexts/${contextId}/events?`))
         return {
           context_id: contextId,
           events: [event],
@@ -333,7 +333,7 @@ async function assertDelegatedSource(rootKind: "event" | "logical-turn") {
           ],
         };
       if (
-        path.startsWith(`/api/contexts/${record.child_context_id}/scheduler?`)
+        path.startsWith(`/api/admin/contexts/${record.child_context_id}/scheduler?`)
       )
         return {
           context_id: record.child_context_id,
@@ -351,7 +351,7 @@ async function assertDelegatedSource(rootKind: "event" | "logical-turn") {
             },
           ],
         };
-      if (path.startsWith(`/api/contexts/${contextId}/scheduler?`))
+      if (path.startsWith(`/api/admin/contexts/${contextId}/scheduler?`))
         return {
           detail_bounds: bounds,
           threads: [parent],
@@ -504,7 +504,7 @@ test("活动由真实线程投影，保留终态事实、原intent、目标和�
     const calls: string[] = [];
     internal.request = async (path) => {
       calls.push(path);
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       return {
         detail_bounds: bounds,
@@ -523,7 +523,7 @@ test("活动由真实线程投影，保留终态事实、原intent、目标和�
       2,
     );
     assert.equal(
-      calls.filter((path) => path.startsWith("/api/delegations?")).length,
+      calls.filter((path) => path.startsWith("/api/admin/delegations?")).length,
       2,
     );
     assert.equal(activity.truncated, false);
@@ -731,7 +731,7 @@ test("线程自己的定时和审批原因透传到活动，不被父目标的�
     const calls: string[] = [];
     internal.request = async (path) => {
       calls.push(path);
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       return {
         detail_bounds: bounds,
@@ -748,7 +748,7 @@ test("线程自己的定时和审批原因透传到活动，不被父目标的�
       2,
     );
     assert.equal(
-      calls.filter((path) => path.startsWith("/api/delegations?")).length,
+      calls.filter((path) => path.startsWith("/api/admin/delegations?")).length,
       2,
     );
     assert.equal(
@@ -787,7 +787,7 @@ test("native pending model dependencies survive the activity wire schema without
     const calls: string[] = [];
     internal.request = async (path) => {
       calls.push(path);
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       assert.ok(path.includes("/scheduler?"), path);
       return { detail_bounds: bounds, threads: [current], objectives: [] };
@@ -954,7 +954,7 @@ test("an unrelated unavailable Context does not rebuild a loaded Objective's con
           "post-control reconciliation stays in its actual Context",
         );
         assert.ok(!path.includes("include_terminal=true"));
-        return path.startsWith("/api/delegations?")
+        return path.startsWith("/api/admin/delegations?")
           ? { delegations: [], has_more: false }
           : { detail_bounds: bounds, threads: [], objectives: [objective] };
       }
@@ -1470,7 +1470,7 @@ test("unassociated inspector reads bounded real commands and receipts, rejects f
     }
     const result = await f.session().executionResult({ scope, jobId: job.id });
     assert.equal(result.text, "/actual/workspace");
-    assert.ok(!calls.some((p) => p === "/api/approvals"));
+    assert.ok(!calls.some((p) => p === "/api/admin/approvals"));
     await assert.rejects(
       f.session().executionControl({
         scope,

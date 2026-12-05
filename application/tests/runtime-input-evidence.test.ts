@@ -235,7 +235,7 @@ test("trusted HTTP source read is exact, encoded, carries the initiating princip
     reads.map((r) => r.path),
     [
       "/api/sessions/session%2Fone/threads/thread%3Fone/input-source",
-      "/api/contexts/context%2Fone/threads/thread%3Fone",
+      "/api/admin/contexts/context%2Fone/threads/thread%3Fone",
       "/api/sessions/session%2Fone/events/event%3Fone",
       "/api/sessions/session%2Fone/schedules/schedule%3Fone",
     ],

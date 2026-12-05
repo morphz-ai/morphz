@@ -433,10 +433,10 @@ test("聚合read不扩展cancel/approval：明确选child scope才能控制它�
     executionRecordsPeer(async (path, method) => {
       if (method === "POST") {
         writes++;
-        if (path.includes("/api/approvals/")) return { accepted: true };
+        if (path.includes("/api/admin/approvals/")) return { accepted: true };
         return { ...jobs[1], revision: 2, cancel_requested_at: stamp };
       }
-      if (path.split("?")[0] === "/api/approvals")
+      if (path.split("?")[0] === "/api/admin/approvals")
         return { approvals: [approval] };
       if (path.includes("/threads/")) return f.request(path);
       if (path.includes("?"))
@@ -598,7 +598,7 @@ test("真实Platform read grant＋Host原始Input：child独立root可打开，�
           threads: values,
           detail_bounds: { limit: 200, has_more_threads: false },
         };
-      if (path.split("?")[0] === "/api/approvals") return { approvals: [] };
+      if (path.split("?")[0] === "/api/admin/approvals") return { approvals: [] };
       if (path.includes("/threads/"))
         return { snapshot: values.find((v) => path.endsWith(v.thread.id)) };
       if (path.startsWith("/api/execution-jobs?")) {

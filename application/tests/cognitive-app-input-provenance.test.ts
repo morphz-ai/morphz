@@ -51,7 +51,7 @@ async function fixture(backend: "sqlite" | "postgres") {
   let admin: PoolClient | undefined, metadata: DatabaseSync | undefined;
   const server = createServer((request, response) => {
     response.setHeader("Content-Type", "application/json");
-    if (request.url === "/api/status")
+    if (request.url === "/api/admin/status")
       response.end(JSON.stringify({ model: "controlled" }));
     else if (request.url === "/api/admin/inference")
       response.end(

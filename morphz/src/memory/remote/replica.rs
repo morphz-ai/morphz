@@ -4,6 +4,7 @@
 use super::protocol::{Change, StoreError};
 use crate::config::SqliteStorageConfig;
 use crate::memory::sqlite::SqliteStore;
+use futures_util::TryStreamExt;
 use sha2::{Digest, Sha256};
 use sqlx::{Row, Sqlite, SqlitePool};
 use std::sync::Arc;
@@ -20,6 +21,10 @@ pub(super) struct Replica {
     pub sequence: u64,
     tables: Vec<Table>,
     suspended_triggers: std::sync::Mutex<Vec<String>>,
+    #[cfg(test)]
+    pub last_export_materialized_rows: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub last_export_materialized_bytes: std::sync::atomic::AtomicUsize,
 }
 
 fn legacy_table_mapping(source_table: &str) -> (&str, Option<&'static [&'static str]>) {
@@ -100,6 +105,60 @@ fn legacy_table_mapping(source_table: &str) -> (&str, Option<&'static [&'static 
                 "lane_id",
             ]),
         ),
+        "agent_rom_heads" => (
+            "agent_custom_heads",
+            Some(&[
+                "entry_id",
+                "agent_id",
+                "namespace",
+                "principal_scope",
+                "current_revision",
+                "created_at",
+                "updated_at",
+            ]),
+        ),
+        "agent_rom_versions" => (
+            "agent_custom_versions",
+            Some(&[
+                "entry_id",
+                "revision",
+                "schema_tag",
+                "canonical_sexpr",
+                "canonical_format_version",
+                "content_hash",
+                "enabled",
+                "created_by",
+                "created_at",
+                "canonical_authoring_state",
+            ]),
+        ),
+        "agent_rom_command_receipts" => (
+            "agent_custom_command_receipts",
+            Some(&[
+                "command_id",
+                "actor_authority_id",
+                "request_hash",
+                "entry_id",
+                "expected_revision",
+                "committed_revision",
+                "committed_at",
+            ]),
+        ),
+        "thread_rom_mounts" => (
+            "thread_custom_mounts",
+            Some(&[
+                "thread_id",
+                "agent_id",
+                "initiating_principal_id",
+                "manifest_hash",
+                "compiler_hash",
+                "bound_at",
+            ]),
+        ),
+        "thread_rom_bindings" => (
+            "thread_custom_bindings",
+            Some(&["thread_id", "entry_id", "revision", "ordinal"]),
+        ),
         other => (other, None),
     }
 }
@@ -127,6 +186,118 @@ fn values_expression(table: &Table, prefix: &str) -> String {
         })
         .collect::<Vec<_>>();
     format!("json_array({})", fields.join(","))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub(super) enum LegacyMigratedTable {
+    AgentRomCommandReceipts = 0,
+    AgentRomHeads = 1,
+    AgentRomVersions = 2,
+    SessionDiscussionRoots = 3,
+    SessionDiscussions = 4,
+    ThreadRomBindings = 5,
+    ThreadRomMounts = 6,
+}
+
+impl LegacyMigratedTable {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "agent_rom_command_receipts" => Some(Self::AgentRomCommandReceipts),
+            "agent_rom_heads" => Some(Self::AgentRomHeads),
+            "agent_rom_versions" => Some(Self::AgentRomVersions),
+            "session_discussion_roots" => Some(Self::SessionDiscussionRoots),
+            "session_discussions" => Some(Self::SessionDiscussions),
+            "thread_rom_bindings" => Some(Self::ThreadRomBindings),
+            "thread_rom_mounts" => Some(Self::ThreadRomMounts),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AgentRomCommandReceipts => "agent_rom_command_receipts",
+            Self::AgentRomHeads => "agent_rom_heads",
+            Self::AgentRomVersions => "agent_rom_versions",
+            Self::SessionDiscussionRoots => "session_discussion_roots",
+            Self::SessionDiscussions => "session_discussions",
+            Self::ThreadRomBindings => "thread_rom_bindings",
+            Self::ThreadRomMounts => "thread_rom_mounts",
+        }
+    }
+}
+
+/// Fixed-memory plan (`<= 256 KiB` = `16,384` compact `(LegacyMigratedTable, i64)` entries)
+/// recorded during the initial snapshot pass so ordinary migrations clean up legacy keys
+/// with zero extra `page()` calls, while overflowed tables resume via exact per-table range
+/// cursors (`[table_name, last_buffered_key]`) without scanning unrelated tables.
+pub(super) const LEGACY_TOMBSTONE_BUFFER_MAX_KEYS: usize = 16_384;
+
+pub(super) struct LegacyTombstonePlan {
+    max_buffered_keys: usize,
+    pub buffered_keys: Vec<(LegacyMigratedTable, i64)>,
+    pub overflow_resume_key_by_table:
+        std::collections::BTreeMap<LegacyMigratedTable, Option<String>>,
+    last_buffered_key_by_table: std::collections::BTreeMap<LegacyMigratedTable, String>,
+}
+
+impl Default for LegacyTombstonePlan {
+    fn default() -> Self {
+        Self::with_max_buffered_keys(LEGACY_TOMBSTONE_BUFFER_MAX_KEYS)
+    }
+}
+
+impl LegacyTombstonePlan {
+    pub fn with_max_buffered_keys(max_buffered_keys: usize) -> Self {
+        Self {
+            max_buffered_keys,
+            buffered_keys: Vec::new(),
+            overflow_resume_key_by_table: std::collections::BTreeMap::new(),
+            last_buffered_key_by_table: std::collections::BTreeMap::new(),
+        }
+    }
+
+    pub fn record_legacy_key(&mut self, table: LegacyMigratedTable, key: &str, rowid: i64) {
+        if self.overflow_resume_key_by_table.contains_key(&table) {
+            return;
+        }
+        if self.buffered_keys.len() < self.max_buffered_keys && rowid.to_string() == key {
+            self.buffered_keys.push((table, rowid));
+            self.last_buffered_key_by_table
+                .insert(table, key.to_string());
+        } else {
+            let resume_from = self.last_buffered_key_by_table.get(&table).cloned();
+            self.overflow_resume_key_by_table.insert(table, resume_from);
+        }
+    }
+}
+
+/// Provable upper bound on the serialized JSON byte size of a `Change` record
+/// (`{"table":"...","key":"...","values":[...]}, `), accounting for full JSON string
+/// escaping (`\\`, `\"`, `\u00XX`) via SQLite `json_quote` and hex expansion on BLOBs.
+fn serialized_row_bytes_upper_bound_expression(table: &Table) -> String {
+    let base_overhead = 64usize + table.name.len();
+    let cols = table
+        .columns
+        .iter()
+        .map(|name| {
+            let field = ident(name);
+            format!(
+                "CASE typeof({field}) \
+                 WHEN 'null' THEN 10 \
+                 WHEN 'integer' THEN 36 \
+                 WHEN 'real' THEN 48 \
+                 WHEN 'blob' THEN octet_length({field}) * 2 + 12 \
+                 ELSE octet_length(json_quote({field})) + 10 END"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" + ");
+    if cols.is_empty() {
+        format!("{base_overhead}")
+    } else {
+        format!("{base_overhead} + {cols}")
+    }
 }
 
 impl Replica {
@@ -207,6 +378,10 @@ impl Replica {
             sequence: 0,
             tables,
             suspended_triggers: std::sync::Mutex::new(Vec::new()),
+            #[cfg(test)]
+            last_export_materialized_rows: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            last_export_materialized_bytes: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -347,17 +522,16 @@ impl Replica {
         Ok(())
     }
 
-    /// Explicit cross-version snapshot import for legacy pre-Session-Lane
-    /// snapshots (`session_discussions` / `session_discussion_roots` and
-    /// `discussion_id` columns). Columns are mapped explicitly by legacy
-    /// column name into the current Replica column order so column reordering
-    /// can never shift fields. Any unrecognized table or column-count mismatch
-    /// fails cleanly with a schema mismatch error without mutating the remote
-    /// authority.
-    pub async fn import_legacy_discussion_records(
+    /// Explicit cross-version snapshot import for legacy pre-Session-Lane and
+    /// pre-Custom-table-rename snapshots (`session_discussions*`, `agent_rom_*`,
+    /// `thread_rom_*`). Columns are mapped explicitly by legacy column name into
+    /// the current Replica column order so column reordering can never shift
+    /// fields. Any unrecognized table or column-count mismatch fails cleanly with
+    /// a schema mismatch error without mutating the remote authority.
+    pub async fn import_legacy_records(
         &self,
         records: &[Change],
-        legacy_tombstones: &mut Vec<(String, String)>,
+        tombstone_plan: &mut LegacyTombstonePlan,
     ) -> Result<(), StoreError> {
         for record in records {
             let (target_table, legacy_columns) = legacy_table_mapping(record.table.as_str());
@@ -399,18 +573,18 @@ impl Replica {
                 .map_err(|_| -> StoreError {
                     "remote RuntimeStore schema mismatch; explicit migration required".into()
                 })?;
-            if matches!(
-                record.table.as_str(),
-                "session_discussions" | "session_discussion_roots"
-            ) {
-                legacy_tombstones.push((record.table.clone(), record.key.clone()));
+            if let Some(legacy_table) = LegacyMigratedTable::from_name(record.table.as_str()) {
+                let rowid = record.key.parse::<i64>().map_err(|_| -> StoreError {
+                    "remote RuntimeStore schema mismatch; explicit migration required".into()
+                })?;
+                tombstone_plan.record_legacy_key(legacy_table, record.key.as_str(), rowid);
             }
         }
         Ok(())
     }
 
     /// Exports rows from a single table in bounded keyset batches (`_rowid_ > after_rowid`),
-    /// respecting both row and serialized JSON byte budgets.
+    /// enforcing both row and provable serialized JSON byte budgets before materializing bodies.
     pub async fn export_table_batch(
         &self,
         table_name: &str,
@@ -423,15 +597,61 @@ impl Replica {
             .iter()
             .find(|table| table.name == table_name)
             .ok_or("unknown replica table for bounded export")?;
+        let mut cutoff_rowid: Option<i64> = None;
+        let mut est_bytes: usize = 0;
+        {
+            let size_sql = format!(
+                "SELECT _rowid_, {} FROM {} WHERE _rowid_ > ? ORDER BY _rowid_ ASC LIMIT ?",
+                serialized_row_bytes_upper_bound_expression(table),
+                ident(&table.name),
+            );
+            let mut size_stream = sqlx::query_as::<_, (i64, i64)>(&size_sql)
+                .bind(after_rowid)
+                .bind(max_rows)
+                .fetch(self.pool());
+            while let Some((rowid, row_est)) = size_stream.try_next().await? {
+                let row_bytes = usize::try_from(row_est.max(1)).unwrap_or(usize::MAX);
+                if cutoff_rowid.is_none()
+                    && row_bytes > super::protocol::MAX_RECORD_BYTES.saturating_mul(2)
+                {
+                    return Err(
+                        "remote RuntimeStore migration record exceeds backend capacity".into(),
+                    );
+                }
+                if cutoff_rowid.is_some() && est_bytes.saturating_add(row_bytes) > max_bytes {
+                    break;
+                }
+                est_bytes = est_bytes.saturating_add(row_bytes);
+                cutoff_rowid = Some(rowid);
+            }
+        }
+        let Some(cutoff_rowid) = cutoff_rowid else {
+            #[cfg(test)]
+            {
+                self.last_export_materialized_rows
+                    .store(0, std::sync::atomic::Ordering::SeqCst);
+                self.last_export_materialized_bytes
+                    .store(0, std::sync::atomic::Ordering::SeqCst);
+            }
+            return Ok((Vec::new(), None));
+        };
         let rows: Vec<(i64, String)> = sqlx::query_as(&format!(
-            "SELECT _rowid_, {} FROM {} WHERE _rowid_ > ? ORDER BY _rowid_ ASC LIMIT ?",
+            "SELECT _rowid_, {} FROM {} WHERE _rowid_ > ? AND _rowid_ <= ? ORDER BY _rowid_ ASC",
             values_expression(table, ""),
             ident(&table.name),
         ))
         .bind(after_rowid)
-        .bind(max_rows)
+        .bind(cutoff_rowid)
         .fetch_all(self.pool())
         .await?;
+        #[cfg(test)]
+        {
+            let mat_bytes: usize = rows.iter().map(|(_, json)| json.len() + 8).sum();
+            self.last_export_materialized_rows
+                .store(rows.len(), std::sync::atomic::Ordering::SeqCst);
+            self.last_export_materialized_bytes
+                .store(mat_bytes, std::sync::atomic::Ordering::SeqCst);
+        }
         let mut batch = Vec::new();
         let mut bytes: usize = 0;
         let mut last_rowid = None;
@@ -456,7 +676,7 @@ impl Replica {
     }
 
     /// Exports rows from `temp.remote_delta` in bounded keyset batches ordered by
-    /// `(table_name, row_key)`, optionally filtering to only or excluding `schema_migrations`.
+    /// `(table_name, row_key)`, enforcing byte bounds before materializing `row_values`.
     pub async fn export_delta_batch(
         &self,
         after_key: Option<&(String, String)>,
@@ -469,14 +689,64 @@ impl Replica {
         } else {
             "table_name != 'schema_migrations'"
         };
+        let mut cutoff_key: Option<(String, String)> = None;
+        let mut est_bytes: usize = 0;
+        match after_key {
+            None => {
+                let sql = format!(
+                    "SELECT table_name, row_key, \
+                     octet_length(json_quote(table_name)) + octet_length(json_quote(row_key)) + COALESCE(octet_length(row_values), 4) + 64 \
+                     FROM temp.remote_delta \
+                     WHERE {filter} \
+                     ORDER BY table_name ASC, row_key ASC LIMIT ?"
+                );
+                let mut stream = sqlx::query_as::<_, (String, String, i64)>(&sql)
+                    .bind(max_rows)
+                    .fetch(self.pool());
+                while let Some((table, key, row_est)) = stream.try_next().await? {
+                    let row_bytes = usize::try_from(row_est.max(1)).unwrap_or(max_bytes);
+                    if cutoff_key.is_some() && est_bytes.saturating_add(row_bytes) > max_bytes {
+                        break;
+                    }
+                    est_bytes = est_bytes.saturating_add(row_bytes);
+                    cutoff_key = Some((table, key));
+                }
+            }
+            Some((last_table, last_key)) => {
+                let sql = format!(
+                    "SELECT table_name, row_key, \
+                     octet_length(json_quote(table_name)) + octet_length(json_quote(row_key)) + COALESCE(octet_length(row_values), 4) + 64 \
+                     FROM temp.remote_delta \
+                     WHERE {filter} AND (table_name, row_key) > (?, ?) \
+                     ORDER BY table_name ASC, row_key ASC LIMIT ?"
+                );
+                let mut stream = sqlx::query_as::<_, (String, String, i64)>(&sql)
+                    .bind(last_table)
+                    .bind(last_key)
+                    .bind(max_rows)
+                    .fetch(self.pool());
+                while let Some((table, key, row_est)) = stream.try_next().await? {
+                    let row_bytes = usize::try_from(row_est.max(1)).unwrap_or(max_bytes);
+                    if cutoff_key.is_some() && est_bytes.saturating_add(row_bytes) > max_bytes {
+                        break;
+                    }
+                    est_bytes = est_bytes.saturating_add(row_bytes);
+                    cutoff_key = Some((table, key));
+                }
+            }
+        }
+        let Some((cutoff_table, cutoff_row_key)) = cutoff_key else {
+            return Ok((Vec::new(), None));
+        };
         let rows: Vec<(String, String, Option<String>)> = match after_key {
             None => {
                 sqlx::query_as(&format!(
                     "SELECT table_name, row_key, row_values FROM temp.remote_delta \
-                     WHERE {filter} \
-                     ORDER BY table_name ASC, row_key ASC LIMIT ?"
+                     WHERE {filter} AND (table_name, row_key) <= (?, ?) \
+                     ORDER BY table_name ASC, row_key ASC"
                 ))
-                .bind(max_rows)
+                .bind(&cutoff_table)
+                .bind(&cutoff_row_key)
                 .fetch_all(self.pool())
                 .await?
             }
@@ -484,11 +754,13 @@ impl Replica {
                 sqlx::query_as(&format!(
                     "SELECT table_name, row_key, row_values FROM temp.remote_delta \
                      WHERE {filter} AND (table_name, row_key) > (?, ?) \
-                     ORDER BY table_name ASC, row_key ASC LIMIT ?"
+                       AND (table_name, row_key) <= (?, ?) \
+                     ORDER BY table_name ASC, row_key ASC"
                 ))
                 .bind(last_table)
                 .bind(last_key)
-                .bind(max_rows)
+                .bind(&cutoff_table)
+                .bind(&cutoff_row_key)
                 .fetch_all(self.pool())
                 .await?
             }
@@ -525,6 +797,15 @@ impl Replica {
                 .fetch_one(self.pool())
                 .await?;
         Ok(count > 0)
+    }
+
+    pub async fn record_migration(&self, version: &str) -> Result<(), StoreError> {
+        sqlx::query("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)")
+            .bind(version)
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(self.pool())
+            .await?;
+        Ok(())
     }
 
     async fn import_record_into(

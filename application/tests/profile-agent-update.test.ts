@@ -96,14 +96,14 @@ async function customTransport() {
       assert.equal(request.headers.authorization, `Bearer ${token}`);
       const url = new URL(request.url!, "http://fixture");
       response.setHeader("Content-Type", "application/json");
-      if (url.pathname === "/api/status")
+      if (url.pathname === "/api/admin/status")
         return void response.end(
           JSON.stringify({
             agent_id: identityAgentId,
             principal_id: principalId,
           }),
         );
-      const base = `/api/agents/${agentId}/custom`;
+      const base = `/api/admin/agents/${agentId}/custom`;
       if (url.pathname === base)
         return void response.end(
           JSON.stringify({ entries: [...records.values()].slice(-1),has_more:false,next_cursor:null }),
@@ -865,7 +865,7 @@ test(
       assert.equal(current.agent.data.customStyle, "RETAIN_INACTIVE_AUTHORING");
       assert.equal(
         f.sql<{ count: number }>(
-          "SELECT COUNT(*) AS count FROM agent_rom_versions",
+          "SELECT COUNT(*) AS count FROM agent_custom_versions",
         )[0]?.count,
         4,
       );
@@ -917,7 +917,7 @@ test(
           model_requests: f.requests.length,
           upstream_model_requests: f.realCalls,
           custom_versions: f.sql<{ count: number }>(
-            "SELECT COUNT(*) AS count FROM agent_rom_versions",
+            "SELECT COUNT(*) AS count FROM agent_custom_versions",
           )[0]?.count,
           current_revision: onAll.agent.revision,
           name: onAll.agent.data.name,

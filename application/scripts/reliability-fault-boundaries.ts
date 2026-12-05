@@ -627,7 +627,7 @@ try {
   await openHost();
   await new Promise<void>((done) => relay.listen(relayPath, done));
   await startRuntime();
-  await api("/api/agents/default-agent/provider-accounts/fault", {
+  await api("/api/admin/agents/default-agent/provider-accounts/fault", {
     method: "PUT",
   });
   await wait(

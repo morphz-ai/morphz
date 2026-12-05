@@ -19,7 +19,7 @@ test("unspecified input keeps live Session inheritance; explicit choices and adm
   let defaultReads = 0;
   const server = createServer((request, response) => {
     response.setHeader("Content-Type", "application/json");
-    if (request.url === "/api/status") {
+    if (request.url === "/api/admin/status") {
       defaultReads++;
       response.writeHead(statusCode);
       response.end(JSON.stringify({ model: current }));
@@ -173,7 +173,7 @@ test("retained requests with and without a model alias retry unchanged after res
 test("concurrent inherited command admission retains one unbound request without a default preflight", async () => {
   let defaultReads = 0;
   const server = createServer((request, response) => {
-    assert.equal(request.url, "/api/status");
+    assert.equal(request.url, "/api/admin/status");
     defaultReads++;
     response.setHeader("Content-Type", "application/json");
     response.writeHead(503);

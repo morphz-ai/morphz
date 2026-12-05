@@ -55,10 +55,10 @@ test("explicit Objective and Session approvals retain the complete boundary fing
     const controls = new ExecutionControls(
       async (path, method, body) => {
         if (!method) {
-          assert.equal(path, "/api/approvals/a");
+          assert.equal(path, "/api/admin/approvals/a");
           return current;
         }
-        assert.equal(path, "/api/approvals/a");
+        assert.equal(path, "/api/admin/approvals/a");
         writes.push(body);
         return {
           accepted: true,
@@ -133,7 +133,7 @@ test("waiting for the Human does not consume the offered lifetime or alter its f
         reads++;
         assert.equal(
           path,
-          "/api/approvals/a",
+          "/api/admin/approvals/a",
           "deciding a known approval is an exact point read independent of the current page",
         );
         return current;

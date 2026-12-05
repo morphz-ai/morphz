@@ -142,13 +142,16 @@ test("Platform cancellation rechecks author and scope, then controls only the ex
     const path = new URL(request.url!, "http://localhost").pathname;
     paths.push(`${request.method} ${path}`);
     response.setHeader("Content-Type", "application/json");
-    if (path === "/api/status")
+    if (path === "/api/admin/status")
       return response.end(JSON.stringify({ model: "fixture" }));
     if (path === "/api/session-io/capabilities")
       return response.end(
         JSON.stringify({ enabled: false, directed_input: false, formats: [] }),
       );
-    if (path.endsWith("/turns/root-one/thread")) {
+    if (
+      (request.method === "GET" && path.endsWith("/turns/root-one/thread")) ||
+      (request.method === "POST" && path.endsWith("/turns/root-one/cancel"))
+    ) {
       if (request.method === "POST") postCount++;
       return response.end(
         JSON.stringify({
@@ -165,7 +168,7 @@ test("Platform cancellation rechecks author and scope, then controls only the ex
       return response.end(JSON.stringify({ events: [] }));
     if (path.endsWith("/scheduler"))
       return response.end(JSON.stringify({ threads: [] }));
-    if (path === "/api/approvals")
+    if (path === "/api/admin/approvals")
       return response.end(JSON.stringify({ approvals: [] }));
     response.statusCode = 404;
     response.end(JSON.stringify({ error: "not found" }));
@@ -212,10 +215,10 @@ test("Platform cancellation rechecks author and scope, then controls only the ex
       paths.includes(`GET /api/sessions/${sessionId}/turns/root-one/thread`),
     );
     assert.ok(
-      paths.includes(`POST /api/sessions/${sessionId}/turns/root-one/thread`),
+      paths.includes(`POST /api/sessions/${sessionId}/turns/root-one/cancel`),
     );
     assert.equal(
-      paths.some((path) => path.endsWith("/cancel")),
+      paths.some((path) => path.endsWith(`/sessions/${sessionId}/cancel`)),
       false,
     );
   } finally {

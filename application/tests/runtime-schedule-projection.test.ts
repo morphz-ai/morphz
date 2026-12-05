@@ -126,7 +126,7 @@ test("原生提醒无Platform事项也投影实际时间、等待状态及确切
     const calls: Array<[string, string | undefined]> = [];
     x.internal.request = async (path, method) => {
       calls.push([path, method]);
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       return x.snapshot();
     };
@@ -137,7 +137,7 @@ test("原生提醒无Platform事项也投影实际时间、等待状态及确切
       calls.every(
         ([path, method]) =>
           (path.includes("/scheduler?") ||
-            path.startsWith("/api/delegations?")) &&
+            path.startsWith("/api/admin/delegations?")) &&
           !method,
       ),
     );
@@ -435,7 +435,7 @@ test("明确刷新才重读Runtime inventory；日常导航不增加poll，刷�
     const calls: Array<[string, string | undefined]> = [];
     x.internal.request = async (path, method) => {
       calls.push([path, method]);
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       return x.snapshot();
     };
@@ -451,7 +451,7 @@ test("明确刷新才重读Runtime inventory；日常导航不增加poll，刷�
       calls.every(
         ([path, method]) =>
           (path.includes("/scheduler?") ||
-            path.startsWith("/api/delegations?")) &&
+            path.startsWith("/api/admin/delegations?")) &&
           !method,
       ),
     );
@@ -494,7 +494,7 @@ test("runtime.navigation HTTP映射及真实GET支持strict只读刷新，scope/
     const calls: string[] = [];
     x.internal.request = async (path) => {
       calls.push(path);
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       return x.snapshot();
     };

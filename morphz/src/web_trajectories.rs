@@ -88,7 +88,7 @@ pub(super) async fn export_context_trajectory(
     headers: HeaderMap,
     Json(request): Json<ExportTrajectoryHttpRequest>,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, None) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     if let Err(error) = validate_identifier("context_id", &context_id) {
@@ -119,7 +119,7 @@ pub(super) async fn verify_trajectory(
     headers: HeaderMap,
     Json(bundle): Json<AgentTrajectoryBundle>,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, None) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     Json(state.sdk.verify_agent_trajectory(&bundle)).into_response()
@@ -131,7 +131,7 @@ pub(super) async fn commit_verifier_result(
     headers: HeaderMap,
     Json(request): Json<CommitVerifierHttpRequest>,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, None) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     if let Err(error) = validate_identifier("context_id", &context_id) {
@@ -161,7 +161,7 @@ pub(super) async fn commit_reward_record(
     headers: HeaderMap,
     Json(request): Json<CommitRewardHttpRequest>,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, None) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     if let Err(error) = validate_identifier("context_id", &context_id) {
@@ -193,7 +193,7 @@ pub(super) async fn derive_training_episode(
     headers: HeaderMap,
     Json(bundle): Json<AgentTrajectoryBundle>,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, None) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.sdk.derive_training_episode(&bundle) {
@@ -207,7 +207,7 @@ pub(super) async fn verify_training_episode(
     headers: HeaderMap,
     Json(episode): Json<TrainingEpisode>,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, None) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     Json(state.sdk.verify_training_episode(&episode)).into_response()

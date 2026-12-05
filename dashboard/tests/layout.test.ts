@@ -291,7 +291,7 @@ test('context budget control opens above the clipped composer status row', () =>
 test('cognitive coordination separates global Mesh health from its Context routing mode', () => {
   assert.match(
     appSource,
-    /\/api\/experimental\/cognitive-coordination\/status/,
+    /\/api\/admin\/experimental\/cognitive-coordination\/status/,
     'peer health must come from the Runtime coordination status surface',
   )
   assert.match(

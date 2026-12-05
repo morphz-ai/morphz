@@ -147,14 +147,14 @@ model_provider_max_in_flight = 16
         for _ in range(100):
             assert process.poll() is None, (output / "runtime.log").read_text()[-2500:]
             try:
-                status = call("/api/status")
+                status = call("/api/admin/status")
                 break
             except (URLError, TimeoutError):
                 time.sleep(.1)
         else:
             raise TimeoutError("isolated Runtime not ready")
         agent = status["agent_id"]
-        call(f"/api/agents/{agent}/provider-accounts/configured-default", {}, "PUT")
+        call(f"/api/admin/agents/{agent}/provider-accounts/configured-default", {}, "PUT")
         sessions = []
         for i in range(16):
             session = call("/api/sessions", {"agent_id": agent, "title": f"TEST provider wait {i}",
@@ -180,7 +180,7 @@ model_provider_max_in_flight = 16
             row["activation"] = wait["payload"]["activation_id"]
             row["resource"] = wait["payload"]["provider_resource"]
             row["initial"] = found
-            path = f"/api/contexts/{row['context']}/threads/{row['thread']}"
+            path = f"/api/admin/contexts/{row['context']}/threads/{row['thread']}"
             detail = until(lambda: call(path), lambda d: d["snapshot"]["phase"] == "waiting")
             row["waiting_detail"] = detail
         with sqlite3.connect((output / "runtime.sqlite").as_uri()+"?mode=ro", uri=True) as db:
@@ -191,7 +191,7 @@ model_provider_max_in_flight = 16
         save(output / "waiting.json", sessions)
         for row in sessions[:cancel_count]:
             thread = row["waiting_detail"]["snapshot"]["thread"]
-            receipt = call(f"/api/contexts/{row['context']}/threads/{row['thread']}", {
+            receipt = call(f"/api/admin/contexts/{row['context']}/threads/{row['thread']}", {
                 "action": "cancel", "expected_revision": thread["revision"], "reason": "synthetic deadline"})
             assert receipt["updated"] is True
             assert receipt["thread"]["id"] == row["thread"]
@@ -201,7 +201,7 @@ model_provider_max_in_flight = 16
         # the Runtime until every surviving original Thread has recovered.
         provider.healthy.set()
         for i, row in enumerate(sessions):
-            path = f"/api/contexts/{row['context']}/threads/{row['thread']}"
+            path = f"/api/admin/contexts/{row['context']}/threads/{row['thread']}"
             expected = "cancelled" if i < cancel_count else "completed"
             detail = until(lambda: call(path), lambda d: d["snapshot"]["thread"]["lifecycle"] == expected)
             row["final_detail"] = detail
@@ -220,7 +220,7 @@ model_provider_max_in_flight = 16
         # Recheck after the other Threads and subsequent request have run:
         # recovery evidence arriving later must not resurrect a cancelled owner.
         for row in sessions[:cancel_count]:
-            detail = call(f"/api/contexts/{row['context']}/threads/{row['thread']}")
+            detail = call(f"/api/admin/contexts/{row['context']}/threads/{row['thread']}")
             assert detail["snapshot"]["thread"]["lifecycle"] == "cancelled"
             assert not any(e["topic"] == "chat/reply" for e in events(row))
         save(output / "final.json", sessions)

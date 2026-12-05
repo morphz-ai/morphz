@@ -53,7 +53,7 @@ test("Runtime reads, connection checks, model settings and Profile use the injec
       "Bearer fixture",
     );
     return Response.json(
-      path === "/api/status"
+      path === "/api/admin/status"
         ? {
             model: "fixture",
             agent_id: "agent-fixture",
@@ -87,7 +87,7 @@ test("Runtime reads, connection checks, model settings and Profile use the injec
     );
     assert.equal(settings.responseAnnotations, "on");
     await runtime.profiles.identity({ principalId: "fixture" });
-    assert.ok(calls.filter((path) => path === "/api/status").length >= 2);
+    assert.ok(calls.filter((path) => path === "/api/admin/status").length >= 2);
     assert.ok(calls.includes("/api/admin/providers"));
     assert.ok(calls.includes("/api/admin/response-annotations"));
   } finally {

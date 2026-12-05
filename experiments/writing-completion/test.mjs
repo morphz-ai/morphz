@@ -109,10 +109,13 @@ function fixture({
         ],
         next_before_sequence: null,
       });
-    if (path.endsWith("/thread"))
+    if (
+      (path.endsWith("/thread") && (!init?.method || init.method === "GET")) ||
+      (path.endsWith("/cancel") && init?.method === "POST")
+    )
       return Response.json({
         revision: 3,
-        lifecycle: init.method === "POST" ? "cancelled" : "open",
+        lifecycle: init?.method === "POST" ? "cancelled" : "open",
       });
     throw new Error("Unexpected path " + path);
   };
@@ -257,13 +260,13 @@ test("a transport gap never becomes successful completion or zero token usage", 
   assert.equal(result.cancellation.confirmed, true);
   assert.deepEqual(
     calls
-      .filter((v) => v.path.endsWith("/thread"))
-      .map((v) => v.init.method ?? "GET"),
-    ["GET", "POST"],
+      .filter((v) => v.path.endsWith("/thread") || v.path.endsWith("/cancel"))
+      .map((v) => `${v.init.method ?? "GET"} ${v.path.split("/").at(-1)}`),
+    ["GET thread", "POST cancel"],
   );
   assert.equal(
     JSON.parse(
-      calls.find((v) => v.path.endsWith("/thread") && v.init.method === "POST")
+      calls.find((v) => v.path.endsWith("/cancel") && v.init.method === "POST")
         .init.body,
     ).expected_revision,
     3,
@@ -284,7 +287,11 @@ test("unknown acknowledgement is not resent; no model switch or broad cancel", a
   assert.equal(result.cancellation.unknownAcceptance, true);
   await assert.rejects(client.complete(input), /结果未知/);
   assert.equal(calls.filter((v) => v.path.endsWith("/messages")).length, 1);
-  assert.equal(calls.filter((v) => v.path.endsWith("/thread")).length, 0);
+  assert.equal(
+    calls.filter((v) => v.path.endsWith("/thread") || v.path.endsWith("/cancel"))
+      .length,
+    0,
+  );
 });
 test("a normal Agent model receipt is not mistaken for tool execution", async () => {
   const { client, input } = fixture({
@@ -331,7 +338,7 @@ test("snapshot mounts the same Agent without an illegal cross-Context parent; on
         );
         return Response.json({ context: { id: "real" }, mind_revision: 42 });
       }
-      if (path === "/api/contexts") {
+      if (path === "/api/admin/contexts") {
         assert.equal(new URL(url).searchParams.get("limit"), "1");
         return Response.json({
           contexts: [

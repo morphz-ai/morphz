@@ -33,6 +33,17 @@ impl RemoteStoreTransport for FaultTransport {
     ) -> Result<Page, StoreError> {
         self.inner.page(fence, revision, after).await
     }
+    async fn table_keys(
+        &self,
+        fence: &Fence,
+        revision: u64,
+        table: &str,
+        after_key: Option<&str>,
+    ) -> Result<morphz::memory::remote::protocol::KeyPage, StoreError> {
+        self.inner
+            .table_keys(fence, revision, table, after_key)
+            .await
+    }
     async fn commit(&self, fence: &Fence, request: &Commit) -> Result<Head, StoreError> {
         let fault = self.fault.swap(0, Ordering::SeqCst);
         if fault == 1 {
@@ -157,6 +168,17 @@ impl RemoteStoreTransport for SlowReadTransport {
         after: Option<&str>,
     ) -> Result<Page, StoreError> {
         self.inner.page(fence, revision, after).await
+    }
+    async fn table_keys(
+        &self,
+        fence: &Fence,
+        revision: u64,
+        table: &str,
+        after_key: Option<&str>,
+    ) -> Result<morphz::memory::remote::protocol::KeyPage, StoreError> {
+        self.inner
+            .table_keys(fence, revision, table, after_key)
+            .await
     }
     async fn commit(&self, fence: &Fence, request: &Commit) -> Result<Head, StoreError> {
         self.inner.commit(fence, request).await

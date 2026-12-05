@@ -135,7 +135,7 @@ export function runtimeHttpInputEvidenceReader(
     readThread: (sessionId, threadId, contextId, principal) =>
       request(
         contextId && !options.sessionScoped
-          ? `/api/contexts/${encodeURIComponent(contextId)}/threads/${encodeURIComponent(threadId)}`
+          ? `/api/admin/contexts/${encodeURIComponent(contextId)}/threads/${encodeURIComponent(threadId)}`
           : `/api/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}`,
         principal,
       ),

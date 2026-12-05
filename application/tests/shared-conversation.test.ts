@@ -95,7 +95,7 @@ test("Platform 持续会话：跨项目完整历史、真实执行根、独立 S
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(value));
     };
-    if (path === "/api/status") return send(200, { model: "test" });
+    if (path === "/api/admin/status") return send(200, { model: "test" });
     if (path === "/api/session-io/capabilities")
       return send(200, {
         enabled: true,
@@ -282,7 +282,7 @@ test("Platform 持续会话：跨项目完整历史、真实执行根、独立 S
       return send(200, { entries, next_before: null });
     }
     if (path.endsWith("/events")) return send(200, { events: [] });
-    if (path === "/api/approvals") {
+    if (path === "/api/admin/approvals") {
       approvalReads++;
       return send(approvalsDown ? 503 : 200, { approvals: pendingApprovals });
     }

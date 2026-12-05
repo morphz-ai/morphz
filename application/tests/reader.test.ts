@@ -440,7 +440,7 @@ for (const selected of [true, false])
         response.writeHead(status, { "Content-Type": "application/json" });
         response.end(JSON.stringify(data));
       };
-      if (path === "/api/status") return send(200, { model: "fixture" });
+      if (path === "/api/admin/status") return send(200, { model: "fixture" });
       if (path === "/api/session-io/capabilities")
         return send(200, { enabled: true, client_metadata: true, formats: [] });
       if (path === "/api/sessions" && request.method === "POST") {
@@ -449,7 +449,12 @@ for (const selected of [true, false])
         return send(201, session);
       }
       const session = sessions.get(path.split("/")[3]!);
-      if (session && path === `/api/sessions/${session.id}`) {
+      if (
+        session &&
+        (path === `/api/sessions/${session.id}` ||
+          (request.method === "PATCH" &&
+            path === `/api/sessions/${session.id}/policy`))
+      ) {
         if (request.method === "PATCH") {
           assert.deepEqual(body, { permission_mode: "request_approval" });
           policyWrites++;

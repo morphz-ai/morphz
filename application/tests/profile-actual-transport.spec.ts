@@ -441,9 +441,9 @@ test("真实 UI 空资料总开关on/off/reload持久且零Custom；稀疏0/5、
     editor.locator("details.personality-preferences"),
   ).not.toHaveAttribute("open");
   expect((await fixture.read()).agent.data).toEqual(defaultAgentProfile);
-  expect(fixture.sql("SELECT entry_id FROM agent_rom_heads")).toHaveLength(0);
+  expect(fixture.sql("SELECT entry_id FROM agent_custom_heads")).toHaveLength(0);
   expect(
-    fixture.sql("SELECT command_id FROM agent_rom_command_receipts"),
+    fixture.sql("SELECT command_id FROM agent_custom_command_receipts"),
   ).toHaveLength(0);
   expect(writes).toHaveLength(0);
   expect(fixture.sql("SELECT id FROM sessions")).toHaveLength(0);
@@ -474,10 +474,10 @@ test("真实 UI 空资料总开关on/off/reload持久且零Custom；稀疏0/5、
   expect(
     parseProfileAuthoringState(emptyCustom.canonical_authoring_state!),
   ).toEqual(defaultAgentProfile);
-  expect(fixture.sql("SELECT entry_id FROM agent_rom_heads")).toHaveLength(1);
+  expect(fixture.sql("SELECT entry_id FROM agent_custom_heads")).toHaveLength(1);
   expect(
     fixture.sql<{ revision: number; enabled: number; canonical_sexpr: string }>(
-      "SELECT v.revision,v.enabled,v.canonical_sexpr FROM agent_rom_heads h JOIN agent_rom_versions v ON v.entry_id=h.entry_id AND v.revision=h.current_revision",
+      "SELECT v.revision,v.enabled,v.canonical_sexpr FROM agent_custom_heads h JOIN agent_custom_versions v ON v.entry_id=h.entry_id AND v.revision=h.current_revision",
     ),
   ).toEqual([
     { revision: 1, enabled: 1, canonical_sexpr: "(agent-profile (version 2))" },
@@ -489,7 +489,7 @@ test("真实 UI 空资料总开关on/off/reload持久且零Custom；稀疏0/5、
   expect(writes).toHaveLength(emptyWrites);
   expect((await fixture.read()).agent.revision).toBe(emptyOn.revision);
   assertEmptyCustom(modelText(await send(page, "PROFILE_ACTUAL_EMPTY_ON")));
-  expect(fixture.sql("SELECT thread_id FROM thread_rom_bindings")).toHaveLength(
+  expect(fixture.sql("SELECT thread_id FROM thread_custom_bindings")).toHaveLength(
     0,
   );
   await usage.uncheck();
@@ -514,7 +514,7 @@ test("真实 UI 空资料总开关on/off/reload持久且零Custom；稀疏0/5、
   assertEmptyCustom(
     modelText(await send(page, "PROFILE_ACTUAL_EMPTY_RESTORED")),
   );
-  expect(fixture.sql("SELECT thread_id FROM thread_rom_bindings")).toHaveLength(
+  expect(fixture.sql("SELECT thread_id FROM thread_custom_bindings")).toHaveLength(
     0,
   );
 
@@ -569,7 +569,7 @@ test("真实 UI 空资料总开关on/off/reload持久且零Custom；稀疏0/5、
     entry_id: string;
     revision: number;
   }>(
-    "SELECT thread_id,entry_id,revision FROM thread_rom_bindings ORDER BY thread_id,entry_id",
+    "SELECT thread_id,entry_id,revision FROM thread_custom_bindings ORDER BY thread_id,entry_id",
   );
   expect(bindings).toHaveLength(1);
   expect(bindings[0]!.revision).toBe(saved.agent.revision);
@@ -591,7 +591,7 @@ test("真实 UI 空资料总开关on/off/reload持久且零Custom；稀疏0/5、
   expect(disabled.body.canonical_sexpr).toContain("(humor 5)");
   expect(
     fixture.sql(
-      "SELECT thread_id,entry_id,revision FROM thread_rom_bindings ORDER BY thread_id,entry_id",
+      "SELECT thread_id,entry_id,revision FROM thread_custom_bindings ORDER BY thread_id,entry_id",
     ),
   ).toEqual(bindings);
   const continuationStart = fixture.requests.length;
@@ -627,10 +627,10 @@ test("真实 UI 空资料总开关on/off/reload持久且零Custom；稀疏0/5、
   );
   expect(
     fixture.sql(
-      "SELECT thread_id,entry_id,revision FROM thread_rom_bindings ORDER BY thread_id,entry_id",
+      "SELECT thread_id,entry_id,revision FROM thread_custom_bindings ORDER BY thread_id,entry_id",
     ),
   ).toEqual(bindings);
-  expect(fixture.sql("SELECT thread_id FROM thread_rom_mounts").length).toBe(7);
+  expect(fixture.sql("SELECT thread_id FROM thread_custom_mounts").length).toBe(7);
   expect(writes.some((write) => write.enabled === true)).toBe(true);
   expect(writes.at(-1)?.enabled).toBe(false);
   expect(new Set(writes.map((write) => write.commandId)).size).toBe(
@@ -683,7 +683,7 @@ test("真实个人资料UI只保存选中称呼，Custom精确私有Principal；
   expect((await fixture.custom("human")).status).toBe(404);
   expect(
     fixture.sql<{ principal_scope: string; namespace: string }>(
-      "SELECT principal_scope,namespace FROM agent_rom_heads",
+      "SELECT principal_scope,namespace FROM agent_custom_heads",
     ),
   ).toEqual([
     {
@@ -763,7 +763,7 @@ test("真实Host提交后丢回执沿用command重试；真实Rust CAS冲突不�
   expect(attempts).toHaveLength(2);
   expect(attempts[1]).toEqual(attempts[0]);
   expect(
-    fixture.sql("SELECT command_id FROM agent_rom_command_receipts"),
+    fixture.sql("SELECT command_id FROM agent_custom_command_receipts"),
   ).toHaveLength(1);
   expect((await fixture.read()).agent.revision).toBe(1);
 
@@ -826,7 +826,7 @@ test("真实Host提交后丢回执沿用command重试；真实Rust CAS冲突不�
       },
     });
     expect(
-      fixture.sql("SELECT command_id FROM agent_rom_command_receipts"),
+      fixture.sql("SELECT command_id FROM agent_custom_command_receipts"),
     ).toHaveLength(2);
   } finally {
     releasePost();
@@ -853,7 +853,7 @@ test("实际Inplace名字/称呼结束空值写null且请求省略；临时空�
   await expect(initialName).toBeHidden();
   expect((await fixture.read()).agent.revision).toBe(0);
   expect(writes).toHaveLength(0);
-  expect(fixture.sql("SELECT entry_id FROM agent_rom_heads")).toHaveLength(0);
+  expect(fixture.sql("SELECT entry_id FROM agent_custom_heads")).toHaveLength(0);
   await preferences(agent);
   await agent
     .getByRole("checkbox", { name: "设置自定义风格", exact: true })
@@ -1069,7 +1069,7 @@ test("同一Session即时Echo与旧Thread固定版本；整体off零Custom，cus
   assertEmptyCustom(modelText(await send(page, "PROFILE_IMMEDIATE_UNSET")));
   const sessions = fixture.sql<{ id: string }>("SELECT id FROM sessions");
   expect(sessions).toHaveLength(1);
-  expect(fixture.sql("SELECT thread_id FROM thread_rom_bindings")).toHaveLength(
+  expect(fixture.sql("SELECT thread_id FROM thread_custom_bindings")).toHaveLength(
     0,
   );
 
@@ -1131,7 +1131,7 @@ test("同一Session即时Echo与旧Thread固定版本；整体off零Custom，cus
     entry_id: string;
     revision: number;
   }>(
-    "SELECT thread_id,entry_id,revision FROM thread_rom_bindings ORDER BY thread_id,entry_id",
+    "SELECT thread_id,entry_id,revision FROM thread_custom_bindings ORDER BY thread_id,entry_id",
   );
   expect(echoBindings).toHaveLength(1);
   expect(echoBindings[0]!.revision).toBe(savedEcho.revision);
@@ -1144,7 +1144,7 @@ test("同一Session即时Echo与旧Thread固定版本；整体off零Custom，cus
   expect(savedNova.revision).toBe(savedEcho.revision + 1);
   expect(
     fixture.sql(
-      "SELECT thread_id,entry_id,revision FROM thread_rom_bindings ORDER BY thread_id,entry_id",
+      "SELECT thread_id,entry_id,revision FROM thread_custom_bindings ORDER BY thread_id,entry_id",
     ),
   ).toEqual(echoBindings);
   const continuationStart = fixture.requests.length;
@@ -1171,7 +1171,7 @@ test("同一Session即时Echo与旧Thread固定版本；整体off零Custom，cus
   expect(fixture.sql("SELECT id FROM sessions")).toEqual(sessions);
   expect(
     fixture.sql(
-      "SELECT thread_id,entry_id,revision FROM thread_rom_bindings ORDER BY thread_id,entry_id",
+      "SELECT thread_id,entry_id,revision FROM thread_custom_bindings ORDER BY thread_id,entry_id",
     ),
   ).toEqual(echoBindings);
   await editor
@@ -1191,7 +1191,7 @@ test("同一Session即时Echo与旧Thread固定版本；整体off零Custom，cus
     entry_id: string;
     revision: number;
   }>(
-    "SELECT thread_id,entry_id,revision FROM thread_rom_bindings ORDER BY thread_id,entry_id",
+    "SELECT thread_id,entry_id,revision FROM thread_custom_bindings ORDER BY thread_id,entry_id",
   );
   expect(restoredBindings).toHaveLength(2);
   expect(restoredBindings).toContainEqual(echoBindings[0]);
@@ -1233,7 +1233,7 @@ test("同一Session即时Echo与旧Thread固定版本；整体off零Custom，cus
     entry_id: string;
     revision: number;
   }>(
-    "SELECT thread_id,entry_id,revision FROM thread_rom_bindings ORDER BY thread_id,entry_id",
+    "SELECT thread_id,entry_id,revision FROM thread_custom_bindings ORDER BY thread_id,entry_id",
   );
   expect(customBindings).toHaveLength(3);
   expect(customBindings).toContainEqual({
@@ -1266,7 +1266,7 @@ test("同一Session即时Echo与旧Thread固定版本；整体off零Custom，cus
     canonical_sexpr: string;
     canonical_authoring_state: string;
   }>(
-    "SELECT v.revision,v.canonical_sexpr,v.canonical_authoring_state FROM agent_rom_heads h JOIN agent_rom_versions v ON v.entry_id=h.entry_id AND v.revision=h.current_revision WHERE h.namespace='morphz.profile.agent'",
+    "SELECT v.revision,v.canonical_sexpr,v.canonical_authoring_state FROM agent_custom_heads h JOIN agent_custom_versions v ON v.entry_id=h.entry_id AND v.revision=h.current_revision WHERE h.namespace='morphz.profile.agent'",
   );
   expect(offSql).toHaveLength(1);
   expect(offSql[0]!.revision).toBe(customOff.revision);
@@ -1284,7 +1284,7 @@ test("同一Session即时Echo与旧Thread固定版本；整体off零Custom，cus
   expect((await settled(editor)).data).toEqual(customOff.data);
   expect(
     fixture.sql(
-      "SELECT thread_id,entry_id,revision FROM thread_rom_bindings ORDER BY thread_id,entry_id",
+      "SELECT thread_id,entry_id,revision FROM thread_custom_bindings ORDER BY thread_id,entry_id",
     ),
   ).toContainEqual(
     customBindings.find((binding) => binding.revision === customOn.revision)!,

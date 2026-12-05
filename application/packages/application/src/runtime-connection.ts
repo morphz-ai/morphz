@@ -74,7 +74,7 @@ export async function inspectRuntimeConnection(
     });
   try {
     const response = await request(
-      config.identityMode ? "/api/sessions" : "/api/status",
+      config.identityMode ? "/api/sessions" : "/api/admin/status",
     );
     if (response.status === 401 || response.status === 403)
       return {

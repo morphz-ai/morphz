@@ -5118,41 +5118,6 @@ impl MorphzRuntime {
         self.inner.store.get_thread_custom(thread_id).await
     }
 
-    /// Compatibility alias. New callers should use `get_custom`.
-    pub async fn get_agent_rom(
-        &self,
-        key: &crate::context::CustomKey,
-    ) -> Result<Option<crate::context::Custom>, RuntimeError> {
-        self.get_custom(key).await
-    }
-
-    /// Compatibility alias. New callers should use `list_custom`.
-    pub async fn list_agent_rom(
-        &self,
-        agent_id: &str,
-        principal_scope: Option<&str>,
-    ) -> Result<Vec<crate::context::Custom>, RuntimeError> {
-        self.list_custom(agent_id, principal_scope).await
-    }
-
-    /// Compatibility alias with unchanged operator authority and retry identity.
-    pub async fn put_agent_rom_as_operator(
-        &self,
-        command: crate::context::PutCustomCommand,
-        actor_authority_id: &str,
-    ) -> Result<crate::context::CustomMutation, RuntimeError> {
-        self.put_custom_as_operator(command, actor_authority_id)
-            .await
-    }
-
-    /// Compatibility alias; reads the same immutable Thread binding.
-    pub async fn thread_rom_as_operator(
-        &self,
-        thread_id: &str,
-    ) -> Result<Option<crate::context::ThreadCustomManifest>, RuntimeError> {
-        self.thread_custom_as_operator(thread_id).await
-    }
-
     /// Return the Auth Accounts that this Agent's operator has made
     /// available. Principals are deliberately absent from this authority.
     pub async fn agent_provider_bindings(

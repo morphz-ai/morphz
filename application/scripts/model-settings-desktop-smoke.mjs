@@ -129,7 +129,7 @@ async function startRuntime() {
     .poll(
       async () => {
         if (runtime.exitCode !== null) throw Error(runtimeOutput);
-        return fetch(runtimeUrl + "/api/status", {
+        return fetch(runtimeUrl + "/api/admin/status", {
           headers: { Authorization: `Bearer ${token}` },
         })
           .then((r) => r.ok)

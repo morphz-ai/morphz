@@ -267,7 +267,7 @@ export function ThreadCausalCard({
     try {
       const params=new URLSearchParams({kind:request.kind,cursor:request.next_cursor,limit:'32'})
       if(request.activation_id)params.set('activation_id',request.activation_id)
-      const response=await DASHBOARD_API.get<InspectionResponse>(`/api/contexts/${encodeURIComponent(thread.context_id)}/threads/${encodeURIComponent(thread.id)}/records?${params}`)
+      const response=await DASHBOARD_API.get<InspectionResponse>(`/api/admin/contexts/${encodeURIComponent(thread.context_id)}/threads/${encodeURIComponent(thread.id)}/records?${params}`)
       if(owner.current!==scope||requestSerial.current!==serial)return
       const next=mergeInspectionPage(snapshot,modelAttemptEvents,continuations,request,response)
       const advanced=new Map(progress);advanced.set(inspectionSlot(request),response.page.has_more?response.page.next_cursor:null)

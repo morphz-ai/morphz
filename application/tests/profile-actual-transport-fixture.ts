@@ -788,11 +788,11 @@ export async function profileActualTransportFixture(
       "Canonical Runtime did not publish its actual listener",
     );
     const runtimeUrl = advertisedUrl;
-    const status = (await fetch(runtimeUrl + "/api/status", {
+    const status = (await fetch(runtimeUrl + "/api/admin/status", {
       headers: { Authorization: "Bearer " + operator },
     }).then((response) => response.json())) as { agent_id: string };
     const binding = await fetch(
-      `${runtimeUrl}/api/agents/${status.agent_id}/provider-accounts/fixture`,
+      `${runtimeUrl}/api/admin/agents/${status.agent_id}/provider-accounts/fixture`,
       { method: "PUT", headers: { Authorization: "Bearer " + operator } },
     );
     assert.equal(binding.status, 200);
@@ -920,7 +920,7 @@ export async function profileActualTransportFixture(
         client.call("profile.update", command, callOptions),
       custom: async (subject: "agent" | "human", scope?: string) => {
         const response = await fetch(
-          `${runtimeUrl}/api/agents/${status.agent_id}/custom/${profileCustom[subject].namespace}${scope ? "?principal_scope=" + encodeURIComponent(scope) : ""}`,
+          `${runtimeUrl}/api/admin/agents/${status.agent_id}/custom/${profileCustom[subject].namespace}${scope ? "?principal_scope=" + encodeURIComponent(scope) : ""}`,
           { headers: { Authorization: "Bearer " + operator } },
         );
         return {

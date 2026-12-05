@@ -161,7 +161,7 @@ export class RuntimeProfileClient {
         agent_id: z.string().min(1).max(512),
         principal_id: z.string().min(1).max(512),
       })
-      .parse(await this.call("/api/status", active));
+      .parse(await this.call("/api/admin/status", active));
     if (expectedAgentId !== undefined && status.agent_id !== expectedAgentId)
       throw new DomainError("forbidden", "工具调用者不是当前个人智能体。");
     const config = this.configuration();
@@ -205,7 +205,7 @@ export class RuntimeProfileClient {
     if (subject === "human") query.set("principal_scope", identity.principalId);
     if (revision !== undefined) query.set("revision", String(revision));
     const path =
-      `/api/agents/${encodeURIComponent(identity.agentId)}/custom/${profileCustom[subject].namespace}` +
+      `/api/admin/agents/${encodeURIComponent(identity.agentId)}/custom/${profileCustom[subject].namespace}` +
       (query.size ? "?" + query.toString() : "");
     const raw = await this.call(path, active);
     if (raw === null) {
@@ -244,7 +244,7 @@ export class RuntimeProfileClient {
     const identity = await this.identity(access, active, expectedAgentId);
     // A missing entry is a valid default; a missing Custom API is not support.
     const capability = await this.call(
-      `/api/agents/${encodeURIComponent(identity.agentId)}/custom?limit=1`,
+      `/api/admin/agents/${encodeURIComponent(identity.agentId)}/custom?limit=1`,
       active,
     );
     if (capability === null)
@@ -301,7 +301,7 @@ export class RuntimeProfileClient {
         : {}),
     };
     const path =
-      `/api/agents/${encodeURIComponent(identity.agentId)}/custom/${key.namespace}` +
+      `/api/admin/agents/${encodeURIComponent(identity.agentId)}/custom/${key.namespace}` +
       (request.subject === "human"
         ? "?principal_scope=" + encodeURIComponent(identity.principalId)
         : "");

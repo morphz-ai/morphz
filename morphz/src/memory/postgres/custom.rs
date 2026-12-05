@@ -6,42 +6,43 @@ use crate::memory::CustomStore;
 use chrono::{DateTime, Utc};
 use sqlx::{postgres::PgRow, PgConnection, PgPool, Row};
 
-const SELECT_VERSION: &str = "SELECT h.entry_id,h.agent_id,h.namespace,h.principal_scope,v.revision,v.schema_tag,v.canonical_sexpr,v.canonical_authoring_state,v.canonical_format_version,v.content_hash,v.enabled,v.created_by,v.created_at FROM agent_rom_heads h JOIN agent_rom_versions v ON v.entry_id=h.entry_id";
+const SELECT_VERSION: &str = "SELECT h.entry_id,h.agent_id,h.namespace,h.principal_scope,v.revision,v.schema_tag,v.canonical_sexpr,v.canonical_authoring_state,v.canonical_format_version,v.content_hash,v.enabled,v.created_by,v.created_at FROM agent_custom_heads h JOIN agent_custom_versions v ON v.entry_id=h.entry_id";
 
 pub(super) async fn migrate(pool: &PgPool) -> Result<(), StoreError> {
     let mut tx = pool.begin().await?;
     sqlx::raw_sql(r#"
-    CREATE TABLE IF NOT EXISTS agent_rom_heads (
+    CREATE TABLE IF NOT EXISTS agent_custom_heads (
         entry_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES agents(id),
         namespace TEXT NOT NULL, principal_scope TEXT REFERENCES principals(id),
         current_revision BIGINT NOT NULL CHECK(current_revision >= 1),
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS agent_rom_public_key ON agent_rom_heads(agent_id,namespace) WHERE principal_scope IS NULL;
-    CREATE UNIQUE INDEX IF NOT EXISTS agent_rom_private_key ON agent_rom_heads(agent_id,namespace,principal_scope) WHERE principal_scope IS NOT NULL;
-    CREATE TABLE IF NOT EXISTS agent_rom_versions (
-        entry_id TEXT NOT NULL REFERENCES agent_rom_heads(entry_id), revision BIGINT NOT NULL CHECK(revision >= 1),
+    CREATE UNIQUE INDEX IF NOT EXISTS agent_custom_public_key ON agent_custom_heads(agent_id,namespace) WHERE principal_scope IS NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS agent_custom_private_key ON agent_custom_heads(agent_id,namespace,principal_scope) WHERE principal_scope IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS agent_custom_versions (
+        entry_id TEXT NOT NULL REFERENCES agent_custom_heads(entry_id), revision BIGINT NOT NULL CHECK(revision >= 1),
         schema_tag TEXT NOT NULL, canonical_sexpr TEXT NOT NULL,
         canonical_format_version BIGINT NOT NULL, content_hash TEXT NOT NULL,
         enabled BOOLEAN NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL,
+        canonical_authoring_state TEXT,
         PRIMARY KEY(entry_id,revision)
     );
-    CREATE TABLE IF NOT EXISTS agent_rom_command_receipts (
+    CREATE TABLE IF NOT EXISTS agent_custom_command_receipts (
         command_id TEXT PRIMARY KEY, actor_authority_id TEXT NOT NULL, request_hash TEXT NOT NULL,
         entry_id TEXT NOT NULL, expected_revision BIGINT NOT NULL CHECK(expected_revision >= 0),
         committed_revision BIGINT NOT NULL, committed_at TEXT NOT NULL,
-        FOREIGN KEY(entry_id,committed_revision) REFERENCES agent_rom_versions(entry_id,revision)
+        FOREIGN KEY(entry_id,committed_revision) REFERENCES agent_custom_versions(entry_id,revision)
     );
-    CREATE TABLE IF NOT EXISTS thread_rom_mounts (
+    CREATE TABLE IF NOT EXISTS thread_custom_mounts (
         thread_id TEXT PRIMARY KEY REFERENCES threads(id), agent_id TEXT NOT NULL REFERENCES agents(id),
         initiating_principal_id TEXT REFERENCES principals(id), manifest_hash TEXT NOT NULL,
         compiler_hash TEXT NOT NULL, bound_at TEXT NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS thread_rom_bindings (
-        thread_id TEXT NOT NULL REFERENCES thread_rom_mounts(thread_id), entry_id TEXT NOT NULL,
+    CREATE TABLE IF NOT EXISTS thread_custom_bindings (
+        thread_id TEXT NOT NULL REFERENCES thread_custom_mounts(thread_id), entry_id TEXT NOT NULL,
         revision BIGINT NOT NULL, ordinal BIGINT NOT NULL CHECK(ordinal >= 0),
         PRIMARY KEY(thread_id,entry_id), UNIQUE(thread_id,ordinal),
-        FOREIGN KEY(entry_id,revision) REFERENCES agent_rom_versions(entry_id,revision)
+        FOREIGN KEY(entry_id,revision) REFERENCES agent_custom_versions(entry_id,revision)
     );
     "#).execute(&mut *tx).await?;
     let applied: i64 = sqlx::query_scalar(
@@ -53,7 +54,7 @@ pub(super) async fn migrate(pool: &PgPool) -> Result<(), StoreError> {
         let now = Utc::now().to_rfc3339();
         // Existing work is explicitly mounted empty. The marker and mounts
         // commit together; restarting migration cannot bind later work empty.
-        sqlx::query("INSERT INTO thread_rom_mounts(thread_id,agent_id,initiating_principal_id,manifest_hash,compiler_hash,bound_at) SELECT id,agent_id,initiating_principal_id,$1,$2,$3 FROM threads ON CONFLICT(thread_id) DO NOTHING")
+        sqlx::query("INSERT INTO thread_custom_mounts(thread_id,agent_id,initiating_principal_id,manifest_hash,compiler_hash,bound_at) SELECT id,agent_id,initiating_principal_id,$1,$2,$3 FROM threads ON CONFLICT(thread_id) DO NOTHING")
             .bind(legacy_manifest_hash(&[])).bind(legacy_compiler_hash()).bind(&now).execute(&mut *tx).await?;
         sqlx::query(
             "INSERT INTO schema_migrations(version,applied_at) VALUES('20261002_01_agent_rom',$1)",
@@ -70,13 +71,84 @@ pub(super) async fn migrate(pool: &PgPool) -> Result<(), StoreError> {
 /// the original migration altogether. Nullable preserves every historical row.
 pub(super) async fn migrate_authoring_state(pool: &PgPool) -> Result<(), StoreError> {
     let mut tx = pool.begin().await?;
-    sqlx::query(
-        "ALTER TABLE agent_rom_versions ADD COLUMN IF NOT EXISTS canonical_authoring_state TEXT",
+    let has_custom_versions = sqlx::query_scalar::<_, String>(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'agent_custom_versions' LIMIT 1",
     )
+    .fetch_optional(&mut *tx)
+    .await?
+    .is_some();
+    let target_table = if has_custom_versions {
+        "agent_custom_versions"
+    } else {
+        "agent_rom_versions"
+    };
+    sqlx::query(&format!(
+        "ALTER TABLE {target_table} ADD COLUMN IF NOT EXISTS canonical_authoring_state TEXT",
+    ))
     .execute(&mut *tx)
     .await?;
     sqlx::query("INSERT INTO schema_migrations(version,applied_at) VALUES('20261002_02_agent_rom_authoring_state',$1) ON CONFLICT(version) DO NOTHING")
         .bind(Utc::now().to_rfc3339()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Renames legacy `agent_rom_*` / `thread_rom_*` tables and indexes to
+/// `agent_custom_*` / `thread_custom_*` on existing PostgreSQL deployments.
+pub(super) async fn migrate_table_names(pool: &PgPool) -> Result<(), StoreError> {
+    let mut tx = pool.begin().await?;
+    for legacy_index in ["agent_rom_public_key", "agent_rom_private_key"] {
+        sqlx::query(&format!("DROP INDEX IF EXISTS {legacy_index}"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    for (old_table, new_table) in [
+        ("agent_rom_heads", "agent_custom_heads"),
+        ("agent_rom_versions", "agent_custom_versions"),
+        (
+            "agent_rom_command_receipts",
+            "agent_custom_command_receipts",
+        ),
+        ("thread_rom_mounts", "thread_custom_mounts"),
+        ("thread_rom_bindings", "thread_custom_bindings"),
+    ] {
+        let has_new = sqlx::query_scalar::<_, String>(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1 LIMIT 1",
+        )
+        .bind(new_table)
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_some();
+        if !has_new {
+            let has_old = sqlx::query_scalar::<_, String>(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1 LIMIT 1",
+            )
+            .bind(old_table)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some();
+            if has_old {
+                sqlx::query(&format!("ALTER TABLE {old_table} RENAME TO {new_table}"))
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+    }
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS agent_custom_public_key ON agent_custom_heads(agent_id,namespace) WHERE principal_scope IS NULL",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS agent_custom_private_key ON agent_custom_heads(agent_id,namespace,principal_scope) WHERE principal_scope IS NOT NULL",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_product_custom_scope ON agent_custom_heads(agent_id,principal_scope,namespace,entry_id)",
+    )
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -108,7 +180,7 @@ async fn load_manifest(
     connection: &mut PgConnection,
     thread_id: &str,
 ) -> Result<Option<ThreadCustomManifest>, StoreError> {
-    let Some(row) = sqlx::query("SELECT m.*,t.agent_id AS actual_agent,t.initiating_principal_id AS actual_principal FROM thread_rom_mounts m JOIN threads t ON t.id=m.thread_id WHERE m.thread_id=$1")
+    let Some(row) = sqlx::query("SELECT m.*,t.agent_id AS actual_agent,t.initiating_principal_id AS actual_principal FROM thread_custom_mounts m JOIN threads t ON t.id=m.thread_id WHERE m.thread_id=$1")
         .bind(thread_id).fetch_optional(&mut *connection).await? else { return Ok(None); };
     let agent_id: String = row.try_get("agent_id")?;
     let principal: Option<String> = row.try_get("initiating_principal_id")?;
@@ -117,7 +189,7 @@ async fn load_manifest(
     {
         return Err(CustomError::Integrity("Thread Custom mount route mismatch".into()).into());
     }
-    let entries = sqlx::query(&format!("{SELECT_VERSION} JOIN thread_rom_bindings b ON b.entry_id=v.entry_id AND b.revision=v.revision WHERE b.thread_id=$1 ORDER BY b.ordinal"))
+    let entries = sqlx::query(&format!("{SELECT_VERSION} JOIN thread_custom_bindings b ON b.entry_id=v.entry_id AND b.revision=v.revision WHERE b.thread_id=$1 ORDER BY b.ordinal"))
         .bind(thread_id).fetch_all(&mut *connection).await?.into_iter().map(record).collect::<Result<Vec<_>, _>>()?;
     let manifest = ThreadCustomManifest {
         thread_id: thread_id.into(),
@@ -146,10 +218,11 @@ async fn validate_all_selections(
     connection: &mut PgConnection,
     agent_id: &str,
 ) -> Result<(), StoreError> {
-    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_rom_heads WHERE agent_id=$1")
-        .bind(agent_id)
-        .fetch_one(&mut *connection)
-        .await?;
+    let total: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM agent_custom_heads WHERE agent_id=$1")
+            .bind(agent_id)
+            .fetch_one(&mut *connection)
+            .await?;
     if total > CUSTOM_MAX_SELECTED_ENTRIES as i64 {
         return Err(CustomError::Invalid(
             "Agent Custom configuration exceeds 32 entries (including disabled entries)".into(),
@@ -158,7 +231,7 @@ async fn validate_all_selections(
     }
     // Only scope sizes are aggregated, not unrelated Humans' configuration
     // bodies. A public update must fit alongside every existing private scope.
-    let rows = sqlx::query("SELECT h.principal_scope,COUNT(*) AS entries,SUM(octet_length(v.canonical_sexpr))::bigint AS bytes FROM agent_rom_heads h JOIN agent_rom_versions v ON v.entry_id=h.entry_id AND v.revision=h.current_revision WHERE h.agent_id=$1 AND v.enabled GROUP BY h.principal_scope")
+    let rows = sqlx::query("SELECT h.principal_scope,COUNT(*) AS entries,SUM(octet_length(v.canonical_sexpr))::bigint AS bytes FROM agent_custom_heads h JOIN agent_custom_versions v ON v.entry_id=h.entry_id AND v.revision=h.current_revision WHERE h.agent_id=$1 AND v.enabled GROUP BY h.principal_scope")
         .bind(agent_id).fetch_all(connection).await?;
     let mut public = (0i64, 0i64);
     let mut private = Vec::new();
@@ -291,11 +364,14 @@ impl CustomStore for PostgresStore {
         // Command IDs are global. Lock their domain before the Agent row so
         // cross-Agent reuse also yields an intentional idempotency error.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(format!("morphz.agent-rom.command:{}", command.command_id))
+            .bind(format!(
+                "morphz.agent-custom.command:{}",
+                command.command_id
+            ))
             .execute(&mut *tx)
             .await?;
         if let Some(row) =
-            sqlx::query("SELECT * FROM agent_rom_command_receipts WHERE command_id=$1")
+            sqlx::query("SELECT * FROM agent_custom_command_receipts WHERE command_id=$1")
                 .bind(&command.command_id)
                 .fetch_optional(&mut *tx)
                 .await?
@@ -355,11 +431,11 @@ impl CustomStore for PostgresStore {
             .unwrap_or_else(|| stable_entry_id(&command.key));
         let revision = command.expected_revision + 1;
         if current.is_none() {
-            sqlx::query("INSERT INTO agent_rom_heads(entry_id,agent_id,namespace,principal_scope,current_revision,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$6)")
+            sqlx::query("INSERT INTO agent_custom_heads(entry_id,agent_id,namespace,principal_scope,current_revision,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$6)")
                 .bind(&entry_id).bind(&command.key.agent_id).bind(&command.key.namespace).bind(&command.key.principal_scope)
                 .bind(revision as i64).bind(&timestamp).execute(&mut *tx).await?;
         } else {
-            let updated = sqlx::query("UPDATE agent_rom_heads SET current_revision=$1,updated_at=$2 WHERE entry_id=$3 AND current_revision=$4")
+            let updated = sqlx::query("UPDATE agent_custom_heads SET current_revision=$1,updated_at=$2 WHERE entry_id=$3 AND current_revision=$4")
                 .bind(revision as i64).bind(&timestamp).bind(&entry_id).bind(command.expected_revision as i64).execute(&mut *tx).await?;
             if updated.rows_affected() != 1 {
                 return Err(CustomError::Integrity(
@@ -368,11 +444,11 @@ impl CustomStore for PostgresStore {
                 .into());
             }
         }
-        sqlx::query("INSERT INTO agent_rom_versions(entry_id,revision,schema_tag,canonical_sexpr,canonical_authoring_state,canonical_format_version,content_hash,enabled,created_by,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+        sqlx::query("INSERT INTO agent_custom_versions(entry_id,revision,schema_tag,canonical_sexpr,canonical_authoring_state,canonical_format_version,content_hash,enabled,created_by,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
             .bind(&entry_id).bind(revision as i64).bind(&command.schema_tag).bind(&canonical).bind(&authoring).bind(CUSTOM_FORMAT_VERSION as i64)
             .bind(&content_hash).bind(command.enabled).bind(actor_authority_id).bind(&timestamp).execute(&mut *tx).await?;
         validate_all_selections(&mut tx, &command.key.agent_id).await?;
-        sqlx::query("INSERT INTO agent_rom_command_receipts(command_id,actor_authority_id,request_hash,entry_id,expected_revision,committed_revision,committed_at) VALUES($1,$2,$3,$4,$5,$6,$7)")
+        sqlx::query("INSERT INTO agent_custom_command_receipts(command_id,actor_authority_id,request_hash,entry_id,expected_revision,committed_revision,committed_at) VALUES($1,$2,$3,$4,$5,$6,$7)")
             .bind(&command.command_id).bind(actor_authority_id).bind(&request_hash).bind(&entry_id)
             .bind(command.expected_revision as i64).bind(revision as i64).bind(&timestamp).execute(&mut *tx).await?;
         let version = Custom {
@@ -478,11 +554,11 @@ impl CustomStore for PostgresStore {
             entries,
         }
         .without_authoring_state();
-        sqlx::query("INSERT INTO thread_rom_mounts(thread_id,agent_id,initiating_principal_id,manifest_hash,compiler_hash,bound_at) VALUES($1,$2,$3,$4,$5,$6)")
+        sqlx::query("INSERT INTO thread_custom_mounts(thread_id,agent_id,initiating_principal_id,manifest_hash,compiler_hash,bound_at) VALUES($1,$2,$3,$4,$5,$6)")
             .bind(thread_id).bind(&manifest.agent_id).bind(&manifest.initiating_principal_id).bind(&manifest.manifest_hash)
             .bind(&manifest.compiler_hash).bind(manifest.bound_at.to_rfc3339()).execute(&mut *tx).await?;
         for (ordinal, entry) in manifest.entries.iter().enumerate() {
-            sqlx::query("INSERT INTO thread_rom_bindings(thread_id,entry_id,revision,ordinal) VALUES($1,$2,$3,$4)")
+            sqlx::query("INSERT INTO thread_custom_bindings(thread_id,entry_id,revision,ordinal) VALUES($1,$2,$3,$4)")
                 .bind(thread_id).bind(&entry.entry_id).bind(entry.revision as i64).bind(ordinal as i64).execute(&mut *tx).await?;
         }
         manifest.context_custom()?;

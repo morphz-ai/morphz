@@ -244,7 +244,7 @@ try {
     )
     .toBe(true);
   const bound = await fetch(
-    url + "/api/agents/default-agent/provider-accounts/stub",
+    url + "/api/admin/agents/default-agent/provider-accounts/stub",
     { method: "PUT", headers: { Authorization: `Bearer ${token}` } },
   );
   assert.ok(bound.ok);

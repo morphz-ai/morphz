@@ -135,21 +135,20 @@ pub(super) struct ListQuery {
 pub(super) async fn principal_scope(
     state: &AppState,
     headers: &HeaderMap,
-    token: Option<&str>,
     principal: Option<&str>,
     session: &str,
 ) -> Result<Option<String>, Response> {
-    if !is_authorized(state, headers, token) {
+    if !is_authorized(state, headers) {
         return Err(unauthorized_response());
     }
-    authorize_session_read(state, headers, token, principal, session)
+    authorize_session_read(state, headers, principal, session)
         .await
         .map_err(sdk_error_response)?;
-    if is_operator_authorized(state, headers, token) && principal.is_none() {
+    if is_operator_authorized(state, headers) && principal.is_none() {
         Ok(None)
     } else {
         Ok(Some(
-            request_read_principal(state, headers, token, principal)
+            request_read_principal(state, headers, principal)
                 .map_err(sdk_error_response)?
                 .principal_id,
         ))
@@ -165,7 +164,6 @@ pub(super) async fn list(
     let principal = match principal_scope(
         &state,
         &headers,
-        query.auth.token.as_deref(),
         query.auth.principal_id.as_deref(),
         &session,
     )
@@ -245,7 +243,6 @@ pub(super) async fn detail(
     let principal = match principal_scope(
         &state,
         &headers,
-        query.auth.token.as_deref(),
         query.auth.principal_id.as_deref(),
         &session,
     )
@@ -316,7 +313,6 @@ pub(super) async fn message_chunk(
     let principal = match principal_scope(
         &state,
         &headers,
-        query.auth.token.as_deref(),
         query.auth.principal_id.as_deref(),
         &session,
     )

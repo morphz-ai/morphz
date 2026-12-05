@@ -191,11 +191,11 @@ async function fixture(
           next_before: null,
         });
       if (path.endsWith("/events")) return send(200, { events: [] });
-      if (path === "/api/approvals") return send(200, { approvals: [] });
+      if (path === "/api/admin/approvals") return send(200, { approvals: [] });
       if (sessions.has(sid)) return send(200, sessions.get(sid));
     }
     response.setHeader("Content-Type", "application/json");
-    if (request.url === "/api/status")
+    if (request.url === "/api/admin/status")
       response.end(JSON.stringify({ model: "controlled" }));
     else if (request.url === "/api/admin/inference")
       response.end(

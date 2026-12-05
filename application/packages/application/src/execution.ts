@@ -76,7 +76,7 @@ export class ExecutionControls {
         has_more: z.boolean().optional(),
         next_cursor: z.string().nullish(),
       })
-      .parse(await this.request(`/api/approvals?${query}`));
+      .parse(await this.request(`/api/admin/approvals?${query}`));
     const candidates = data.approvals
       .filter(
         (a) =>
@@ -483,7 +483,7 @@ export class ExecutionControls {
     if (isExecutionThreadControl(action)) {
       if (scope.threadId !== action.threadId)
         throw new DomainError("forbidden", "控制目标与查看的执行不一致。");
-      const path = `/api/contexts/${encodeURIComponent(binding.contextId)}/threads/${encodeURIComponent(action.threadId)}`;
+      const path = `/api/admin/contexts/${encodeURIComponent(binding.contextId)}/threads/${encodeURIComponent(action.threadId)}`;
       const thread =
         action.type !== "cancel-thread"
           ? (
@@ -616,7 +616,7 @@ export class ExecutionControls {
     }
     const loaded = approvalSchema.safeParse(
       await this.request(
-        `/api/approvals/${encodeURIComponent(action.approvalId)}`,
+        `/api/admin/approvals/${encodeURIComponent(action.approvalId)}`,
       ),
     );
     if (!loaded.success)
@@ -678,7 +678,7 @@ export class ExecutionControls {
       .passthrough()
       .parse(
         await this.request(
-          `/api/approvals/${encodeURIComponent(action.approvalId)}`,
+          `/api/admin/approvals/${encodeURIComponent(action.approvalId)}`,
           "POST",
           {
             decision: {

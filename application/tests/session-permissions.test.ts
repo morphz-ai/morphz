@@ -64,13 +64,13 @@ async function fixture() {
           status,
           headers: { "Content-Type": "application/json" },
         });
-      if (path === "/api/status")
+      if (path === "/api/admin/status")
         return reply({ model: "isolated-model", ...defaults });
       if (path === "/api/admin/inference")
         return reply({ model: "isolated-model", models: ["isolated-model"] });
       if (path === "/api/session-io/capabilities")
         return reply({ enabled: true, client_metadata: true });
-      if (path === "/api/approvals") return reply({ approvals: [] });
+      if (path === "/api/admin/approvals") return reply({ approvals: [] });
       if (path === "/api/sessions" && method === "POST") {
         const record = {
           id: body.id,
@@ -130,6 +130,7 @@ async function fixture() {
           ],
         });
       if (method === "PATCH") {
+        assert.equal(path, `/api/sessions/${id}/policy`);
         assert.deepEqual(
           Object.keys(body),
           ["permission_mode"],
@@ -331,7 +332,7 @@ test("Human明确切换审批只PATCH原Session策略并真实读回；完全访
         .every(
           (call) =>
             call.method === "PATCH" &&
-            call.path === `/api/sessions/${record.id}`,
+            call.path === `/api/sessions/${record.id}/policy`,
         ),
     );
     assert.equal(t.internal.state.deliveries.length, 0);
@@ -380,7 +381,7 @@ test("错误scope、Agent自扩权、团队写和撤销身份全部拒绝，不�
     assert.equal(team.canUpdate, false);
     assert.equal(team.readOnlyReason, "team_managed");
     assert.ok(
-      !t.calls.some((call) => call.path === "/api/status"),
+      !t.calls.some((call) => call.path === "/api/admin/status"),
       "explicit team preset does not borrow operator status",
     );
     await assert.rejects(

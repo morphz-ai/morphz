@@ -848,13 +848,13 @@ try {
   );
   // Bind only this fresh Runtime's synthetic account through the operator API.
   // No production account, credential, or Runtime configuration is consulted.
-  const accountUrl = `http://127.0.0.1:${runtimePort}/api/agents/default-agent/provider-accounts`;
+  const accountUrl = `http://127.0.0.1:${runtimePort}/api/admin/agents/default-agent/provider-accounts`;
   const operatorHeaders = { Authorization: `Bearer ${runtimeToken}` };
   if (projectDiscussion) {
     const pid = runtime.pid;
     const base = `http://127.0.0.1:${runtimePort}`;
     const before = await (
-      await fetch(base + "/api/status", { headers: operatorHeaders })
+      await fetch(base + "/api/admin/status", { headers: operatorHeaders })
     ).json();
     const catalogBefore = await (
       await fetch(base + "/api/admin/harnesses", { headers: operatorHeaders })
@@ -877,7 +877,7 @@ try {
     );
     assert.equal(first.harness.version, harnessRef.version);
     const after = await (
-      await fetch(base + "/api/status", { headers: operatorHeaders })
+      await fetch(base + "/api/admin/status", { headers: operatorHeaders })
     ).json();
     assert.equal(
       after.tool_count,

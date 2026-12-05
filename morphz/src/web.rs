@@ -281,7 +281,6 @@ struct AppState {
 
 #[derive(Default, serde::Deserialize)]
 struct AuthQuery {
-    token: Option<String>,
     ticket: Option<String>,
     session_id: Option<String>,
     principal_id: Option<String>,
@@ -321,20 +320,17 @@ struct ExecutionRecordsHttpQuery {
 
 #[derive(Default, serde::Deserialize)]
 struct AttentionAcknowledgementsQuery {
-    token: Option<String>,
     after_sequence: Option<u64>,
     limit: Option<usize>,
 }
 
 #[derive(Default, serde::Deserialize)]
 struct ProviderAttemptsQuery {
-    token: Option<String>,
     limit: Option<usize>,
 }
 
 #[derive(Default, serde::Deserialize)]
 struct ObservabilityQuery {
-    token: Option<String>,
     limit: Option<usize>,
 }
 
@@ -364,7 +360,6 @@ struct UpdateEvaluationModelPolicyRequest {
 struct SessionListQuery {
     #[serde(default)]
     include_archived: bool,
-    token: Option<String>,
     cursor: Option<String>,
     limit: Option<usize>,
     context_id: Option<String>,
@@ -374,7 +369,6 @@ struct SessionListQuery {
 
 #[derive(Default, serde::Deserialize)]
 struct PrincipalDirectoryQuery {
-    token: Option<String>,
     #[serde(default)]
     query: String,
     cursor: Option<String>,
@@ -383,7 +377,6 @@ struct PrincipalDirectoryQuery {
 
 #[derive(Default, serde::Deserialize)]
 struct OperatorPrincipalSessionsQuery {
-    token: Option<String>,
     #[serde(default)]
     include_archived: bool,
     cursor: Option<String>,
@@ -456,31 +449,34 @@ struct UpdateContextCapabilityBindingRequest {
     expected_revision: u64,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct UpdateSessionRequest {
     title: Option<String>,
     status: Option<SessionStatus>,
     model_alias: Option<String>,
     reasoning_effort: Option<String>,
-    /// Missing leaves the Session unchanged; explicit null restores the
-    /// Runtime default. Preserving this distinction makes presets reversible.
-    #[serde(default, deserialize_with = "deserialize_session_permission_mode")]
-    permission_mode: Option<Option<crate::permission::PermissionMode>>,
-    sandbox_mode: Option<crate::permission::SandboxMode>,
-    /// Empty string restores Runtime inheritance; a concrete id becomes the
-    /// destination for subsequently-created Dialogue Threads only.
-    default_target_id: Option<String>,
-    context_sharing: Option<crate::memory::SessionContextSharing>,
 }
 
-fn deserialize_session_permission_mode<'de, D>(
-    deserializer: D,
-) -> Result<Option<Option<crate::permission::PermissionMode>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    <Option<crate::permission::PermissionMode> as serde::Deserialize>::deserialize(deserializer)
-        .map(Some)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SessionPermissionModePatch {
+    Inherit,
+    RequestApproval,
+    AutoReview,
+    FullAccess,
+    Custom,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateSessionPolicyRequest {
+    permission_mode: Option<SessionPermissionModePatch>,
+    sandbox_mode: Option<crate::permission::SandboxMode>,
+    /// `"inherit"` (or empty string) restores Runtime inheritance; a concrete id
+    /// becomes the destination for subsequently-created Dialogue Threads only.
+    default_target_id: Option<String>,
+    context_sharing: Option<crate::memory::SessionContextSharing>,
 }
 
 #[derive(serde::Deserialize)]
@@ -535,7 +531,6 @@ struct CreateMessageAttachmentStageRequest {
 struct MessageAttachmentStagesQuery {
     cursor: Option<String>,
     limit: Option<usize>,
-    token: Option<String>,
     client_message_id: Option<String>,
 }
 
@@ -547,8 +542,9 @@ struct RetryDialogueTurnRequest {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DecideApprovalRequest {
-    decision: String,
+    decision: crate::runtime::SessionApprovalChoice,
     rationale: Option<String>,
 }
 
@@ -667,11 +663,20 @@ struct OAuthProviderSetupServicesResponse {
     services: Vec<OAuthProviderSetupServiceDescriptor>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ScheduleControlAction {
+    Pause,
+    Resume,
+    Reschedule,
+    Cancel,
+}
+
 #[derive(serde::Deserialize)]
 struct MutateScheduleRequest {
     #[serde(flatten)]
     model_selection: crate::model_selection::ModelSelection,
-    action: String,
+    action: ScheduleControlAction,
     expected_revision: u64,
     not_before: Option<chrono::DateTime<chrono::Utc>>,
     interval_seconds: Option<u64>,
@@ -773,7 +778,6 @@ struct RevokeExecutionNodeRequest {
 
 #[derive(Default, serde::Deserialize)]
 struct InventoryHttpQuery {
-    token: Option<String>,
     principal_id: Option<String>,
     thread_id: Option<String>,
     target_id: Option<String>,
@@ -800,7 +804,6 @@ struct RestrictCapabilityLeaseRequest {
 
 #[derive(Default, serde::Deserialize)]
 struct TargetAuthorizationQuery {
-    token: Option<String>,
     principal_id: Option<String>,
     target_id: Option<String>,
     #[serde(default)]
@@ -816,7 +819,6 @@ struct RevokeTargetAuthorizationRequest {
 #[derive(Default, serde::Deserialize)]
 struct ExecutionJobHttpQuery {
     cursor: Option<String>,
-    token: Option<String>,
     principal_id: Option<String>,
     context_id: Option<String>,
     session_id: Option<String>,
@@ -843,7 +845,6 @@ struct EdgeClaimQuery {
 
 #[derive(Default, serde::Deserialize)]
 struct EdgeOutputQuery {
-    token: Option<String>,
     after_sequence: Option<u64>,
     limit: Option<usize>,
 }
@@ -856,7 +857,6 @@ struct EdgeArtifactDownloadQuery {
 
 #[derive(Default, serde::Deserialize)]
 struct RecallSearchHttpQuery {
-    token: Option<String>,
     query: Option<String>,
     start_time: Option<chrono::DateTime<chrono::Utc>>,
     end_time: Option<chrono::DateTime<chrono::Utc>>,
@@ -866,7 +866,6 @@ struct RecallSearchHttpQuery {
 
 #[derive(Default, serde::Deserialize)]
 struct DialogueHistorySearchHttpQuery {
-    token: Option<String>,
     principal_id: Option<String>,
     query: String,
     limit: Option<usize>,
@@ -874,7 +873,6 @@ struct DialogueHistorySearchHttpQuery {
 
 #[derive(Default, serde::Deserialize)]
 struct FrameRecallHttpQuery {
-    token: Option<String>,
     depth: Option<usize>,
     direction: Option<FrameRecallDirection>,
     include_bodies: Option<bool>,
@@ -883,11 +881,30 @@ struct FrameRecallHttpQuery {
     cursor: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FrameLifecycleAction {
+    Restore,
+    Protect,
+    Unprotect,
+}
+
+impl FrameLifecycleAction {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Restore => "restore",
+            Self::Protect => "protect",
+            Self::Unprotect => "unprotect",
+        }
+    }
+}
+
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MutateFrameLifecycleRequest {
     session_id: String,
     expected_version: u64,
-    action: String,
+    action: FrameLifecycleAction,
     reason: Option<String>,
 }
 
@@ -904,7 +921,6 @@ struct EventQuery {
     #[serde(default)]
     head_only: bool,
     lane: Option<String>,
-    token: Option<String>,
     principal_id: Option<String>,
     after_sequence: Option<u64>,
     before_sequence: Option<u64>,
@@ -917,7 +933,6 @@ struct EventQuery {
 
 #[derive(Default, serde::Deserialize)]
 struct SessionTimelineHttpQuery {
-    token: Option<String>,
     principal_id: Option<String>,
     before_time_micros: Option<i64>,
     before_entry_id: Option<String>,
@@ -929,7 +944,6 @@ struct SessionTimelineHttpQuery {
 
 #[derive(Default, serde::Deserialize)]
 struct SchedulerSnapshotHttpQuery {
-    token: Option<String>,
     include_job_details: Option<bool>,
     #[serde(default)]
     include_terminal: bool,
@@ -946,14 +960,12 @@ struct SchedulerSnapshotHttpQuery {
 
 #[derive(Default, serde::Deserialize)]
 struct ContextOverviewHttpQuery {
-    token: Option<String>,
     session_id: Option<String>,
     include_scheduler_summary: Option<bool>,
 }
 
 #[derive(Default, serde::Deserialize)]
 struct RuntimeOverviewHttpQuery {
-    token: Option<String>,
     #[serde(default)]
     include_archived: bool,
     context_limit: Option<usize>,
@@ -963,7 +975,6 @@ struct RuntimeOverviewHttpQuery {
 
 #[derive(Default, serde::Deserialize)]
 struct DelegationHttpQuery {
-    token: Option<String>,
     cursor: Option<String>,
     context_id: Option<String>,
     session_id: Option<String>,
@@ -974,7 +985,6 @@ struct DelegationHttpQuery {
 
 #[derive(Default, serde::Deserialize)]
 struct ModelUsageHttpQuery {
-    token: Option<String>,
     session_id: Option<String>,
     before_sequence: Option<u64>,
     limit: Option<usize>,
@@ -982,7 +992,6 @@ struct ModelUsageHttpQuery {
 
 #[derive(Default, serde::Deserialize)]
 struct EventHistoryHttpQuery {
-    token: Option<String>,
     session_id: Option<String>,
     principal_id: Option<String>,
     thread_id: Option<String>,
@@ -1277,7 +1286,7 @@ impl Server {
             .route("/ready", get(handle_ready))
             .route("/metrics", get(handle_prometheus_metrics))
             .route("/api/auth/ticket", post(handle_issue_auth_ticket))
-            .route("/api/status", get(handle_status))
+            .route("/api/admin/status", get(handle_status))
             .route(
                 "/api/admin/observability/turns",
                 get(handle_recent_turn_traces),
@@ -1418,35 +1427,36 @@ impl Server {
                     )),
             )
             .route(
-                "/api/agents",
+                "/api/admin/agents",
                 get(handle_list_agents).post(handle_create_agent),
             )
             .merge(custom_operator_routes())
             .route(
-                "/api/agents/:agent_id/provider-accounts",
+                "/api/admin/agents/:agent_id/provider-accounts",
                 get(handle_get_agent_provider_bindings).put(handle_set_agent_provider_policy),
             )
             .route(
-                "/api/agents/:agent_id/provider-accounts/:account_id",
+                "/api/admin/agents/:agent_id/provider-accounts/:account_id",
                 axum::routing::put(handle_bind_agent_provider_account)
                     .delete(handle_unbind_agent_provider_account),
             )
+            .route("/api/admin/contexts", get(handle_list_contexts))
+            .route("/api/contexts", post(handle_create_context))
             .route(
-                "/api/contexts",
-                get(handle_list_contexts).post(handle_create_context),
+                "/api/admin/contexts/:context_id",
+                patch(handle_update_context),
             )
-            .route("/api/contexts/:context_id", patch(handle_update_context))
             .route(
-                "/api/contexts/:context_id/token-budget",
+                "/api/admin/contexts/:context_id/token-budget",
                 get(handle_get_context_token_budget).patch(handle_update_context_token_budget),
             )
             .route(
-                "/api/contexts/:context_id/capabilities/:capability_id",
+                "/api/admin/contexts/:context_id/capabilities/:capability_id",
                 get(handle_get_context_capability_binding)
                     .patch(handle_update_context_capability_binding),
             )
             .route(
-                "/api/experimental/cognitive-coordination/status",
+                "/api/admin/experimental/cognitive-coordination/status",
                 get(handle_cognitive_coordination_status),
             )
             .route(
@@ -1558,7 +1568,7 @@ impl Server {
                 get(handle_inspect_edge_artifact_upload).put(handle_upload_edge_artifact),
             )
             .route(
-                "/api/execution-jobs/:job_id/output",
+                "/api/admin/execution-jobs/:job_id/output",
                 get(handle_list_edge_command_output),
             )
             .route(
@@ -1631,99 +1641,99 @@ impl Server {
                 post(handle_cancel_execution_job),
             )
             .route(
-                "/api/contexts/:context_id/working-set",
+                "/api/admin/contexts/:context_id/working-set",
                 get(handle_get_context_working_set),
             )
             .route(
-                "/api/contexts/:context_id/overview",
+                "/api/admin/contexts/:context_id/overview",
                 get(handle_get_context_overview),
             )
             .route(
-                "/api/contexts/:context_id/model-usage",
+                "/api/admin/contexts/:context_id/model-usage",
                 get(handle_get_model_usage),
             )
             .route(
-                "/api/contexts/:context_id/activations",
+                "/api/admin/contexts/:context_id/activations",
                 get(handle_get_context_activations),
             )
             .route(
-                "/api/contexts/:context_id/scheduler",
+                "/api/admin/contexts/:context_id/scheduler",
                 get(handle_get_scheduler_snapshot),
             )
             .route(
-                "/api/contexts/:context_id/attention/acknowledgements",
+                "/api/admin/contexts/:context_id/attention/acknowledgements",
                 get(handle_list_attention_acknowledgements).post(handle_acknowledge_attention),
             )
             .route(
-                "/api/contexts/:context_id/threads/:thread_id/records",
+                "/api/admin/contexts/:context_id/threads/:thread_id/records",
                 get(handle_thread_inspection_page),
             )
             .route(
-                "/api/contexts/:context_id/threads/:thread_id",
+                "/api/admin/contexts/:context_id/threads/:thread_id",
                 get(handle_get_thread_detail).post(handle_control_thread),
             )
             .route(
-                "/api/contexts/:context_id/threads/:thread_id/supersede",
+                "/api/admin/contexts/:context_id/threads/:thread_id/supersede",
                 post(handle_supersede_thread),
             )
             .route(
-                "/api/contexts/:context_id/threads/:thread_id/evaluation-policy",
+                "/api/admin/contexts/:context_id/threads/:thread_id/evaluation-policy",
                 get(handle_get_thread_evaluation_policy).post(handle_set_thread_evaluation_policy),
             )
             .route(
-                "/api/contexts/:context_id/events",
+                "/api/admin/contexts/:context_id/events",
                 get(handle_query_event_history),
             )
             .route(
-                "/api/contexts/:context_id/projection-audit",
+                "/api/admin/contexts/:context_id/projection-audit",
                 post(handle_audit_mind_projection),
             )
             .route(
-                "/api/contexts/:context_id/recall/search",
+                "/api/admin/contexts/:context_id/recall/search",
                 get(handle_search_recall),
             )
             .route(
-                "/api/contexts/:context_id/dialogue/search",
+                "/api/admin/contexts/:context_id/dialogue/search",
                 get(handle_search_dialogue_history),
             )
             .route(
-                "/api/contexts/:context_id/recall/index",
+                "/api/admin/contexts/:context_id/recall/index",
                 get(handle_inspect_recall_index),
             )
             .route(
-                "/api/contexts/:context_id/recall/index/rebuild",
+                "/api/admin/contexts/:context_id/recall/index/rebuild",
                 post(handle_rebuild_recall_index),
             )
             .route(
-                "/api/contexts/:context_id/frames/:frame_id/recall",
+                "/api/admin/contexts/:context_id/frames/:frame_id/recall",
                 get(handle_recall_frame),
             )
             .route(
-                "/api/contexts/:context_id/frames/:frame_id/lifecycle",
+                "/api/admin/contexts/:context_id/frames/:frame_id/lifecycle",
                 post(handle_mutate_frame_lifecycle),
             )
             .route(
-                "/api/contexts/:context_id/trajectories/export",
+                "/api/admin/contexts/:context_id/trajectories/export",
                 post(trajectories_http::export_context_trajectory),
             )
             .route(
-                "/api/contexts/:context_id/trajectories/verifiers",
+                "/api/admin/contexts/:context_id/trajectories/verifiers",
                 post(trajectories_http::commit_verifier_result),
             )
             .route(
-                "/api/contexts/:context_id/trajectories/rewards",
+                "/api/admin/contexts/:context_id/trajectories/rewards",
                 post(trajectories_http::commit_reward_record),
             )
             .route(
-                "/api/trajectories/verify",
+                "/api/admin/trajectories/verify",
                 post(trajectories_http::verify_trajectory),
             )
             .route(
-                "/api/trajectories/training-episodes",
+                "/api/admin/trajectories/training-episodes",
                 post(trajectories_http::derive_training_episode),
             )
             .route(
-                "/api/trajectories/training-episodes/verify",
+                "/api/admin/trajectories/training-episodes/verify",
                 post(trajectories_http::verify_training_episode),
             )
             .route(
@@ -1742,6 +1752,10 @@ impl Server {
             .route(
                 "/api/sessions/:session_id",
                 get(handle_get_session).patch(handle_update_session),
+            )
+            .route(
+                "/api/sessions/:session_id/policy",
+                patch(handle_update_session_policy),
             )
             .route(
                 "/api/sessions/:session_id/execution-targets",
@@ -1783,7 +1797,11 @@ impl Server {
             )
             .route(
                 "/api/sessions/:session_id/turns/:root_turn_id/thread",
-                get(handle_session_turn_thread).post(handle_cancel_session_turn_thread),
+                get(handle_session_turn_thread),
+            )
+            .route(
+                "/api/sessions/:session_id/turns/:root_turn_id/cancel",
+                post(handle_cancel_session_turn_thread),
             )
             .route(
                 "/api/sessions/:session_id/turns/:root_turn_id/source",
@@ -1862,20 +1880,16 @@ impl Server {
                 get(handle_get_session_context),
             )
             .route(
-                "/api/sessions/:session_id/context/projection",
-                get(handle_get_session_context_projection),
-            )
-            .route(
-                "/api/sessions/:session_id/context/encoding",
+                "/api/admin/sessions/:session_id/context-encoding",
                 get(handle_get_session_context_encoding),
             )
             .route(
                 "/api/sessions/:session_id/cancel",
                 post(handle_cancel_session),
             )
-            .route("/api/delegations", get(handle_list_delegations))
+            .route("/api/admin/delegations", get(handle_list_delegations))
             .route(
-                "/api/contexts/:context_id/thread-groups/:group_id/members",
+                "/api/admin/contexts/:context_id/thread-groups/:group_id/members",
                 get(handle_group_member_page),
             )
             .route(
@@ -1897,19 +1911,22 @@ impl Server {
                     .delete(handle_delete_objective),
             )
             .route(
-                "/api/delegations/:delegation_id",
+                "/api/admin/delegations/:delegation_id",
                 get(handle_get_delegation),
             )
             .route(
-                "/api/delegations/:delegation_id/cancel",
+                "/api/admin/delegations/:delegation_id/cancel",
                 post(handle_cancel_delegation),
             )
-            .route("/api/approvals", get(handle_list_approvals))
+            .route("/api/admin/approvals", get(handle_list_approvals))
             .route(
-                "/api/approvals/:approval_id",
+                "/api/admin/approvals/:approval_id",
                 get(handle_get_pending_approval).post(handle_decide_approval),
             )
-            .route("/api/schedules/:schedule_id", post(handle_mutate_schedule))
+            .route(
+                "/api/admin/schedules/:schedule_id",
+                post(handle_mutate_schedule),
+            )
             .route("/ws", get(handle_ws_upgrade))
             .fallback(handle_dashboard_fallback)
             .layer(DefaultBodyLimit::max(dashboard_body_limit))
@@ -1980,7 +1997,7 @@ async fn handle_host_admission(
 ) -> Response {
     // A reservation is not a business permission. Only the private hosted
     // gateway may mint one; the forwarded request still uses normal auth.
-    if !is_operator_authorized(&state, &headers, None) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match gate.reserve() {
@@ -2188,7 +2205,7 @@ async fn handle_issue_auth_ticket(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    if !is_authorized(&state, &headers, None) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let request: IssueAuthTicketRequest = if body.is_empty() {
@@ -2204,7 +2221,7 @@ async fn handle_issue_auth_ticket(
             }
         }
     };
-    let is_operator = is_operator_authorized(&state, &headers, None);
+    let is_operator = is_operator_authorized(&state, &headers);
     let principal = if is_operator {
         None
     } else {
@@ -2373,7 +2390,7 @@ async fn handle_install_harness_package(
 ) -> Response {
     // This is a control-plane operation, NOT an Agent tool. A gateway or an
     // asserted end-user identity cannot install executable cognitive programs.
-    if !is_operator_authorized(&state, &headers, None) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -2390,7 +2407,7 @@ async fn handle_list_harness_packages(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, None) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     Json(json!({"harnesses":state.sdk.list_harnesses(), "retained_harnesses":state.sdk.retained_harnesses()})).into_response()
@@ -2399,9 +2416,9 @@ async fn handle_list_harness_packages(
 async fn handle_status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let mut status = state.sdk.runtime_status();
@@ -2428,9 +2445,9 @@ async fn handle_status(
 async fn handle_prometheus_metrics(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     Response::builder()
@@ -2449,7 +2466,7 @@ async fn handle_recent_turn_traces(
     headers: HeaderMap,
     Query(query): Query<ObservabilityQuery>,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let limit = query.limit.unwrap_or(50).clamp(1, 512);
@@ -2466,9 +2483,9 @@ async fn handle_turn_trace(
     State(state): State<Arc<AppState>>,
     Path(root_turn_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.runtime.observability().turn(&root_turn_id) {
@@ -2483,9 +2500,9 @@ async fn handle_turn_trace(
 async fn handle_get_system_prompt(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let inspection = match crate::orchestrator::orchestrator::production_system_prompt_inspection()
@@ -2508,8 +2525,6 @@ async fn handle_get_system_prompt(
 
 #[derive(Default, serde::Deserialize)]
 struct SecretCatalogHttpQuery {
-    #[serde(flatten)]
-    auth: AuthQuery,
     collection: Option<String>,
     backend: Option<String>,
     cursor: Option<String>,
@@ -2520,7 +2535,7 @@ async fn handle_list_managed_secrets(
     headers: HeaderMap,
     Query(query): Query<SecretCatalogHttpQuery>,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, query.auth.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let limit = query.limit.unwrap_or(50);
@@ -2581,10 +2596,10 @@ async fn handle_list_managed_secrets(
 async fn handle_put_managed_secret(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<PutManagedSecretRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let PutManagedSecretRequest {
@@ -2622,10 +2637,10 @@ async fn handle_put_managed_secret(
 async fn handle_import_managed_secret(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<ImportManagedSecretRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let sdk = state.sdk.clone();
@@ -2651,7 +2666,7 @@ async fn handle_secret_scope_options(
     headers: HeaderMap,
     Query(query): Query<InventoryHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let kind = query.scope_kind.as_deref().unwrap_or("runtime");
@@ -2688,12 +2703,7 @@ async fn handle_secret_scope_options(
             Err(error)=>error_response(StatusCode::INTERNAL_SERVER_ERROR,error.to_string()),
         };
     }
-    let principal = match request_read_principal(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-    ) {
+    let principal = match request_read_principal(&state, &headers, query.principal_id.as_deref()) {
         Ok(principal) => principal,
         Err(error) => return sdk_error_response(error),
     };
@@ -2732,9 +2742,9 @@ async fn handle_delete_managed_secret(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let sdk = state.sdk.clone();
@@ -2752,9 +2762,9 @@ async fn handle_delete_managed_secret(
 async fn handle_provider_control_snapshot(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.sdk.provider_control_snapshot().await {
@@ -2766,10 +2776,10 @@ async fn handle_provider_control_snapshot(
 async fn handle_discover_provider_models(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<DiscoverProviderModelsRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -2787,7 +2797,7 @@ async fn handle_recent_provider_attempts(
     headers: HeaderMap,
     Query(query): Query<ProviderAttemptsQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -2804,10 +2814,10 @@ async fn handle_diagnose_model_route(
     State(state): State<Arc<AppState>>,
     Path(route_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<ModelRouteDiagnosticRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -2824,10 +2834,10 @@ async fn handle_refresh_model_catalog(
     State(state): State<Arc<AppState>>,
     Path(route_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<ModelRouteDiagnosticRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -2844,10 +2854,10 @@ async fn handle_diagnose_provider_account(
     State(state): State<Arc<AppState>>,
     Path(account_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<ProviderAccountDiagnosticRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -2864,9 +2874,9 @@ async fn handle_provider_subscription_usage(
     State(state): State<Arc<AppState>>,
     Path(account_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.sdk.provider_subscription_usage(&account_id).await {
@@ -2879,10 +2889,10 @@ async fn handle_refresh_provider_account_catalog(
     State(state): State<Arc<AppState>>,
     Path(account_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<ProviderAccountDiagnosticRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -2899,10 +2909,10 @@ async fn handle_put_provider_instance_config(
     State(state): State<Arc<AppState>>,
     Path(provider_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(provider): Json<ProviderInstanceConfig>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let Some(path) = state.managed_config_path.as_deref() else {
@@ -2925,9 +2935,9 @@ async fn handle_get_api_connection(
     State(state): State<Arc<AppState>>,
     Path(account_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.sdk.api_connection_settings(&account_id) {
@@ -2940,10 +2950,10 @@ async fn handle_update_api_connection(
     State(state): State<Arc<AppState>>,
     Path(account_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(update): Json<crate::sdk::ApiConnectionUpdate>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let Some(path) = state.managed_config_path.as_deref() else {
@@ -2998,10 +3008,10 @@ async fn bind_dashboard_default_agent_provider_account(
 async fn handle_put_provider_catalog_setup(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<PutProviderCatalogSetupRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let Some(path) = state.managed_config_path.as_deref() else {
@@ -3165,10 +3175,10 @@ async fn handle_put_auth_account_config(
     State(state): State<Arc<AppState>>,
     Path(account_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(account): Json<AuthAccountConfig>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let Some(path) = state.managed_config_path.as_deref() else {
@@ -3196,10 +3206,10 @@ async fn handle_put_provider_account_models(
     State(state): State<Arc<AppState>>,
     Path(account_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<PutProviderAccountModelsRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let Some(path) = state.managed_config_path.as_deref() else {
@@ -3259,10 +3269,10 @@ async fn handle_put_model_route_config(
     State(state): State<Arc<AppState>>,
     Path(route_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(route): Json<ModelRouteConfig>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let Some(path) = state.managed_config_path.as_deref() else {
@@ -3284,10 +3294,10 @@ async fn handle_put_model_route_config(
 async fn handle_update_auto_review_model(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<UpdateAutoReviewModelRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let Some(path) = state.core_config_path.as_deref() else {
@@ -3305,10 +3315,10 @@ async fn handle_update_auto_review_model(
 async fn handle_update_evaluation_model_policy(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<UpdateEvaluationModelPolicyRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let Some(path) = state.managed_config_path.as_deref() else {
@@ -3335,10 +3345,10 @@ async fn handle_control_provider_account(
     State(state): State<Arc<AppState>>,
     Path(account_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<ControlProviderAccountRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -3355,9 +3365,9 @@ async fn handle_delete_provider_account(
     State(state): State<Arc<AppState>>,
     Path(account_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let Some(path) = state.managed_config_path.as_deref() else {
@@ -3543,9 +3553,9 @@ fn oauth_provider_setup_service_descriptors() -> Vec<OAuthProviderSetupServiceDe
 async fn handle_oauth_provider_setup_services(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let registered = state
@@ -3566,10 +3576,10 @@ async fn handle_oauth_provider_setup_services(
 async fn handle_start_oauth_provider_setup(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<StartOAuthProviderSetupRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let Some(path) = state.managed_config_path.as_deref() else {
@@ -3642,10 +3652,10 @@ async fn handle_provider_oauth_callback(Query(query): Query<OAuthCallbackQuery>)
 async fn handle_submit_provider_oauth_callback(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<SubmitOAuthCallbackRequest>,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let (_, callback_state) = match parse_authorization_response(&request.redirect_url) {
@@ -3687,9 +3697,9 @@ async fn handle_start_provider_oauth_login(
     State(state): State<Arc<AppState>>,
     Path(account_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.sdk.start_provider_oauth_login(&account_id).await {
@@ -3702,9 +3712,9 @@ async fn handle_start_provider_oauth_login_using(
     State(state): State<Arc<AppState>>,
     Path((account_id, adapter_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -3721,10 +3731,10 @@ async fn handle_continue_provider_oauth_login(
     State(state): State<Arc<AppState>>,
     Path(login_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(completion): Json<OAuthLoginCompletion>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -3753,9 +3763,9 @@ async fn handle_cancel_provider_oauth_login(
     State(state): State<Arc<AppState>>,
     Path(login_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.sdk.cancel_provider_oauth_login(&login_id) {
@@ -3769,9 +3779,9 @@ async fn handle_logout_provider_oauth_account(
     State(state): State<Arc<AppState>>,
     Path(account_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.sdk.logout_provider_oauth_account(&account_id).await {
@@ -3786,7 +3796,7 @@ async fn handle_search_recall(
     headers: HeaderMap,
     Query(query): Query<RecallSearchHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let query_text = query.query.unwrap_or_default();
@@ -3826,30 +3836,23 @@ async fn handle_search_dialogue_history(
     headers: HeaderMap,
     Query(query): Query<DialogueHistorySearchHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let principal = match request_read_principal(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-    ) {
-        Ok(principal) => principal,
-        Err(error) => return sdk_error_response(error),
+    let scope_principal = match query.principal_id.as_deref() {
+        Some(principal_id) => {
+            if let Err(error) = validate_principal_id(principal_id) {
+                return error_response(StatusCode::BAD_REQUEST, error);
+            }
+            Some(principal_id.to_string())
+        }
+        None => None,
     };
     let query_text = query.query.trim();
     if query_text.is_empty() {
         return error_response(StatusCode::BAD_REQUEST, "query must not be empty");
     }
     let limit = query.limit.unwrap_or(30).clamp(1, 100);
-    let unrestricted_operator = is_operator_authorized(&state, &headers, query.token.as_deref())
-        && query.principal_id.is_none();
-    let scope_principal = if unrestricted_operator {
-        None
-    } else {
-        Some(principal.principal_id.clone())
-    };
     // A one-row scoped existence proof avoids searching a forbidden Context.
     let scope = state
         .runtime
@@ -4027,7 +4030,7 @@ async fn handle_recall_frame(
     headers: HeaderMap,
     Query(query): Query<FrameRecallHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -4054,9 +4057,9 @@ async fn handle_inspect_recall_index(
     State(state): State<Arc<AppState>>,
     Path(context_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.runtime.inspect_recall_index(&context_id).await {
@@ -4069,9 +4072,9 @@ async fn handle_rebuild_recall_index(
     State(state): State<Arc<AppState>>,
     Path(context_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.runtime.rebuild_recall_index(&context_id).await {
@@ -4084,23 +4087,13 @@ async fn handle_mutate_frame_lifecycle(
     State(state): State<Arc<AppState>>,
     Path((context_id, frame_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<MutateFrameLifecycleRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let action = match request.action.trim() {
-        "restore" => "restore",
-        "protect" => "protect",
-        "unprotect" => "unprotect",
-        _ => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "action supports only restore, protect, or unprotect",
-            )
-        }
-    };
+    let action = request.action.as_str();
     let Some(session) = (match state.runtime.get_session(&request.session_id).await {
         Ok(session) => session,
         Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
@@ -4136,9 +4129,9 @@ async fn handle_mutate_frame_lifecycle(
 async fn handle_get_response_annotations(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     Json(json!({"mode": state.runtime.default_response_annotations()})).into_response()
@@ -4147,10 +4140,10 @@ async fn handle_get_response_annotations(
 async fn handle_update_response_annotations(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<UpdateResponseAnnotationsRequest>,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let Some(path) = state.core_config_path.as_deref() else {
@@ -4169,9 +4162,9 @@ async fn handle_update_response_annotations(
 async fn handle_get_inference(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let options = match state.runtime.inference_model_options().await {
@@ -4197,10 +4190,10 @@ async fn handle_get_inference(
 async fn handle_update_inference(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<UpdateInferenceRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let current_model = state.runtime.model();
@@ -4328,7 +4321,7 @@ async fn handle_session_pending_approvals(
     Query(query): Query<crate::memory::ApprovalPageRequest>,
     headers: HeaderMap,
 ) -> Response {
-    if !is_authorized(&state, &headers, None) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -4350,7 +4343,7 @@ async fn handle_session_approval(
     Path((session_id, approval_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    if !is_authorized(&state, &headers, None) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -4373,7 +4366,7 @@ async fn handle_session_approval_decision(
     headers: HeaderMap,
     Json(command): Json<crate::runtime::SessionApprovalCommand>,
 ) -> Response {
-    if !is_authorized(&state, &headers, None) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -4396,8 +4389,6 @@ struct PendingApprovalQuery {
     session_id: Option<String>,
     thread_id: Option<String>,
     root_ids: Option<String>,
-    #[serde(flatten)]
-    auth: AuthQuery,
     cursor: Option<String>,
     limit: Option<usize>,
 }
@@ -4406,7 +4397,7 @@ async fn handle_list_approvals(
     headers: HeaderMap,
     Query(query): Query<PendingApprovalQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.auth.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     if query.session_id.is_none() && (query.thread_id.is_some() || query.root_ids.is_some()) {
@@ -4468,9 +4459,9 @@ async fn handle_get_pending_approval(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.runtime.get_pending_approval(&id).await {
@@ -4484,23 +4475,27 @@ async fn handle_decide_approval(
     State(state): State<Arc<AppState>>,
     Path(approval_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<DecideApprovalRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let rationale = request
         .rationale
         .unwrap_or_else(|| "the user decided through the Morphz approval channel".to_string());
-    let normalized_decision = request.decision.trim().to_ascii_lowercase();
-    let reusable_scope = match normalized_decision.as_str() {
-        "allow_lease" | "approve_lease" | "allow_thread" => {
+    let reusable_scope = match request.decision {
+        crate::runtime::SessionApprovalChoice::AllowThread => {
             Some(crate::memory::CapabilityLeaseScope::Thread)
         }
-        "allow_objective" => Some(crate::memory::CapabilityLeaseScope::Objective),
-        "allow_session" => Some(crate::memory::CapabilityLeaseScope::Session),
-        _ => None,
+        crate::runtime::SessionApprovalChoice::AllowObjective => {
+            Some(crate::memory::CapabilityLeaseScope::Objective)
+        }
+        crate::runtime::SessionApprovalChoice::AllowSession => {
+            Some(crate::memory::CapabilityLeaseScope::Session)
+        }
+        crate::runtime::SessionApprovalChoice::AllowOnce
+        | crate::runtime::SessionApprovalChoice::Deny => None,
     };
     if let Some(scope) = reusable_scope {
         return match state
@@ -4517,27 +4512,16 @@ async fn handle_decide_approval(
             Err(error) => error_response(StatusCode::CONFLICT, error),
         };
     }
-    if matches!(normalized_decision.as_str(), "allow_all" | "full_access") {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "An approval decision cannot enable Full Access; update the Session permission preset explicitly instead",
-        );
-    }
-    let decision = match normalized_decision.as_str() {
-        "allow" | "allow_once" | "approve" => ApprovalDecision::AllowOnce {
+    let decision = match request.decision {
+        crate::runtime::SessionApprovalChoice::AllowOnce => ApprovalDecision::AllowOnce {
             rationale,
             risk_tags: vec!["human-approved".to_string()],
         },
-        "deny" | "reject" => ApprovalDecision::Deny {
+        crate::runtime::SessionApprovalChoice::Deny => ApprovalDecision::Deny {
             rationale,
             risk_tags: vec!["human-denied".to_string()],
         },
-        _ => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "decision supports only allow_once, allow_thread, allow_objective, allow_session, or deny",
-            )
-        }
+        _ => unreachable!("reusable scopes handled above"),
     };
     match state.runtime.decide_approval(&approval_id, decision).await {
         Ok(()) => Json(json!({ "approval_id": approval_id, "accepted": true })).into_response(),
@@ -4678,7 +4662,7 @@ fn request_principal(
     // Dashboard/operator authentication is independent from the trusted
     // gateway. The operator surface uses the Runtime's administrative default
     // identity unless it deliberately goes through a principal-scoped API.
-    if is_operator_authorized(state, headers, None) {
+    if is_operator_authorized(state, headers) {
         return Ok(state.sdk.default_principal());
     }
     if state.identity.mode == ServerIdentityMode::Default {
@@ -4739,10 +4723,9 @@ fn request_principal(
 fn request_read_principal(
     state: &AppState,
     headers: &HeaderMap,
-    operator_token: Option<&str>,
     query_principal_id: Option<&str>,
 ) -> Result<PrincipalAssertion, SdkError> {
-    if is_operator_authorized(state, headers, operator_token) {
+    if is_operator_authorized(state, headers) {
         if let Some(principal_id) = query_principal_id {
             validate_principal_id(principal_id)
                 .map_err(|error| SdkError::new(SdkErrorCode::InvalidArgument, error))?;
@@ -4763,11 +4746,10 @@ fn request_read_principal(
 async fn authorize_session_read(
     state: &AppState,
     headers: &HeaderMap,
-    token: Option<&str>,
     principal_id: Option<&str>,
     session_id: &str,
 ) -> Result<crate::memory::SessionRecord, SdkError> {
-    if is_operator_authorized(state, headers, token) && principal_id.is_none() {
+    if is_operator_authorized(state, headers) && principal_id.is_none() {
         return state
             .runtime
             .get_session(session_id)
@@ -4780,7 +4762,7 @@ async fn authorize_session_read(
                 )
             });
     }
-    let principal = request_read_principal(state, headers, token, principal_id)?;
+    let principal = request_read_principal(state, headers, principal_id)?;
     state
         .sdk
         .get_session(&principal.principal_id, session_id)
@@ -4790,15 +4772,14 @@ async fn authorize_session_read(
 async fn authorize_objective_request(
     state: &AppState,
     headers: &HeaderMap,
-    operator_token: Option<&str>,
     objective_id: &str,
 ) -> Result<ObjectiveRecord, Response> {
     // A Principal assertion is supplied by an authenticated ingress. Checking
     // participation alone must not let a bare identity header read a Goal.
-    if !is_authorized(state, headers, operator_token) {
+    if !is_authorized(state, headers) {
         return Err(unauthorized_response());
     }
-    let operator = is_operator_authorized(state, headers, operator_token);
+    let operator = is_operator_authorized(state, headers);
     let principal = if operator {
         None
     } else {
@@ -5059,7 +5040,7 @@ async fn handle_list_agents(
     headers: HeaderMap,
     Query(query): Query<SessionListQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     runtime_directory_response(
@@ -5077,18 +5058,23 @@ struct CustomQuery {
     limit: Option<usize>,
     /// Optional immutable authoring revision; absence reads the current head.
     revision: Option<u64>,
-    token: Option<String>,
     principal_scope: Option<String>,
 }
 
 fn custom_operator_routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/api/agents/:agent_id/custom", get(handle_list_custom))
         .route(
-            "/api/agents/:agent_id/custom/:namespace",
+            "/api/admin/agents/:agent_id/custom",
+            get(handle_list_custom),
+        )
+        .route(
+            "/api/admin/agents/:agent_id/custom/:namespace",
             get(handle_get_custom).put(handle_put_custom),
         )
-        .route("/api/threads/:thread_id/custom", get(handle_thread_custom))
+        .route(
+            "/api/admin/threads/:thread_id/custom",
+            get(handle_thread_custom),
+        )
 }
 
 async fn handle_list_custom(
@@ -5097,7 +5083,7 @@ async fn handle_list_custom(
     headers: HeaderMap,
     Query(query): Query<CustomQuery>,
 ) -> axum::response::Response {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -5118,10 +5104,10 @@ async fn handle_list_custom(
 async fn handle_ensure_self_principal(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     if !body.is_empty() {
@@ -5130,7 +5116,7 @@ async fn handle_ensure_self_principal(
             "Self identity is authenticated by the ingress, not a request body",
         );
     }
-    let principal = if is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    let principal = if is_operator_authorized(&state, &headers) {
         state.sdk.default_principal()
     } else {
         match request_principal(&state, &headers, None) {
@@ -5150,7 +5136,7 @@ async fn handle_get_custom(
     headers: HeaderMap,
     Query(query): Query<CustomQuery>,
 ) -> axum::response::Response {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let key = crate::context::CustomKey {
@@ -5181,7 +5167,7 @@ async fn handle_put_custom(
     Query(query): Query<CustomQuery>,
     Json(command): Json<crate::context::PutCustomCommand>,
 ) -> axum::response::Response {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     if command.key.agent_id != agent_id
@@ -5216,9 +5202,9 @@ async fn handle_thread_custom(
     State(state): State<Arc<AppState>>,
     Path(thread_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> axum::response::Response {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.sdk.get_thread_custom_as_operator(&thread_id).await {
@@ -5232,9 +5218,9 @@ async fn handle_get_agent_provider_bindings(
     State(state): State<Arc<AppState>>,
     Path(agent_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.sdk.agent_provider_bindings(&agent_id).await {
@@ -5247,10 +5233,10 @@ async fn handle_set_agent_provider_policy(
     State(state): State<Arc<AppState>>,
     Path(agent_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<PutAgentProviderPolicyRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -5272,9 +5258,9 @@ async fn handle_bind_agent_provider_account(
     State(state): State<Arc<AppState>>,
     Path((agent_id, account_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -5291,9 +5277,9 @@ async fn handle_unbind_agent_provider_account(
     State(state): State<Arc<AppState>>,
     Path((agent_id, account_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -5309,10 +5295,10 @@ async fn handle_unbind_agent_provider_account(
 async fn handle_create_agent(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<CreateAgentRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -5375,11 +5361,11 @@ async fn handle_list_sessions(
     headers: HeaderMap,
     Query(query): Query<SessionListQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     // Operator read authority stays distinct from Principal participation.
-    let principal_id = if is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    let principal_id = if is_operator_authorized(&state, &headers) {
         None
     } else {
         match request_principal(&state, &headers, None) {
@@ -5401,7 +5387,7 @@ async fn handle_search_operator_principals(
     headers: HeaderMap,
     Query(query): Query<PrincipalDirectoryQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let query_text = query.query.trim();
@@ -5438,7 +5424,7 @@ async fn handle_list_operator_principal_sessions(
     headers: HeaderMap,
     Query(query): Query<OperatorPrincipalSessionsQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     if let Err(error) = validate_principal_id(&principal_id) {
@@ -5448,7 +5434,6 @@ async fn handle_list_operator_principal_sessions(
         &state,
         SessionListQuery {
             include_archived: query.include_archived,
-            token: query.token,
             cursor: query.cursor,
             limit: query.limit,
             context_id: query.context_id,
@@ -5466,7 +5451,7 @@ async fn handle_list_contexts(
     headers: HeaderMap,
     Query(query): Query<SessionListQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     runtime_directory_response(
@@ -5483,15 +5468,10 @@ async fn handle_list_execution_targets(
     headers: HeaderMap,
     Query(query): Query<InventoryHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let principal = match request_read_principal(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-    ) {
+    let principal = match request_read_principal(&state, &headers, query.principal_id.as_deref()) {
         Ok(principal) => principal,
         Err(error) => return sdk_error_response(error),
     };
@@ -5520,7 +5500,7 @@ async fn handle_register_execution_target(
     Query(query): Query<AuthQuery>,
     Json(registration): Json<ExecutionTargetRegistration>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -5543,7 +5523,7 @@ async fn handle_inspect_execution_target(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -5567,7 +5547,7 @@ async fn handle_mutate_execution_target(
     Query(query): Query<AuthQuery>,
     Json(request): Json<MutateExecutionTargetRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -5595,7 +5575,7 @@ async fn handle_authorize_execution_target(
     Query(query): Query<AuthQuery>,
     Json(command): Json<AuthorizeExecutionTargetCommand>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -5617,7 +5597,7 @@ async fn handle_list_execution_target_authorizations(
     headers: HeaderMap,
     Query(query): Query<TargetAuthorizationQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -5645,7 +5625,7 @@ async fn handle_revoke_execution_target_authorization(
     Query(query): Query<AuthQuery>,
     Json(request): Json<RevokeTargetAuthorizationRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -5678,7 +5658,7 @@ async fn handle_list_capability_leases(
     headers: HeaderMap,
     Query(query): Query<InventoryHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -5711,7 +5691,7 @@ async fn handle_revoke_capability_lease(
     Query(query): Query<AuthQuery>,
     Json(request): Json<RevokeCapabilityLeaseRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -5746,7 +5726,7 @@ async fn handle_restrict_capability_lease(
     Query(query): Query<AuthQuery>,
     Json(request): Json<RestrictCapabilityLeaseRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -5777,7 +5757,7 @@ async fn handle_create_node_pairing_code(
     Query(query): Query<AuthQuery>,
     Json(command): Json<CreateNodePairingCodeCommand>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -5859,7 +5839,7 @@ async fn handle_list_execution_nodes(
     headers: HeaderMap,
     Query(query): Query<InventoryHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -5892,7 +5872,7 @@ async fn handle_revoke_execution_node(
     Query(query): Query<AuthQuery>,
     Json(request): Json<RevokeExecutionNodeRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -6510,7 +6490,7 @@ async fn handle_list_edge_command_output(
     headers: HeaderMap,
     Query(query): Query<EdgeOutputQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -6532,7 +6512,7 @@ async fn handle_list_execution_jobs(
     headers: HeaderMap,
     Query(query): Query<ExecutionJobHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -6570,7 +6550,7 @@ async fn handle_submit_artifact_transfer(
     Query(query): Query<AuthQuery>,
     Json(command): Json<SubmitArtifactTransferCommand>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -6593,7 +6573,7 @@ async fn handle_inspect_artifact_transfer(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -6622,7 +6602,7 @@ async fn handle_artifact_transfer_output(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -6641,7 +6621,6 @@ async fn handle_artifact_transfer_output(
 
 #[derive(serde::Deserialize)]
 struct TerminalQuery {
-    token: Option<String>,
     principal_id: Option<String>,
     root_ids: Option<String>,
     scope_ref: Option<String>,
@@ -6657,7 +6636,7 @@ async fn handle_session_terminals(
     headers: HeaderMap,
     Query(query): Query<TerminalQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -6728,7 +6707,7 @@ async fn handle_session_terminal(
     headers: HeaderMap,
     Query(query): Query<TerminalQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -6767,7 +6746,7 @@ async fn handle_session_terminal_command(
     Query(query): Query<AuthQuery>,
     Json(command): Json<crate::terminal::TerminalHumanCommand>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -6791,7 +6770,7 @@ async fn handle_session_terminal_open(
     Query(query): Query<AuthQuery>,
     Json(command): Json<crate::terminal::TerminalHumanOpen>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -6807,7 +6786,7 @@ async fn handle_inspect_execution_job(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -6830,7 +6809,7 @@ async fn handle_execution_workspace_file(
     headers: HeaderMap,
     Json(command): Json<crate::runtime::ExecutionWorkspaceRead>,
 ) -> Response {
-    if !is_authorized(&state, &headers, None) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -6853,7 +6832,7 @@ async fn handle_execution_job_result(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -6877,7 +6856,7 @@ async fn handle_cancel_execution_job(
     Query(query): Query<AuthQuery>,
     Json(request): Json<CancelExecutionJobRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -6941,7 +6920,7 @@ async fn handle_get_context_working_set(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.runtime.get_context(&context_id).await {
@@ -7005,7 +6984,7 @@ async fn handle_get_context_activations(
     headers: HeaderMap,
     Query(query): Query<ProductPageHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.auth.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let page = crate::memory::product_page::ReadPage::new(
@@ -7038,7 +7017,7 @@ async fn handle_get_context_overview(
     headers: HeaderMap,
     Query(query): Query<ContextOverviewHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -7062,7 +7041,7 @@ async fn handle_get_runtime_overview(
     headers: HeaderMap,
     Query(query): Query<RuntimeOverviewHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -7086,7 +7065,7 @@ async fn handle_get_model_usage(
     headers: HeaderMap,
     Query(query): Query<ModelUsageHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -7108,7 +7087,6 @@ async fn handle_get_model_usage(
 
 #[derive(Default, serde::Deserialize)]
 struct GroupMemberHttpQuery {
-    token: Option<String>,
     cursor: Option<String>,
     limit: Option<usize>,
     expected_revision: Option<u64>,
@@ -7119,7 +7097,7 @@ async fn handle_group_member_page(
     headers: HeaderMap,
     Query(query): Query<GroupMemberHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     if let Err(error) =
@@ -7158,7 +7136,7 @@ async fn handle_get_scheduler_snapshot(
     headers: HeaderMap,
     Query(query): Query<SchedulerSnapshotHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     use crate::memory::activity_page::{ActivityCollection as K, ActivityPageQuery as Q};
@@ -7221,7 +7199,7 @@ async fn handle_list_attention_acknowledgements(
     headers: HeaderMap,
     Query(query): Query<AttentionAcknowledgementsQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -7248,10 +7226,10 @@ async fn handle_acknowledge_attention(
     State(state): State<Arc<AppState>>,
     Path(context_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<AcknowledgeAttentionRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -7276,8 +7254,6 @@ async fn handle_acknowledge_attention(
 #[derive(serde::Deserialize)]
 struct ThreadInspectionHttpQuery {
     #[serde(flatten)]
-    auth: AuthQuery,
-    #[serde(flatten)]
     read: crate::memory::inspection_page::ThreadInspectionQuery,
 }
 async fn handle_thread_inspection_page(
@@ -7286,7 +7262,7 @@ async fn handle_thread_inspection_page(
     headers: HeaderMap,
     Query(query): Query<ThreadInspectionHttpQuery>,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, query.auth.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     if query.read.key(&thread_id).is_err() {
@@ -7310,8 +7286,6 @@ async fn handle_thread_inspection_page(
 
 #[derive(serde::Deserialize)]
 struct ThreadDetailHttpQuery {
-    #[serde(flatten)]
-    auth: AuthQuery,
     #[serde(default)]
     metadata_only: bool,
 }
@@ -7321,7 +7295,7 @@ async fn handle_get_thread_detail(
     headers: HeaderMap,
     Query(query): Query<ThreadDetailHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.auth.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     if query.metadata_only {
@@ -7346,10 +7320,10 @@ async fn handle_control_thread(
     State(state): State<Arc<AppState>>,
     Path((context_id, thread_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<ControlThreadRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let reason = request
@@ -7393,9 +7367,9 @@ async fn handle_get_thread_evaluation_policy(
     State(state): State<Arc<AppState>>,
     Path((context_id, thread_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -7413,10 +7387,10 @@ async fn handle_set_thread_evaluation_policy(
     State(state): State<Arc<AppState>>,
     Path((context_id, thread_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<SetThreadEvaluationPolicyRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.sdk.set_thread_evaluation_policy_as_operator(
@@ -7440,10 +7414,10 @@ async fn handle_supersede_thread(
     State(state): State<Arc<AppState>>,
     Path((context_id, thread_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<SupersedeThreadRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let reason = request
@@ -7489,7 +7463,7 @@ async fn handle_query_event_history(
     headers: HeaderMap,
     Query(query): Query<EventHistoryHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state
@@ -7521,9 +7495,9 @@ async fn handle_audit_mind_projection(
     State(state): State<Arc<AppState>>,
     Path(context_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.sdk.audit_mind_projection(&context_id).await {
@@ -7536,33 +7510,34 @@ async fn handle_mutate_schedule(
     State(state): State<Arc<AppState>>,
     Path(schedule_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<MutateScheduleRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let action = request.action.trim().to_ascii_lowercase();
-    if action != "reschedule" && request.model_selection != Default::default() {
+    if request.action != ScheduleControlAction::Reschedule
+        && request.model_selection != Default::default()
+    {
         return error_response(
             StatusCode::BAD_REQUEST,
             "model and reasoning_effort require reschedule",
         );
     }
-    let mutation = match action.as_str() {
-        "pause" => {
+    let mutation = match request.action {
+        ScheduleControlAction::Pause => {
             state
                 .runtime
                 .pause_schedule(&schedule_id, request.expected_revision)
                 .await
         }
-        "resume" => {
+        ScheduleControlAction::Resume => {
             state
                 .runtime
                 .resume_schedule(&schedule_id, request.expected_revision)
                 .await
         }
-        "reschedule" => {
+        ScheduleControlAction::Reschedule => {
             state
                 .runtime
                 .reschedule_with_model_selection(
@@ -7574,17 +7549,11 @@ async fn handle_mutate_schedule(
                 )
                 .await
         }
-        "cancel" => {
+        ScheduleControlAction::Cancel => {
             state
                 .runtime
                 .cancel_schedule(&schedule_id, request.expected_revision)
                 .await
-        }
-        _ => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "action supports only pause, resume, reschedule, or cancel",
-            )
         }
     };
     match mutation {
@@ -7621,10 +7590,10 @@ async fn handle_mutate_schedule(
 async fn handle_create_context(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<CreateContextRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let id = request.id.unwrap_or_else(|| api_id("context"));
@@ -7675,10 +7644,10 @@ async fn handle_update_context(
     State(state): State<Arc<AppState>>,
     Path(context_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<UpdateContextRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let title = request
@@ -7709,7 +7678,7 @@ async fn handle_get_context_token_budget(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let budget = if let Some(session_id) = query.session_id.as_deref() {
@@ -7730,10 +7699,10 @@ async fn handle_update_context_token_budget(
     State(state): State<Arc<AppState>>,
     Path(context_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<UpdateContextTokenBudgetRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     if request.requested_hard_token_limit == Some(0) {
@@ -7774,9 +7743,9 @@ async fn handle_get_context_capability_binding(
     State(state): State<Arc<AppState>>,
     Path((context_id, capability_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let feature = match crate::experimental::feature(&capability_id) {
@@ -7816,10 +7785,10 @@ async fn handle_update_context_capability_binding(
     State(state): State<Arc<AppState>>,
     Path((context_id, capability_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<UpdateContextCapabilityBindingRequest>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let feature = match crate::experimental::feature(&capability_id) {
@@ -7858,9 +7827,9 @@ async fn handle_update_context_capability_binding(
 async fn handle_cognitive_coordination_status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> Response {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     #[cfg(feature = "experimental-cognitive-coordination")]
@@ -8572,10 +8541,10 @@ async fn ensure_coordination_evaluation_session(
 async fn handle_create_session(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<CreateSessionRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -8652,17 +8621,10 @@ async fn handle_get_session(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    match authorize_session_read(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-        &session_id,
-    )
-    .await
+    match authorize_session_read(&state, &headers, query.principal_id.as_deref(), &session_id).await
     {
         Ok(session) => Json(session).into_response(),
         Err(error) => sdk_error_response(error),
@@ -8677,13 +8639,12 @@ async fn handle_get_session_observation_snapshot(
     headers: HeaderMap,
     Query(query): Query<ProductPageHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.auth.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let authorized = match authorize_session_read(
         &state,
         &headers,
-        query.auth.token.as_deref(),
         query.auth.principal_id.as_deref(),
         &session_id,
     )
@@ -8713,7 +8674,6 @@ async fn handle_get_session_observation_snapshot(
             if let Err(error) = authorize_session_read(
                 &state,
                 &headers,
-                query.auth.token.as_deref(),
                 query.auth.principal_id.as_deref(),
                 &session_id,
             )
@@ -8744,30 +8704,20 @@ async fn handle_get_session_execution_targets(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let principal = match request_read_principal(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-    ) {
+    let principal = match request_read_principal(&state, &headers, query.principal_id.as_deref()) {
         Ok(principal) => principal,
         Err(error) => return sdk_error_response(error),
     };
-    let session = match authorize_session_read(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-        &session_id,
-    )
-    .await
-    {
-        Ok(session) => session,
-        Err(error) => return sdk_error_response(error),
-    };
+    let session =
+        match authorize_session_read(&state, &headers, query.principal_id.as_deref(), &session_id)
+            .await
+        {
+            Ok(session) => session,
+            Err(error) => return sdk_error_response(error),
+        };
     let targets = match state
         .sdk
         .list_execution_targets(&principal.principal_id)
@@ -8848,10 +8798,10 @@ async fn handle_update_session(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<UpdateSessionRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let title = request
@@ -8859,20 +8809,6 @@ async fn handle_update_session(
         .map(|title| title.trim().chars().take(200).collect::<String>());
     if title.as_deref() == Some("") {
         return error_response(StatusCode::BAD_REQUEST, "title must not be empty");
-    }
-    let context_sharing = request.context_sharing;
-    let permission_mode = request.permission_mode;
-    let sandbox_mode = request.sandbox_mode;
-    let default_target_id = match request.default_target_id {
-        None => None,
-        Some(value) if value.trim().is_empty() => Some(None),
-        Some(value) => Some(Some(value.trim().to_string())),
-    };
-    if permission_mode == Some(Some(crate::permission::PermissionMode::Custom)) {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "custom permission mode requires a complete Runtime policy and is not a Session preset",
-        );
     }
     let model_alias = match request.model_alias {
         None => None,
@@ -8974,33 +8910,87 @@ async fn handle_update_session(
         }
     }
     let status = request.status;
-    let operator_authorized = is_operator_authorized(&state, &headers, query.token.as_deref());
-    if context_sharing.is_some() && (title.is_some() || status.is_some()) {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "context_sharing cannot be combined with participant-owned title or status changes",
-        );
-    }
+    let operator_authorized = is_operator_authorized(&state, &headers);
     if operator_authorized
         && title.is_none()
         && status.is_none()
-        && (model_alias.is_some()
-            || reasoning_effort.is_some()
-            || permission_mode.is_some()
-            || sandbox_mode.is_some()
-            || default_target_id.is_some()
-            || context_sharing.is_some())
+        && (model_alias.is_some() || reasoning_effort.is_some())
     {
+        return match state
+            .sdk
+            .set_session_evaluation_policy_as_operator(&session_id, model_alias, reasoning_effort)
+            .await
+        {
+            Ok(session) => Json(session).into_response(),
+            Err(error) => sdk_error_response(error),
+        };
+    }
+    let principal = match request_principal(&state, &headers, None) {
+        Ok(principal) => principal,
+        Err(error) => return sdk_error_response(error),
+    };
+    match state
+        .sdk
+        .update_session(
+            &principal.principal_id,
+            &session_id,
+            SessionUpdate {
+                title,
+                status,
+                model_alias,
+                reasoning_effort,
+                ..Default::default()
+            },
+        )
+        .await
+    {
+        Ok(session) => Json(session).into_response(),
+        Err(error) => sdk_error_response(error),
+    }
+}
+
+async fn handle_update_session_policy(
+    State(state): State<Arc<AppState>>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+    Json(request): Json<UpdateSessionPolicyRequest>,
+) -> impl IntoResponse {
+    if !is_authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let permission_mode = match request.permission_mode {
+        None => None,
+        Some(SessionPermissionModePatch::Inherit) => Some(None),
+        Some(SessionPermissionModePatch::RequestApproval) => {
+            Some(Some(crate::permission::PermissionMode::RequestApproval))
+        }
+        Some(SessionPermissionModePatch::AutoReview) => {
+            Some(Some(crate::permission::PermissionMode::AutoReview))
+        }
+        Some(SessionPermissionModePatch::FullAccess) => {
+            Some(Some(crate::permission::PermissionMode::FullAccess))
+        }
+        Some(SessionPermissionModePatch::Custom) => return error_response(
+            StatusCode::BAD_REQUEST,
+            "custom permission mode requires a complete Runtime policy and is not a Session preset",
+        ),
+    };
+    let sandbox_mode = request.sandbox_mode;
+    let default_target_id = match request.default_target_id {
+        None => None,
+        Some(value) if value.trim().is_empty() || value.trim() == "inherit" => Some(None),
+        Some(value) => Some(Some(value.trim().to_string())),
+    };
+    let context_sharing = request.context_sharing;
+    let operator_authorized = is_operator_authorized(&state, &headers);
+    if operator_authorized {
         if default_target_id.is_some() {
-            let principal = match request_read_principal(
-                &state,
-                &headers,
-                query.token.as_deref(),
-                query.principal_id.as_deref(),
-            ) {
-                Ok(principal) => principal,
-                Err(error) => return sdk_error_response(error),
-            };
+            let principal =
+                match request_read_principal(&state, &headers, query.principal_id.as_deref()) {
+                    Ok(principal) => principal,
+                    Err(error) => return sdk_error_response(error),
+                };
             if let Err(error) = state
                 .sdk
                 .update_session(
@@ -9016,20 +9006,19 @@ async fn handle_update_session(
                 return sdk_error_response(error);
             }
         }
-        if model_alias.is_some() || reasoning_effort.is_some() {
-            if let Err(error) = state
-                .sdk
-                .set_session_evaluation_policy_as_operator(
-                    &session_id,
-                    model_alias.clone(),
-                    reasoning_effort.clone(),
-                )
-                .await
-            {
-                return sdk_error_response(error);
-            }
-        }
         if permission_mode.is_some() || sandbox_mode.is_some() {
+            match state.runtime.get_session(&session_id).await {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return error_response(
+                        StatusCode::NOT_FOUND,
+                        format!("Session '{session_id}' does not exist"),
+                    )
+                }
+                Err(error) => {
+                    return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                }
+            }
             if let Err(error) = state
                 .runtime
                 .update_session(
@@ -9081,13 +9070,10 @@ async fn handle_update_session(
             &principal.principal_id,
             &session_id,
             SessionUpdate {
-                title,
-                status,
-                model_alias,
-                reasoning_effort,
                 permission_mode,
                 sandbox_mode: sandbox_mode.map(Some),
                 default_target_id,
+                ..Default::default()
             },
         )
         .await
@@ -9101,10 +9087,10 @@ async fn handle_send_message(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<SendMessageRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -9248,10 +9234,10 @@ async fn handle_create_message_attachment_stage(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<CreateMessageAttachmentStageRequest>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -9288,7 +9274,7 @@ async fn handle_list_message_attachment_stages(
     headers: HeaderMap,
     Query(query): Query<MessageAttachmentStagesQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -9315,9 +9301,9 @@ async fn handle_get_message_attachment_stage(
     State(state): State<Arc<AppState>>,
     Path((session_id, stage_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -9338,10 +9324,10 @@ async fn handle_upload_message_attachment_stage(
     State(state): State<Arc<AppState>>,
     Path((session_id, stage_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     body: Body,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -9372,9 +9358,9 @@ async fn handle_cancel_message_attachment_stage(
     State(state): State<Arc<AppState>>,
     Path((session_id, stage_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -9395,10 +9381,10 @@ async fn handle_retry_dialogue_turn(
     State(state): State<Arc<AppState>>,
     Path((session_id, root_turn_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<RetryDialogueTurnRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -9443,7 +9429,7 @@ async fn handle_get_session_principal(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, query.principal_id.as_deref()) {
@@ -9470,9 +9456,9 @@ async fn handle_bind_session_principal(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     if state.identity.mode != ServerIdentityMode::TrustedGateway {
@@ -9501,17 +9487,11 @@ async fn handle_get_session_events(
     headers: HeaderMap,
     Query(query): Query<EventQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    if let Err(error) = authorize_session_read(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-        &session_id,
-    )
-    .await
+    if let Err(error) =
+        authorize_session_read(&state, &headers, query.principal_id.as_deref(), &session_id).await
     {
         return sdk_error_response(error);
     }
@@ -9546,7 +9526,6 @@ async fn handle_get_session_events(
         match session_lanes_http::principal_scope(
             &state,
             &headers,
-            query.token.as_deref(),
             query.principal_id.as_deref(),
             &session_id,
         )
@@ -9626,17 +9605,11 @@ async fn handle_get_session_timeline(
     headers: HeaderMap,
     Query(query): Query<SessionTimelineHttpQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    if let Err(error) = authorize_session_read(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-        &session_id,
-    )
-    .await
+    if let Err(error) =
+        authorize_session_read(&state, &headers, query.principal_id.as_deref(), &session_id).await
     {
         return sdk_error_response(error);
     }
@@ -9662,17 +9635,10 @@ async fn handle_get_session_timeline(
         Err(error) => return error_response(StatusCode::BAD_REQUEST, error),
     };
     let principal_scope = if scope.is_some() {
-        if is_operator_authorized(&state, &headers, query.token.as_deref())
-            && query.principal_id.is_none()
-        {
+        if is_operator_authorized(&state, &headers) && query.principal_id.is_none() {
             None
         } else {
-            match request_read_principal(
-                &state,
-                &headers,
-                query.token.as_deref(),
-                query.principal_id.as_deref(),
-            ) {
+            match request_read_principal(&state, &headers, query.principal_id.as_deref()) {
                 Ok(principal) => Some(principal.principal_id),
                 Err(error) => return sdk_error_response(error),
             }
@@ -9805,17 +9771,11 @@ async fn handle_get_session_timeline_entry(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    if let Err(error) = authorize_session_read(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-        &session_id,
-    )
-    .await
+    if let Err(error) =
+        authorize_session_read(&state, &headers, query.principal_id.as_deref(), &session_id).await
     {
         return sdk_error_response(error);
     }
@@ -9839,17 +9799,11 @@ async fn handle_session_turn_source(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    if let Err(error) = authorize_session_read(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-        &session_id,
-    )
-    .await
+    if let Err(error) =
+        authorize_session_read(&state, &headers, query.principal_id.as_deref(), &session_id).await
     {
         return sdk_error_response(error);
     }
@@ -9872,17 +9826,11 @@ async fn handle_get_session_event(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    if let Err(error) = authorize_session_read(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-        &session_id,
-    )
-    .await
+    if let Err(error) =
+        authorize_session_read(&state, &headers, query.principal_id.as_deref(), &session_id).await
     {
         return sdk_error_response(error);
     }
@@ -9917,17 +9865,11 @@ async fn handle_get_session_message_by_client_id(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    if let Err(error) = authorize_session_read(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-        &session_id,
-    )
-    .await
+    if let Err(error) =
+        authorize_session_read(&state, &headers, query.principal_id.as_deref(), &session_id).await
     {
         return sdk_error_response(error);
     }
@@ -9953,21 +9895,16 @@ async fn handle_get_session_thread(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let session = match authorize_session_read(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-        &session_id,
-    )
-    .await
-    {
-        Ok(session) => session,
-        Err(error) => return sdk_error_response(error),
-    };
+    let session =
+        match authorize_session_read(&state, &headers, query.principal_id.as_deref(), &session_id)
+            .await
+        {
+            Ok(session) => session,
+            Err(error) => return sdk_error_response(error),
+        };
     match state
         .runtime
         .session_thread_by_id(&session_id, &thread_id)
@@ -10002,18 +9939,14 @@ async fn handle_get_session_execution_records(
     headers: HeaderMap,
     Query(query): Query<ExecutionRecordsHttpQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.auth.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let principal = match request_read_principal(
-        &state,
-        &headers,
-        query.auth.token.as_deref(),
-        query.auth.principal_id.as_deref(),
-    ) {
-        Ok(value) => value,
-        Err(error) => return sdk_error_response(error),
-    };
+    let principal =
+        match request_read_principal(&state, &headers, query.auth.principal_id.as_deref()) {
+            Ok(value) => value,
+            Err(error) => return sdk_error_response(error),
+        };
     let parse_ids = |value: Option<String>| -> Result<Vec<String>, serde_json::Error> {
         value
             .map(|value| serde_json::from_str(&value))
@@ -10059,21 +9992,16 @@ async fn handle_get_session_thread_input_source(
     Query(query): Query<ThreadInputSourceHttpQuery>,
 ) -> Response {
     let auth = query.auth;
-    if !is_authorized(&state, &headers, auth.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let session = match authorize_session_read(
-        &state,
-        &headers,
-        auth.token.as_deref(),
-        auth.principal_id.as_deref(),
-        &session_id,
-    )
-    .await
-    {
-        Ok(session) => session,
-        Err(error) => return sdk_error_response(error),
-    };
+    let session =
+        match authorize_session_read(&state, &headers, auth.principal_id.as_deref(), &session_id)
+            .await
+        {
+            Ok(session) => session,
+            Err(error) => return sdk_error_response(error),
+        };
     match state
         .runtime
         .session_thread_input_source(&session_id, &thread_id)
@@ -10083,17 +10011,12 @@ async fn handle_get_session_thread_input_source(
             if query.delegated_source.as_deref() == Some("reader") {
                 // A shared Session may have multiple readers. Only the actual
                 // initiator, or the local operator, may resolve this origin.
-                let initiator = if is_operator_authorized(&state, &headers, auth.token.as_deref())
+                let initiator = if is_operator_authorized(&state, &headers)
                     && auth.principal_id.is_none()
                 {
                     view.thread.initiating_principal_id.clone()
                 } else {
-                    match request_read_principal(
-                        &state,
-                        &headers,
-                        auth.token.as_deref(),
-                        auth.principal_id.as_deref(),
-                    ) {
+                    match request_read_principal(&state, &headers, auth.principal_id.as_deref()) {
                         Ok(principal) => Some(principal.principal_id),
                         Err(error) => return sdk_error_response(error),
                     }
@@ -10155,7 +10078,7 @@ where
         Output = Result<Option<crate::runtime::ThreadFamily>, crate::runtime::RuntimeError>,
     >,
 {
-    if !is_authorized(state, headers, query.auth.token.as_deref()) {
+    if !is_authorized(state, headers) {
         return unauthorized_response();
     }
     let limit = query.limit.unwrap_or(64);
@@ -10169,7 +10092,6 @@ where
         authorize_session_read(
             state,
             headers,
-            query.auth.token.as_deref(),
             query.auth.principal_id.as_deref(),
             session_id,
         )
@@ -10199,21 +10121,16 @@ async fn handle_get_session_thread_annotations(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let session = match authorize_session_read(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-        &session_id,
-    )
-    .await
-    {
-        Ok(session) => session,
-        Err(error) => return sdk_error_response(error),
-    };
+    let session =
+        match authorize_session_read(&state, &headers, query.principal_id.as_deref(), &session_id)
+            .await
+        {
+            Ok(session) => session,
+            Err(error) => return sdk_error_response(error),
+        };
     match state
         .runtime
         .session_thread_annotations(&session.context_id, &session_id, &thread_id)
@@ -10240,7 +10157,7 @@ async fn handle_get_session_event_attachment(
             None => return unauthorized_response(),
         }
     } else {
-        if !is_authorized(&state, &headers, None) {
+        if !is_authorized(&state, &headers) {
             return unauthorized_response();
         }
         None
@@ -10268,14 +10185,8 @@ async fn handle_get_session_event_attachment(
             }
         }
     } else {
-        match authorize_session_read(
-            &state,
-            &headers,
-            None,
-            query.principal_id.as_deref(),
-            &session_id,
-        )
-        .await
+        match authorize_session_read(&state, &headers, query.principal_id.as_deref(), &session_id)
+            .await
         {
             Ok(session) => session,
             Err(error) => return sdk_error_response(error),
@@ -10361,52 +10272,16 @@ async fn handle_get_session_context(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let session = match authorize_session_read(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-        &session_id,
-    )
-    .await
-    {
-        Ok(session) => session,
-        Err(error) => return sdk_error_response(error),
-    };
-    match state
-        .runtime
-        .context_encoding(&session.context_id, &session_id)
-        .await
-    {
-        Ok(context) => Json(context).into_response(),
-        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    }
-}
-
-async fn handle_get_session_context_projection(
-    State(state): State<Arc<AppState>>,
-    Path(session_id): Path<String>,
-    headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
-) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
-        return unauthorized_response();
-    }
-    let session = match authorize_session_read(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-        &session_id,
-    )
-    .await
-    {
-        Ok(session) => session,
-        Err(error) => return sdk_error_response(error),
-    };
+    let session =
+        match authorize_session_read(&state, &headers, query.principal_id.as_deref(), &session_id)
+            .await
+        {
+            Ok(session) => session,
+            Err(error) => return sdk_error_response(error),
+        };
     match state
         .runtime
         .context_projection(&session.context_id, &session_id)
@@ -10423,21 +10298,16 @@ async fn handle_get_session_context_encoding(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let session = match authorize_session_read(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-        &session_id,
-    )
-    .await
-    {
-        Ok(session) => session,
-        Err(error) => return sdk_error_response(error),
-    };
+    let session =
+        match authorize_session_read(&state, &headers, query.principal_id.as_deref(), &session_id)
+            .await
+        {
+            Ok(session) => session,
+            Err(error) => return sdk_error_response(error),
+        };
     match state
         .runtime
         .context_encoding(&session.context_id, &session_id)
@@ -10464,10 +10334,10 @@ async fn handle_create_session_schedule(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<crate::sdk::SessionScheduleRequest>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -10488,9 +10358,9 @@ async fn handle_session_schedule(
     State(state): State<Arc<AppState>>,
     Path((session_id, schedule_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -10511,10 +10381,10 @@ async fn handle_control_session_schedule(
     State(state): State<Arc<AppState>>,
     Path((session_id, schedule_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<MutateScheduleRequest>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -10528,15 +10398,16 @@ async fn handle_control_session_schedule(
     {
         return sdk_error_response(error);
     }
-    let action = request.action.trim().to_ascii_lowercase();
-    if action != "reschedule" && request.model_selection != Default::default() {
+    if request.action != ScheduleControlAction::Reschedule
+        && request.model_selection != Default::default()
+    {
         return error_response(
             StatusCode::BAD_REQUEST,
             "model and reasoning_effort require reschedule",
         );
     }
-    let result = match action.as_str() {
-        "reschedule" => {
+    let result = match request.action {
+        ScheduleControlAction::Reschedule => {
             state
                 .runtime
                 .reschedule_with_model_selection(
@@ -10548,29 +10419,23 @@ async fn handle_control_session_schedule(
                 )
                 .await
         }
-        "pause" => {
+        ScheduleControlAction::Pause => {
             state
                 .runtime
                 .pause_schedule(&schedule_id, request.expected_revision)
                 .await
         }
-        "resume" => {
+        ScheduleControlAction::Resume => {
             state
                 .runtime
                 .resume_schedule(&schedule_id, request.expected_revision)
                 .await
         }
-        "cancel" => {
+        ScheduleControlAction::Cancel => {
             state
                 .runtime
                 .cancel_schedule(&schedule_id, request.expected_revision)
                 .await
-        }
-        _ => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "Only pause, resume, reschedule and cancel are supported",
-            )
         }
     };
     match result {
@@ -10590,9 +10455,9 @@ async fn handle_session_turn_thread(
     State(state): State<Arc<AppState>>,
     Path((session_id, root_turn_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -10624,10 +10489,10 @@ async fn handle_cancel_session_turn_thread(
     State(state): State<Arc<AppState>>,
     Path((session_id, root_turn_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<CancelSessionTurnRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -10663,9 +10528,9 @@ async fn handle_cancel_session(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -10724,7 +10589,7 @@ async fn handle_list_delegations(
     headers: HeaderMap,
     Query(query): Query<DelegationHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let request = crate::memory::delegation_page::DelegationPageQuery {
@@ -10759,10 +10624,10 @@ async fn handle_list_objectives(
     headers: HeaderMap,
     Query(query): Query<ListObjectivesQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, None) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let context_id = if is_operator_authorized(&state, &headers, None) {
+    let context_id = if is_operator_authorized(&state, &headers) {
         if let Some(session_id) = query.session_id.as_deref() {
             match state.runtime.get_session(session_id).await {
                 Ok(Some(session)) => session.context_id,
@@ -10783,7 +10648,7 @@ async fn handle_list_objectives(
                 "A non-Operator objectives query must specify session_id",
             );
         };
-        let session = match authorize_session_read(&state, &headers, None, None, session_id).await {
+        let session = match authorize_session_read(&state, &headers, None, session_id).await {
             Ok(session) => session,
             Err(error) => return sdk_error_response(error),
         };
@@ -10829,10 +10694,9 @@ async fn handle_read_objective(
     State(state): State<Arc<AppState>>,
     Path(objective_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> Response {
-    match authorize_objective_request(&state, &headers, query.token.as_deref(), &objective_id).await
-    {
+    match authorize_objective_request(&state, &headers, &objective_id).await {
         Ok(objective) => Json(objective).into_response(),
         Err(response) => response,
     }
@@ -10841,10 +10705,10 @@ async fn handle_read_objective(
 async fn handle_create_objective(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<CreateObjectiveRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let principal = match request_principal(&state, &headers, None) {
@@ -10922,15 +10786,13 @@ async fn handle_edit_objective(
     State(state): State<Arc<AppState>>,
     Path(objective_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<EditObjectiveRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    if let Err(error) =
-        authorize_objective_request(&state, &headers, query.token.as_deref(), &objective_id).await
-    {
+    if let Err(error) = authorize_objective_request(&state, &headers, &objective_id).await {
         return error;
     }
     let stated_objective = request.stated_objective.trim();
@@ -10969,19 +10831,16 @@ async fn handle_resume_objective(
     State(state): State<Arc<AppState>>,
     Path(objective_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<ResumeObjectiveRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let objective =
-        match authorize_objective_request(&state, &headers, query.token.as_deref(), &objective_id)
-            .await
-        {
-            Ok(objective) => objective,
-            Err(error) => return error,
-        };
+    let objective = match authorize_objective_request(&state, &headers, &objective_id).await {
+        Ok(objective) => objective,
+        Err(error) => return error,
+    };
     if !matches!(
         objective.status,
         ObjectiveStatus::Blocked | ObjectiveStatus::Paused
@@ -11029,19 +10888,16 @@ async fn handle_pause_objective(
     State(state): State<Arc<AppState>>,
     Path(objective_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<ResumeObjectiveRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let objective =
-        match authorize_objective_request(&state, &headers, query.token.as_deref(), &objective_id)
-            .await
-        {
-            Ok(objective) => objective,
-            Err(error) => return error,
-        };
+    let objective = match authorize_objective_request(&state, &headers, &objective_id).await {
+        Ok(objective) => objective,
+        Err(error) => return error,
+    };
     if objective.status != ObjectiveStatus::Active {
         return error_response(
             StatusCode::CONFLICT,
@@ -11089,15 +10945,13 @@ async fn handle_delete_objective(
     State(state): State<Arc<AppState>>,
     Path(objective_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
     Json(request): Json<ResumeObjectiveRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    if let Err(error) =
-        authorize_objective_request(&state, &headers, query.token.as_deref(), &objective_id).await
-    {
+    if let Err(error) = authorize_objective_request(&state, &headers, &objective_id).await {
         return error;
     }
     let reason = request
@@ -11136,9 +10990,9 @@ async fn handle_get_delegation(
     State(state): State<Arc<AppState>>,
     Path(delegation_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     match state.runtime.get_delegation(&delegation_id).await {
@@ -11152,9 +11006,9 @@ async fn handle_cancel_delegation(
     State(state): State<Arc<AppState>>,
     Path(delegation_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(_query): Query<AuthQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
     let delegation = match state.runtime.get_delegation(&delegation_id).await {
@@ -11215,7 +11069,7 @@ async fn handle_ws_upgrade(
             None => return unauthorized_response(),
         }
     } else {
-        if !is_authorized(&state, &headers, None) {
+        if !is_authorized(&state, &headers) {
             return unauthorized_response();
         }
         None
@@ -11223,7 +11077,7 @@ async fn handle_ws_upgrade(
     let ws_is_operator = ticket_auth
         .as_ref()
         .map(|issued| issued.is_operator)
-        .unwrap_or_else(|| is_operator_authorized(&state, &headers, None));
+        .unwrap_or_else(|| is_operator_authorized(&state, &headers));
     let mut ticket_principal: Option<PrincipalAssertion> =
         ticket_auth.and_then(|issued| issued.principal);
     if let Some(session_id) = query.session_id.as_deref() {
@@ -11311,42 +11165,30 @@ async fn handle_ws_upgrade(
 }
 
 #[cfg(test)]
-fn websocket_may_subscribe_globally(
-    state: &AppState,
-    headers: &HeaderMap,
-    query_token: Option<&str>,
-) -> bool {
-    is_operator_authorized(state, headers, query_token)
+fn websocket_may_subscribe_globally(state: &AppState, headers: &HeaderMap) -> bool {
+    is_operator_authorized(state, headers)
 }
 
-fn is_authorized(state: &AppState, headers: &HeaderMap, query_token: Option<&str>) -> bool {
-    is_operator_authorized(state, headers, query_token)
+fn is_authorized(state: &AppState, headers: &HeaderMap) -> bool {
+    is_operator_authorized(state, headers)
         || state
             .gateway_token
             .as_deref()
-            .is_some_and(|expected| token_is_authorized(Some(expected), headers, query_token))
+            .is_some_and(|expected| token_is_authorized(Some(expected), headers))
 }
 
-fn is_operator_authorized(
-    state: &AppState,
-    headers: &HeaderMap,
-    query_token: Option<&str>,
-) -> bool {
+fn is_operator_authorized(state: &AppState, headers: &HeaderMap) -> bool {
     match state.auth_token.as_deref() {
-        Some(expected) => token_is_authorized(Some(expected), headers, query_token),
+        Some(expected) => token_is_authorized(Some(expected), headers),
         None => {
             state.identity.mode == ServerIdentityMode::Default
                 && state.gateway_token.is_none()
-                && token_is_authorized(None, headers, query_token)
+                && token_is_authorized(None, headers)
         }
     }
 }
 
-fn token_is_authorized(
-    expected: Option<&str>,
-    headers: &HeaderMap,
-    _query_token: Option<&str>,
-) -> bool {
+fn token_is_authorized(expected: Option<&str>, headers: &HeaderMap) -> bool {
     let Some(expected) = expected else {
         return true;
     };
@@ -12621,10 +12463,7 @@ mod tests {
             handle_list_approvals(
                 State(state.clone()),
                 headers.clone(),
-                Query(PendingApprovalQuery {
-                    auth: AuthQuery::default(),
-                    ..Default::default()
-                })
+                Query(PendingApprovalQuery::default())
             )
             .await
             .into_response()
@@ -12697,7 +12536,7 @@ mod tests {
 
     #[test]
     fn dashboard_auth_accepts_local_no_token_mode() {
-        assert!(token_is_authorized(None, &HeaderMap::new(), None));
+        assert!(token_is_authorized(None, &HeaderMap::new()));
     }
 
     #[test]
@@ -13871,20 +13710,14 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_auth_requires_bearer_header_and_rejects_query_token() {
+    fn dashboard_auth_requires_bearer_header() {
         let mut headers = HeaderMap::new();
         headers.insert(header::AUTHORIZATION, "Bearer correct".parse().unwrap());
-        assert!(token_is_authorized(Some("correct"), &headers, None));
-        assert!(!token_is_authorized(
-            Some("correct"),
-            &HeaderMap::new(),
-            Some("correct")
-        ));
-        assert!(!token_is_authorized(
-            Some("correct"),
-            &HeaderMap::new(),
-            Some("wrong")
-        ));
+        assert!(token_is_authorized(Some("correct"), &headers));
+        assert!(!token_is_authorized(Some("correct"), &HeaderMap::new()));
+        let mut wrong = HeaderMap::new();
+        wrong.insert(header::AUTHORIZATION, "Bearer wrong".parse().unwrap());
+        assert!(!token_is_authorized(Some("correct"), &wrong));
     }
 
     #[test]
@@ -14705,7 +14538,6 @@ mod tests {
             cursor: None,
             limit: None,
             revision: None,
-            token: None,
             principal_scope: Some("rom-human".into()),
         };
         let path = || Path(("agent-test".into(), "example.human".into()));
@@ -14787,7 +14619,6 @@ mod tests {
                 cursor: None,
                 limit: None,
                 revision: None,
-                token: None,
                 principal_scope: None,
             }),
         )
@@ -14802,7 +14633,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn custom_and_legacy_http_routes_share_receipts_and_operator_scope() {
+    async fn custom_admin_http_routes_enforce_receipts_and_operator_scope() {
         let temp = tempfile::TempDir::new().unwrap();
         let (mut state, runtime) =
             test_state_at_with_workers(&temp.path().join("custom-aliases.db"), false).await;
@@ -14813,7 +14644,7 @@ mod tests {
         runtime
             .ensure_agent(NewAgent {
                 id: "agent-test".into(),
-                title: "Custom aliases".into(),
+                title: "Custom admin".into(),
                 root_context_id: "context-test".into(),
             })
             .await
@@ -14833,12 +14664,9 @@ mod tests {
         let app = custom_operator_routes().with_state(state.clone());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = reqwest::Client::new();
-        for (first, second, principal_scope) in [
-            ("custom", "rom", Some("custom-human")),
-            ("rom", "custom", None),
-        ] {
+        for (label, principal_scope) in [("scoped", Some("custom-human")), ("public", None)] {
             let command = crate::context::PutCustomCommand {
-                command_id: format!("custom-alias-{first}"),
+                command_id: format!("custom-admin-{label}"),
                 expected_revision: 0,
                 key: crate::context::CustomKey {
                     agent_id: "agent-test".into(),
@@ -14853,52 +14681,58 @@ mod tests {
             let query = principal_scope
                 .map(|scope| format!("?principal_scope={scope}"))
                 .unwrap_or_default();
-            let path = |resource: &str| {
-                format!("{base_url}/api/agents/agent-test/{resource}/example.profile{query}")
-            };
-            for resource in [first, second] {
+            let entry_url =
+                format!("{base_url}/api/admin/agents/agent-test/custom/example.profile{query}");
+            let list_url = format!("{base_url}/api/admin/agents/agent-test/custom{query}");
+            let thread_url = format!("{base_url}/api/admin/threads/missing-thread/custom");
+            for legacy_url in [
+                format!("{base_url}/api/agents/agent-test/custom{query}"),
+                format!("{base_url}/api/agents/agent-test/rom{query}"),
+                format!("{base_url}/api/threads/missing-thread/custom"),
+            ] {
                 let response = client
-                    .put(path(resource))
+                    .get(legacy_url)
+                    .bearer_auth("dashboard-secret")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status().as_u16(), 404);
+            }
+            let response = client
+                .put(&entry_url)
+                .bearer_auth("gateway-secret")
+                .header("x-morphz-principal", "custom-human")
+                .json(&command)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), 401);
+            for url in [&entry_url, &list_url, &thread_url] {
+                let response = client
+                    .get(url)
                     .bearer_auth("gateway-secret")
                     .header("x-morphz-principal", "custom-human")
-                    .json(&command)
                     .send()
                     .await
                     .unwrap();
                 assert_eq!(response.status().as_u16(), 401);
-                for url in [
-                    path(resource),
-                    format!("{base_url}/api/agents/agent-test/{resource}{query}"),
-                    format!("{base_url}/api/threads/missing-thread/{resource}"),
-                ] {
-                    let response = client
-                        .get(url)
-                        .bearer_auth("gateway-secret")
-                        .header("x-morphz-principal", "custom-human")
-                        .send()
-                        .await
-                        .unwrap();
-                    assert_eq!(response.status().as_u16(), 401);
-                }
             }
             assert!(runtime.get_custom(&command.key).await.unwrap().is_none());
-            for resource in [first, second] {
-                let mut mismatched = command.clone();
-                mismatched.key.namespace = "different.namespace".into();
-                let response = client
-                    .put(path(resource))
-                    .bearer_auth("dashboard-secret")
-                    .json(&mismatched)
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(response.status().as_u16(), 400);
-            }
+            let mut mismatched = command.clone();
+            mismatched.key.namespace = "different.namespace".into();
+            let response = client
+                .put(&entry_url)
+                .bearer_auth("dashboard-secret")
+                .json(&mismatched)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), 400);
             assert!(runtime.get_custom(&command.key).await.unwrap().is_none());
             let mut committed: Option<Value> = None;
-            for (resource, duplicate) in [(first, false), (second, true)] {
+            for duplicate in [false, true] {
                 let response = client
-                    .put(path(resource))
+                    .put(&entry_url)
                     .bearer_auth("dashboard-secret")
                     .json(&command)
                     .send()
@@ -14917,60 +14751,54 @@ mod tests {
                 }
             }
             let committed = committed.unwrap();
-            for resource in [first, second] {
-                let response = client
-                    .get(path(resource))
-                    .bearer_auth("dashboard-secret")
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(response.status().as_u16(), 200);
-                assert_eq!(response.json::<Value>().await.unwrap(), committed["record"]);
-                let mut stale = command.clone();
-                stale.command_id = format!("stale-{first}-{resource}");
-                let response = client
-                    .put(path(resource))
-                    .bearer_auth("dashboard-secret")
-                    .json(&stale)
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(response.status().as_u16(), 409);
-                let conflict: Value = response.json().await.unwrap();
-                assert_eq!(conflict["status"], "conflict");
-                assert_eq!(conflict["current"], committed["record"]);
-                let response = client
-                    .get(format!(
-                        "{base_url}/api/agents/agent-test/{resource}{query}"
-                    ))
-                    .bearer_auth("dashboard-secret")
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(response.status().as_u16(), 200);
-                let listed: Value = response.json().await.unwrap();
-                let summary: crate::context::CustomSummary =
-                    serde_json::from_value(committed["record"].clone()).unwrap();
-                assert_eq!(listed["entries"], json!([summary]));
-                assert_eq!(listed["has_more"], false);
-                assert!(listed["next_cursor"].is_null());
-                assert!(
-                    !listed.to_string().contains("canonical_sexpr")
-                        && !listed.to_string().contains("canonical_authoring_state")
-                );
-            }
+            let response = client
+                .get(&entry_url)
+                .bearer_auth("dashboard-secret")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), 200);
+            assert_eq!(response.json::<Value>().await.unwrap(), committed["record"]);
+            let mut stale = command.clone();
+            stale.command_id = format!("stale-{label}");
+            let response = client
+                .put(&entry_url)
+                .bearer_auth("dashboard-secret")
+                .json(&stale)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), 409);
+            let conflict: Value = response.json().await.unwrap();
+            assert_eq!(conflict["status"], "conflict");
+            assert_eq!(conflict["current"], committed["record"]);
+            let response = client
+                .get(&list_url)
+                .bearer_auth("dashboard-secret")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), 200);
+            let listed: Value = response.json().await.unwrap();
+            let summary: crate::context::CustomSummary =
+                serde_json::from_value(committed["record"].clone()).unwrap();
+            assert_eq!(listed["entries"], json!([summary]));
+            assert_eq!(listed["has_more"], false);
+            assert!(listed["next_cursor"].is_null());
+            assert!(
+                !listed.to_string().contains("canonical_sexpr")
+                    && !listed.to_string().contains("canonical_authoring_state")
+            );
 
-            // Host sparse-patch retries merge against their immutable expected
-            // revision, not a later head. History is still operator-only.
             let mut changed = command.clone();
-            changed.command_id = format!("custom-history-{first}");
+            changed.command_id = format!("custom-history-{label}");
             changed.expected_revision = 1;
             changed.body_sexpr = "(profile (name Nora))".into();
             changed.authoring_state_sexpr =
                 Some("(editor (retained CHANGED_INACTIVE_ONLY))".into());
             changed.enabled = false;
             let response = client
-                .put(path(first))
+                .put(&entry_url)
                 .bearer_auth("dashboard-secret")
                 .json(&changed)
                 .send()
@@ -14980,102 +14808,99 @@ mod tests {
             let changed: Value = response.json().await.unwrap();
             assert_eq!(changed["record"]["revision"], 2);
             assert_eq!(changed["record"]["enabled"], false);
-            let history_path = |resource: &str, revision: &str| {
+            let history_path = |revision: &str| {
                 let separator = if query.is_empty() { '?' } else { '&' };
-                format!("{}{separator}revision={revision}", path(resource))
+                format!("{entry_url}{separator}revision={revision}")
             };
-            for resource in [first, second] {
+            let response = client
+                .get(history_path("1"))
+                .bearer_auth("gateway-secret")
+                .header("x-morphz-principal", "custom-human")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), 401);
+            for (revision, expected) in [("1", &committed["record"]), ("2", &changed["record"])] {
                 let response = client
-                    .get(history_path(resource, "1"))
-                    .bearer_auth("gateway-secret")
-                    .header("x-morphz-principal", "custom-human")
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(response.status().as_u16(), 401);
-                for (revision, expected) in [("1", &committed["record"]), ("2", &changed["record"])]
-                {
-                    let response = client
-                        .get(history_path(resource, revision))
-                        .bearer_auth("dashboard-secret")
-                        .send()
-                        .await
-                        .unwrap();
-                    assert_eq!(response.status().as_u16(), 200);
-                    assert_eq!(response.json::<Value>().await.unwrap(), *expected);
-                }
-                for revision in ["0", "3", "18446744073709551615"] {
-                    let response = client
-                        .get(history_path(resource, revision))
-                        .bearer_auth("dashboard-secret")
-                        .send()
-                        .await
-                        .unwrap();
-                    assert_eq!(response.status().as_u16(), 404);
-                }
-                for revision in ["-1", "not-a-revision"] {
-                    let response = client
-                        .get(history_path(resource, revision))
-                        .bearer_auth("dashboard-secret")
-                        .send()
-                        .await
-                        .unwrap();
-                    assert_eq!(response.status().as_u16(), 400);
-                }
-                let response = client
-                    .put(path(resource))
-                    .bearer_auth("dashboard-secret")
-                    .json(&command)
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(response.status().as_u16(), 200);
-                let replay: Value = response.json().await.unwrap();
-                assert_eq!(replay["duplicate"], true);
-                assert_eq!(replay["record"], committed["record"]);
-                assert_eq!(replay["receipt"], committed["receipt"]);
-                let response = client
-                    .get(path(resource))
+                    .get(history_path(revision))
                     .bearer_auth("dashboard-secret")
                     .send()
                     .await
                     .unwrap();
                 assert_eq!(response.status().as_u16(), 200);
-                assert_eq!(response.json::<Value>().await.unwrap(), changed["record"]);
+                assert_eq!(response.json::<Value>().await.unwrap(), *expected);
             }
-        }
-        for resource in ["custom", "rom"] {
+            for revision in ["0", "3", "18446744073709551615"] {
+                let response = client
+                    .get(history_path(revision))
+                    .bearer_auth("dashboard-secret")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status().as_u16(), 404);
+            }
+            for revision in ["-1", "not-a-revision"] {
+                let response = client
+                    .get(history_path(revision))
+                    .bearer_auth("dashboard-secret")
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status().as_u16(), 400);
+            }
             let response = client
-                .get(format!(
-                    "{base_url}/api/agents/agent-test/{resource}?principal_scope=someone-else"
-                ))
+                .put(&entry_url)
+                .bearer_auth("dashboard-secret")
+                .json(&command)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), 200);
+            let replay: Value = response.json().await.unwrap();
+            assert_eq!(replay["duplicate"], true);
+            assert_eq!(replay["record"], committed["record"]);
+            assert_eq!(replay["receipt"], committed["receipt"]);
+            let response = client
+                .get(&entry_url)
                 .bearer_auth("dashboard-secret")
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(
-                response.json::<Value>().await.unwrap(),
-                json!({"entries":[],"has_more":false,"next_cursor":null})
-            );
-            let response = client
-                .get(format!("{base_url}/api/threads/missing-thread/{resource}"))
-                .bearer_auth("dashboard-secret")
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(response.status().as_u16(), 404);
-            let missing: Value = response.json().await.unwrap();
-            assert_eq!(missing["error"]["code"], "not_found");
-            assert_eq!(
-                missing["error"]["message"],
-                "Thread Custom has not been bound"
-            );
+            assert_eq!(response.status().as_u16(), 200);
+            assert_eq!(response.json::<Value>().await.unwrap(), changed["record"]);
         }
+        let response = client
+            .get(format!(
+                "{base_url}/api/admin/agents/agent-test/custom?principal_scope=someone-else"
+            ))
+            .bearer_auth("dashboard-secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({"entries":[],"has_more":false,"next_cursor":null})
+        );
+        let response = client
+            .get(format!(
+                "{base_url}/api/admin/threads/missing-thread/custom"
+            ))
+            .bearer_auth("dashboard-secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 404);
+        let missing: Value = response.json().await.unwrap();
+        assert_eq!(missing["error"]["code"], "not_found");
+        assert_eq!(
+            missing["error"]["message"],
+            "Thread Custom has not been bound"
+        );
         server.abort();
     }
 
     #[tokio::test]
-    async fn custom_and_legacy_routes_preserve_tokenless_operator_semantics() {
+    async fn custom_admin_routes_preserve_tokenless_operator_semantics() {
         let temp = tempfile::TempDir::new().unwrap();
         let client = reqwest::Client::new();
         for gateway_mode in [false, true] {
@@ -15095,18 +14920,18 @@ mod tests {
             let base_url = format!("http://{}", listener.local_addr().unwrap());
             let app = custom_operator_routes().with_state(state);
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            for resource in ["custom", "rom"] {
-                let mut request =
-                    client.get(format!("{base_url}/api/agents/agent-test/{resource}"));
-                if gateway_mode {
-                    request = request
-                        .bearer_auth("gateway-secret")
-                        .header("x-morphz-principal", "custom-human");
-                }
-                let response = request.send().await.unwrap();
-                assert_eq!(response.status().as_u16(), if gateway_mode { 401 } else { 200 },
-                    "{resource}: tokenless local default access must not become gateway operator authority");
+            let mut request = client.get(format!("{base_url}/api/admin/agents/agent-test/custom"));
+            if gateway_mode {
+                request = request
+                    .bearer_auth("gateway-secret")
+                    .header("x-morphz-principal", "custom-human");
             }
+            let response = request.send().await.unwrap();
+            assert_eq!(
+                response.status().as_u16(),
+                if gateway_mode { 401 } else { 200 },
+                "tokenless local default access must not become gateway operator authority"
+            );
             server.abort();
         }
     }
@@ -15441,18 +15266,13 @@ mod tests {
         assert!(!websocket_may_subscribe_globally(
             &state,
             &gateway_headers(Some("site-user-1")),
-            None
         ));
         let mut operator_headers = HeaderMap::new();
         operator_headers.insert(
             header::AUTHORIZATION,
             "Bearer dashboard-secret".parse().unwrap(),
         );
-        assert!(websocket_may_subscribe_globally(
-            &state,
-            &operator_headers,
-            None
-        ));
+        assert!(websocket_may_subscribe_globally(&state, &operator_headers));
         let unauthorized = handle_status(
             State(Arc::clone(&state)),
             HeaderMap::new(),
@@ -15471,7 +15291,6 @@ mod tests {
             State(Arc::clone(&state)),
             gateway_headers(Some("site-user-1")),
             Query(RuntimeOverviewHttpQuery {
-                token: None,
                 include_archived: false,
                 context_limit: Some(10),
                 sessions_per_context: Some(4),
@@ -15513,7 +15332,6 @@ mod tests {
             State(Arc::clone(&state)),
             dashboard_headers(),
             Query(RuntimeOverviewHttpQuery {
-                token: None,
                 include_archived: false,
                 context_limit: Some(10),
                 sessions_per_context: Some(4),
@@ -15824,7 +15642,6 @@ mod tests {
             State(Arc::clone(&state)),
             dashboard_headers(),
             Query(SessionListQuery {
-                token: None,
                 include_archived: true,
                 ..Default::default()
             }),
@@ -15849,7 +15666,6 @@ mod tests {
             State(Arc::clone(&state)),
             gateway_headers(Some("site-user-1")),
             Query(SessionListQuery {
-                token: None,
                 include_archived: true,
                 ..Default::default()
             }),
@@ -15874,7 +15690,6 @@ mod tests {
             State(Arc::clone(&state)),
             dashboard_headers(),
             Query(PrincipalDirectoryQuery {
-                token: None,
                 query: "site-user".to_string(),
                 cursor: None,
                 limit: Some(20),
@@ -15897,7 +15712,6 @@ mod tests {
             State(Arc::clone(&state)),
             dashboard_headers(),
             Query(PrincipalDirectoryQuery {
-                token: None,
                 query: "wechat".to_string(),
                 cursor: None,
                 limit: Some(20),
@@ -15936,7 +15750,6 @@ mod tests {
             Path("site-user-1".to_string()),
             dashboard_headers(),
             Query(OperatorPrincipalSessionsQuery {
-                token: None,
                 include_archived: true,
                 ..Default::default()
             }),
@@ -15950,7 +15763,6 @@ mod tests {
             Path("gateway-session-a".to_string()),
             dashboard_headers(),
             Query(AuthQuery {
-                token: None,
                 session_id: None,
                 principal_id: Some("site-user-1".to_string()),
                 ..Default::default()
@@ -15994,40 +15806,26 @@ mod tests {
             ))
             .await
             .unwrap();
-        for (headers, token, principal_id, expected) in [
-            (dashboard_headers(), None, None, StatusCode::OK),
-            (
-                HeaderMap::new(),
-                Some("dashboard-secret".to_string()),
-                None,
-                StatusCode::OK,
-            ),
-            (
-                gateway_headers(Some("site-user-1")),
-                None,
-                None,
-                StatusCode::OK,
-            ),
+        for (headers, principal_id, expected) in [
+            (dashboard_headers(), None, StatusCode::OK),
+            (gateway_headers(Some("site-user-1")), None, StatusCode::OK),
             (
                 gateway_headers(Some("site-user-2")),
-                None,
                 None,
                 StatusCode::FORBIDDEN,
             ),
             (
                 dashboard_headers(),
-                None,
                 Some("site-user-2".to_string()),
                 StatusCode::FORBIDDEN,
             ),
-            (HeaderMap::new(), None, None, StatusCode::UNAUTHORIZED),
+            (HeaderMap::new(), None, StatusCode::UNAUTHORIZED),
         ] {
             let response = handle_get_session_events(
                 State(Arc::clone(&state)),
                 Path("gateway-session-a".to_string()),
                 headers.clone(),
                 Query(EventQuery {
-                    token: token.clone(),
                     principal_id: principal_id.clone(),
                     conversation_only: true,
                     ..Default::default()
@@ -16052,7 +15850,6 @@ mod tests {
                 Path("gateway-session-a".to_string()),
                 headers.clone(),
                 Query(SessionTimelineHttpQuery {
-                    token: token.clone(),
                     principal_id: principal_id.clone(),
                     ..Default::default()
                 }),
@@ -16067,7 +15864,6 @@ mod tests {
                 )),
                 headers,
                 Query(AuthQuery {
-                    token,
                     principal_id,
                     ..Default::default()
                 }),
@@ -16156,7 +15952,7 @@ mod tests {
             .into_response();
             assert_eq!(write.status(), expected);
         }
-        let projection = handle_get_session_context_projection(
+        let projection = handle_get_session_context(
             State(Arc::clone(&state)),
             Path("gateway-session-a".to_string()),
             dashboard_headers(),
@@ -16193,9 +15989,15 @@ mod tests {
             .await
             .is_err());
 
-        // Participant policy presets must be reversible without borrowing
-        // Dashboard authority. Explicit null restores Runtime inheritance;
-        // omission leaves the previously selected preset unchanged.
+        // Participant policy presets live on `PATCH /api/sessions/:id/policy`
+        // and use explicit `"inherit"` instead of nullable permission_mode.
+        assert!(
+            serde_json::from_value::<UpdateSessionRequest>(json!({
+                "permission_mode": "request_approval"
+            }))
+            .is_err(),
+            "regular session update must reject policy fields"
+        );
         for (principal, patch, expected_status, expected_mode) in [
             (
                 "site-user-1",
@@ -16205,25 +16007,19 @@ mod tests {
             ),
             (
                 "site-user-2",
-                json!({"permission_mode":null}),
+                json!({"permission_mode":"inherit"}),
                 StatusCode::FORBIDDEN,
                 Some(crate::permission::PermissionMode::RequestApproval),
             ),
             (
                 "site-user-1",
-                json!({"title":"Main"}),
-                StatusCode::OK,
-                Some(crate::permission::PermissionMode::RequestApproval),
-            ),
-            (
-                "site-user-1",
-                json!({"permission_mode":null}),
+                json!({"permission_mode":"inherit"}),
                 StatusCode::OK,
                 None,
             ),
             (
                 "site-user-1",
-                json!({"permission_mode":null}),
+                json!({"permission_mode":"inherit"}),
                 StatusCode::OK,
                 None,
             ),
@@ -16234,7 +16030,7 @@ mod tests {
                 None,
             ),
         ] {
-            let response = handle_update_session(
+            let response = handle_update_session_policy(
                 State(Arc::clone(&state)),
                 Path("gateway-session-a".into()),
                 gateway_headers(Some(principal)),
@@ -16254,6 +16050,19 @@ mod tests {
                 expected_mode
             );
         }
+        let rename_response = handle_update_session(
+            State(Arc::clone(&state)),
+            Path("gateway-session-a".into()),
+            gateway_headers(Some("site-user-1")),
+            Query(AuthQuery::default()),
+            Json(UpdateSessionRequest {
+                title: Some("Main".into()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(rename_response.status(), StatusCode::OK);
 
         // A Dashboard Operator may change the Session's Evaluation model as
         // control-plane policy without impersonating its participant.
@@ -16267,10 +16076,6 @@ mod tests {
                 status: None,
                 model_alias: Some("fixture-model".to_string()),
                 reasoning_effort: None,
-                permission_mode: None,
-                sandbox_mode: None,
-                default_target_id: None,
-                context_sharing: None,
             }),
         )
         .await
@@ -16291,7 +16096,6 @@ mod tests {
             Path("site-user-1".to_string()),
             dashboard_headers(),
             Query(OperatorPrincipalSessionsQuery {
-                token: None,
                 include_archived: true,
                 ..Default::default()
             }),
@@ -16312,22 +16116,15 @@ mod tests {
         assert_eq!(refreshed["model_alias"], "fixture-model");
 
         // Session context sharing is also an Operator-owned control-plane
-        // policy. It may be changed while observing another Principal without
-        // granting authorship over that Session.
-        let operator_sharing_update = handle_update_session(
+        // policy on `PATCH /api/sessions/:id/policy`.
+        let operator_sharing_update = handle_update_session_policy(
             State(Arc::clone(&state)),
             Path("gateway-session-a".to_string()),
             dashboard_headers(),
             Query(AuthQuery::default()),
-            Json(UpdateSessionRequest {
-                title: None,
-                status: None,
-                model_alias: None,
-                reasoning_effort: None,
-                permission_mode: None,
-                sandbox_mode: None,
-                default_target_id: None,
+            Json(UpdateSessionPolicyRequest {
                 context_sharing: Some(crate::memory::SessionContextSharing::Isolated),
+                ..Default::default()
             }),
         )
         .await
@@ -16342,20 +16139,14 @@ mod tests {
                 .context_sharing,
             crate::memory::SessionContextSharing::Isolated
         );
-        let participant_sharing_update = handle_update_session(
+        let participant_sharing_update = handle_update_session_policy(
             State(Arc::clone(&state)),
             Path("gateway-session-a".to_string()),
             gateway_headers(Some("site-user-1")),
             Query(AuthQuery::default()),
-            Json(UpdateSessionRequest {
-                title: None,
-                status: None,
-                model_alias: None,
-                reasoning_effort: None,
-                permission_mode: None,
-                sandbox_mode: None,
-                default_target_id: None,
+            Json(UpdateSessionPolicyRequest {
                 context_sharing: Some(crate::memory::SessionContextSharing::Shared),
+                ..Default::default()
             }),
         )
         .await
@@ -16371,13 +16162,7 @@ mod tests {
             Query(AuthQuery::default()),
             Json(UpdateSessionRequest {
                 title: Some("Operator must not rewrite this".to_string()),
-                status: None,
-                model_alias: None,
-                reasoning_effort: None,
-                permission_mode: None,
-                sandbox_mode: None,
-                default_target_id: None,
-                context_sharing: None,
+                ..Default::default()
             }),
         )
         .await
@@ -16392,7 +16177,6 @@ mod tests {
             Path("gateway-session-a".to_string()),
             dashboard_headers(),
             Query(AuthQuery {
-                token: None,
                 session_id: None,
                 principal_id: Some("site-user-1".to_string()),
                 ..Default::default()
@@ -19630,14 +19414,8 @@ account = "xai-account"
             HeaderMap::new(),
             Query(AuthQuery::default()),
             Json(UpdateSessionRequest {
-                title: None,
-                status: None,
                 model_alias: Some("fixture-model".to_string()),
-                reasoning_effort: None,
-                permission_mode: None,
-                sandbox_mode: None,
-                default_target_id: None,
-                context_sharing: None,
+                ..Default::default()
             }),
         )
         .await
@@ -19661,14 +19439,8 @@ account = "xai-account"
             HeaderMap::new(),
             Query(AuthQuery::default()),
             Json(UpdateSessionRequest {
-                title: None,
-                status: None,
-                model_alias: None,
                 reasoning_effort: Some("high".to_string()),
-                permission_mode: None,
-                sandbox_mode: None,
-                default_target_id: None,
-                context_sharing: None,
+                ..Default::default()
             }),
         )
         .await
@@ -19685,20 +19457,14 @@ account = "xai-account"
             Some("high")
         );
 
-        let permissions = handle_update_session(
+        let permissions = handle_update_session_policy(
             State(Arc::clone(&state)),
             Path(session_id.to_string()),
             HeaderMap::new(),
             Query(AuthQuery::default()),
-            Json(UpdateSessionRequest {
-                title: None,
-                status: None,
-                model_alias: None,
-                reasoning_effort: None,
-                permission_mode: Some(Some(crate::permission::PermissionMode::FullAccess)),
-                sandbox_mode: None,
-                default_target_id: None,
-                context_sharing: None,
+            Json(UpdateSessionPolicyRequest {
+                permission_mode: Some(SessionPermissionModePatch::FullAccess),
+                ..Default::default()
             }),
         )
         .await
@@ -19723,20 +19489,14 @@ account = "xai-account"
             None
         );
 
-        let target = handle_update_session(
+        let target = handle_update_session_policy(
             State(Arc::clone(&state)),
             Path(session_id.to_string()),
             HeaderMap::new(),
             Query(AuthQuery::default()),
-            Json(UpdateSessionRequest {
-                title: None,
-                status: None,
-                model_alias: None,
-                reasoning_effort: None,
-                permission_mode: None,
-                sandbox_mode: None,
+            Json(UpdateSessionPolicyRequest {
                 default_target_id: Some("edge-dashboard-session".to_string()),
-                context_sharing: None,
+                ..Default::default()
             }),
         )
         .await
@@ -19774,20 +19534,37 @@ account = "xai-account"
         assert_eq!(availability["ready"], true);
         assert_eq!(availability["onboarding"]["required"], false);
 
+        let inherit_target = handle_update_session_policy(
+            State(Arc::clone(&state)),
+            Path(session_id.to_string()),
+            HeaderMap::new(),
+            Query(AuthQuery::default()),
+            Json(UpdateSessionPolicyRequest {
+                default_target_id: Some("inherit".to_string()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(inherit_target.status(), StatusCode::OK);
+        assert_eq!(
+            runtime
+                .get_session(session_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .default_target_id,
+            None
+        );
+
         let rejected = handle_update_session(
             State(Arc::clone(&state)),
             Path(session_id.to_string()),
             HeaderMap::new(),
             Query(AuthQuery::default()),
             Json(UpdateSessionRequest {
-                title: None,
-                status: None,
                 model_alias: Some("missing-model".to_string()),
-                reasoning_effort: None,
-                permission_mode: None,
-                sandbox_mode: None,
-                default_target_id: None,
-                context_sharing: None,
+                ..Default::default()
             }),
         )
         .await
@@ -19810,14 +19587,9 @@ account = "xai-account"
             HeaderMap::new(),
             Query(AuthQuery::default()),
             Json(UpdateSessionRequest {
-                title: None,
-                status: None,
                 model_alias: Some(String::new()),
                 reasoning_effort: Some("provider_default".to_string()),
-                permission_mode: None,
-                sandbox_mode: None,
-                default_target_id: None,
-                context_sharing: None,
+                ..Default::default()
             }),
         )
         .await
@@ -20358,7 +20130,6 @@ account = "xai-account"
             Query(MessageAttachmentStagesQuery {
                 cursor: None,
                 limit: None,
-                token: None,
                 client_message_id: Some("attachment-client-message-1".to_string()),
             }),
         )
@@ -21115,7 +20886,6 @@ account = "xai-account"
             Path("context-test".to_string()),
             HeaderMap::new(),
             Query(AuthQuery {
-                token: None,
                 session_id: Some("api-observability-session".to_string()),
                 principal_id: None,
                 ..Default::default()
@@ -21141,7 +20911,6 @@ account = "xai-account"
             Path("context-test".to_string()),
             HeaderMap::new(),
             Query(ContextOverviewHttpQuery {
-                token: None,
                 session_id: Some("api-observability-session".to_string()),
                 include_scheduler_summary: None,
             }),
@@ -21164,7 +20933,6 @@ account = "xai-account"
             State(Arc::clone(&state)),
             HeaderMap::new(),
             Query(RuntimeOverviewHttpQuery {
-                token: None,
                 include_archived: false,
                 context_limit: Some(10),
                 sessions_per_context: Some(4),
@@ -21193,23 +20961,7 @@ account = "xai-account"
         assert!(runtime_overview_json["contexts"][0]["sessions"][0]["objectives"].is_array());
         assert!(runtime_overview_json["contexts"][0]["sessions"][0]["threads"].is_array());
 
-        let full_context = handle_get_session_context(
-            State(Arc::clone(&state)),
-            Path("api-observability-session".to_string()),
-            HeaderMap::new(),
-            Query(AuthQuery::default()),
-        )
-        .await
-        .into_response();
-        assert_eq!(full_context.status(), StatusCode::OK);
-        let full_context_body = axum::body::to_bytes(full_context.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let full_context_json: serde_json::Value =
-            serde_json::from_slice(&full_context_body).unwrap();
-        assert!(full_context_json["sexpr"].as_str().is_some());
-
-        let projection = handle_get_session_context_projection(
+        let projection = handle_get_session_context(
             State(Arc::clone(&state)),
             Path("api-observability-session".to_string()),
             HeaderMap::new(),
@@ -21269,7 +21021,6 @@ account = "xai-account"
             Path("context-test".to_string()),
             HeaderMap::new(),
             Query(SchedulerSnapshotHttpQuery {
-                token: None,
                 include_terminal: true,
                 limit: Some(100),
                 ..Default::default()
@@ -21294,7 +21045,6 @@ account = "xai-account"
             Path("context-test".to_string()),
             HeaderMap::new(),
             Query(EventHistoryHttpQuery {
-                token: None,
                 session_id: Some("api-observability-session".to_string()),
                 limit: Some(50),
                 ..EventHistoryHttpQuery::default()
@@ -21458,7 +21208,6 @@ account = "xai-account"
             Path("context-test".to_string()),
             HeaderMap::new(),
             Query(ModelUsageHttpQuery {
-                token: None,
                 session_id: Some("session-usage-http".to_string()),
                 before_sequence: None,
                 limit: Some(20),
@@ -22077,7 +21826,7 @@ account = "xai-account"
             Query(AuthQuery::default()),
             Json(MutateScheduleRequest {
                 model_selection: Default::default(),
-                action: "pause".to_string(),
+                action: ScheduleControlAction::Pause,
                 expected_revision: schedule.revision,
                 not_before: None,
                 interval_seconds: None,
@@ -22094,7 +21843,7 @@ account = "xai-account"
             Query(AuthQuery::default()),
             Json(MutateScheduleRequest {
                 model_selection: Default::default(),
-                action: "pause".to_string(),
+                action: ScheduleControlAction::Pause,
                 expected_revision: schedule.revision,
                 not_before: None,
                 interval_seconds: None,
@@ -22424,7 +22173,6 @@ account = "xai-account"
             Path("context-test".to_string()),
             HeaderMap::new(),
             Query(RecallSearchHttpQuery {
-                token: None,
                 query: Some("阳光电源".to_string()),
                 start_time: None,
                 end_time: None,
@@ -22446,7 +22194,6 @@ account = "xai-account"
             Path(("context-test".to_string(), "frame-source".to_string())),
             HeaderMap::new(),
             Query(FrameRecallHttpQuery {
-                token: None,
                 depth: Some(2),
                 direction: Some(FrameRecallDirection::Both),
                 include_bodies: Some(true),
@@ -22473,7 +22220,7 @@ account = "xai-account"
             Json(MutateFrameLifecycleRequest {
                 session_id: "api-recall-session".to_string(),
                 expected_version: 1,
-                action: "protect".to_string(),
+                action: FrameLifecycleAction::Protect,
                 reason: Some("保留归纳结果".to_string()),
             }),
         )
@@ -22564,7 +22311,6 @@ account = "xai-account"
             Path("context-test".to_string()),
             HeaderMap::new(),
             Query(DialogueHistorySearchHttpQuery {
-                token: None,
                 principal_id: None,
                 query: "dialogue-search-sentinel".to_string(),
                 limit: Some(20),
@@ -22653,7 +22399,6 @@ account = "xai-account"
             Query(EventQuery {
                 lane: None,
                 head_only: false,
-                token: None,
                 principal_id: None,
                 after_sequence: None,
                 before_sequence: None,
@@ -22688,7 +22433,6 @@ account = "xai-account"
             Query(EventQuery {
                 lane: None,
                 head_only: false,
-                token: None,
                 principal_id: None,
                 after_sequence: None,
                 before_sequence: Some(cursor),
@@ -23103,7 +22847,6 @@ account = "xai-account"
             Query(EventQuery {
                 lane: None,
                 head_only: false,
-                token: None,
                 principal_id: None,
                 after_sequence: None,
                 before_sequence: None,
@@ -23297,5 +23040,393 @@ account = "xai-account"
         .await
         .into_response();
         assert_eq!(mismatched_mount.status(), StatusCode::CONFLICT);
+    }
+
+    #[test]
+    fn clean_slate_admin_namespace_and_query_token_invariants_hold() {
+        let web_src = include_str!("web.rs");
+        let io_src = include_str!("web_session_io.rs");
+        let traj_src = include_str!("web_trajectories.rs");
+        let lanes_src = include_str!("web_session_lanes.rs");
+
+        // 1. Zero structs declare a bare `token` or `query_token` field, zero Query structs
+        //    declare any `*token*` field, and zero handlers/helpers take `query_token`.
+        let mut checked_query_structs = 0usize;
+        for (name, src) in [
+            ("web.rs", web_src),
+            ("web_session_io.rs", io_src),
+            ("web_trajectories.rs", traj_src),
+            ("web_session_lanes.rs", lanes_src),
+        ] {
+            let prod_part = src.split("\n#[cfg(test)]").next().unwrap_or(src);
+            assert!(
+                !prod_part.contains("query_token"),
+                "{name} still references legacy `query_token` parameter or field"
+            );
+            assert!(
+                !prod_part.contains("AgentRom") && !prod_part.contains("agent_rom"),
+                "{name} still references legacy AgentRom/agent_rom symbol"
+            );
+
+            let mut extracted_query_types = std::collections::BTreeSet::new();
+            for chunk in prod_part.split("Query<").skip(1) {
+                if let Some(ty) = chunk
+                    .split('>')
+                    .next()
+                    .and_then(|raw| raw.trim().rsplit("::").next())
+                {
+                    extracted_query_types.insert(ty.trim().to_string());
+                }
+            }
+
+            for chunk in prod_part.split("struct ").skip(1) {
+                let struct_name = chunk
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or("");
+                if struct_name.is_empty() {
+                    continue;
+                }
+                let Some(after_open) = chunk.split('{').nth(1) else {
+                    continue;
+                };
+                let Some(body) = after_open.split('}').next() else {
+                    continue;
+                };
+                let is_query_struct =
+                    struct_name.ends_with("Query") || extracted_query_types.contains(struct_name);
+                if is_query_struct {
+                    checked_query_structs += 1;
+                }
+                for raw_line in body.lines() {
+                    let line = raw_line.split("//").next().unwrap_or("").trim();
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    let Some((lhs, _rhs)) = line.split_once(':') else {
+                        continue;
+                    };
+                    let field_name = lhs.split_whitespace().last().unwrap_or("").trim();
+                    assert!(
+                        field_name != "token" && field_name != "query_token",
+                        "{name} struct `{struct_name}` still declares forbidden field `{field_name}`"
+                    );
+                    if is_query_struct {
+                        assert!(
+                            !field_name.to_ascii_lowercase().contains("token"),
+                            "{name} Query struct `{struct_name}` declares URL token field `{field_name}`"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            checked_query_structs >= 20,
+            "expected to inspect at least 20 Query structs, inspected {checked_query_structs}"
+        );
+
+        // 2. Every handler gated at entry by `if !is_operator_authorized(` (in web.rs or web_trajectories.rs)
+        // must only be mounted under `/api/admin/*` (or `/metrics`).
+        let mut operator_only_handlers = std::collections::BTreeSet::new();
+        for src in [web_src, traj_src] {
+            let prod_part = src.split("\n#[cfg(test)]").next().unwrap_or(src);
+            for chunk in prod_part.split("async fn ") {
+                let Some(fn_name) = chunk
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .filter(|n| n.starts_with("handle_"))
+                else {
+                    continue;
+                };
+                let body = chunk.split('{').nth(1).unwrap_or("");
+                let head: String = body.lines().take(12).collect::<Vec<_>>().join("\n");
+                if head.contains("if !is_operator_authorized(") {
+                    operator_only_handlers.insert(fn_name.to_string());
+                }
+            }
+        }
+        assert!(
+            operator_only_handlers.len() >= 40,
+            "expected at least 40 operator-only handlers, found {}",
+            operator_only_handlers.len()
+        );
+
+        let router_section = web_src
+            .split("let app = Router::new()")
+            .nth(1)
+            .and_then(|s| s.split(".fallback(").next())
+            .expect("Router::new() section");
+        let custom_section = web_src
+            .split("fn custom_operator_routes()")
+            .nth(1)
+            .and_then(|s| s.split("\nfn ").next())
+            .expect("custom_operator_routes section");
+        let combined_routes = format!("{router_section}\n{custom_section}");
+        for segment in combined_routes.split(".route(").skip(1) {
+            let Some(first_quote) = segment.find('"') else {
+                continue;
+            };
+            let rest = &segment[first_quote + 1..];
+            let Some(end_quote) = rest.find('"') else {
+                continue;
+            };
+            let path = &rest[..end_quote];
+            let call_part = rest[end_quote + 1..]
+                .split(".layer(")
+                .next()
+                .unwrap_or(&rest[end_quote + 1..]);
+            for handler in &operator_only_handlers {
+                let needle_plain = format!("({handler})");
+                let needle_mod = format!("::{handler})");
+                if call_part.contains(&needle_plain) || call_part.contains(&needle_mod) {
+                    assert!(
+                        path == "/metrics" || path.starts_with("/api/admin/"),
+                        "operator-only handler `{handler}` mounted outside /api/admin/* at `{path}`"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn session_policy_split_context_merge_and_turn_cancel_routes_behave_cleanly() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let (_state, runtime) =
+            test_state_at_with_workers(&temp.path().join("clean_slate_routes.sqlite"), true).await;
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let addr = format!("127.0.0.1:{port}");
+        let base_url = format!("http://{addr}");
+        let server = Server::new(
+            runtime,
+            ServerDefaults {
+                agent_id: "agent-test".into(),
+                context_id: "context-test".into(),
+            },
+        )
+        .with_identity(ServerIdentityConfig {
+            mode: ServerIdentityMode::TrustedGateway,
+            provider_id: "clean-slate-gw".into(),
+            service_token_env: "MORPHZ_CLEAN_SLATE_GW_TEST".into(),
+        });
+        server
+            .start_with_auth_tokens(
+                &addr,
+                Some("dash-secret-token".into()),
+                Some("gw-secret-token".into()),
+            )
+            .await
+            .unwrap();
+        let client = reqwest::Client::new();
+
+        // Create session via gateway principal
+        let create_resp = client
+            .post(format!("{base_url}/api/sessions"))
+            .bearer_auth("gw-secret-token")
+            .header("x-morphz-principal", "alice")
+            .json(&json!({"id":"sess-clean","title":"Initial"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), StatusCode::CREATED);
+
+        // 1. PATCH /api/sessions/:id rejects policy fields via deny_unknown_fields
+        let bad_patch = client
+            .patch(format!("{base_url}/api/sessions/sess-clean"))
+            .bearer_auth("gw-secret-token")
+            .header("x-morphz-principal", "alice")
+            .json(&json!({"permission_mode":"request_approval"}))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                bad_patch.status(),
+                StatusCode::UNPROCESSABLE_ENTITY | StatusCode::BAD_REQUEST
+            ),
+            "expected 400/422 for unknown field on PATCH /api/sessions/:id, got {}",
+            bad_patch.status()
+        );
+
+        // 2. PATCH /api/sessions/:id/policy updates all public policy fields, rejects invalid enums,
+        //    and enforces Operator-only authority on `context_sharing`.
+        for mode in ["request_approval", "auto_review", "full_access"] {
+            let set_policy = client
+                .patch(format!("{base_url}/api/sessions/sess-clean/policy"))
+                .bearer_auth("gw-secret-token")
+                .header("x-morphz-principal", "alice")
+                .json(&json!({"permission_mode": mode}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(set_policy.status(), StatusCode::OK);
+            let set_json: serde_json::Value = set_policy.json().await.unwrap();
+            assert_eq!(set_json["permission_mode"], mode);
+        }
+
+        let reject_custom = client
+            .patch(format!("{base_url}/api/sessions/sess-clean/policy"))
+            .bearer_auth("gw-secret-token")
+            .header("x-morphz-principal", "alice")
+            .json(&json!({"permission_mode":"custom"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reject_custom.status(), StatusCode::BAD_REQUEST);
+
+        for sandbox in ["workspace-write", "danger-full-access"] {
+            let set_sbx = client
+                .patch(format!("{base_url}/api/sessions/sess-clean/policy"))
+                .bearer_auth("gw-secret-token")
+                .header("x-morphz-principal", "alice")
+                .json(&json!({"sandbox_mode": sandbox}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(set_sbx.status(), StatusCode::OK);
+            let sbx_json: serde_json::Value = set_sbx.json().await.unwrap();
+            assert_eq!(sbx_json["sandbox_mode"], sandbox);
+        }
+
+        for invalid_sbx in ["read_only", "workspace_write", "full_access"] {
+            let bad_sbx = client
+                .patch(format!("{base_url}/api/sessions/sess-clean/policy"))
+                .bearer_auth("gw-secret-token")
+                .header("x-morphz-principal", "alice")
+                .json(&json!({"sandbox_mode": invalid_sbx}))
+                .send()
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    bad_sbx.status(),
+                    StatusCode::UNPROCESSABLE_ENTITY | StatusCode::BAD_REQUEST
+                ),
+                "expected 400/422 for invalid sandbox_mode `{invalid_sbx}`, got {}",
+                bad_sbx.status()
+            );
+        }
+
+        let inherit_policy = client
+            .patch(format!("{base_url}/api/sessions/sess-clean/policy"))
+            .bearer_auth("gw-secret-token")
+            .header("x-morphz-principal", "alice")
+            .json(&json!({"permission_mode":"inherit","default_target_id":"inherit"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(inherit_policy.status(), StatusCode::OK);
+        let inherit_json: serde_json::Value = inherit_policy.json().await.unwrap();
+        assert!(inherit_json["permission_mode"].is_null());
+        assert!(inherit_json["default_target_id"].is_null());
+
+        let sharing_forbidden = client
+            .patch(format!("{base_url}/api/sessions/sess-clean/policy"))
+            .bearer_auth("gw-secret-token")
+            .header("x-morphz-principal", "alice")
+            .json(&json!({"context_sharing":"isolated"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sharing_forbidden.status(), StatusCode::FORBIDDEN);
+
+        let invalid_sharing = client
+            .patch(format!("{base_url}/api/sessions/sess-clean/policy"))
+            .bearer_auth("dash-secret-token")
+            .json(&json!({"context_sharing":"read_only"}))
+            .send()
+            .await
+            .unwrap();
+        assert!(matches!(
+            invalid_sharing.status(),
+            StatusCode::UNPROCESSABLE_ENTITY | StatusCode::BAD_REQUEST
+        ));
+
+        for sharing in ["isolated", "shared"] {
+            let sharing_ok = client
+                .patch(format!("{base_url}/api/sessions/sess-clean/policy"))
+                .bearer_auth("dash-secret-token")
+                .json(&json!({"context_sharing": sharing}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(sharing_ok.status(), StatusCode::OK);
+            let sharing_json: serde_json::Value = sharing_ok.json().await.unwrap();
+            assert_eq!(sharing_json["context_sharing"], sharing);
+        }
+
+        // 3. GET /api/sessions/:id/context returns structured projection; /context/projection is 404;
+        //    /api/admin/sessions/:id/context-encoding requires operator token.
+        let ctx_resp = client
+            .get(format!("{base_url}/api/sessions/sess-clean/context"))
+            .bearer_auth("gw-secret-token")
+            .header("x-morphz-principal", "alice")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ctx_resp.status(), StatusCode::OK);
+        let ctx_json: serde_json::Value = ctx_resp.json().await.unwrap();
+        assert!(ctx_json["state"]["frames"].is_array());
+
+        let old_proj = client
+            .get(format!(
+                "{base_url}/api/sessions/sess-clean/context/projection"
+            ))
+            .bearer_auth("gw-secret-token")
+            .header("x-morphz-principal", "alice")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(old_proj.status(), StatusCode::NOT_FOUND);
+
+        let enc_denied = client
+            .get(format!(
+                "{base_url}/api/admin/sessions/sess-clean/context-encoding"
+            ))
+            .bearer_auth("gw-secret-token")
+            .header("x-morphz-principal", "alice")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(enc_denied.status(), StatusCode::UNAUTHORIZED);
+
+        let enc_ok = client
+            .get(format!(
+                "{base_url}/api/admin/sessions/sess-clean/context-encoding"
+            ))
+            .bearer_auth("dash-secret-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(enc_ok.status(), StatusCode::OK);
+
+        // 4. POST /api/sessions/:id/turns/:root/thread is 405 Method Not Allowed, while /cancel routes to cancel handler (404 for nonexistent turn).
+        let old_turn_post = client
+            .post(format!(
+                "{base_url}/api/sessions/sess-clean/turns/nonexistent-root/thread"
+            ))
+            .bearer_auth("gw-secret-token")
+            .header("x-morphz-principal", "alice")
+            .json(&json!({"expected_revision":1}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(old_turn_post.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        let new_turn_cancel = client
+            .post(format!(
+                "{base_url}/api/sessions/sess-clean/turns/nonexistent-root/cancel"
+            ))
+            .bearer_auth("gw-secret-token")
+            .header("x-morphz-principal", "alice")
+            .json(&json!({"expected_revision":1}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(new_turn_cancel.status(), StatusCode::NOT_FOUND);
+
+        server.shutdown(Duration::from_secs(1)).await;
     }
 }

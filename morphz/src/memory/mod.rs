@@ -9304,47 +9304,7 @@ pub trait CustomStore: Send + Sync {
         Option<crate::context::ThreadCustomManifest>,
         Box<dyn std::error::Error + Send + Sync>,
     >;
-
-    /// Legacy source-compatible call names, delegated to canonical Custom storage.
-    async fn get_agent_rom(
-        &self,
-        key: &crate::context::CustomKey,
-    ) -> Result<Option<crate::context::Custom>, Box<dyn std::error::Error + Send + Sync>> {
-        self.get_custom(key).await
-    }
-    async fn list_agent_rom(
-        &self,
-        agent_id: &str,
-        principal_scope: Option<&str>,
-    ) -> Result<Vec<crate::context::Custom>, Box<dyn std::error::Error + Send + Sync>> {
-        self.list_custom(agent_id, principal_scope).await
-    }
-    async fn put_agent_rom(
-        &self,
-        command: crate::context::PutCustomCommand,
-        actor_authority_id: &str,
-    ) -> Result<crate::context::CustomMutation, Box<dyn std::error::Error + Send + Sync>> {
-        self.put_custom(command, actor_authority_id).await
-    }
-    async fn bind_thread_rom(
-        &self,
-        thread_id: &str,
-    ) -> Result<crate::context::ThreadCustomManifest, Box<dyn std::error::Error + Send + Sync>>
-    {
-        self.bind_thread_custom(thread_id).await
-    }
-    async fn get_thread_rom(
-        &self,
-        thread_id: &str,
-    ) -> Result<
-        Option<crate::context::ThreadCustomManifest>,
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
-        self.get_thread_custom(thread_id).await
-    }
 }
-
-pub use CustomStore as AgentRomStore;
 
 /// Exact packages required by unfinished durable work, read in one database
 /// snapshot. Historical bindings alone do not keep executables installed.

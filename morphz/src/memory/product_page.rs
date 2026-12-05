@@ -242,7 +242,7 @@ macro_rules! custom_query {
     ($db:ty,$agent:expr,$scope:expr,$page:expr) => {{
         (|| -> Result<sqlx::QueryBuilder<'static,$db>, crate::memory::product_page::Error> {
             let page=$page;let key=page.key()?;
-            let mut q=sqlx::QueryBuilder::<$db>::new("SELECT h.entry_id,h.agent_id,h.namespace,h.principal_scope,v.revision,v.schema_tag,v.content_hash,v.enabled,v.created_at FROM agent_rom_heads h JOIN agent_rom_versions v ON v.entry_id=h.entry_id AND v.revision=h.current_revision WHERE h.agent_id=");
+            let mut q=sqlx::QueryBuilder::<$db>::new("SELECT h.entry_id,h.agent_id,h.namespace,h.principal_scope,v.revision,v.schema_tag,v.content_hash,v.enabled,v.created_at FROM agent_custom_heads h JOIN agent_custom_versions v ON v.entry_id=h.entry_id AND v.revision=h.current_revision WHERE h.agent_id=");
             q.push_bind($agent.to_owned());
             if let Some(scope)=$scope {q.push(" AND h.principal_scope=").push_bind(scope.to_owned());} else {q.push(" AND h.principal_scope IS NULL");}
             if let Some(key)=key {q.push(" AND (h.namespace,h.entry_id)>(").push_bind(key.clock).push(",").push_bind(key.id).push(")");}
@@ -378,7 +378,7 @@ const INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_product_cancel_job ON execution_jobs(activation_id,created_at,id) WHERE status IN ('queued','running','waiting_approval')",
     "CREATE INDEX IF NOT EXISTS idx_product_active_session ON thread_activations(context_id,session_id,created_at,id) WHERE status IN ('queued','running')",
     "CREATE INDEX IF NOT EXISTS idx_product_cancel_session ON threads(context_id,session_id,created_at,id) WHERE status='open'",
-    "CREATE INDEX IF NOT EXISTS idx_product_custom_scope ON agent_rom_heads(agent_id,principal_scope,namespace,entry_id)",
+    "CREATE INDEX IF NOT EXISTS idx_product_custom_scope ON agent_custom_heads(agent_id,principal_scope,namespace,entry_id)",
     "CREATE INDEX IF NOT EXISTS idx_product_job_owner ON execution_jobs(initiating_principal_id,created_at,id)",
     "CREATE INDEX IF NOT EXISTS idx_product_job_owner_live ON execution_jobs(initiating_principal_id,created_at,id) WHERE status IN ('queued','running','waiting_approval')",
     "CREATE INDEX IF NOT EXISTS idx_product_job_owner_status ON execution_jobs(initiating_principal_id,status,created_at,id)",

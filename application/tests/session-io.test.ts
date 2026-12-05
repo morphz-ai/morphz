@@ -224,7 +224,7 @@ test("typed image upload resumes after lost acknowledgements without rewriting o
       response.end(JSON.stringify(data));
     };
     assert.equal(request.headers.authorization, "Bearer test-only");
-    if (path === "/api/status") return send(200, { model: "fixture" });
+    if (path === "/api/admin/status") return send(200, { model: "fixture" });
     if (path === "/api/session-io/capabilities")
       return send(200, {
         enabled: true,

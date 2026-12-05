@@ -105,18 +105,18 @@ async fn postgres_legacy_mount_and_two_independent_store_instances() {
     // Reconstruct only the pre-Custom boundary; all existing identity/work rows remain.
     let mut tx = pool.begin().await.unwrap();
     for table in [
-        "thread_rom_bindings",
-        "thread_rom_mounts",
-        "agent_rom_command_receipts",
-        "agent_rom_versions",
-        "agent_rom_heads",
+        "thread_custom_bindings",
+        "thread_custom_mounts",
+        "agent_custom_command_receipts",
+        "agent_custom_versions",
+        "agent_custom_heads",
     ] {
         sqlx::query(&format!("DROP TABLE {table}"))
             .execute(&mut *tx)
             .await
             .unwrap();
     }
-    sqlx::query("DELETE FROM schema_migrations WHERE version IN ('20261002_01_agent_rom','20261002_02_agent_rom_authoring_state')")
+    sqlx::query("DELETE FROM schema_migrations WHERE version IN ('20261002_01_agent_rom','20261002_02_agent_rom_authoring_state','20261206_01_agent_custom_tables')")
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -206,14 +206,35 @@ async fn postgres_legacy_mount_and_two_independent_store_instances() {
     let old = mounted.clone();
     drop(first);
     drop(second);
-    // Reconstruct the actual previous Custom schema, preserving its current head,
+    // Reconstruct the actual previous v1 `agent_rom_*` schema, preserving its current head,
     // historical version/receipt rows and Thread bindings for the upgrade.
-    sqlx::query("ALTER TABLE agent_rom_versions DROP COLUMN canonical_authoring_state")
+    sqlx::query("ALTER TABLE agent_custom_versions DROP COLUMN canonical_authoring_state")
         .execute(&pool)
         .await
         .unwrap();
+    for idx in ["agent_custom_public_key", "agent_custom_private_key"] {
+        sqlx::query(&format!("DROP INDEX IF EXISTS {idx}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    for (new_table, old_table) in [
+        ("thread_custom_bindings", "thread_rom_bindings"),
+        ("thread_custom_mounts", "thread_rom_mounts"),
+        (
+            "agent_custom_command_receipts",
+            "agent_rom_command_receipts",
+        ),
+        ("agent_custom_versions", "agent_rom_versions"),
+        ("agent_custom_heads", "agent_rom_heads"),
+    ] {
+        sqlx::query(&format!("ALTER TABLE {new_table} RENAME TO {old_table}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     sqlx::query(
-        "DELETE FROM schema_migrations WHERE version='20261002_02_agent_rom_authoring_state'",
+        "DELETE FROM schema_migrations WHERE version IN ('20261002_02_agent_rom_authoring_state','20261206_01_agent_custom_tables')",
     )
     .execute(&pool)
     .await
@@ -232,7 +253,7 @@ async fn postgres_legacy_mount_and_two_independent_store_instances() {
     );
     assert_eq!(upgraded.bind_thread_custom("new").await.unwrap(), old);
     let legacy_hash = sqlx::query_scalar::<_, String>(
-        "SELECT request_hash FROM agent_rom_command_receipts WHERE command_id='create'",
+        "SELECT request_hash FROM agent_custom_command_receipts WHERE command_id='create'",
     )
     .fetch_one(&pool)
     .await
@@ -283,9 +304,10 @@ async fn postgres_legacy_mount_and_two_independent_store_instances() {
         );
     }
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM schema_migrations WHERE version='20261002_02_agent_rom_authoring_state'").fetch_one(&pool).await.unwrap(), 1);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM schema_migrations WHERE version='20261206_01_agent_custom_tables'").fetch_one(&pool).await.unwrap(), 1);
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM agent_rom_versions WHERE canonical_authoring_state IS NULL"
+            "SELECT COUNT(*) FROM agent_custom_versions WHERE canonical_authoring_state IS NULL"
         )
         .fetch_one(&pool)
         .await

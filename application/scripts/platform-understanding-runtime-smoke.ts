@@ -176,7 +176,7 @@ try {
           );
         }, "Runtime Session");
         const projection = await fetch(
-          `${runtimeURL}/api/sessions/${sessionId}/context/projection`,
+          `${runtimeURL}/api/sessions/${sessionId}/context`,
           {
             headers: {
               Authorization: `Bearer ${token}`,
@@ -337,7 +337,7 @@ try {
     }
   }, "Runtime startup");
   const accountBinding = await fetch(
-    `${runtimeURL}/api/agents/default-agent/provider-accounts/stub`,
+    `${runtimeURL}/api/admin/agents/default-agent/provider-accounts/stub`,
     { method: "PUT", headers: { Authorization: `Bearer ${operatorToken}` } },
   );
   assert.equal(

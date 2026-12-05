@@ -3740,7 +3740,7 @@ export default function App() {
       && scope.contextId === selectedScopeRef.current.contextId
       && scope.sessionId === selectedScopeRef.current.sessionId
     try {
-      const nextStatus = await DASHBOARD_API.get<RuntimeStatus>('/api/status')
+      const nextStatus = await DASHBOARD_API.get<RuntimeStatus>('/api/admin/status')
       const next = await readNavigationHead<AgentRecord, ContextRecord, SessionRecord>(DASHBOARD_API, {
         ...scope, principalId, defaultContextId: nextStatus.context_id, defaultAgentId: nextStatus.agent_id,
         ...directoryDemandRef.current,
@@ -3875,7 +3875,7 @@ export default function App() {
     try {
       const params = new URLSearchParams({limit: '64', expected_revision: String(snapshot.group.revision)})
       if (cursor) params.set('cursor', cursor)
-      const page = await DASHBOARD_API.get<{group: SchedulerThreadGroupSnapshot['group']; members: SchedulerThreadGroupSnapshot['members']; outcomes: SchedulerThreadGroupSnapshot['outcomes']; next_cursor: string | null; has_more: boolean}>(`/api/contexts/${encodeURIComponent(contextId)}/thread-groups/${encodeURIComponent(snapshot.group.id)}/members?${params}`)
+      const page = await DASHBOARD_API.get<{group: SchedulerThreadGroupSnapshot['group']; members: SchedulerThreadGroupSnapshot['members']; outcomes: SchedulerThreadGroupSnapshot['outcomes']; next_cursor: string | null; has_more: boolean}>(`/api/admin/contexts/${encodeURIComponent(contextId)}/thread-groups/${encodeURIComponent(snapshot.group.id)}/members?${params}`)
       if (activeViewRef.current !== 'scheduler' || contextId !== selectedScopeRef.current.contextId || principalId !== (principalScopeRef.current?.principal.id ?? '')) return
       if (page.members.length > 64 || page.group.id !== snapshot.group.id || page.group.revision !== snapshot.group.revision || (page.has_more && (!page.next_cursor || page.next_cursor === cursor))) throw new Error('Group member page boundary changed')
       setGroupMemberPages(before => {
@@ -3901,7 +3901,7 @@ export default function App() {
 
   const reloadRuntimeStatus = useCallback(async () => {
     try {
-      setStatus(await DASHBOARD_API.get<RuntimeStatus>('/api/status'))
+      setStatus(await DASHBOARD_API.get<RuntimeStatus>('/api/admin/status'))
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
@@ -4169,7 +4169,7 @@ export default function App() {
         })
       }
       const overviewRequest = own(readPlan.overview, () => DASHBOARD_API.get<ContextOverviewResponse>(
-        `/api/contexts/${encodeURIComponent(contextId)}/overview?session_id=${encodeURIComponent(sessionId)}&include_scheduler_summary=${includeTerminal ? 'false' : 'true'}`,
+        `/api/admin/contexts/${encodeURIComponent(contextId)}/overview?session_id=${encodeURIComponent(sessionId)}&include_scheduler_summary=${includeTerminal ? 'false' : 'true'}`,
       ).then(async snapshot => {
         if (!isCurrentScope()) return
         // In Dialogue/Scheduler the full snapshot is fetched in parallel.
@@ -4192,12 +4192,12 @@ export default function App() {
           return
         }
         const scheduler = await DASHBOARD_API.get<SchedulerSnapshot>(
-          `/api/contexts/${encodeURIComponent(contextId)}/scheduler?include_terminal=false&limit=${schedulerLimit}&include_job_details=false`,
+          `/api/admin/contexts/${encodeURIComponent(contextId)}/scheduler?include_terminal=false&limit=${schedulerLimit}&include_job_details=false`,
         )
         applySchedulerSnapshot(scheduler)
       }))
       const activityRequest = async () => {
-        const currentPath = `/api/contexts/${encodeURIComponent(contextId)}/scheduler?include_terminal=false&limit=50&include_job_details=false`
+        const currentPath = `/api/admin/contexts/${encodeURIComponent(contextId)}/scheduler?include_terminal=false&limit=50&include_job_details=false`
         const current = await DASHBOARD_API.get<SchedulerSnapshot>(currentPath)
         if (!isCurrentScope() || (principalScopeRef.current?.principal.id ?? '') !== readPrincipalId) return
         schedulerCurrentPageRef.current = {contextId,principalId:readPrincipalId,snapshot:current}
@@ -4212,7 +4212,7 @@ export default function App() {
         const version = schedulerHistoryVersionRef.current
         if (matching && matching.version === version) return
         const history = await DASHBOARD_API.get<SchedulerSnapshot>(
-          `/api/contexts/${encodeURIComponent(contextId)}/scheduler?include_terminal=true&history_only=true&limit=${schedulerLimit}&include_job_details=false`,
+          `/api/admin/contexts/${encodeURIComponent(contextId)}/scheduler?include_terminal=true&history_only=true&limit=${schedulerLimit}&include_job_details=false`,
         )
         if (!isCurrentScope() || (principalScopeRef.current?.principal.id ?? '') !== readPrincipalId) return
         const retained = matching && matching.pages > 1
@@ -4230,7 +4230,7 @@ export default function App() {
         own(readPlan.attention, () => DASHBOARD_API.tryGet<AttentionAcknowledgementsPage>(
           (() => {
             const delta = attentionDeltaCursorRef.current
-            const base = `/api/contexts/${encodeURIComponent(contextId)}/attention/acknowledgements?limit=250`
+            const base = `/api/admin/contexts/${encodeURIComponent(contextId)}/attention/acknowledgements?limit=250`
             return delta.contextId === contextId && delta.initialized
               ? `${base}&after_sequence=${delta.latestSequence}`
               : base
@@ -4299,7 +4299,7 @@ export default function App() {
             throw reason
           })),
         own(readPlan.usage, () => DASHBOARD_API.tryGet<ModelUsagePage>(
-          `/api/contexts/${encodeURIComponent(contextId)}/model-usage?session_id=${encodeURIComponent(sessionId)}&limit=100`,
+          `/api/admin/contexts/${encodeURIComponent(contextId)}/model-usage?session_id=${encodeURIComponent(sessionId)}&limit=100`,
         ).then(result => {
           if (result && isCurrentScope()) setModelUsagePage(result)
         })),
@@ -4308,7 +4308,7 @@ export default function App() {
           ? [activityRequest()]
           : []),
         own(readPlan.delegations, () => DASHBOARD_API.tryGet<{ delegations?: DelegationRecord[];has_more:boolean;next_cursor:string|null }>(
-          `/api/delegations?context_id=${encodeURIComponent(contextId)}&include_terminal=true&limit=50`,
+          `/api/admin/delegations?context_id=${encodeURIComponent(contextId)}&include_terminal=true&limit=50`,
         )
           .then(delegationsResult => {
             if (delegationsResult && isCurrentScope()) {
@@ -4343,7 +4343,7 @@ export default function App() {
     if (!sessionId || !contextId) return
     try {
       const projection = await DASHBOARD_API.get<ContextViewResponse>(scopedSessionReadPath(
-        `/api/sessions/${encodeURIComponent(sessionId)}/context/projection`,
+        `/api/sessions/${encodeURIComponent(sessionId)}/context`,
         principalScopeRef.current?.principal.id,
       ))
       const selectedScope = selectedScopeRef.current
@@ -4362,7 +4362,7 @@ export default function App() {
     if (!sessionId || !contextId) return
     try {
       const encoding = await DASHBOARD_API.get<ContextEncodingResponse>(scopedSessionReadPath(
-        `/api/sessions/${encodeURIComponent(sessionId)}/context/encoding`,
+        `/api/admin/sessions/${encodeURIComponent(sessionId)}/context-encoding`,
         principalScopeRef.current?.principal.id,
       ))
       const selectedScope = selectedScopeRef.current
@@ -4379,7 +4379,7 @@ export default function App() {
     try {
       const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
       const snapshot = await DASHBOARD_API.get<ContextOverviewResponse>(
-        `/api/contexts/${encodeURIComponent(contextId)}/overview${query}`,
+        `/api/admin/contexts/${encodeURIComponent(contextId)}/overview${query}`,
       )
       if (selectedScopeRef.current.contextId !== contextId) return
       setContextOverview(snapshot)
@@ -4439,7 +4439,7 @@ export default function App() {
     try {
       const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
       const budget = await DASHBOARD_API.get<ContextTokenBudget>(
-        `/api/contexts/${encodeURIComponent(contextId)}/token-budget${query}`,
+        `/api/admin/contexts/${encodeURIComponent(contextId)}/token-budget${query}`,
       )
       if (selectedScopeRef.current.contextId !== contextId
         || (sessionId && selectedScopeRef.current.sessionId !== sessionId)) return
@@ -4461,7 +4461,7 @@ export default function App() {
     }
     try {
       const binding = await DASHBOARD_API.get<ContextCapabilityBinding>(
-        `/api/contexts/${encodeURIComponent(contextId)}/capabilities/cognitive-coordination`,
+        `/api/admin/contexts/${encodeURIComponent(contextId)}/capabilities/cognitive-coordination`,
       )
       if (selectedScopeRef.current.contextId !== contextId) return
       setCognitiveCoordination(binding)
@@ -4475,7 +4475,7 @@ export default function App() {
     setLoadingCognitiveCoordinationStatus(true)
     try {
       const status = await DASHBOARD_API.get<CognitiveCoordinationStatus>(
-        '/api/experimental/cognitive-coordination/status',
+        '/api/admin/experimental/cognitive-coordination/status',
       )
       setCognitiveCoordinationStatus(status)
       setCognitiveCoordinationStatusError('')
@@ -4503,7 +4503,7 @@ export default function App() {
       if (filters.startTime) query.set('start_time', new Date(filters.startTime).toISOString())
       if (filters.endTime) query.set('end_time', new Date(filters.endTime).toISOString())
       const page = await DASHBOARD_API.get<EventHistoryResponse>(
-        `/api/contexts/${encodeURIComponent(contextId)}/events?${query}`,
+        `/api/admin/contexts/${encodeURIComponent(contextId)}/events?${query}`,
       )
       if (selectedScopeRef.current.contextId !== contextId) return
       setEventHistoryPage(page)
@@ -4527,7 +4527,7 @@ export default function App() {
       && controlVersion === workControlVersion.current
     try {
       const detail = await DASHBOARD_API.get<ThreadDetailResponse>(
-        `/api/contexts/${encodeURIComponent(contextId)}/threads/${encodeURIComponent(threadId)}`,
+        `/api/admin/contexts/${encodeURIComponent(contextId)}/threads/${encodeURIComponent(threadId)}`,
       )
       if (!isCurrent() || detail.context_id !== contextId || detail.snapshot.thread.id !== threadId) return
       setThreadDetail(current => current?.snapshot.thread.id === threadId
@@ -4549,7 +4549,7 @@ export default function App() {
     const query = new URLSearchParams({ topic: 'chat/context_tx_committed', limit: '50' })
     try {
       const page = await DASHBOARD_API.get<EventHistoryResponse>(
-        `/api/contexts/${encodeURIComponent(contextId)}/events?${query}`,
+        `/api/admin/contexts/${encodeURIComponent(contextId)}/events?${query}`,
       )
       if (selectedScopeRef.current.contextId === contextId) setMindTransactionPage(page)
     } catch {
@@ -4580,7 +4580,7 @@ export default function App() {
     setRecallBusy(true)
     try {
       const page = await DASHBOARD_API.get<{ matches: RecallSearchHit[] }>(
-        `/api/contexts/${encodeURIComponent(selectedContextId)}/recall/search?query=${encodeURIComponent(recallQuery.trim())}&limit=30`,
+        `/api/admin/contexts/${encodeURIComponent(selectedContextId)}/recall/search?query=${encodeURIComponent(recallQuery.trim())}&limit=30`,
       )
       setRecallMatches(page.matches)
       setError('')
@@ -4598,7 +4598,7 @@ export default function App() {
     setDialogueSearchOpen(true)
     try {
       const page = await DASHBOARD_API.get<{ matches: DialogueHistorySearchHit[] }>(scopedSessionReadPath(
-        `/api/contexts/${encodeURIComponent(selectedContextId)}/dialogue/search?query=${encodeURIComponent(query)}&limit=60`,
+        `/api/admin/contexts/${encodeURIComponent(selectedContextId)}/dialogue/search?query=${encodeURIComponent(query)}&limit=60`,
         principalScopeRef.current?.principal.id,
       ))
       setDialogueSearchMatches(page.matches)
@@ -4645,7 +4645,7 @@ export default function App() {
     setMutatingFrameId(frameId)
     try {
       await DASHBOARD_API.command(
-        `/api/contexts/${encodeURIComponent(selectedContextId)}/frames/${encodeURIComponent(frameId)}/lifecycle`,
+        `/api/admin/contexts/${encodeURIComponent(selectedContextId)}/frames/${encodeURIComponent(frameId)}/lifecycle`,
         'POST',
         {
           session_id: selectedSessionId,
@@ -4688,7 +4688,7 @@ export default function App() {
     if (view !== 'cognition' || !selectedContextId) return
     let cancelled = false
     void DASHBOARD_API.tryGet<RecallIndexAudit>(
-      `/api/contexts/${encodeURIComponent(selectedContextId)}/recall/index`,
+      `/api/admin/contexts/${encodeURIComponent(selectedContextId)}/recall/index`,
     ).then(result => {
       if (result && !cancelled) setRecallIndex(result)
     }).catch(() => {})
@@ -4699,7 +4699,7 @@ export default function App() {
     if (view !== 'cognition' || !selectedContextId || !effectiveSelectedFrameId) return
     let cancelled = false
     void DASHBOARD_API.tryGet<FrameRecallPage>(
-      `/api/contexts/${encodeURIComponent(selectedContextId)}/frames/${encodeURIComponent(effectiveSelectedFrameId)}/recall?depth=2&direction=both&include_bodies=false&max_nodes=64`,
+      `/api/admin/contexts/${encodeURIComponent(selectedContextId)}/frames/${encodeURIComponent(effectiveSelectedFrameId)}/recall?depth=2&direction=both&include_bodies=false&max_nodes=64`,
     ).then(result => {
       if (result && !cancelled) setFrameLineage(result)
     }).catch(() => {})
@@ -5043,7 +5043,7 @@ export default function App() {
     const load = async () => {
       try {
         const detail = await DASHBOARD_API.get<ThreadDetailResponse>(
-          `/api/contexts/${encodeURIComponent(selectedContextId)}/threads/${encodeURIComponent(expandedDialogueThreadId)}`,
+          `/api/admin/contexts/${encodeURIComponent(selectedContextId)}/threads/${encodeURIComponent(expandedDialogueThreadId)}`,
         )
         if (!cancelled && selectedScopeRef.current.contextId === selectedContextId) {
           setDialogueThreadDetail(detail)
@@ -6131,7 +6131,7 @@ export default function App() {
     setSchedulerHistoryBusy(true)
     try {
       if(!demand && delegationCursor) {
-        const page=await DASHBOARD_API.get<{delegations:DelegationRecord[];has_more:boolean;next_cursor:string|null}>(`/api/delegations?${new URLSearchParams({context_id:scope.contextId,include_terminal:'true',limit:'50',cursor:delegationCursor})}`)
+        const page=await DASHBOARD_API.get<{delegations:DelegationRecord[];has_more:boolean;next_cursor:string|null}>(`/api/admin/delegations?${new URLSearchParams({context_id:scope.contextId,include_terminal:'true',limit:'50',cursor:delegationCursor})}`)
         if(!isCurrent()) return
         if(page.has_more && (!page.next_cursor || page.next_cursor===delegationCursor)) throw new Error('Delegation continuation did not advance')
         setDelegations(previous=>[...new Map([...previous,...page.delegations].map(row=>[row.id,row])).values()])
@@ -6139,7 +6139,7 @@ export default function App() {
         return
       }
       if(!demand) return
-      const page=await DASHBOARD_API.get<SchedulerSnapshot>(`/api/contexts/${encodeURIComponent(scope.contextId)}/scheduler?${new URLSearchParams({include_terminal:String(demand.history),...(demand.history?{history_only:'true'}:{}),collection:demand.collection,limit:String(SCHEDULER_HISTORY_PAGE_SIZE),[demand.field]:demand.cursor,include_job_details:'false'})}`)
+      const page=await DASHBOARD_API.get<SchedulerSnapshot>(`/api/admin/contexts/${encodeURIComponent(scope.contextId)}/scheduler?${new URLSearchParams({include_terminal:String(demand.history),...(demand.history?{history_only:'true'}:{}),collection:demand.collection,limit:String(SCHEDULER_HISTORY_PAGE_SIZE),[demand.field]:demand.cursor,include_job_details:'false'})}`)
       if (!isCurrent()) return
       const nextField=demand.field==='history_cursor'?'next_history_cursor':`next_${demand.field}` as 'next_thread_cursor'|'next_objective_cursor'|'next_schedule_cursor'
       if (page.detail_bounds[nextField]===demand.cursor) throw new Error('Scheduler continuation did not advance')
@@ -6697,7 +6697,7 @@ export default function App() {
     setCatalogMutationKey(mutationKey)
     try {
       const updated = await DASHBOARD_API.command<ContextRecord>(
-        `/api/contexts/${encodeURIComponent(context.id)}`,
+        `/api/admin/contexts/${encodeURIComponent(context.id)}`,
         'PATCH',
         { title },
       )
@@ -6724,7 +6724,7 @@ export default function App() {
     setCatalogMutationKey(mutationKey)
     try {
       const archived = await DASHBOARD_API.command<ContextRecord>(
-        `/api/contexts/${encodeURIComponent(context.id)}`,
+        `/api/admin/contexts/${encodeURIComponent(context.id)}`,
         'PATCH',
         { status: 'archived' },
       )
@@ -7016,7 +7016,7 @@ export default function App() {
       if (edge) {
         const data = edge.metadata as Record<string, unknown>
         if (typeof data.thread_id !== 'string') { setError(t('userInput.stale')); return }
-        void DASHBOARD_API.get<ThreadDetailResponse>(`/api/contexts/${encodeURIComponent(objective.context_id)}/threads/${encodeURIComponent(data.thread_id)}`)
+        void DASHBOARD_API.get<ThreadDetailResponse>(`/api/admin/contexts/${encodeURIComponent(objective.context_id)}/threads/${encodeURIComponent(data.thread_id)}`)
           .then(detail => {
             if (principalScopeRef.current || currentQuestion(detail.snapshot)?.request_id !== requestId) { setError(t('userInput.stale')); return }
             userInputDialogRef.current?.open(detail.snapshot)
@@ -7118,7 +7118,7 @@ export default function App() {
     const currentSession = sessions.find(session => session.id === sessionId)
     if ((currentSession?.context_sharing ?? 'shared') === contextSharing) return
     const updated = await DASHBOARD_API.command<SessionRecord>(
-      `/api/sessions/${encodeURIComponent(sessionId)}`,
+      `/api/sessions/${encodeURIComponent(sessionId)}/policy`,
       'PATCH',
       { context_sharing: contextSharing },
     )
@@ -7155,7 +7155,7 @@ export default function App() {
     setChangingPermission(true)
     try {
       const updated = await DASHBOARD_API.command<SessionRecord>(
-        `/api/sessions/${encodeURIComponent(selectedSessionId)}`,
+        `/api/sessions/${encodeURIComponent(selectedSessionId)}/policy`,
         'PATCH',
         { permission_mode: value },
       )
@@ -7182,13 +7182,13 @@ export default function App() {
     setChangingExecutionTarget(true)
     try {
       const path = scopedSessionReadPath(
-        `/api/sessions/${encodeURIComponent(selectedSessionId)}`,
+        `/api/sessions/${encodeURIComponent(selectedSessionId)}/policy`,
         principalScope?.principal.id,
       )
       const updated = await DASHBOARD_API.command<SessionRecord>(
         path,
         'PATCH',
-        { default_target_id: value === '__runtime__' ? '' : value },
+        { default_target_id: value === '__runtime__' ? 'inherit' : value },
       )
       setSessions(current => current.map(session => session.id === updated.id ? updated : session))
       setRuntimeOverview(current => current ? {
@@ -7221,7 +7221,7 @@ export default function App() {
         outcome: 'updated'
         budget: ContextTokenBudget
       }>(
-        `/api/contexts/${encodeURIComponent(selectedContextId)}/token-budget`,
+        `/api/admin/contexts/${encodeURIComponent(selectedContextId)}/token-budget`,
         'PATCH',
         {
           requested_hard_token_limit: requestedHardTokenLimit,
@@ -7259,7 +7259,7 @@ export default function App() {
         outcome: 'updated'
         binding: ContextCapabilityBinding
       }>(
-        `/api/contexts/${encodeURIComponent(selectedContextId)}/capabilities/cognitive-coordination`,
+        `/api/admin/contexts/${encodeURIComponent(selectedContextId)}/capabilities/cognitive-coordination`,
         'PATCH',
         {
           enabled: !cognitiveCoordination.enabled,
@@ -7286,7 +7286,7 @@ export default function App() {
     setAuditingProjection(true)
     try {
       const audit = await DASHBOARD_API.command<MindProjectionAudit>(
-        `/api/contexts/${encodeURIComponent(selectedContextId)}/projection-audit`,
+        `/api/admin/contexts/${encodeURIComponent(selectedContextId)}/projection-audit`,
         'POST',
       )
       setProjectionAudit(audit)
@@ -7648,7 +7648,7 @@ export default function App() {
     setMutatingThreadId(thread.id)
     try {
       await DASHBOARD_API.command(
-        `/api/contexts/${encodeURIComponent(contextId)}/threads/${encodeURIComponent(thread.id)}/supersede`,
+        `/api/admin/contexts/${encodeURIComponent(contextId)}/threads/${encodeURIComponent(thread.id)}/supersede`,
         'POST',
         {
           expected_revision: thread.revision,
@@ -7747,7 +7747,7 @@ export default function App() {
     setMutatingDelegationId(delegationId)
     try {
       await DASHBOARD_API.command(
-        `/api/delegations/${encodeURIComponent(delegationId)}/cancel`,
+        `/api/admin/delegations/${encodeURIComponent(delegationId)}/cancel`,
         'POST',
       )
       await Promise.all([loadRuntimeOverview(), loadCatalog()])
@@ -7785,7 +7785,7 @@ export default function App() {
     setDecidingApprovalId(approval.id)
     try {
       await DASHBOARD_API.command(
-        `/api/approvals/${encodeURIComponent(approval.id)}`,
+        `/api/admin/approvals/${encodeURIComponent(approval.id)}`,
         'POST',
         { decision, rationale: t(`reason.approval.${decision}`) },
       )
@@ -7808,7 +7808,7 @@ export default function App() {
     setAcknowledgingAttentionKey(key)
     try {
       const acknowledgement = await DASHBOARD_API.command<AttentionAcknowledgement>(
-        `/api/contexts/${encodeURIComponent(selectedContextId)}/attention/acknowledgements`,
+        `/api/admin/contexts/${encodeURIComponent(selectedContextId)}/attention/acknowledgements`,
         'POST',
         {
           key,
@@ -7884,7 +7884,7 @@ export default function App() {
     setMutatingScheduleId(schedule.id)
     try {
       await DASHBOARD_API.command(
-        `/api/schedules/${encodeURIComponent(schedule.id)}`,
+        `/api/admin/schedules/${encodeURIComponent(schedule.id)}`,
         'POST',
         {
           action,

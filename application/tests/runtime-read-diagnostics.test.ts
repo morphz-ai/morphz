@@ -33,7 +33,7 @@ test("a Session delta timeout preserves healthy transport, exact cursor and read
     runtime.host.request = async (url: string, init: RequestInit) => {
       methods.push(init.method ?? "GET");
       const path = new URL(String(url)).pathname;
-      if (path === "/api/status")
+      if (path === "/api/admin/status")
         return Response.json({ model: "isolated-model" });
       if (path === "/api/admin/inference")
         return Response.json({
@@ -63,9 +63,9 @@ test("a Session delta timeout preserves healthy transport, exact cursor and read
           objectives: [],
           schedules: [],
         });
-      if (path === "/api/delegations")
+      if (path === "/api/admin/delegations")
         return Response.json({ delegations: [], has_more: false });
-      if (path === "/api/approvals") return Response.json({ approvals: [] });
+      if (path === "/api/admin/approvals") return Response.json({ approvals: [] });
       return Response.json({});
     };
     runtime.stopped = false;

@@ -61,7 +61,7 @@ async function fixture(team = false, supported = true) {
       res.end("{}");
       return;
     }
-    if (url.pathname === "/api/status") {
+    if (url.pathname === "/api/admin/status") {
       res.end(JSON.stringify({ agent_id: agentId, principal_id: principalId }));
       return;
     }
@@ -73,7 +73,7 @@ async function fixture(team = false, supported = true) {
       );
       return;
     }
-    const base = `/api/agents/${agentId}/custom`;
+    const base = `/api/admin/agents/${agentId}/custom`;
     if (!supported || !url.pathname.startsWith(base)) {
       res.writeHead(404);
       res.end("{}");
@@ -274,9 +274,9 @@ test("Profile Client 实际 list/get/put 只请求 canonical Custom 路由，不
     });
     await f.client.read(localAccess);
     const customCalls = f.calls.filter((call) =>
-      call.path.startsWith("/api/agents/"),
+      call.path.startsWith("/api/admin/agents/"),
     );
-    const base = `/api/agents/${f.agentId}/custom`;
+    const base = `/api/admin/agents/${f.agentId}/custom`;
     assert.ok(
       customCalls.some((call) => call.method === "GET" && call.path === base + "?limit=1"),
     );

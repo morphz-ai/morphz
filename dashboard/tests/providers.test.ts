@@ -138,7 +138,7 @@ test('authenticated accounts discover and explicitly enable models outside the l
   assert.match(providersSource, /onModelCatalogChanged/)
   assert.match(providersSource, /Promise\.all\(\[refresh\(\), onModelCatalogChanged\?\.\(\)\]\)/)
   assert.match(appSource, /onModelCatalogChanged=\{reloadRuntimeStatus\}/)
-  assert.match(appSource, /setStatus\(await DASHBOARD_API\.get<RuntimeStatus>\('\/api\/status'\)\)/)
+  assert.match(appSource, /setStatus\(await DASHBOARD_API\.get<RuntimeStatus>\('\/api\/admin\/status'\)\)/)
 })
 
 test('account model manager searches physical names and aliases without changing the saved option set', () => {
@@ -191,7 +191,7 @@ test('conversation execution target is a persistent Session policy with Edge onb
   assert.match(appSource, /const changeExecutionTarget = async/)
   assert.match(
     appSource,
-    /scopedSessionReadPath\([\s\S]*?`\/api\/sessions\/\$\{encodeURIComponent\(selectedSessionId\)\}`[\s\S]*?'PATCH'[\s\S]*?\{ default_target_id: value === '__runtime__' \? '' : value \}/,
+    /scopedSessionReadPath\([\s\S]*?`\/api\/sessions\/\$\{encodeURIComponent\(selectedSessionId\)\}\/policy`[\s\S]*?'PATCH'[\s\S]*?\{ default_target_id: value === '__runtime__' \? 'inherit' : value \}/,
   )
   assert.match(appSource, /value=\{selectedExecutionTargetId \?\? '__runtime__'\}/)
   assert.match(appSource, /target\.id !== 'target-default'/)

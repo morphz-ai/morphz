@@ -49,7 +49,7 @@ test("started Host reconciles committed changes without UI listeners or healthy 
         body: { error: "controlled single Session read failure" },
       };
     }
-    if (path === "/api/status") {
+    if (path === "/api/admin/status") {
       if (block) {
         entered = true;
         await held.promise;
@@ -59,7 +59,7 @@ test("started Host reconciles committed changes without UI listeners or healthy 
     }
     if (path === "/api/session-io/capabilities")
       return { body: { enabled: true } };
-    if (path === "/api/approvals") return { body: { approvals: [] } };
+    if (path === "/api/admin/approvals") return { body: { approvals: [] } };
     if (path.includes("/scheduler?"))
       return {
         body: {
@@ -69,7 +69,7 @@ test("started Host reconciles committed changes without UI listeners or healthy 
           schedules: [],
         },
       };
-    if (path.startsWith("/api/delegations?"))
+    if (path.startsWith("/api/admin/delegations?"))
       return { body: { delegations: [], has_more: false } };
   });
   try {

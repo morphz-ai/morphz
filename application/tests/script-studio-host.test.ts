@@ -199,7 +199,7 @@ async function messageDomainFixture() {
   const f = await domainFixture();
   const modelServer = createServer((request, response) => {
     response.setHeader("Content-Type", "application/json");
-    if (request.url !== "/api/status") response.writeHead(404);
+    if (request.url !== "/api/admin/status") response.writeHead(404);
     response.end(JSON.stringify({ model: "isolated-script-model" }));
   });
   await new Promise<void>((resolve) =>

@@ -12,7 +12,7 @@ pub(super) fn io_error(error: IoError) -> Response {
 }
 
 fn principal(state: &AppState, headers: &HeaderMap) -> Result<PrincipalAssertion, Box<Response>> {
-    if !is_authorized(state, headers, None) {
+    if !is_authorized(state, headers) {
         return Err(Box::new(unauthorized_response()));
     }
     request_principal(state, headers, None).map_err(|error| Box::new(sdk_error_response(error)))

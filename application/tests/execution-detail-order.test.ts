@@ -90,7 +90,7 @@ test("Platform 只读取最近一页，展示最新步骤在前", async () => {
   let reads = 0;
   const controls = new ExecutionControls(
     async (path) => {
-      if (path.split("?")[0] === "/api/approvals") return { approvals: [] };
+      if (path.split("?")[0] === "/api/admin/approvals") return { approvals: [] };
       const url = new URL(path, "http://TEST-runtime");
       assert.equal(
         url.pathname,

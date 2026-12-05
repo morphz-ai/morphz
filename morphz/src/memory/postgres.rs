@@ -703,6 +703,12 @@ impl PostgresStore {
                 .await?;
             store
                 .run_versioned_migration(
+                    crate::context::custom::AGENT_CUSTOM_TABLES_MIGRATION,
+                    custom::migrate_table_names(&store.pool),
+                )
+                .await?;
+            store
+                .run_versioned_migration(
                     "20260725_01_recall_segmented_index",
                     store.resegment_recall_documents(),
                 )

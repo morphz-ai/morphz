@@ -57,8 +57,8 @@ async function fixture() {
   bridge.request = async (path: string, method = "GET") => {
     assert.equal(method, "GET", "attention discovery must never mutate work");
     reads.push(path);
-    if (path === "/api/approvals") return { approvals: [approval] };
-    if (path === "/api/approvals/pending-approval") return approval;
+    if (path === "/api/admin/approvals") return { approvals: [approval] };
+    if (path === "/api/admin/approvals/pending-approval") return approval;
     if (path.includes("/execution-records?")) {
       const query = new URL(path, "http://test").searchParams;
       assert.equal(query.get("thread_id"), binding.id);
@@ -132,7 +132,7 @@ test("scheduled child approval is visible in navigation even when its original i
       attention.approvals[0]!.approval.fingerprint,
       approvalFingerprint(x.approval),
     );
-    assert.deepEqual(x.reads, ["/api/approvals"]);
+    assert.deepEqual(x.reads, ["/api/admin/approvals"]);
     assert.equal(
       x.f.runtime.platformNavigationSnapshot(localAccess, ["unrelated"]).runtime
         .attention!.approvals.length,
@@ -274,7 +274,7 @@ test("a discovered child approval still uses the original Human command, fresh o
       body?: unknown,
     ) => {
       if (method === "POST") {
-        assert.equal(path, "/api/approvals/pending-approval");
+        assert.equal(path, "/api/admin/approvals/pending-approval");
         writes.push(body);
         return { accepted: true };
       }
@@ -318,7 +318,7 @@ test("pending approvals read exactly one explicit continuation and never expose 
     const paths: string[] = [];
     x.bridge.request = async (path: string) => {
       paths.push(path);
-      if (path === "/api/approvals")
+      if (path === "/api/admin/approvals")
         return {
           approvals: [first],
           has_more: true,
@@ -355,7 +355,7 @@ test("a failed continuation retains requests and the same cursor for explicit re
     let fail = true;
     const cursors: string[] = [];
     x.bridge.request = async (path: string) => {
-      if (path === "/api/approvals")
+      if (path === "/api/admin/approvals")
         return {
           approvals: [x.approval],
           has_more: true,
@@ -400,7 +400,7 @@ test("a committed invalidation received during continuation is retained and read
       },
     };
     x.bridge.request = async (path: string) => {
-      if (path === "/api/approvals") {
+      if (path === "/api/admin/approvals") {
         heads++;
         return {
           approvals: [heads > 1 ? latest : x.approval],

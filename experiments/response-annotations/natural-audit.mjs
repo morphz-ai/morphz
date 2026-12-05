@@ -68,7 +68,7 @@ if (mode === 'watch') {
     });
     rows.push({ threadId: t.id, status: t.status, protocol: t.response_annotations, generation: t.generation, projection, jobs: toolStatus, sources });
   }
-  const state = { profile: db.prepare('SELECT current_revision FROM agent_rom_heads').all(), sessions: db.prepare('SELECT count(*) count FROM sessions').get(), timers: db.prepare('SELECT id,status,due_at FROM runtime_timers WHERE status=\u0027pending\u0027').all() };
+  const state = { profile: db.prepare('SELECT current_revision FROM agent_custom_heads').all(), sessions: db.prepare('SELECT count(*) count FROM sessions').get(), timers: db.prepare('SELECT id,status,due_at FROM runtime_timers WHERE status=\u0027pending\u0027').all() };
   writeFileSync(output, JSON.stringify({ rows, state }, null, 2) + '\n');
   console.log(JSON.stringify({ evidence: output, rows: rows.map(r => ({ threadId: r.threadId, status: r.status, protocol: r.protocol, projection: r.projection, jobs: r.jobs.map(j => ({ status: j.status, tool: j.tool_name, toolStatus: j.toolStatus })) })), state }));
   db.close();

@@ -132,7 +132,7 @@ test("连接诊断只读并区分未授权、服务故障、模型未配置与�
       fixture.received.every(
         (r) =>
           r.method === "GET" &&
-          ["/api/status", "/api/admin/inference"].includes(r.path),
+          ["/api/admin/status", "/api/admin/inference"].includes(r.path),
       ),
     );
   } finally {

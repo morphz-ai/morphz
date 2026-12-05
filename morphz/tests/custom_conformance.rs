@@ -572,20 +572,22 @@ async fn sqlite_empty_enabled_agent_profile_omits_only_new_exact_consumer_mounts
         .await
         .unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM thread_rom_bindings WHERE thread_id=?")
-            .bind("sqlite-empty-enabled-agent-empty")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM thread_custom_bindings WHERE thread_id=?"
+        )
+        .bind("sqlite-empty-enabled-agent-empty")
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
         0
     );
     // Persist the exact old-version binding shape into this disposable store;
     // a new binary must read it as-is, not retroactively apply head selection.
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("INSERT INTO thread_rom_mounts(thread_id,agent_id,initiating_principal_id,manifest_hash,compiler_hash,bound_at) VALUES(?,?,NULL,?,?,?)")
+    sqlx::query("INSERT INTO thread_custom_mounts(thread_id,agent_id,initiating_principal_id,manifest_hash,compiler_hash,bound_at) VALUES(?,?,NULL,?,?,?)")
         .bind(&historical.thread_id).bind(&historical.agent_id).bind(&historical.manifest_hash).bind(&historical.compiler_hash).bind(historical.bound_at.to_rfc3339()).execute(&mut *tx).await.unwrap();
     sqlx::query(
-        "INSERT INTO thread_rom_bindings(thread_id,entry_id,revision,ordinal) VALUES(?,?,?,0)",
+        "INSERT INTO thread_custom_bindings(thread_id,entry_id,revision,ordinal) VALUES(?,?,?,0)",
     )
     .bind(&historical.thread_id)
     .bind(&saved.entry_id)
@@ -648,18 +650,20 @@ async fn postgres_empty_enabled_agent_profile_omits_only_new_exact_consumer_moun
     let (saved, historical) = empty_enabled_profile_conformance(&store, &prefix).await;
     let pool = sqlx::PgPool::connect(&url).await.unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM thread_rom_bindings WHERE thread_id=$1")
-            .bind(format!("{prefix}-agent-empty"))
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM thread_custom_bindings WHERE thread_id=$1"
+        )
+        .bind(format!("{prefix}-agent-empty"))
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
         0
     );
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("INSERT INTO thread_rom_mounts(thread_id,agent_id,initiating_principal_id,manifest_hash,compiler_hash,bound_at) VALUES($1,$2,NULL,$3,$4,$5)")
+    sqlx::query("INSERT INTO thread_custom_mounts(thread_id,agent_id,initiating_principal_id,manifest_hash,compiler_hash,bound_at) VALUES($1,$2,NULL,$3,$4,$5)")
         .bind(&historical.thread_id).bind(&historical.agent_id).bind(&historical.manifest_hash).bind(&historical.compiler_hash).bind(historical.bound_at.to_rfc3339()).execute(&mut *tx).await.unwrap();
     sqlx::query(
-        "INSERT INTO thread_rom_bindings(thread_id,entry_id,revision,ordinal) VALUES($1,$2,$3,0)",
+        "INSERT INTO thread_custom_bindings(thread_id,entry_id,revision,ordinal) VALUES($1,$2,$3,0)",
     )
     .bind(&historical.thread_id)
     .bind(&saved.entry_id)
@@ -1426,17 +1430,46 @@ async fn sqlite_v1_rom_schema_upgrade_preserves_receipts_and_authoring_on_reopen
     let old = store.bind_thread_custom(&old_id).await.unwrap();
     let unbound_id = thread(&store, &ids, "v1-unbound", None).await;
     drop(store);
-    // This disposable database now has the actual old v1 table shape, rows,
-    // receipts and mounts, not merely a missing migration marker.
+    // This disposable database now has the actual old v1 `agent_rom_*` table shape,
+    // rows, receipts and mounts, not merely a missing migration marker.
     let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
         .await
         .unwrap();
-    sqlx::query("ALTER TABLE agent_rom_versions DROP COLUMN canonical_authoring_state")
+    sqlx::query("PRAGMA foreign_keys = OFF")
         .execute(&pool)
         .await
         .unwrap();
+    for idx in [
+        "agent_custom_public_key",
+        "agent_custom_private_key",
+        "idx_product_custom_scope",
+    ] {
+        sqlx::query(&format!("DROP INDEX IF EXISTS {idx}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("ALTER TABLE agent_custom_versions DROP COLUMN canonical_authoring_state")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (new_table, old_table) in [
+        ("thread_custom_bindings", "thread_rom_bindings"),
+        ("thread_custom_mounts", "thread_rom_mounts"),
+        (
+            "agent_custom_command_receipts",
+            "agent_rom_command_receipts",
+        ),
+        ("agent_custom_versions", "agent_rom_versions"),
+        ("agent_custom_heads", "agent_rom_heads"),
+    ] {
+        sqlx::query(&format!("ALTER TABLE {new_table} RENAME TO {old_table}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     sqlx::query(
-        "DELETE FROM schema_migrations WHERE version='20261002_02_agent_rom_authoring_state'",
+        "DELETE FROM schema_migrations WHERE version IN ('20261002_02_agent_rom_authoring_state','20261206_01_agent_custom_tables')",
     )
     .execute(&pool)
     .await
@@ -1510,9 +1543,10 @@ async fn sqlite_v1_rom_schema_upgrade_preserves_receipts_and_authoring_on_reopen
         .await
         .unwrap();
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM schema_migrations WHERE version='20261002_02_agent_rom_authoring_state'").fetch_one(&pool).await.unwrap(), 1);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM schema_migrations WHERE version='20261206_01_agent_custom_tables'").fetch_one(&pool).await.unwrap(), 1);
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM agent_rom_versions WHERE canonical_authoring_state IS NULL"
+            "SELECT COUNT(*) FROM agent_custom_versions WHERE canonical_authoring_state IS NULL"
         )
         .fetch_one(&pool)
         .await
@@ -1520,7 +1554,7 @@ async fn sqlite_v1_rom_schema_upgrade_preserves_receipts_and_authoring_on_reopen
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM agent_rom_command_receipts")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM agent_custom_command_receipts")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -1555,6 +1589,17 @@ async fn remote_rom_authority_conformance_real_workerd() {
             after: Option<&str>,
         ) -> Result<Page, StoreError> {
             self.inner.page(fence, revision, after).await
+        }
+        async fn table_keys(
+            &self,
+            fence: &Fence,
+            revision: u64,
+            table: &str,
+            after_key: Option<&str>,
+        ) -> Result<morphz::memory::remote::protocol::KeyPage, StoreError> {
+            self.inner
+                .table_keys(fence, revision, table, after_key)
+                .await
         }
         async fn commit(&self, fence: &Fence, request: &Commit) -> Result<Head, StoreError> {
             let result = self.inner.commit(fence, request).await?;

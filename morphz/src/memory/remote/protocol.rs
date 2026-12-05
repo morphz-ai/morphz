@@ -70,6 +70,14 @@ pub struct Page {
     pub next: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyPage {
+    pub head: Head,
+    pub keys: Vec<String>,
+    pub next: Option<String>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParkReceipt {
@@ -87,6 +95,13 @@ pub trait RemoteStoreTransport: Send + Sync {
         revision: u64,
         after: Option<&str>,
     ) -> Result<Page, StoreError>;
+    async fn table_keys(
+        &self,
+        fence: &Fence,
+        revision: u64,
+        table: &str,
+        after_key: Option<&str>,
+    ) -> Result<KeyPage, StoreError>;
     async fn commit(&self, fence: &Fence, request: &Commit) -> Result<Head, StoreError>;
 }
 

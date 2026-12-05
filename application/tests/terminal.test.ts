@@ -654,7 +654,7 @@ test("direct creation prepares only the canonical execution Session, with no acc
       res.statusCode = status;
       res.end(JSON.stringify(value));
     };
-    if (path === "/api/status") return answer({ model: "test-model" });
+    if (path === "/api/admin/status") return answer({ model: "test-model" });
     if (path === "/api/admin/inference" && req.method === "GET")
       return answer({ model: "test-model", models: ["test-model"] });
     if (path.includes("/io/messages")) {
@@ -671,7 +671,10 @@ test("direct creation prepares only the canonical execution Session, with no acc
       };
       return answer(session);
     }
-    if (path === `/api/sessions/${session?.id}`) {
+    if (
+      path === `/api/sessions/${session?.id}` ||
+      (req.method === "PATCH" && path === `/api/sessions/${session?.id}/policy`)
+    ) {
       if (req.method === "PATCH") Object.assign(session, body);
       return answer(session);
     }

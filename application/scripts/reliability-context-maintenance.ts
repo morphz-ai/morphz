@@ -745,7 +745,7 @@ export async function runMaintenanceProof(options: {
       "Owned Runtime health",
       45_000,
     );
-    await api("/api/agents/default-agent/provider-accounts/proof", {
+    await api("/api/admin/agents/default-agent/provider-accounts/proof", {
       method: "PUT",
     });
     const session = await api("/api/sessions", {
@@ -792,12 +792,12 @@ export async function runMaintenanceProof(options: {
       "Real historical bytes must materially increase full-work pressure",
     );
     const budget = await api(
-      `/api/contexts/${contextId}/token-budget?session_id=${sessionId}`,
+      `/api/admin/contexts/${contextId}/token-budget?session_id=${sessionId}`,
     );
     const hardLimit = Math.ceil(
       (normalBaseline + (seededPressure - normalBaseline) * 0.55) / 0.875,
     );
-    const updated = await api(`/api/contexts/${contextId}/token-budget`, {
+    const updated = await api(`/api/admin/contexts/${contextId}/token-budget`, {
       method: "PATCH",
       body: JSON.stringify({
         requested_hard_token_limit: hardLimit,

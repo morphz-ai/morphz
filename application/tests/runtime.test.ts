@@ -51,7 +51,7 @@ test("Runtime 真实 HTTP 协议：丢回执后幂等重试、版本固定、重
       response.writeHead(status);
       response.end(JSON.stringify(data));
     };
-    if (path === "/api/status") return send(200, { model: "test-model" });
+    if (path === "/api/admin/status") return send(200, { model: "test-model" });
     if (path === "/api/session-io/capabilities")
       return send(200, { enabled: true, client_metadata: true });
     if (path === "/api/admin/inference")
@@ -149,6 +149,7 @@ test("Runtime 真实 HTTP 协议：丢回执后幂等重试、版本固定、重
       });
     }
     if (request.method === "PATCH") {
+      assert.equal(path, `/api/sessions/${id}/policy`);
       assert.equal(body.permission_mode, "request_approval");
       assert.deepEqual(body, { permission_mode: "request_approval" });
       Object.assign(sessions.get(id)!, {
@@ -420,8 +421,11 @@ test("按输入停止：排队不发送、并发 root 隔离、丢回执后重�
       res.end(JSON.stringify(value));
     };
     assert.equal(req.headers.authorization, "Bearer private-test");
-    assert.ok(!path.endsWith("/cancel"), "must never cancel an entire session");
-    if (path === "/api/status") return send(200, { model: "fixture" });
+    assert.ok(
+      !path.endsWith(`/sessions/${sid}/cancel`),
+      "must never cancel an entire session",
+    );
+    if (path === "/api/admin/status") return send(200, { model: "fixture" });
     if (path === "/api/session-io/capabilities")
       return send(200, { enabled: true, client_metadata: true });
     if (path === "/api/sessions") {
@@ -446,7 +450,10 @@ test("按输入停止：排队不发送、并发 root 隔离、丢回执后重�
       });
       return send(200, { accepted: true, event_id: root });
     }
-    if (path.endsWith("/thread")) {
+    if (
+      (req.method === "GET" && path.endsWith("/thread")) ||
+      (req.method === "POST" && path.includes("/turns/") && path.endsWith("/cancel"))
+    ) {
       const entry = roots.get(path.split("/")[5]!)!;
       assert.equal(sid, entry.session_id);
       if (req.method === "POST") {
@@ -460,6 +467,7 @@ test("按输入停止：排队不发送、并发 root 隔离、丢回执后重�
     }
     if (path.endsWith("/events")) return send(200, { events: [] });
     if (req.method === "PATCH") {
+      assert.equal(path, `/api/sessions/${sid}/policy`);
       assert.deepEqual(body, { permission_mode: "request_approval" });
       permissionModes.set(sid, body.permission_mode);
     }

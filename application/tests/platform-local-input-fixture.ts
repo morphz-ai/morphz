@@ -119,7 +119,7 @@ export async function localInputFixture(
     const sessionId = path.split("/")[3]!;
     response.setHeader("Content-Type", "application/json");
     const send = (value: unknown) => response.end(JSON.stringify(value));
-    if (path === "/api/status") return send({ model: "fixture" });
+    if (path === "/api/admin/status") return send({ model: "fixture" });
     if (path === "/api/session-io/capabilities")
       return send({ enabled: true, client_metadata: true, formats: [] });
     if (path === "/api/sessions" && request.method === "POST") {
@@ -148,7 +148,7 @@ export async function localInputFixture(
         .slice("thread-".length);
       const input = accepted.get(inputId);
       const threadSession = input && sessions.get(input.sessionId);
-      const contextRead = path.startsWith("/api/contexts/");
+      const contextRead = path.startsWith("/api/admin/contexts/");
       if (
         !input ||
         !threadSession ||
@@ -227,7 +227,7 @@ export async function localInputFixture(
       });
     }
     if (path.endsWith("/events")) return send({ events: [] });
-    if (path === "/api/approvals") return send({ approvals: [] });
+    if (path === "/api/admin/approvals") return send({ approvals: [] });
     if (request.method === "PATCH") {
       assert.deepEqual(body, { permission_mode: "request_approval" });
       Object.assign(sessions.get(sessionId)!, {

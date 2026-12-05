@@ -259,7 +259,7 @@ try {
     },
     "Runtime",
   );
-  await ready(`${config.url}/api/status`, config.token);
+  await ready(`${config.url}/api/admin/status`, config.token);
   const active = await (
     await fetch(`${config.url}/api/admin/providers`, {
       headers: { Authorization: `Bearer ${config.token}` },

@@ -166,7 +166,7 @@ async function collaborationFixture(
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(value));
     };
-    if (path === "/api/approvals") return send(200, { approvals });
+    if (path === "/api/admin/approvals") return send(200, { approvals });
     if (path === "/api/sessions/collaboration-session/execution-records") {
       const query = new URL(req.url!, "http://localhost").searchParams;
       const selected = query.get("thread_id");
@@ -431,7 +431,7 @@ async function collaborationFixture(
           })
         : send(404, {});
     const sourceThread =
-      /^\/api\/contexts\/[^/]+\/threads\/(source-thread-.+)$/.exec(path);
+      /^\/api\/admin\/contexts\/[^/]+\/threads\/(source-thread-.+)$/.exec(path);
     if (sourceThread && req.method === "GET") {
       const thread = [...sourceThreads.values()].find(
         (item) => item.thread_id === sourceThread[1],
@@ -488,9 +488,10 @@ async function collaborationFixture(
       }
       return send(200, record);
     }
-    const threadPath = /^\/api\/contexts\/[^/]+\/threads\/thread-(.+)$/.exec(
-      path,
-    );
+    const threadPath =
+      /^\/api\/admin\/contexts\/[^/]+\/threads\/thread-(.+)$/.exec(
+        path,
+      );
     if (threadPath && req.method === "GET") {
       const thread = threads.get(threadPath[1]!)!;
       return send(200, {

@@ -167,7 +167,7 @@ test("raw Runtime Thread controls use fresh ownership and Platform grants, never
       reads.push(path);
       if (path.includes("/execution-records?")) return x.records();
       if (path.includes("/threads/")) return { snapshot: { thread: x.thread } };
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       if (path.includes("/scheduler?")) return x.scheduler();
       throw new Error(`Unexpected non-point read ${path}`);
@@ -192,7 +192,7 @@ test("raw Runtime Thread controls use fresh ownership and Platform grants, never
     assert.equal(writes.length, 3);
     assert.ok(
       writes.every(({ path }) =>
-        path.startsWith(`/api/contexts/${x.contextId}/threads/thread`),
+        path.startsWith(`/api/admin/contexts/${x.contextId}/threads/thread`),
       ),
     );
     assert.ok(
@@ -341,7 +341,7 @@ test("native Schedule facade revalidates immutable input and exact scoped CAS; f
         return record;
       }
       if (path.includes("/scheduler?")) return x.scheduler([record]);
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       if (path.endsWith("/events/root-input")) return { event: x.root };
       if (path.endsWith("/schedules/timer")) return record;
@@ -472,11 +472,11 @@ test("real sub-agent cancellation follows its original delegation edge, not its 
     x.internal.request = async (path: string, method = "GET") => {
       if (method === "POST") {
         writes.push(path);
-        assert.equal(path, "/api/delegations/delegate/cancel");
+        assert.equal(path, "/api/admin/delegations/delegate/cancel");
         record.status = "cancelled";
         return { cancelled: true, delegation: record };
       }
-      if (path === "/api/delegations/delegate") return record;
+      if (path === "/api/admin/delegations/delegate") return record;
       if (path.endsWith("/events/delegate-event")) return { event };
       if (path.endsWith("/events/root-input")) return { event: x.root };
       if (path === "/api/sessions/child-session/threads/child-thread")
@@ -507,7 +507,7 @@ test("real sub-agent cancellation follows its original delegation edge, not its 
       .session()
       .executionControl({ scope, action: { type: "cancel-delegation" } });
     assert.deepEqual(receipt, { accepted: true, status: "cancelled" });
-    assert.deepEqual(writes, ["/api/delegations/delegate/cancel"]);
+    assert.deepEqual(writes, ["/api/admin/delegations/delegate/cancel"]);
   } finally {
     await x.f.close();
   }

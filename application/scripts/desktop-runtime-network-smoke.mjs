@@ -26,14 +26,14 @@ const server = createServer((request, response) => {
   });
   assert.equal(request.headers.authorization, "Bearer fixture-only");
   response.setHeader("content-type", "application/json");
-  if (bodyFailure && request.url === "/api/status") {
+  if (bodyFailure && request.url === "/api/admin/status") {
     response.writeHead(200);
     response.flushHeaders();
     setTimeout(() => response.destroy(), 25);
     return;
   }
   const value =
-    request.url === "/api/status"
+    request.url === "/api/admin/status"
       ? {
           model: "fixture-model",
           agent_id: "agent-fixture",
@@ -41,7 +41,7 @@ const server = createServer((request, response) => {
         }
       : request.url === "/api/session-io/capabilities"
         ? { enabled: false }
-        : request.url === "/api/approvals"
+        : request.url === "/api/admin/approvals"
           ? { approvals: [] }
           : request.url === "/api/admin/inference"
             ? { model: "fixture-model", models: ["fixture-model"] }

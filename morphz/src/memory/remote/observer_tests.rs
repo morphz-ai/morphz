@@ -32,6 +32,10 @@ struct Authority {
     commit_mode: AtomicU8,
     commit_entered: Notify,
     commit_release: Notify,
+    page_calls: AtomicUsize,
+    key_page_calls: AtomicUsize,
+    events_rows_paged: AtomicUsize,
+    max_tombstones_in_commit: AtomicUsize,
 }
 impl Authority {
     fn new() -> Arc<Self> {
@@ -60,6 +64,10 @@ impl Authority {
             commit_mode: AtomicU8::new(0),
             commit_entered: Notify::new(),
             commit_release: Notify::new(),
+            page_calls: AtomicUsize::new(0),
+            key_page_calls: AtomicUsize::new(0),
+            events_rows_paged: AtomicUsize::new(0),
+            max_tombstones_in_commit: AtomicUsize::new(0),
         })
     }
     async fn owned(
@@ -98,13 +106,81 @@ impl RemoteStoreTransport for Authority {
         revision: u64,
         after: Option<&str>,
     ) -> Result<Page, StoreError> {
+        const PAGE_MAX_RECORDS: usize = 500;
+        const PAGE_MAX_BYTES: usize = 2 * 1024 * 1024;
+        self.page_calls.fetch_add(1, Ordering::SeqCst);
         let state = self.owned(fence).await?;
-        assert_eq!(state.head.revision, revision);
-        assert!(after.is_none());
+        if state.head.revision != revision {
+            return Err("test authority: store_revision_conflict".into());
+        }
+        let iter: Box<dyn Iterator<Item = (&(String, String), &Change)> + '_> = match after {
+            None => Box::new(state.records.iter()),
+            Some(cursor_raw) => {
+                let cursor: (String, String) = serde_json::from_str(cursor_raw)
+                    .map_err(|_| -> StoreError { "test authority: invalid_store_cursor".into() })?;
+                Box::new(state.records.range((
+                    std::ops::Bound::Excluded(cursor),
+                    std::ops::Bound::Unbounded,
+                )))
+            }
+        };
+        let mut records = Vec::new();
+        let mut bytes: usize = 0;
+        let mut next = None;
+        for (_, record) in iter {
+            let row_bytes = serde_json::to_vec(&record.values)?.len();
+            if records.len() >= PAGE_MAX_RECORDS
+                || (!records.is_empty() && bytes.saturating_add(row_bytes) > PAGE_MAX_BYTES)
+            {
+                let last: &Change = records.last().expect("non-empty page");
+                next = Some(serde_json::to_string(&(&last.table, &last.key))?);
+                break;
+            }
+            bytes = bytes.saturating_add(row_bytes);
+            if record.table == "events" {
+                self.events_rows_paged.fetch_add(1, Ordering::SeqCst);
+            }
+            records.push(record.clone());
+        }
         Ok(Page {
             head: state.head.clone(),
-            records: state.records.values().cloned().collect(),
-            next: None,
+            records,
+            next,
+        })
+    }
+    async fn table_keys(
+        &self,
+        fence: &Fence,
+        revision: u64,
+        table: &str,
+        after_key: Option<&str>,
+    ) -> Result<KeyPage, StoreError> {
+        const KEY_PAGE_MAX_KEYS: usize = 2_048;
+        self.key_page_calls.fetch_add(1, Ordering::SeqCst);
+        let state = self.owned(fence).await?;
+        if state.head.revision != revision {
+            return Err("test authority: store_revision_conflict".into());
+        }
+        let start = (table.to_string(), after_key.unwrap_or("").to_string());
+        let mut keys = Vec::new();
+        let mut next = None;
+        for ((row_table, row_key), _) in state
+            .records
+            .range((std::ops::Bound::Excluded(start), std::ops::Bound::Unbounded))
+        {
+            if row_table != table {
+                break;
+            }
+            if keys.len() >= KEY_PAGE_MAX_KEYS {
+                next = keys.last().cloned();
+                break;
+            }
+            keys.push(row_key.clone());
+        }
+        Ok(KeyPage {
+            head: state.head.clone(),
+            keys,
+            next,
         })
     }
     async fn commit(&self, fence: &Fence, request: &Commit) -> Result<Head, StoreError> {
@@ -135,6 +211,13 @@ impl RemoteStoreTransport for Authority {
         {
             return Err("test authority: snapshot conflict".into());
         }
+        let tombstone_count = request
+            .changes
+            .iter()
+            .filter(|change| change.values.is_none())
+            .count();
+        self.max_tombstones_in_commit
+            .fetch_max(tombstone_count, Ordering::SeqCst);
         for change in &request.changes {
             let key = (change.table.clone(), change.key.clone());
             if change.values.is_some() {
@@ -755,8 +838,9 @@ async fn cold_start_explicitly_migrates_legacy_discussion_snapshot_to_session_la
     .execute(builder.pool())
     .await
     .unwrap();
-    sqlx::query("DELETE FROM schema_migrations WHERE version = ?")
+    sqlx::query("DELETE FROM schema_migrations WHERE version IN (?, ?)")
         .bind(crate::memory::lanes::SESSION_LANE_PAYLOAD_MIGRATION)
+        .bind(crate::context::custom::AGENT_CUSTOM_TABLES_MIGRATION)
         .execute(builder.pool())
         .await
         .unwrap();
@@ -768,11 +852,16 @@ async fn cold_start_explicitly_migrates_legacy_discussion_snapshot_to_session_la
         .unwrap()
         .into_iter()
         .map(|mut change| {
-            if change.table == "session_lanes" {
-                change.table = "session_discussions".into();
-            } else if change.table == "session_lane_roots" {
-                change.table = "session_discussion_roots".into();
-            }
+            change.table = match change.table.as_str() {
+                "session_lanes" => "session_discussions".into(),
+                "session_lane_roots" => "session_discussion_roots".into(),
+                "agent_custom_heads" => "agent_rom_heads".into(),
+                "agent_custom_versions" => "agent_rom_versions".into(),
+                "agent_custom_command_receipts" => "agent_rom_command_receipts".into(),
+                "thread_custom_mounts" => "thread_rom_mounts".into(),
+                "thread_custom_bindings" => "thread_rom_bindings".into(),
+                _ => change.table,
+            };
             change
         })
         .collect::<Vec<_>>();
@@ -1003,8 +1092,9 @@ async fn cold_start_migrates_large_legacy_snapshot_exceeding_8mib_in_bounded_bat
         .await
         .unwrap();
     }
-    sqlx::query("DELETE FROM schema_migrations WHERE version = ?")
+    sqlx::query("DELETE FROM schema_migrations WHERE version IN (?, ?)")
         .bind(crate::memory::lanes::SESSION_LANE_PAYLOAD_MIGRATION)
+        .bind(crate::context::custom::AGENT_CUSTOM_TABLES_MIGRATION)
         .execute(builder.pool())
         .await
         .unwrap();
@@ -1016,11 +1106,16 @@ async fn cold_start_migrates_large_legacy_snapshot_exceeding_8mib_in_bounded_bat
         .unwrap()
         .into_iter()
         .map(|mut change| {
-            if change.table == "session_lanes" {
-                change.table = "session_discussions".into();
-            } else if change.table == "session_lane_roots" {
-                change.table = "session_discussion_roots".into();
-            }
+            change.table = match change.table.as_str() {
+                "session_lanes" => "session_discussions".into(),
+                "session_lane_roots" => "session_discussion_roots".into(),
+                "agent_custom_heads" => "agent_rom_heads".into(),
+                "agent_custom_versions" => "agent_rom_versions".into(),
+                "agent_custom_command_receipts" => "agent_rom_command_receipts".into(),
+                "thread_custom_mounts" => "thread_rom_mounts".into(),
+                "thread_custom_bindings" => "thread_rom_bindings".into(),
+                _ => change.table,
+            };
             change
         })
         .collect::<Vec<_>>();
@@ -1061,6 +1156,633 @@ async fn cold_start_migrates_large_legacy_snapshot_exceeding_8mib_in_bounded_bat
         .records
         .keys()
         .all(|(table, _)| table != "session_discussions" && table != "session_discussion_roots"));
+}
+
+#[tokio::test]
+async fn cold_start_explicitly_migrates_legacy_agent_rom_snapshot_to_agent_custom() {
+    use crate::context::custom::{CustomKey, CustomMutation, PutCustomCommand};
+    use crate::memory::{
+        CustomStore, NewAgent, NewCognitiveContext, NewSession, NewThread, SessionDirectoryStore,
+        SessionMountKind, ThreadKind, ThreadStore, ThreadSupervision,
+    };
+
+    let builder = Replica::create().await.unwrap();
+    builder
+        .store
+        .create_agent_bundle(
+            NewAgent {
+                id: "agent-rom-mig".into(),
+                title: "ROM Migrate".into(),
+                root_context_id: "ctx-rom-mig".into(),
+            },
+            NewCognitiveContext {
+                id: "ctx-rom-mig".into(),
+                agent_id: "agent-rom-mig".into(),
+                title: "Context".into(),
+            },
+            NewSession {
+                id: "sess-rom-mig".into(),
+                agent_id: "agent-rom-mig".into(),
+                context_id: "ctx-rom-mig".into(),
+                parent_session_id: None,
+                title: "Session".into(),
+                mount_kind: SessionMountKind::NewBlankContext,
+            },
+        )
+        .await
+        .unwrap();
+    let cmd = PutCustomCommand {
+        command_id: "remote-rom-cmd-1".into(),
+        expected_revision: 0,
+        key: CustomKey {
+            agent_id: "agent-rom-mig".into(),
+            namespace: "morphz.profile.agent".into(),
+            principal_scope: None,
+        },
+        schema_tag: "morphz-agent-profile/v2".into(),
+        body_sexpr: "(agent-profile (version 2) (identity (name Nora)))".into(),
+        authoring_state_sexpr: Some("(editor (draft true))".into()),
+        enabled: true,
+    };
+    let (expected_record, expected_receipt) =
+        match builder.store.put_custom(cmd.clone(), "host").await.unwrap() {
+            CustomMutation::Committed {
+                record,
+                receipt,
+                duplicate: false,
+            } => (record, receipt),
+            other => panic!("expected commit: {other:?}"),
+        };
+    builder
+        .store
+        .ensure_thread(NewThread {
+            response_annotations: crate::response_annotations::Protocol::Off,
+            model_alias: None,
+            reasoning_effort: None,
+            id: "thread-rom-mig".into(),
+            agent_id: "agent-rom-mig".into(),
+            context_id: "ctx-rom-mig".into(),
+            session_id: "sess-rom-mig".into(),
+            initiating_principal_id: None,
+            root_turn_id: "root-rom-mig".into(),
+            kind: ThreadKind::Execution,
+            executor_kind: "runtime".into(),
+            executor_id: None,
+            target_id: None,
+            supervision: ThreadSupervision::legacy(),
+        })
+        .await
+        .unwrap();
+    let expected_mount = builder
+        .store
+        .bind_thread_custom("thread-rom-mig")
+        .await
+        .unwrap();
+
+    // Simulate a post-Session-Lane (`has_lanes = true`), pre-Custom-table-rename (`has_custom = false`) remote snapshot.
+    sqlx::query("DELETE FROM schema_migrations WHERE version = ?")
+        .bind(crate::context::custom::AGENT_CUSTOM_TABLES_MIGRATION)
+        .execute(builder.pool())
+        .await
+        .unwrap();
+    let legacy_schema = "c".repeat(64);
+    let legacy_records = builder
+        .seed()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|mut change| {
+            change.table = match change.table.as_str() {
+                "agent_custom_heads" => "agent_rom_heads".into(),
+                "agent_custom_versions" => "agent_rom_versions".into(),
+                "agent_custom_command_receipts" => "agent_rom_command_receipts".into(),
+                "thread_custom_mounts" => "thread_rom_mounts".into(),
+                "thread_custom_bindings" => "thread_rom_bindings".into(),
+                _ => change.table,
+            };
+            change
+        })
+        .collect::<Vec<_>>();
+
+    let authority = Authority::new();
+    {
+        let mut state = authority.state.lock().await;
+        state.head = Head {
+            protocol: PROTOCOL.into(),
+            schema: Some(legacy_schema),
+            revision: 3,
+            sequence: 0,
+        };
+        for record in legacy_records {
+            state
+                .records
+                .insert((record.table.clone(), record.key.clone()), record);
+        }
+    }
+
+    let store = Arc::new(
+        RemoteRuntimeStore::connect_owned(authority.clone())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        store.get_custom(&cmd.key).await.unwrap(),
+        Some(expected_record.clone())
+    );
+    assert_eq!(
+        store.get_thread_custom("thread-rom-mig").await.unwrap(),
+        Some(expected_mount)
+    );
+    match store.put_custom(cmd, "host").await.unwrap() {
+        CustomMutation::Committed {
+            record,
+            receipt,
+            duplicate: true,
+        } => {
+            assert_eq!(record, expected_record);
+            assert_eq!(receipt, expected_receipt);
+        }
+        other => panic!("expected duplicate receipt replay after remote migration: {other:?}"),
+    }
+
+    let state = authority.state.lock().await;
+    assert_eq!(state.head.schema.as_deref(), Some(builder.schema.as_str()));
+    assert!(state.records.keys().all(|(table, _)| {
+        !table.starts_with("agent_rom_") && !table.starts_with("thread_rom_")
+    }));
+    for expected_table in [
+        "agent_custom_heads",
+        "agent_custom_versions",
+        "agent_custom_command_receipts",
+        "thread_custom_mounts",
+        "thread_custom_bindings",
+    ] {
+        assert!(
+            state
+                .records
+                .keys()
+                .any(|(table, _)| table == expected_table),
+            "expected {expected_table} in migrated remote authority"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cold_start_migrates_5000_custom_versions_with_byte_bounded_sqlite_reads_and_paged_tombstones(
+) {
+    use crate::context::custom::CustomKey;
+    use crate::memory::{
+        CustomStore, NewAgent, NewCognitiveContext, NewSession, SessionDirectoryStore,
+        SessionMountKind,
+    };
+    use sha2::Digest;
+
+    let builder = Replica::create().await.unwrap();
+    builder
+        .store
+        .create_agent_bundle(
+            NewAgent {
+                id: "agent-5k".into(),
+                title: "5K Custom Versions".into(),
+                root_context_id: "ctx-5k".into(),
+            },
+            NewCognitiveContext {
+                id: "ctx-5k".into(),
+                agent_id: "agent-5k".into(),
+                title: "Context".into(),
+            },
+            NewSession {
+                id: "sess-5k".into(),
+                agent_id: "agent-5k".into(),
+                context_id: "ctx-5k".into(),
+                parent_session_id: None,
+                title: "Session".into(),
+                mount_kind: SessionMountKind::NewBlankContext,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Insert 1 head + 5,000 `agent_custom_versions` rows (~16 KiB each = ~80 MiB total).
+    let payload_16k = format!(
+        "(agent-profile (version 2) (notes \"{}\"))",
+        "x".repeat(16_000)
+    );
+    let content_hash = format!("{:x}", sha2::Sha256::digest(payload_16k.as_bytes()));
+    {
+        let mut tx = builder.pool().begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO agent_custom_heads(entry_id,agent_id,namespace,principal_scope,current_revision,created_at,updated_at) \
+             VALUES ('entry-5k','agent-5k','morphz.profile.agent',NULL,5000,'2026-12-06T00:00:00Z','2026-12-06T00:00:00Z')",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        for rev in 1..=5_000_i64 {
+            sqlx::query(
+                "INSERT INTO agent_custom_versions(entry_id,revision,schema_tag,canonical_sexpr,canonical_format_version,content_hash,enabled,created_by,created_at,canonical_authoring_state) \
+                 VALUES ('entry-5k',?,'morphz-agent-profile/v2',?,1,?,1,'host','2026-12-06T00:00:00Z',NULL)",
+            )
+            .bind(rev)
+            .bind(&payload_16k)
+            .bind(&content_hash)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+
+    // 1. Direct SQLite read-budget check: requesting max_rows=5,000 with max_bytes=4 MiB
+    //    must ONLY materialize ~256 rows (~4 MiB) in SQLite, NEVER 5,000 rows (~80 MiB)!
+    let (first_batch, first_next) = builder
+        .export_table_batch("agent_custom_versions", 0, 5_000, 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    let mat_rows = builder.last_export_materialized_rows.load(Ordering::SeqCst);
+    let mat_bytes = builder
+        .last_export_materialized_bytes
+        .load(Ordering::SeqCst);
+    assert!(
+        (200..=275).contains(&first_batch.len()),
+        "expected ~256 rows in first 4 MiB batch, got {}",
+        first_batch.len()
+    );
+    assert!(
+        mat_rows <= 275,
+        "SQLite read materialized {mat_rows} rows (expected <= 275, never 5,000)"
+    );
+    assert!(
+        mat_bytes <= 4 * 1024 * 1024 + 64 * 1024,
+        "SQLite read materialized {mat_bytes} bytes (expected <= ~4 MiB, never ~80 MiB)"
+    );
+    assert!(first_next.is_some());
+
+    // 2. Full multi-page remote cold-start migration across >40 snapshot pages (~80 MiB):
+    sqlx::query("DELETE FROM schema_migrations WHERE version = ?")
+        .bind(crate::context::custom::AGENT_CUSTOM_TABLES_MIGRATION)
+        .execute(builder.pool())
+        .await
+        .unwrap();
+    let legacy_schema = "d".repeat(64);
+    let legacy_records = builder
+        .seed()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|mut change| {
+            change.table = match change.table.as_str() {
+                "agent_custom_heads" => "agent_rom_heads".into(),
+                "agent_custom_versions" => "agent_rom_versions".into(),
+                _ => change.table,
+            };
+            change
+        })
+        .collect::<Vec<_>>();
+
+    let authority = Authority::new();
+    {
+        let mut state = authority.state.lock().await;
+        state.head = Head {
+            protocol: PROTOCOL.into(),
+            schema: Some(legacy_schema),
+            revision: 1,
+            sequence: 0,
+        };
+        for record in legacy_records {
+            state
+                .records
+                .insert((record.table.clone(), record.key.clone()), record);
+        }
+    }
+
+    let store = Arc::new(
+        RemoteRuntimeStore::connect_owned(authority.clone())
+            .await
+            .unwrap(),
+    );
+    let head_custom = store
+        .get_custom(&CustomKey {
+            agent_id: "agent-5k".into(),
+            namespace: "morphz.profile.agent".into(),
+            principal_scope: None,
+        })
+        .await
+        .unwrap()
+        .expect("migrated 5,000th revision must exist");
+    assert_eq!(head_custom.revision, 5_000);
+    assert_eq!(head_custom.canonical_sexpr, payload_16k);
+
+    assert!(
+        (40..=50).contains(&authority.page_calls.load(Ordering::SeqCst)),
+        "5,000 legacy keys fit inside the fixed 256 KiB buffer and must not re-download snapshot pages (got {} page calls)",
+        authority.page_calls.load(Ordering::SeqCst)
+    );
+    let max_tombstones = authority.max_tombstones_in_commit.load(Ordering::SeqCst);
+    assert!(
+        (1..=2_048).contains(&max_tombstones),
+        "expected bounded tombstone commits (<= 2,048 keys per commit), got {max_tombstones}"
+    );
+
+    let state = authority.state.lock().await;
+    assert_eq!(state.head.schema.as_deref(), Some(builder.schema.as_str()));
+    assert!(state
+        .records
+        .keys()
+        .all(|(table, _)| !table.starts_with("agent_rom_")));
+    let custom_version_count = state
+        .records
+        .keys()
+        .filter(|(table, _)| table == "agent_custom_versions")
+        .count();
+    assert_eq!(custom_version_count, 5_000);
+}
+
+#[tokio::test]
+async fn cold_start_enforces_escaped_json_read_budget_and_never_rescans_unrelated_events_on_cleanup(
+) {
+    use crate::context::custom::{CustomKey, CustomMutation, PutCustomCommand};
+    use crate::memory::{
+        CustomStore, NewAgent, NewCognitiveContext, NewSession, SessionDirectoryStore,
+        SessionMountKind,
+    };
+
+    // Part 1: Runtime-validated Custom body containing ~16,000 backslashes (expands ~2x to ~32 KiB
+    // under JSON escaping). `export_table_batch` must enforce `max_bytes = 4 MiB` against the
+    // serialized JSON upper bound (materializing <= 4.00 MiB, never ~7.9 MiB).
+    let builder = Replica::create().await.unwrap();
+    builder
+        .store
+        .create_agent_bundle(
+            NewAgent {
+                id: "agent-esc".into(),
+                title: "Escaped Custom".into(),
+                root_context_id: "ctx-esc".into(),
+            },
+            NewCognitiveContext {
+                id: "ctx-esc".into(),
+                agent_id: "agent-esc".into(),
+                title: "Context".into(),
+            },
+            NewSession {
+                id: "sess-esc".into(),
+                agent_id: "agent-esc".into(),
+                context_id: "ctx-esc".into(),
+                parent_session_id: None,
+                title: "Session".into(),
+                mount_kind: SessionMountKind::NewBlankContext,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Validate via real `put_custom`: keep both `body_sexpr` (<= 8 KiB) and
+    // `authoring_state_sexpr` (<= 8 KiB) within the per-field Runtime limit while combining
+    // ~7,800 + ~7,800 = ~15.6 KiB of backslash-heavy S-Expr per row (~31 KiB under JSON escaping!).
+    let sexpr_literal_backslashes = "\\\\".repeat(3_900);
+    let validated_sexpr =
+        format!("(agent-profile (version 2) (raw \"p {sexpr_literal_backslashes}\"))");
+    let validated_authoring = format!("(editor (draft \"p {sexpr_literal_backslashes}\"))");
+    assert!(validated_sexpr.len() <= crate::context::custom::CUSTOM_MAX_ENTRY_BYTES);
+    assert!(validated_authoring.len() <= crate::context::custom::CUSTOM_MAX_ENTRY_BYTES);
+    let key = CustomKey {
+        agent_id: "agent-esc".into(),
+        namespace: "morphz.profile.escaped".into(),
+        principal_scope: None,
+    };
+    let committed = match builder
+        .store
+        .put_custom(
+            PutCustomCommand {
+                command_id: "esc-cmd-1".into(),
+                expected_revision: 0,
+                key: key.clone(),
+                schema_tag: "morphz-agent-profile/v2".into(),
+                body_sexpr: validated_sexpr,
+                authoring_state_sexpr: Some(validated_authoring),
+                enabled: true,
+            },
+            "host",
+        )
+        .await
+        .unwrap()
+    {
+        CustomMutation::Committed { record, .. } => record,
+        other => panic!("expected committed backslash Custom: {other:?}"),
+    };
+    let canonical_authoring = committed
+        .canonical_authoring_state
+        .clone()
+        .expect("canonical authoring state must be retained");
+    assert!(
+        committed.canonical_sexpr.len() + canonical_authoring.len() >= 15_000,
+        "combined canonical S-Expr fields must contain >= 15 KiB of backslashes"
+    );
+
+    // Clone that real validated row across 300 versions (~4.7 MiB raw -> ~9.4 MiB JSON).
+    {
+        let mut tx = builder.pool().begin().await.unwrap();
+        let entry_id: String = sqlx::query_scalar(
+            "SELECT entry_id FROM agent_custom_heads WHERE agent_id = 'agent-esc'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE agent_custom_heads SET current_revision = 300 WHERE entry_id = ?")
+            .bind(&entry_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for rev in 2..=300_i64 {
+            sqlx::query(
+                "INSERT INTO agent_custom_versions(entry_id,revision,schema_tag,canonical_sexpr,canonical_format_version,content_hash,enabled,created_by,created_at,canonical_authoring_state) \
+                 VALUES (?,?,'morphz-agent-profile/v2',?,1,?,1,'host','2026-12-06T00:00:00Z',?)",
+            )
+            .bind(&entry_id)
+            .bind(rev)
+            .bind(&committed.canonical_sexpr)
+            .bind(&committed.content_hash)
+            .bind(&canonical_authoring)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+
+    let max_budget = 4 * 1024 * 1024;
+    let (esc_batch, esc_next) = builder
+        .export_table_batch("agent_custom_versions", 0, 5_000, max_budget)
+        .await
+        .unwrap();
+    let esc_mat_rows = builder.last_export_materialized_rows.load(Ordering::SeqCst);
+    let esc_mat_bytes = builder
+        .last_export_materialized_bytes
+        .load(Ordering::SeqCst);
+    assert!(
+        esc_mat_bytes <= max_budget,
+        "backslash-heavy SQLite read materialized {esc_mat_bytes} bytes, exceeding 4 MiB budget ({max_budget})"
+    );
+    assert_eq!(
+        esc_mat_rows,
+        esc_batch.len(),
+        "every materialized row must fit inside the batch without discarding excess rows"
+    );
+    assert!((110..=145).contains(&esc_batch.len()));
+    assert!(esc_next.is_some());
+
+    // Part 2: 1,200 unrelated canonical `events` (~9.6 MiB) + BOTH:
+    //   (a) 1 legacy `session_discussions` key (buffered, 0 extra RPCs), AND
+    //   (b) 16,385 legacy `agent_rom_versions` keys (sits alphabetically right BEFORE `events`
+    //       and overflows the 16,384-key buffer by 1..2 keys right at the `events` boundary!).
+    // In BOTH cases, `events_rows_paged` across the entire cold-start migration must equal
+    // EXACTLY 1,201 (read once during initial restore, ZERO extra `events` rows read during cleanup!).
+    for overflow_case in [false, true] {
+        let fixture = Replica::create().await.unwrap();
+        fixture
+            .store
+            .create_agent_bundle(
+                NewAgent {
+                    id: "agent-ev".into(),
+                    title: "Events Cleanup".into(),
+                    root_context_id: "ctx-ev".into(),
+                },
+                NewCognitiveContext {
+                    id: "ctx-ev".into(),
+                    agent_id: "agent-ev".into(),
+                    title: "Context".into(),
+                },
+                NewSession {
+                    id: "sess-ev".into(),
+                    agent_id: "agent-ev".into(),
+                    context_id: "ctx-ev".into(),
+                    parent_session_id: None,
+                    title: "Session".into(),
+                    mount_kind: SessionMountKind::NewBlankContext,
+                },
+            )
+            .await
+            .unwrap();
+
+        let event_payload = serde_json::json!({
+            "context_id": "ctx-ev",
+            "session_id": "sess-ev",
+            "text": "y".repeat(7_800)
+        })
+        .to_string();
+        {
+            let mut tx = fixture.pool().begin().await.unwrap();
+            for idx in 0..1_200_usize {
+                sqlx::query(
+                    "INSERT INTO events(id,timestamp,actor,type,topic,payload,session_id,context_id,main_presentation) \
+                     VALUES (?,'2026-12-06T00:00:00Z','User','session_message','chat/user_message',?,'sess-ev','ctx-ev',1)",
+                )
+                .bind(format!("evt-unrel-{idx:04}"))
+                .bind(&event_payload)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO events(id,timestamp,actor,type,topic,payload,session_id,context_id,main_presentation,lane_id) \
+                 VALUES ('evt-lane-seed','2026-12-06T00:00:01Z','User','session_message','chat/user_message','{\"context_id\":\"ctx-ev\",\"session_id\":\"sess-ev\"}','sess-ev','ctx-ev',0,'lane-1')",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO session_lanes(session_id,id,principal_id,context_id,source_event_id,source_key,title,preview,locator_json,main_visible,created_at_micros) \
+                 VALUES ('sess-ev','lane-1','p-ev','ctx-ev','evt-lane-seed','doc:1','Doc','Ex','{\"kind\":\"doc\"}',0,100)",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+
+            if overflow_case {
+                // 1 `agent_rom_heads` + 16,385 `agent_rom_versions` = 16,386 legacy keys BEFORE `events`
+                // (overflows the 16,384-key buffer right at the `agent_rom_versions` -> `events` boundary!).
+                sqlx::query(
+                    "INSERT INTO agent_custom_heads(entry_id,agent_id,namespace,principal_scope,current_revision,created_at,updated_at) \
+                     VALUES ('entry-ovf','agent-ev','morphz.profile.agent',NULL,16385,'2026-12-06T00:00:00Z','2026-12-06T00:00:00Z')",
+                )
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+                for rev in 1..=16_385_i64 {
+                    sqlx::query(
+                        "INSERT INTO agent_custom_versions(entry_id,revision,schema_tag,canonical_sexpr,canonical_format_version,content_hash,enabled,created_by,created_at,canonical_authoring_state) \
+                         VALUES ('entry-ovf',?,'morphz-agent-profile/v2','(agent-profile (version 2))',1,'h',1,'host','2026-12-06T00:00:00Z',NULL)",
+                    )
+                    .bind(rev)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                }
+            }
+
+            sqlx::query("DELETE FROM schema_migrations WHERE version IN (?, ?)")
+                .bind(crate::memory::lanes::SESSION_LANE_PAYLOAD_MIGRATION)
+                .bind(crate::context::custom::AGENT_CUSTOM_TABLES_MIGRATION)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        let legacy_records = fixture
+            .seed()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|mut change| {
+                change.table = match change.table.as_str() {
+                    "agent_custom_heads" => "agent_rom_heads".into(),
+                    "agent_custom_versions" => "agent_rom_versions".into(),
+                    "session_lanes" => "session_discussions".into(),
+                    _ => change.table,
+                };
+                change
+            })
+            .collect::<Vec<_>>();
+
+        let authority = Authority::new();
+        {
+            let mut state = authority.state.lock().await;
+            state.head = Head {
+                protocol: PROTOCOL.into(),
+                schema: Some("e".repeat(64)),
+                revision: 1,
+                sequence: 0,
+            };
+            for record in legacy_records {
+                state
+                    .records
+                    .insert((record.table.clone(), record.key.clone()), record);
+            }
+        }
+
+        let _store = RemoteRuntimeStore::connect_owned(authority.clone())
+            .await
+            .unwrap();
+
+        if overflow_case {
+            assert!(
+                authority.key_page_calls.load(Ordering::SeqCst) >= 2,
+                "overflow cleanup must invoke keys-only `table_keys` RPC"
+            );
+        } else {
+            assert_eq!(authority.key_page_calls.load(Ordering::SeqCst), 0);
+        }
+        assert_eq!(
+            authority.events_rows_paged.load(Ordering::SeqCst),
+            1_201,
+            "overflow_case={overflow_case}: legacy cleanup re-read unrelated `events` rows!"
+        );
+        let state = authority.state.lock().await;
+        assert!(state.records.keys().all(|(table, _)| {
+            !table.starts_with("agent_rom_") && table != "session_discussions"
+        }));
+    }
 }
 
 async fn held_read(

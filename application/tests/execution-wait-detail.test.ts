@@ -189,7 +189,7 @@ test("real Host selected and read-only inspectors use native wait metadata and r
     internal.request = async (path: string, method?: string) => {
       assert.ok(!method || method === "GET");
       calls.push(path);
-      if (path.split("?")[0] === "/api/approvals") return { approvals: [] };
+      if (path.split("?")[0] === "/api/admin/approvals") return { approvals: [] };
       assert.ok(path.includes("/execution-records?"), path);
       const query = new URL(path, "http://test.invalid").searchParams;
       const selected = query.get("thread_id");

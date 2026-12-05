@@ -28,7 +28,7 @@ export async function submitThreadControl(
   reason: string,
   conflictMessage: string,
 ): Promise<{ updated: true; thread: ThreadRecord }> {
-  const path = `/api/contexts/${encodeURIComponent(contextId)}/threads/${encodeURIComponent(selected.id)}`
+  const path = `/api/admin/contexts/${encodeURIComponent(contextId)}/threads/${encodeURIComponent(selected.id)}`
   const sameSource = (thread: ThreadRecord) =>
     thread?.id === selected.id &&
     thread.context_id === contextId &&

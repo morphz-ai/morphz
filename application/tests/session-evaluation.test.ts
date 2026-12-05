@@ -119,7 +119,7 @@ async function fixture() {
           return Response.json({
             outcome: "updated",
             budget: {
-              context_id: path.split("/")[3],
+              context_id: path.split("/")[4],
               requested_hard_token_limit: requestedBudget,
               token_budget_revision: budgetRevision,
             },
@@ -144,7 +144,7 @@ async function fixture() {
           token_budget_revision: budgetRevision,
         });
       }
-      if (path.startsWith("/api/contexts/") && path.endsWith("/events")) {
+      if (path.startsWith("/api/admin/contexts/") && path.endsWith("/events")) {
         const params = new URL(url).searchParams;
         assert.equal(params.get("limit"), "32");
         assert.equal(params.get("topic"), "runtime/model_attempt_state");
@@ -186,12 +186,13 @@ async function fixture() {
           context_id: record.context_id,
         });
       if (method === "PATCH") {
-        if (body.permission_mode) {
+        if (path === `/api/sessions/${id}/policy`) {
           assert.deepEqual(Object.keys(body), ["permission_mode"]);
           record.permission_mode = body.permission_mode;
           record.sandbox_mode = null;
           return Response.json(record);
         }
+        assert.equal(path, `/api/sessions/${id}`);
         assert.deepEqual(Object.keys(body), [
           "model_alias",
           "reasoning_effort",

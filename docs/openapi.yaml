@@ -1,13 +1,13 @@
 openapi: 3.1.0
 info:
   title: Morphz Cognitive Runtime API
-  version: 0.2.0
+  version: 0.3.0
   summary: Bounded, indexed, multi-principal HTTP & streaming API for Morphz Cognitive Runtime.
   description: |
-    Morphz separates its HTTP surface into four clean namespaces:
+    Morphz separates its HTTP surface into four clean namespaces with **zero operator/user path overlap**:
     - **Health & Probes**: `/health` (liveness), `/ready` (readiness & graceful drain), `/metrics` (Prometheus).
-    - **Core Product API (`/api/*`)**: Agents, Contexts, Sessions, Session IO, Session Lanes, Objectives, Approvals, Schedules, and Agent Trajectories.
-    - **Admin & Operator Plane (`/api/admin/*`)**: Providers, Secrets, Principals, Runtime Overview, Inference defaults, Harnesses, and Turn Observability.
+    - **Core Product API (`/api/*`)**: Principal-scoped Context creation, Sessions, Session Policy, Session IO, Session Lanes, Objectives, Session Approvals, Schedules, and Execution Targets.
+    - **Admin & Operator Plane (`/api/admin/*`)**: 100% of operator-authorized endpoints — Status, Agents & Agent Custom (`agent_custom_*`), Context Directory & Diagnostics, Global Approvals & Delegations, Agent Trajectories, Providers, Secrets, Principals, Runtime Overview, Harnesses, and Turn Observability.
     - **Edge Node M2M Protocol (`/api/edge/*`)**: Signed pairing, heartbeats, job claims, and artifact transfers for remote Edge Nodes.
 
     ### Authentication
@@ -107,49 +107,7 @@ paths:
         '200':
           description: Principal ensured.
 
-  /api/agents:
-    get:
-      tags: [Agents & Contexts]
-      summary: List Agents (bounded keyset paginated)
-      parameters:
-        - $ref: '#/components/parameters/Limit'
-        - $ref: '#/components/parameters/Cursor'
-        - name: include_archived
-          in: query
-          schema: { type: boolean, default: false }
-      responses:
-        '200':
-          description: Paginated Agent directory.
-    post:
-      tags: [Agents & Contexts]
-      summary: Create an Agent with its root Context and primary Session
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                id: { type: string }
-                title: { type: string }
-                root_context_id: { type: string }
-                root_context_title: { type: string }
-                initial_session_id: { type: string }
-                initial_session_title: { type: string }
-      responses:
-        '201':
-          description: Agent bundle created.
-
   /api/contexts:
-    get:
-      tags: [Agents & Contexts]
-      summary: List Contexts (bounded keyset paginated)
-      parameters:
-        - $ref: '#/components/parameters/Limit'
-        - $ref: '#/components/parameters/Cursor'
-      responses:
-        '200':
-          description: Paginated Context directory.
     post:
       tags: [Agents & Contexts]
       summary: Create a Context
@@ -167,16 +125,6 @@ paths:
       responses:
         '201':
           description: Context created.
-
-  /api/contexts/{context_id}/working-set:
-    get:
-      tags: [Agents & Contexts]
-      summary: Read Context working-set summary
-      parameters:
-        - $ref: '#/components/parameters/ContextId'
-      responses:
-        '200':
-          description: Working-set state.
 
   /api/sessions:
     get:
@@ -239,11 +187,104 @@ paths:
     patch:
       tags: [Sessions & Messaging]
       summary: Update Session metadata, model, or lifecycle state
+      description: Accepts strictly `title`, `status`, `model_alias`, and `reasoning_effort` (`deny_unknown_fields`). Security policy fields live on `PATCH /api/sessions/{session_id}/policy`.
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                title: { type: string }
+                status: { type: string, enum: [active, archived] }
+                model_alias: { type: string }
+                reasoning_effort: { type: string }
+      responses:
+        '200':
+          description: Session updated.
+
+  /api/sessions/{session_id}/policy:
+    patch:
+      tags: [Sessions & Messaging]
+      summary: Update Session security policy, execution target, or context sharing
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                permission_mode:
+                  type: string
+                  enum: [inherit, request_approval, auto_review, full_access]
+                sandbox_mode:
+                  type: string
+                  enum: [workspace-write, danger-full-access]
+                default_target_id:
+                  type: string
+                  description: Target ID, or `"inherit"` / `""` to restore Agent/Runtime default target.
+                context_sharing:
+                  type: string
+                  enum: [shared, isolated]
+                  description: Operator-only (`403 Forbidden` for non-operator Session Principals).
+      responses:
+        '200':
+          description: Updated Session record.
+        '403':
+          description: Non-operator Principal attempted to modify `context_sharing`, or Principal does not own the Session.
+
+  /api/sessions/{session_id}/context:
+    get:
+      tags: [Sessions & Messaging]
+      summary: Read structured Context Mind projection for a Session
       parameters:
         - $ref: '#/components/parameters/SessionId'
       responses:
         '200':
-          description: Session updated.
+          description: Structured `ContextProjectionView` (`frames`, `relations`, `retired`, `mind_revision`).
+
+  /api/sessions/{session_id}/turns/{root_turn_id}/thread:
+    get:
+      tags: [Sessions & Messaging]
+      summary: Read exact Thread status and `input_handoff` proof for a turn root
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - name: root_turn_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Thread head and nullable `input_handoff`.
+
+  /api/sessions/{session_id}/turns/{root_turn_id}/cancel:
+    post:
+      tags: [Sessions & Messaging]
+      summary: Cancel the exact Thread owning a turn root (CAS on `expected_revision`)
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - name: root_turn_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_revision]
+              properties:
+                expected_revision: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Updated Thread view (`lifecycle: "cancelled"`).
 
   /api/sessions/{session_id}/principal:
     get:
@@ -464,18 +505,23 @@ paths:
       responses:
         '200': { description: Objective deleted. }
 
-  /api/approvals:
+  /api/sessions/{session_id}/approvals:
     get:
       tags: [Objectives & Approvals]
-      summary: List pending approvals
-      responses:
-        '200': { description: Pending approvals list. }
-
-  /api/approvals/{approval_id}:
-    get:
-      tags: [Objectives & Approvals]
-      summary: Get approval detail
+      summary: List pending approvals scoped to a Principal's Session
       parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200': { description: Paginated Session approvals list. }
+
+  /api/sessions/{session_id}/approvals/{approval_id}:
+    get:
+      tags: [Objectives & Approvals]
+      summary: Get Session-scoped approval detail
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
         - name: approval_id
           in: path
           required: true
@@ -484,19 +530,153 @@ paths:
         '200': { description: Approval record. }
     post:
       tags: [Objectives & Approvals]
-      summary: Submit an approval decision (approve / deny)
+      summary: Submit a typed approval decision
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - name: approval_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision:
+                  type: string
+                  enum: [allow_once, deny, allow_session, allow_objective]
+                rationale: { type: string }
+      responses:
+        '200': { description: Decision recorded. }
+
+  /api/admin/status:
+    get:
+      tags: [Admin]
+      summary: Operator runtime status & effective permission defaults
+      responses:
+        '200': { description: Runtime status snapshot. }
+
+  /api/admin/agents:
+    get:
+      tags: [Admin]
+      summary: List Agents (bounded keyset paginated, operator-only)
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: include_archived
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        '200': { description: Paginated Agent directory. }
+    post:
+      tags: [Admin]
+      summary: Provision an Agent with its root Context and primary Session (operator-only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: { type: string }
+                title: { type: string }
+                root_context_id: { type: string }
+                root_context_title: { type: string }
+                initial_session_id: { type: string }
+                initial_session_title: { type: string }
+      responses:
+        '201': { description: Agent bundle created. }
+
+  /api/admin/agents/{agent_id}/custom:
+    get:
+      tags: [Admin]
+      summary: List Agent Custom entries (`agent_custom_heads`, operator-only)
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200': { description: Paginated Agent Custom entries. }
+
+  /api/admin/contexts:
+    get:
+      tags: [Admin]
+      summary: List Contexts (bounded keyset paginated, operator-only)
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200': { description: Paginated Context directory. }
+
+  /api/admin/contexts/{context_id}/working-set:
+    get:
+      tags: [Admin]
+      summary: Read Context working-set summary (operator-only)
+      parameters:
+        - $ref: '#/components/parameters/ContextId'
+      responses:
+        '200': { description: Working-set state. }
+
+  /api/admin/sessions/{session_id}/context-encoding:
+    get:
+      tags: [Admin]
+      summary: Inspect raw S-Expr Context encoding for a Session (operator-only)
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200': { description: Raw S-Expr Context encoding. }
+
+  /api/admin/approvals:
+    get:
+      tags: [Admin]
+      summary: List global pending approvals (operator-only)
+      responses:
+        '200': { description: Pending approvals list. }
+
+  /api/admin/approvals/{approval_id}:
+    get:
+      tags: [Admin]
+      summary: Get global approval detail (operator-only)
       parameters:
         - name: approval_id
           in: path
           required: true
           schema: { type: string }
       responses:
+        '200': { description: Approval record. }
+    post:
+      tags: [Admin]
+      summary: Submit an operator approval decision
+      parameters:
+        - name: approval_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision:
+                  type: string
+                  enum: [allow_once, deny, allow_session, allow_objective]
+                rationale: { type: string }
+      responses:
         '200': { description: Decision recorded. }
 
-  /api/contexts/{context_id}/trajectories/export:
+  /api/admin/contexts/{context_id}/trajectories/export:
     post:
-      tags: [Agent Trajectories]
-      summary: Export a portable, verifiable Agent Trajectory Bundle
+      tags: [Agent Trajectories, Admin]
+      summary: Export a portable, verifiable Agent Trajectory Bundle (operator-only)
       parameters:
         - $ref: '#/components/parameters/ContextId'
       requestBody:
@@ -523,10 +703,10 @@ paths:
         '200':
           description: Portable `AgentTrajectoryBundle` with integrity hash and completeness proof.
 
-  /api/contexts/{context_id}/trajectories/verifiers:
+  /api/admin/contexts/{context_id}/trajectories/verifiers:
     post:
-      tags: [Agent Trajectories]
-      summary: Commit an authoritative verifier result into the Context event log
+      tags: [Agent Trajectories, Admin]
+      summary: Commit an authoritative verifier result into the Context event log (operator-only)
       parameters:
         - $ref: '#/components/parameters/ContextId'
       requestBody:
@@ -550,10 +730,10 @@ paths:
         '201':
           description: Verifier event committed.
 
-  /api/contexts/{context_id}/trajectories/rewards:
+  /api/admin/contexts/{context_id}/trajectories/rewards:
     post:
-      tags: [Agent Trajectories]
-      summary: Commit a reward attribution record into the Context event log
+      tags: [Agent Trajectories, Admin]
+      summary: Commit a reward attribution record into the Context event log (operator-only)
       parameters:
         - $ref: '#/components/parameters/ContextId'
       requestBody:
@@ -580,10 +760,10 @@ paths:
         '201':
           description: Reward record committed.
 
-  /api/trajectories/verify:
+  /api/admin/trajectories/verify:
     post:
-      tags: [Agent Trajectories]
-      summary: Verify an untrusted Agent Trajectory Bundle without mutating Runtime state
+      tags: [Agent Trajectories, Admin]
+      summary: Verify an untrusted Agent Trajectory Bundle without mutating Runtime state (operator-only)
       requestBody:
         required: true
         content:
@@ -593,10 +773,10 @@ paths:
         '200':
           description: Verification report (`valid`, diagnostics, digest check).
 
-  /api/trajectories/training-episodes:
+  /api/admin/trajectories/training-episodes:
     post:
-      tags: [Agent Trajectories]
-      summary: Derive a deterministic RL Training Episode from an Agent Trajectory Bundle
+      tags: [Agent Trajectories, Admin]
+      summary: Derive a deterministic RL Training Episode from an Agent Trajectory Bundle (operator-only)
       requestBody:
         required: true
         content:
@@ -606,10 +786,10 @@ paths:
         '200':
           description: Derived `TrainingEpisode`.
 
-  /api/trajectories/training-episodes/verify:
+  /api/admin/trajectories/training-episodes/verify:
     post:
-      tags: [Agent Trajectories]
-      summary: Verify a derived RL Training Episode
+      tags: [Agent Trajectories, Admin]
+      summary: Verify a derived RL Training Episode (operator-only)
       requestBody:
         required: true
         content:

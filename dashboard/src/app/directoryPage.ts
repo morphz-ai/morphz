@@ -20,9 +20,11 @@ export async function readDirectoryPage<T extends { id: string }>(
   if (points && (points.length > DIRECTORY_PAGE_SIZE || selection.cursor
     || points.some(id => !id || id.length > 512))) throw new Error('Invalid metadata point selection')
   if (points && !points.length) return {items: [], hasMore: false, nextCursor: null}
-  const path = kind === 'sessions' && scope.principalId
-    ? `/api/admin/principals/${encodeURIComponent(scope.principalId)}/sessions`
-    : `/api/${kind}`
+  const path = kind === 'sessions'
+    ? (scope.principalId
+      ? `/api/admin/principals/${encodeURIComponent(scope.principalId)}/sessions`
+      : '/api/sessions')
+    : `/api/admin/${kind}`
   const params = new URLSearchParams({ include_archived: points ? 'true' : 'false', limit: String(selection.id ? 1 : DIRECTORY_PAGE_SIZE) })
   if (scope.contextId) params.set('context_id', scope.contextId)
   if (scope.agentId) params.set('agent_id', scope.agentId)

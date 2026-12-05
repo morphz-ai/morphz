@@ -1490,7 +1490,7 @@ try {
   await openHost();
   await new Promise<void>((done) => toolProxy.listen(proxyPath, done));
   await startRuntime();
-  await api("/api/agents/default-agent/provider-accounts/soak", {
+  await api("/api/admin/agents/default-agent/provider-accounts/soak", {
     method: "PUT",
   });
   await wait(

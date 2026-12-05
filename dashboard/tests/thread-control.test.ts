@@ -33,7 +33,7 @@ function fixture(
       const path = new URL(String(input)).pathname
       assert.equal(
         path,
-        '/api/contexts/context-confirmed/threads/thread%2Fconfirmed' +
+        '/api/admin/contexts/context-confirmed/threads/thread%2Fconfirmed' +
           (!init?.method ? '/evaluation-policy' : ''),
       )
       if (!init?.method) {

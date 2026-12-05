@@ -190,7 +190,7 @@ export class RuntimeCompletion {
     );
     // Read the exact Mind head, not the multi-megabyte encoding or history.
     const overview = await this.json(
-      `/api/contexts/${exact(source.context_id)}/overview?include_scheduler_summary=false`,
+      `/api/admin/contexts/${exact(source.context_id)}/overview?include_scheduler_summary=false`,
     );
     if (
       overview.context.id !== source.context_id ||
@@ -220,7 +220,7 @@ export class RuntimeCompletion {
     )
       throw new Error("TEST Session 未按独立快照创建。");
     const metadata = await this.json(
-      "/api/contexts?" +
+      "/api/admin/contexts?" +
         new URLSearchParams({
           ids: JSON.stringify([created.context_id]),
           limit: "1",
@@ -521,7 +521,7 @@ export class RuntimeCompletion {
       if (input.metrics !== false && sent)
         try {
           const page = await this.json(
-            `/api/contexts/${exact(this.session.context_id)}/model-usage?${new URLSearchParams({ session_id: this.session.id, limit: "32" })}`,
+            `/api/admin/contexts/${exact(this.session.context_id)}/model-usage?${new URLSearchParams({ session_id: this.session.id, limit: "32" })}`,
           );
           const rows = page.records.filter((row) =>
             result.attempts.includes(row.attempt_id),
@@ -560,9 +560,9 @@ export class RuntimeCompletion {
     return operation.cancelling;
   }
   async cancelThread(operation) {
-    const path = `/api/sessions/${exact(this.session.id)}/turns/${exact(operation.root)}/thread`;
+    const turnBase = `/api/sessions/${exact(this.session.id)}/turns/${exact(operation.root)}`;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const view = await this.json(path);
+      const view = await this.json(`${turnBase}/thread`);
       if (["completed", "failed", "cancelled"].includes(view.lifecycle)) {
         if (view.lifecycle === "cancelled") {
           operation.cancellationConfirmed = true;
@@ -571,7 +571,7 @@ export class RuntimeCompletion {
         return { confirmed: true, alreadyTerminal: view.lifecycle };
       }
       try {
-        const receipt = await this.json(path, {
+        const receipt = await this.json(`${turnBase}/cancel`, {
           expected_revision: view.revision,
         });
         if (receipt.lifecycle === "cancelled") {

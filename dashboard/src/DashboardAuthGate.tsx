@@ -44,7 +44,7 @@ export function DashboardAuthGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false
-    void DASHBOARD_API.get('/api/status').then(() => {
+    void DASHBOARD_API.get('/api/admin/status').then(() => {
       if (cancelled) return
       setReady(true)
       setAuthenticationRequired(false)

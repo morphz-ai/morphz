@@ -355,8 +355,10 @@ impl RemoteRuntimeStore {
             }
             const MIGRATION_BATCH_MAX_ROWS: i64 = 5_000;
             const MIGRATION_BATCH_MAX_BYTES: usize = 4 * 1024 * 1024;
+            const MIGRATION_TOMBSTONE_MAX_KEYS: usize = 2_048;
+            const MIGRATION_TOMBSTONE_MAX_BYTES: usize = 256 * 1024;
             replica.clear_seed().await?;
-            let mut legacy_tombstones: Vec<(String, String)> = Vec::new();
+            let mut tombstone_plan = replica::LegacyTombstonePlan::default();
             let mut after = None;
             loop {
                 let page = self
@@ -367,7 +369,7 @@ impl RemoteRuntimeStore {
                     return Err("remote RuntimeStore snapshot changed during restore".into());
                 }
                 replica
-                    .import_legacy_discussion_records(&page.records, &mut legacy_tombstones)
+                    .import_legacy_records(&page.records, &mut tombstone_plan)
                     .await?;
                 if page.next.is_none() {
                     break;
@@ -377,10 +379,13 @@ impl RemoteRuntimeStore {
                 }
                 after = page.next;
             }
-            if replica
+            let has_lanes = replica
                 .has_migration(crate::memory::lanes::SESSION_LANE_PAYLOAD_MIGRATION)
-                .await?
-            {
+                .await?;
+            let has_custom = replica
+                .has_migration(crate::context::custom::AGENT_CUSTOM_TABLES_MIGRATION)
+                .await?;
+            if has_lanes && has_custom {
                 return Err(
                     "remote RuntimeStore schema mismatch; explicit migration required".into(),
                 );
@@ -390,7 +395,14 @@ impl RemoteRuntimeStore {
                 return Err("remote RuntimeStore ownership or revision changed".into());
             }
             replica.install_journal().await?;
-            crate::memory::lanes::migrate_session_lane_payloads_sqlite(replica.pool()).await?;
+            if !has_lanes {
+                crate::memory::lanes::migrate_session_lane_payloads_sqlite(replica.pool()).await?;
+            }
+            if !has_custom {
+                replica
+                    .record_migration(crate::context::custom::AGENT_CUSTOM_TABLES_MIGRATION)
+                    .await?;
+            }
 
             // Stream migration deltas in bounded batches (<= 4 MiB / <= 5,000 rows each)
             // under the existing schema so any crash before the final atomic schema flip
@@ -422,8 +434,21 @@ impl RemoteRuntimeStore {
                 Ok(commit)
             };
 
-            // Phase A1: Upsert migrated session_lanes and session_lane_roots in bounded batches.
-            for table_name in ["session_lanes", "session_lane_roots"] {
+            // Phase A1: Upsert migrated tables in bounded batches.
+            let mut migrated_tables: Vec<&'static str> = Vec::new();
+            if !has_lanes {
+                migrated_tables.extend(["session_lanes", "session_lane_roots"]);
+            }
+            if !has_custom {
+                migrated_tables.extend([
+                    "agent_custom_heads",
+                    "agent_custom_versions",
+                    "agent_custom_command_receipts",
+                    "thread_custom_mounts",
+                    "thread_custom_bindings",
+                ]);
+            }
+            for table_name in migrated_tables {
                 let mut after_rowid: i64 = 0;
                 loop {
                     let (batch, next_rowid) = replica
@@ -485,42 +510,138 @@ impl RemoteRuntimeStore {
                 }
             }
 
-            // Phase A3: Tombstone legacy session_discussions & session_discussion_roots in bounded batches.
-            if !legacy_tombstones.is_empty() {
-                let mut idx = 0;
-                while idx < legacy_tombstones.len() {
-                    let mut batch = Vec::new();
-                    let mut bytes: usize = 0;
-                    while idx < legacy_tombstones.len()
-                        && (batch.len() as i64) < MIGRATION_BATCH_MAX_ROWS
+            // Phase A3: Tombstone legacy tables (`session_discussions*`, `agent_rom_*`, `thread_rom_*`).
+            // Buffered keys (`<= 256 KiB` = `16,384` compact entries captured during initial restore)
+            // commit directly without extra `page()` calls; any table that overflowed the fixed buffer
+            // seeks directly to `[legacy_table, last_buffered_key]` and stops at table end without
+            // scanning unrelated snapshot tables.
+            if !tombstone_plan.buffered_keys.is_empty()
+                || !tombstone_plan.overflow_resume_key_by_table.is_empty()
+            {
+                let mut tombstone_batch: Vec<protocol::Change> =
+                    Vec::with_capacity(MIGRATION_TOMBSTONE_MAX_KEYS.min(512));
+                let mut tombstone_bytes: usize = 0;
+
+                for (legacy_table, rowid) in std::mem::take(&mut tombstone_plan.buffered_keys) {
+                    let tombstone = protocol::Change {
+                        table: legacy_table.as_str().to_string(),
+                        key: rowid.to_string(),
+                        values: None,
+                    };
+                    let change_bytes = serde_json::to_vec(&tombstone)?.len() + 2;
+                    if !tombstone_batch.is_empty()
+                        && (tombstone_batch.len() >= MIGRATION_TOMBSTONE_MAX_KEYS
+                            || tombstone_bytes.saturating_add(change_bytes)
+                                > MIGRATION_TOMBSTONE_MAX_BYTES)
                     {
-                        let (ref table, ref key) = legacy_tombstones[idx];
-                        let tombstone = protocol::Change {
-                            table: table.clone(),
-                            key: key.clone(),
-                            values: None,
-                        };
-                        let change_bytes = serde_json::to_vec(&tombstone)?.len() + 2;
-                        if !batch.is_empty()
-                            && bytes.saturating_add(change_bytes) > MIGRATION_BATCH_MAX_BYTES
-                        {
-                            break;
-                        }
-                        bytes = bytes.saturating_add(change_bytes);
-                        batch.push(tombstone);
-                        idx += 1;
+                        let commit = commit_batch(
+                            remote_schema.clone(),
+                            None,
+                            current_revision,
+                            current_sequence + 1,
+                            std::mem::take(&mut tombstone_batch),
+                        )?;
+                        tombstone_bytes = 0;
+                        let receipt = self.transport.commit(&self.fence, &commit).await?;
+                        self.validate_head(&receipt, &remote_schema)?;
+                        current_revision = receipt.revision;
+                        current_sequence = receipt.sequence;
                     }
+                    tombstone_bytes = tombstone_bytes.saturating_add(change_bytes);
+                    tombstone_batch.push(tombstone);
+                }
+                if !tombstone_batch.is_empty() {
                     let commit = commit_batch(
                         remote_schema.clone(),
                         None,
                         current_revision,
                         current_sequence + 1,
-                        batch,
+                        std::mem::take(&mut tombstone_batch),
                     )?;
+                    tombstone_bytes = 0;
                     let receipt = self.transport.commit(&self.fence, &commit).await?;
                     self.validate_head(&receipt, &remote_schema)?;
                     current_revision = receipt.revision;
                     current_sequence = receipt.sequence;
+                }
+
+                for (legacy_table, maybe_last_key) in tombstone_plan.overflow_resume_key_by_table {
+                    let table_name = legacy_table.as_str();
+                    let mut resume_after_key = maybe_last_key;
+                    loop {
+                        let key_page = self
+                            .transport
+                            .table_keys(
+                                &self.fence,
+                                current_revision,
+                                table_name,
+                                resume_after_key.as_deref(),
+                            )
+                            .await?;
+                        self.validate_head(&key_page.head, &remote_schema)?;
+                        if key_page.head.revision != current_revision
+                            || key_page.head.sequence != current_sequence
+                        {
+                            return Err(
+                                "remote RuntimeStore snapshot changed during migration".into()
+                            );
+                        }
+                        let mut stopped_mid_page = false;
+                        for row_key in &key_page.keys {
+                            let tombstone = protocol::Change {
+                                table: table_name.to_string(),
+                                key: row_key.clone(),
+                                values: None,
+                            };
+                            let change_bytes = serde_json::to_vec(&tombstone)?.len() + 2;
+                            if !tombstone_batch.is_empty()
+                                && (tombstone_batch.len() >= MIGRATION_TOMBSTONE_MAX_KEYS
+                                    || tombstone_bytes.saturating_add(change_bytes)
+                                        > MIGRATION_TOMBSTONE_MAX_BYTES)
+                            {
+                                stopped_mid_page = true;
+                                break;
+                            }
+                            tombstone_bytes = tombstone_bytes.saturating_add(change_bytes);
+                            tombstone_batch.push(tombstone);
+                        }
+                        if stopped_mid_page {
+                            let commit = commit_batch(
+                                remote_schema.clone(),
+                                None,
+                                current_revision,
+                                current_sequence + 1,
+                                std::mem::take(&mut tombstone_batch),
+                            )?;
+                            tombstone_bytes = 0;
+                            let receipt = self.transport.commit(&self.fence, &commit).await?;
+                            self.validate_head(&receipt, &remote_schema)?;
+                            current_revision = receipt.revision;
+                            current_sequence = receipt.sequence;
+                            continue;
+                        }
+                        if key_page.next.is_none() {
+                            break;
+                        }
+                        if key_page.keys.is_empty() || key_page.next == resume_after_key {
+                            return Err("remote RuntimeStore key page did not advance".into());
+                        }
+                        resume_after_key = key_page.next;
+                    }
+                    if !tombstone_batch.is_empty() {
+                        let commit = commit_batch(
+                            remote_schema.clone(),
+                            None,
+                            current_revision,
+                            current_sequence + 1,
+                            std::mem::take(&mut tombstone_batch),
+                        )?;
+                        tombstone_bytes = 0;
+                        let receipt = self.transport.commit(&self.fence, &commit).await?;
+                        self.validate_head(&receipt, &remote_schema)?;
+                        current_revision = receipt.revision;
+                        current_sequence = receipt.sequence;
+                    }
                 }
             }
 

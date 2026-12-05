@@ -93,19 +93,19 @@ test("纯 Platform Runtime 轮询投影不解析旧工作区快照", async () =>
     let unknownRoots = 0;
     let rootId = "root-platform";
     internals.request = async (path) => {
-      if (path === "/api/approvals") return { approvals: [] };
+      if (path === "/api/admin/approvals") return { approvals: [] };
       if (path.includes("/events/")) {
         assert.ok(path.endsWith("/unverified-root"));
         unknownRoots++;
         return { event: null };
       }
-      assert.match(path, /^\/api\/contexts\/.*\/scheduler\?/);
+      assert.match(path, /^\/api\/admin\/contexts\/.*\/scheduler\?/);
       return {
         threads: [
           {
             source: {
               event_id: rootId,
-              context_id: decodeURIComponent(path.split("/")[3]!),
+              context_id: decodeURIComponent(path.split("/")[4]!),
               session_id: delivery.sessionId,
               root_turn_id: rootId,
               activation_id: null,
@@ -116,7 +116,7 @@ test("纯 Platform Runtime 轮询投影不解析旧工作区快照", async () =>
               id: "thread-platform",
               kind: "dialogue_turn",
               session_id: delivery.sessionId,
-              context_id: decodeURIComponent(path.split("/")[3]!),
+              context_id: decodeURIComponent(path.split("/")[4]!),
               root_turn_id: rootId,
               lifecycle: "open",
               revision: 1,
@@ -213,19 +213,19 @@ test("正式 Host 保留旧待投递记录，但不会发送或改动其状态",
     const paths: string[] = [];
     internals.request = async (path) => {
       paths.push(path);
-      if (path === "/api/status") return { model: "test-model" };
+      if (path === "/api/admin/status") return { model: "test-model" };
       if (path === "/api/session-io/capabilities")
         return { enabled: false, formats: [] };
-      if (path === "/api/approvals") return { approvals: [] };
+      if (path === "/api/admin/approvals") return { approvals: [] };
       throw new Error(`意外请求：${path}`);
     };
     await bridge.tick();
     assert.equal(internals.state.connected, true);
     assert.equal(internals.state.deliveries[0]?.state, "queued");
     assert.deepEqual(paths, [
-      "/api/status",
+      "/api/admin/status",
       "/api/session-io/capabilities",
-      "/api/approvals",
+      "/api/admin/approvals",
     ]);
     internals.state.deliveries[0]!.state = "sending";
     store.saveRuntimeBridgeState(internals.state);
@@ -310,10 +310,10 @@ test("Platform 消息失败回执不回退到旧输入快照", async () => {
     const paths: string[] = [];
     internals.request = async (path) => {
       paths.push(path);
-      if (path === "/api/status") return { model: "test-model" };
+      if (path === "/api/admin/status") return { model: "test-model" };
       if (path === "/api/session-io/capabilities")
         return { enabled: true, harnesses: [], formats: [] };
-      if (path === "/api/approvals") return { approvals: [] };
+      if (path === "/api/admin/approvals") return { approvals: [] };
       if (path.includes("/scheduler?")) return { threads: [] };
       throw new Error(`意外请求：${path}`);
     };
@@ -326,7 +326,7 @@ test("Platform 消息失败回执不回退到旧输入快照", async () => {
       String(internals.state.deliveries[0]?.error),
       /missing-harness/,
     );
-    assert.ok(paths.includes("/api/approvals"));
+    assert.ok(paths.includes("/api/admin/approvals"));
     assert.equal(snapshot.calls(), 0);
     snapshot.restore();
   } finally {

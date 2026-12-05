@@ -239,7 +239,7 @@ async function start() {
     "actual Runtime connection",
   );
   const account = await nativeFetch(
-    `${runtimeURL}/api/agents/default-agent/provider-accounts/stub`,
+    `${runtimeURL}/api/admin/agents/default-agent/provider-accounts/stub`,
     { method: "PUT", headers: { Authorization: `Bearer ${token}` } },
   );
   assert.ok(account.ok, "Bind only the isolated synthetic provider account");
@@ -582,7 +582,7 @@ try {
     })
     .parse(
       await runtimeGet(
-        `/api/contexts/${session.context_id}/threads/${original.runtime.threadId}`,
+        `/api/admin/contexts/${session.context_id}/threads/${original.runtime.threadId}`,
       ),
     );
   assert.equal(detail.snapshot.thread.lifecycle, "open");

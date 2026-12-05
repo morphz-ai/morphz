@@ -14,7 +14,7 @@ test("background activity reads keep terminal history off the hot path and discl
     const paths: string[] = [];
     x.internal.request = async (path: string) => {
       if (path.includes("/scheduler?")) paths.push(path);
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       return path.includes("include_terminal=false")
         ? x.view([x.thread("current")])
@@ -94,7 +94,7 @@ test("an explicit history refresh queued behind a background read still performs
     let held = false,
       histories = 0;
     x.internal.request = async (path: string) => {
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       if (path.includes("include_terminal=true")) {
         histories++;
@@ -128,7 +128,7 @@ test("a queued history reader keeps its requested Context scope after a busy bac
         ? other.view()
         : x.view([x.thread("first-owner")]);
     x.internal.request = async (path: string) =>
-      path.startsWith("/api/delegations?")
+      path.startsWith("/api/admin/delegations?")
         ? { delegations: [], has_more: false }
         : view(path);
     await x.internal.refreshActivity();
@@ -143,7 +143,7 @@ test("a queued history reader keeps its requested Context scope after a busy bac
     let blocked = false;
     x.internal.request = async (path: string) => {
       calls.push(path);
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       if (
         !blocked &&
@@ -188,7 +188,7 @@ for (const history of [false, true])
           ? other.view()
           : x.view([x.thread("original-owner")]);
       x.internal.request = async (path: string) =>
-        path.startsWith("/api/delegations?")
+        path.startsWith("/api/admin/delegations?")
           ? { delegations: [], has_more: false }
           : view(path);
       await x.internal.refreshActivity();
@@ -203,7 +203,7 @@ for (const history of [false, true])
       let blocked = false;
       x.internal.request = async (path: string) => {
         calls.push(path);
-        if (path.startsWith("/api/delegations?"))
+        if (path.startsWith("/api/admin/delegations?"))
           return { delegations: [], has_more: false };
         if (!blocked && path.includes(x.contextId)) {
           blocked = true;
@@ -251,7 +251,7 @@ test("a terminal invalidation arriving during a history read is not lost when th
     let histories = 0;
     x.internal.activityHistoryDirty.set(x.contextId, 1);
     x.internal.request = async (path: string) => {
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       if (path.includes("include_terminal=true")) {
         histories++;
@@ -334,7 +334,7 @@ async function fixture() {
   const request = internal.request.bind(internal);
   const route = (active: unknown, history: unknown) => {
     internal.request = async (path: string) => {
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       const value = path.includes("include_terminal=false") ? active : history;
       if (value instanceof Error) throw value;
@@ -579,7 +579,7 @@ test("historyHTTP503 retains fresh current facts without widening or replaying t
     await x.internal.refreshActivity();
     x.internal.request = x.request;
     x.internal.host.request = async (input: string) => {
-      if (String(input).includes("/api/delegations?"))
+      if (String(input).includes("/api/admin/delegations?"))
         return Response.json({ delegations: [], has_more: false });
       return String(input).includes("include_terminal=true")
         ? new Response("SECRET upstream body", { status: 503 })
@@ -682,7 +682,7 @@ test("one failed Context does not discard another Context's fresh facts, while g
     const other = addContext(x, 2);
     let failOther = false;
     x.internal.request = async (path: string) => {
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       if (path.includes(other.contextId)) {
         if (failOther && path.includes("include_terminal=false"))
@@ -764,7 +764,7 @@ test("read evidence cache is private, bounded and not a persisted execution stor
   try {
     const contexts = Array.from({ length: 20 }, (_, i) => addContext(x, i + 2));
     x.internal.request = async (path: string) => {
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       return (
         contexts
@@ -802,7 +802,7 @@ test("a changed Context cannot reread evicted unrelated inventories, history, so
     const calls: string[] = [];
     x.internal.request = async (path: string) => {
       calls.push(path);
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       const context = contexts.find((value) =>
         path.includes(`${value.contextId}/`),
@@ -843,7 +843,7 @@ test("an unexpected projection failure is local to the invalidated Context", asy
   try {
     const other = addContext(x, 301);
     x.internal.request = async (path: string) => {
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       return path.includes(`${other.contextId}/`)
         ? other.view()
@@ -892,7 +892,7 @@ test("later Context reads cannot publish an earlier Context after its Session wa
       entered = resolve;
     });
     x.internal.request = async (path: string) => {
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       if (path.includes(other.contextId)) {
         if (path.includes("include_terminal=false")) {
@@ -942,7 +942,7 @@ test("a newly registered Context stays explicitly unread until a subsequent actu
       entered = resolve;
     });
     x.internal.request = async (path: string) => {
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       if (path.includes("include_terminal=false")) {
         entered();
@@ -1009,7 +1009,7 @@ test("navigation and conversation history disclose freshness only inside each Pr
       },
     ] as never[];
     x.internal.request = async (path: string) =>
-      path.startsWith("/api/delegations?")
+      path.startsWith("/api/admin/delegations?")
         ? { delegations: [], has_more: false }
         : path.includes(other.contextId)
           ? second
@@ -1123,7 +1123,7 @@ for (const change of ["principal-proof", "session-admission"] as const)
       let changed = false;
       x.internal.request = async (path: string) => {
         calls.push(path);
-        if (path.startsWith("/api/delegations?"))
+        if (path.startsWith("/api/admin/delegations?"))
           return { delegations: [], has_more: false };
         if (!changed) {
           changed = true;
@@ -1171,7 +1171,7 @@ test("the public Activity head reads one Context and its explicit continuation r
     const calls: string[] = [];
     x.internal.request = async (path: string) => {
       calls.push(path);
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       return path.includes(other.contextId)
         ? other.view()
@@ -1221,7 +1221,7 @@ test("a history continuation cannot replace a confirmed current receipt or reope
     const calls: string[] = [];
     x.internal.request = async (path: string) => {
       calls.push(path);
-      if (path.startsWith("/api/delegations?"))
+      if (path.startsWith("/api/admin/delegations?"))
         return { delegations: [], has_more: false };
       if (path.includes("include_terminal=true")) {
         history++;

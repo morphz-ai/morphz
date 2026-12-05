@@ -48,7 +48,7 @@ for (const acceptedByRuntime of [true, false])
         response.writeHead(status, { "Content-Type": "application/json" });
         response.end(JSON.stringify(value));
       };
-      if (url.pathname === "/api/status")
+      if (url.pathname === "/api/admin/status")
         return send(200, { model: "handoff-fixture" });
       if (url.pathname === "/api/admin/inference")
         return send(200, {
@@ -57,7 +57,7 @@ for (const acceptedByRuntime of [true, false])
         });
       if (url.pathname === "/api/session-io/capabilities")
         return send(200, { enabled: true, client_metadata: true });
-      if (url.pathname === "/api/approvals")
+      if (url.pathname === "/api/admin/approvals")
         return send(200, { approvals: [] });
       if (url.pathname === "/api/sessions" && request.method === "POST") {
         const session = { id: body.id, context_id: body.mount.context_id };

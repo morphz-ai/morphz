@@ -207,12 +207,12 @@ export function ConnectionSettings({
     "activity-projection": "活动状态整理",
   };
   const readPaths = {
-    status: "GET /api/status",
+    status: "GET /api/admin/status",
     "session-events": "GET /api/sessions/:session/events · 增量分页",
     "conversation-history":
       "GET /api/sessions/:session/timeline · 消息分页或最新位置",
-    "activity-current": "GET /api/contexts/:context/scheduler · 当前状态",
-    "activity-history": "GET /api/contexts/:context/scheduler · 历史分页",
+    "activity-current": "GET /api/admin/contexts/:context/scheduler · 当前状态",
+    "activity-history": "GET /api/admin/contexts/:context/scheduler · 历史分页",
     "activity-projection": "应用内状态投影",
   };
   return (

@@ -159,7 +159,7 @@ try {
   const store = host.connection.application.store;
   await wait(() => bridge.platformStatus().connected, "connection");
   const binding = await fetch(
-    `http://127.0.0.1:${runtimePort}/api/agents/default-agent/provider-accounts/stub`,
+    `http://127.0.0.1:${runtimePort}/api/admin/agents/default-agent/provider-accounts/stub`,
     { method: "PUT", headers: { Authorization: `Bearer ${token}` } },
   );
   assert.ok(binding.ok, "Bind only the isolated fixture's synthetic account");

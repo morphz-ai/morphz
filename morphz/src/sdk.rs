@@ -18,12 +18,6 @@ use crate::config::{
 pub use crate::context::{
     Custom, CustomCommandReceipt, CustomKey, CustomMutation, PutCustomCommand, ThreadCustomManifest,
 };
-// Compatibility names for callers compiled against the pre-Custom SDK.
-pub use crate::context::{
-    Custom as AgentRomRecord, CustomCommandReceipt as AgentRomCommandReceipt,
-    CustomKey as AgentRomKey, CustomMutation as AgentRomMutation,
-    PutCustomCommand as PutAgentRomCommand, ThreadCustomManifest as ThreadRomManifest,
-};
 use crate::event::Event;
 use crate::execution::JobReceipt;
 use crate::execution_target::{
@@ -2950,44 +2944,6 @@ impl MorphzSdk {
             .thread_custom_as_operator(thread_id)
             .await
             .map_err(custom_sdk_error)
-    }
-
-    /// Legacy compatibility name; use [`Self::get_custom_as_operator`].
-    pub async fn get_agent_rom_as_operator(
-        &self,
-        key: &AgentRomKey,
-    ) -> SdkResult<Option<AgentRomRecord>> {
-        self.get_custom_as_operator(key).await
-    }
-
-    /// Legacy compatibility name; use [`Self::list_custom_as_operator`].
-    pub async fn list_agent_rom_as_operator(
-        &self,
-        agent_id: &str,
-        principal_scope: Option<&str>,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> SdkResult<crate::context::CustomPage> {
-        self.list_custom_as_operator(agent_id, principal_scope, cursor, limit)
-            .await
-    }
-
-    /// Legacy compatibility name; use [`Self::put_custom_as_operator`].
-    pub async fn put_agent_rom_as_operator(
-        &self,
-        command: PutAgentRomCommand,
-        actor_authority_id: &str,
-    ) -> SdkResult<AgentRomMutation> {
-        self.put_custom_as_operator(command, actor_authority_id)
-            .await
-    }
-
-    /// Legacy compatibility name; use [`Self::get_thread_custom_as_operator`].
-    pub async fn thread_rom_as_operator(
-        &self,
-        thread_id: &str,
-    ) -> SdkResult<Option<ThreadRomManifest>> {
-        self.get_thread_custom_as_operator(thread_id).await
     }
 
     /// Compiles the same bounded Context Projection used by an Evaluation.
