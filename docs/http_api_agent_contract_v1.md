@@ -215,12 +215,15 @@ POST /api/sessions
 {
   "id": "optional-session-id",
   "title": "My session",
+  "context_sharing": "shared | isolated",
   "mount": {
     "type": "existing_context",
     "context_id": "context_123"
   }
 }
 ```
+
+可选顶层字段 `context_sharing`（默认 `"shared"`）会在创建事务内原子生效：若业务方需要该 Session 从创建起就不与同 Context 下的其他 Session 共享自动工作集历史，直接传 `"isolated"` 即可，避免“先创建再 `PATCH`”之间的暴露窗口。
 
 创建新的空白 Context：
 
@@ -299,7 +302,7 @@ PATCH /api/sessions/{session_id}/policy
 }
 ```
 
-其中 `context_sharing` 仅允许 Operator 管理令牌修改（普通 Session Principal 请求会收到 `403 Forbidden`）。
+其中 `context_sharing` 允许该 Session 所属 Principal 或 Operator 修改；非所属 Principal 请求会收到 `403 Forbidden`。
 
 ### 发送消息
 

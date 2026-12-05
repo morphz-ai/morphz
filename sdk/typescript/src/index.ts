@@ -36,6 +36,8 @@ export interface CreateSessionInput {
         context_id?: string;
         context_title?: string;
       };
+  /** Optional atomic initial context-sharing policy (`"shared"` by default). */
+  context_sharing?: SessionContextSharing;
 }
 
 export interface CreateContextInput {
@@ -146,7 +148,7 @@ export interface UpdateSessionPolicyInput {
   sandbox_mode?: SessionSandboxMode;
   /** `"inherit"` (or empty string) restores Runtime inheritance. */
   default_target_id?: string;
-  /** Operator-only (`403 Forbidden` for non-operator Session Principals). */
+  /** Owning Principal or Operator (`403 Forbidden` for non-owning Principals). */
   context_sharing?: SessionContextSharing;
 }
 
@@ -156,6 +158,7 @@ export interface SessionRecord {
   context_id: string;
   title: string;
   status: SessionStatus;
+  context_sharing?: SessionContextSharing;
   [key: string]: unknown;
 }
 
@@ -513,7 +516,7 @@ export class MorphzClient {
     );
   }
 
-  /** Operator/trusted Host only. Required when updating `context_sharing`. */
+  /** Operator/trusted Host policy update without requiring a Session Principal header. */
   updateSessionPolicyAsOperator(
     sessionId: string,
     input: UpdateSessionPolicyInput,

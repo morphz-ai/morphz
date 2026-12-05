@@ -6782,12 +6782,41 @@ impl MorphzRuntime {
         assertion: PrincipalAssertion,
         evaluation: crate::memory::InitialSessionEvaluation,
     ) -> Result<SessionRecord, RuntimeError> {
+        self.create_session_for_principal_with_options(
+            session,
+            assertion,
+            crate::memory::InitialSessionOptions {
+                evaluation,
+                context_sharing: SessionContextSharing::Shared,
+            },
+        )
+        .await
+    }
+
+    /// No Session is visible without its selected defaults, sharing policy
+    /// and Principal. Duplicate creation never updates an existing Session's
+    /// live policy.
+    pub async fn create_session_for_principal_with_options(
+        &self,
+        session: NewSession,
+        assertion: PrincipalAssertion,
+        options: crate::memory::InitialSessionOptions,
+    ) -> Result<SessionRecord, RuntimeError> {
         let principal = self.ensure_principal(assertion).await?;
-        let evaluation = self.validate_initial_session_evaluation(evaluation).await?;
+        let evaluation = self
+            .validate_initial_session_evaluation(options.evaluation)
+            .await?;
         let session = self
             .inner
             .store
-            .create_session_for_principal_with_evaluation(session, &principal.id, evaluation)
+            .create_session_for_principal_with_options(
+                session,
+                &principal.id,
+                crate::memory::InitialSessionOptions {
+                    evaluation,
+                    context_sharing: options.context_sharing,
+                },
+            )
             .await?;
         self.inner
             .orchestrator

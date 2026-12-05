@@ -1580,6 +1580,15 @@ pub struct InitialSessionEvaluation {
     pub reasoning_effort: Option<crate::llm::ReasoningEffort>,
 }
 
+/// Initial Session policy and evaluation defaults committed atomically
+/// with the Session's first Principal binding. Never updates an existing
+/// Session on duplicate ID.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InitialSessionOptions {
+    pub evaluation: InitialSessionEvaluation,
+    pub context_sharing: SessionContextSharing,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SessionUpdate {
     pub title: Option<String>,
@@ -1602,6 +1611,10 @@ pub struct SessionUpdate {
     /// inheritance; `Some(Some(id))` selects one exact Execution Target for
     /// future Dialogue Threads without redirecting already-running work.
     pub default_target_id: Option<Option<String>>,
+    /// `None` leaves the sharing policy unchanged. `Some(sharing)` updates
+    /// whether this Session's conversation history participates in sibling
+    /// Sessions' automatic Context working sets.
+    pub context_sharing: Option<SessionContextSharing>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -7016,6 +7029,14 @@ pub trait SessionDirectoryStore: Send + Sync {
         principal_id: &str,
         evaluation: InitialSessionEvaluation,
     ) -> Result<SessionRecord, Box<dyn std::error::Error + Send + Sync>>;
+    /// The Session, mount, Principal binding, initial sharing policy and
+    /// initial evaluation defaults become visible together.
+    async fn create_session_for_principal_with_options(
+        &self,
+        session: NewSession,
+        principal_id: &str,
+        options: InitialSessionOptions,
+    ) -> Result<SessionRecord, Box<dyn std::error::Error + Send + Sync>>;
     async fn ensure_session(
         &self,
         session: NewSession,
@@ -7052,7 +7073,7 @@ pub trait SessionDirectoryStore: Send + Sync {
         id: &str,
         update: SessionUpdate,
     ) -> Result<Option<SessionRecord>, Box<dyn std::error::Error + Send + Sync>>;
-    /// Operator-owned sharing policy. This does not archive the Session or
+    /// Session context-sharing policy. Does not archive the Session or
     /// change shared Mind; it only controls automatic cross-Session history
     /// projection.
     async fn set_session_context_sharing(

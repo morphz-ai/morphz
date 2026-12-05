@@ -959,6 +959,25 @@ impl SessionDirectoryStore for PostgresStore {
         principal_id: &str,
         evaluation: crate::memory::InitialSessionEvaluation,
     ) -> Result<SessionRecord, StoreError> {
+        self.create_session_for_principal_with_options(
+            session,
+            principal_id,
+            crate::memory::InitialSessionOptions {
+                evaluation,
+                context_sharing: SessionContextSharing::Shared,
+            },
+        )
+        .await
+    }
+
+    async fn create_session_for_principal_with_options(
+        &self,
+        session: NewSession,
+        principal_id: &str,
+        options: crate::memory::InitialSessionOptions,
+    ) -> Result<SessionRecord, StoreError> {
+        let evaluation = options.evaluation;
+        let context_sharing = options.context_sharing;
         crate::memory::product_page::validate_title(&session.title)?;
         if self.get_principal(principal_id).await?.is_none() {
             return Err(format!("Principal '{principal_id}' 不存在").into());
@@ -1042,8 +1061,8 @@ impl SessionDirectoryStore for PostgresStore {
         let row = sqlx::query(&format!(
             "INSERT INTO sessions \
              (id, agent_id, context_id, parent_session_id, title, status, created_at, updated_at, \
-              last_activity_at, attention_state, attention_revision, mount_kind, model_alias, reasoning_effort) \
-             VALUES ($1, $2, $3, $4, $5, 'active', $6, $6, $6, 'active', 0, $7, $8, $9) \
+              last_activity_at, attention_state, attention_revision, mount_kind, model_alias, reasoning_effort, context_sharing) \
+             VALUES ($1, $2, $3, $4, $5, 'active', $6, $6, $6, 'active', 0, $7, $8, $9, $10) \
              RETURNING {SESSION_COLUMNS}"
         ))
         .bind(&session.id)
@@ -1055,6 +1074,7 @@ impl SessionDirectoryStore for PostgresStore {
         .bind(session.mount_kind.as_str())
         .bind(evaluation.model_alias.as_deref())
         .bind(evaluation.reasoning_effort.map(|effort| effort.as_str()))
+        .bind(context_sharing.as_str())
         .fetch_one(&mut *tx)
         .await?;
         sqlx::query(
@@ -1239,6 +1259,7 @@ impl SessionDirectoryStore for PostgresStore {
             && update.permission_mode.is_none()
             && update.sandbox_mode.is_none()
             && update.default_target_id.is_none()
+            && update.context_sharing.is_none()
         {
             return self.get_session(id).await;
         }
@@ -1254,8 +1275,9 @@ impl SessionDirectoryStore for PostgresStore {
         let default_target_id = update
             .default_target_id
             .unwrap_or(existing.default_target_id);
+        let context_sharing = update.context_sharing.unwrap_or(existing.context_sharing);
         sqlx::query(
-            "UPDATE sessions SET title = $1, status = $2, model_alias = $3, reasoning_effort = $4, permission_mode = $5, sandbox_mode = $6, default_target_id = $7, updated_at = $8 WHERE id = $9",
+            "UPDATE sessions SET title = $1, status = $2, model_alias = $3, reasoning_effort = $4, permission_mode = $5, sandbox_mode = $6, default_target_id = $7, context_sharing = $8, updated_at = $9 WHERE id = $10",
         )
             .bind(title)
             .bind(status.as_str())
@@ -1264,6 +1286,7 @@ impl SessionDirectoryStore for PostgresStore {
             .bind(permission_mode.map(|mode| mode.as_str()))
             .bind(sandbox_mode.map(|mode| mode.as_str()))
             .bind(default_target_id)
+            .bind(context_sharing.as_str())
             .bind(now_text())
             .bind(id)
             .execute(&self.pool)

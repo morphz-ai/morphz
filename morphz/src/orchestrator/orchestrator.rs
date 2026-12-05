@@ -7817,6 +7817,7 @@ impl Orchestrator {
                                 permission_mode: None,
                                 sandbox_mode: None,
                                 default_target_id: None,
+                                ..Default::default()
                             },
                         )
                         .await?;
@@ -8105,6 +8106,7 @@ impl Orchestrator {
                     permission_mode: Some(parent.permission_mode),
                     sandbox_mode: Some(parent.sandbox_mode),
                     default_target_id: Some(parent.default_target_id),
+                    ..Default::default()
                 },
             )
             .await?

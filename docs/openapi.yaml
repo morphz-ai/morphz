@@ -150,6 +150,11 @@ paths:
                 agent_id: { type: string }
                 title: { type: string }
                 parent_session_id: { type: string }
+                context_sharing:
+                  type: string
+                  enum: [shared, isolated]
+                  default: shared
+                  description: Optional atomic initial sharing policy. Set `isolated` to exclude sibling Session history projection from creation without a create-then-PATCH exposure window.
                 mount:
                   oneOf:
                     - type: object
@@ -232,12 +237,12 @@ paths:
                 context_sharing:
                   type: string
                   enum: [shared, isolated]
-                  description: Operator-only (`403 Forbidden` for non-operator Session Principals).
+                  description: Owning Session Principal or Operator (`403 Forbidden` for non-owning Principals).
       responses:
         '200':
           description: Updated Session record.
         '403':
-          description: Non-operator Principal attempted to modify `context_sharing`, or Principal does not own the Session.
+          description: Principal does not own the Session.
 
   /api/sessions/{session_id}/context:
     get:

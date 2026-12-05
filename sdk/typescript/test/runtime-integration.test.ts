@@ -163,14 +163,31 @@ test(
         assert.equal(updated.sandbox_mode, sandbox);
       }
 
-      // Non-operator Principal is forbidden (403) from mutating context_sharing; Operator succeeds.
+      // 6. Atomic isolated Session creation + owner/Operator context_sharing control + foreign Principal 403.
+      const isolatedAtBirth = await gatewayClient.createSession(principal, {
+        title: "Born Isolated",
+        context_sharing: "isolated",
+        mount: { type: "existing_context", context_id: created.context_id },
+      });
+      assert.equal(isolatedAtBirth.context_sharing, "isolated");
+
+      for (const sharing of ["isolated", "shared"] as const) {
+        const updated = await gatewayClient.updateSessionPolicy(principal, created.id, {
+          context_sharing: sharing,
+        });
+        assert.equal(updated.context_sharing, sharing);
+      }
+
+      const otherPrincipal = { id: "sdk-other-user", displayName: "Other User" };
+      await gatewayClient.ensureAuthenticatedPrincipal(otherPrincipal);
       await assert.rejects(
         () =>
-          gatewayClient.updateSessionPolicy(principal, created.id, {
+          gatewayClient.updateSessionPolicy(otherPrincipal, created.id, {
             context_sharing: "isolated",
           }),
         (err: unknown) => err instanceof MorphzHttpError && err.status === 403,
       );
+
       for (const sharing of ["isolated", "shared"] as const) {
         const updated = await operatorClient.updateSessionPolicyAsOperator(created.id, {
           context_sharing: sharing,

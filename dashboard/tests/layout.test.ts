@@ -785,7 +785,7 @@ test('runtime overview reveals regular Sessions and only collapses managed deleg
   )
 })
 
-test('runtime overview exposes the Operator-owned Session history sharing policy honestly', () => {
+test('runtime overview exposes the Session history sharing policy honestly', () => {
   assert.match(
     runtimeOverviewSource,
     /item\.session\.context_sharing === 'isolated'/,
@@ -798,7 +798,7 @@ test('runtime overview exposes the Operator-owned Session history sharing policy
   )
   assert.match(
     appSource,
-    /DASHBOARD_API\.command<SessionRecord>\(\s*`\/api\/sessions\/\$\{encodeURIComponent\(sessionId\)\}`,[\s\S]*?'PATCH',[\s\S]*?\{ context_sharing: contextSharing \}/,
-    'the Dashboard must persist the policy through the Session control-plane endpoint',
+    /const persistSessionContextSharing[\s\S]{0,400}`\/api\/sessions\/\$\{encodeURIComponent\(sessionId\)\}\/policy`,\s*'PATCH',\s*\{ context_sharing: contextSharing \}/,
+    'the Dashboard must persist the policy through the Session policy control-plane endpoint',
   )
 })

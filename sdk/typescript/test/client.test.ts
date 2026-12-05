@@ -298,11 +298,40 @@ test("Session policy updates use /policy with canonical enum values and separate
     });
   }
   for (const context_sharing of ["isolated", "shared"] as const) {
+    await client.createSession(
+      { id: "site-user-42" },
+      { title: "Isolated session", context_sharing },
+    );
+    const created = calls.at(-1)!;
+    assert.equal(new URL(created.url).pathname, "/api/sessions");
+    assert.equal(created.init.method, "POST");
+    assert.deepEqual(JSON.parse(String(created.init.body)), {
+      title: "Isolated session",
+      context_sharing,
+    });
+    assert.equal(
+      new Headers(created.init.headers).get("x-morphz-principal"),
+      "site-user-42",
+    );
+
+    await client.updateSessionPolicy(
+      { id: "site-user-42" },
+      "session-a",
+      { context_sharing },
+    );
+    const ownerPatched = calls.at(-1)!;
+    assert.equal(new URL(ownerPatched.url).pathname, "/api/sessions/session-a/policy");
+    assert.deepEqual(JSON.parse(String(ownerPatched.init.body)), { context_sharing });
+    assert.equal(
+      new Headers(ownerPatched.init.headers).get("x-morphz-principal"),
+      "site-user-42",
+    );
+
     await client.updateSessionPolicyAsOperator("session-a", { context_sharing });
-    const last = calls.at(-1)!;
-    assert.equal(new URL(last.url).pathname, "/api/sessions/session-a/policy");
-    assert.deepEqual(JSON.parse(String(last.init.body)), { context_sharing });
-    assert.equal(new Headers(last.init.headers).get("x-morphz-principal"), null);
+    const operatorPatched = calls.at(-1)!;
+    assert.equal(new URL(operatorPatched.url).pathname, "/api/sessions/session-a/policy");
+    assert.deepEqual(JSON.parse(String(operatorPatched.init.body)), { context_sharing });
+    assert.equal(new Headers(operatorPatched.init.headers).get("x-morphz-principal"), null);
   }
 });
 

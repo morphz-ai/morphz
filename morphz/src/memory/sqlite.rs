@@ -11600,6 +11600,25 @@ impl SessionDirectoryStore for SqliteStore {
         principal_id: &str,
         evaluation: crate::memory::InitialSessionEvaluation,
     ) -> Result<SessionRecord, Box<dyn std::error::Error + Send + Sync>> {
+        self.create_session_for_principal_with_options(
+            session,
+            principal_id,
+            crate::memory::InitialSessionOptions {
+                evaluation,
+                context_sharing: SessionContextSharing::Shared,
+            },
+        )
+        .await
+    }
+
+    async fn create_session_for_principal_with_options(
+        &self,
+        session: NewSession,
+        principal_id: &str,
+        options: crate::memory::InitialSessionOptions,
+    ) -> Result<SessionRecord, Box<dyn std::error::Error + Send + Sync>> {
+        let evaluation = options.evaluation;
+        let context_sharing = options.context_sharing;
         crate::memory::product_page::validate_title(&session.title)?;
         if self.get_principal(principal_id).await?.is_none() {
             return Err(format!("Principal '{principal_id}' 不存在").into());
@@ -11693,8 +11712,8 @@ impl SessionDirectoryStore for SqliteStore {
         }
         sqlx::query(
             r#"INSERT INTO sessions
-               (id, agent_id, context_id, parent_session_id, title, status, created_at, updated_at, last_activity_at, model_alias, reasoning_effort)
-               VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)"#,
+               (id, agent_id, context_id, parent_session_id, title, status, created_at, updated_at, last_activity_at, model_alias, reasoning_effort, context_sharing)
+               VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)"#,
         )
         .bind(&session.id)
         .bind(&session.agent_id)
@@ -11706,6 +11725,7 @@ impl SessionDirectoryStore for SqliteStore {
         .bind(&now)
         .bind(evaluation.model_alias.as_deref())
         .bind(evaluation.reasoning_effort.map(|effort| effort.as_str()))
+        .bind(context_sharing.as_str())
         .execute(&mut *tx)
         .await?;
         sqlx::query(
@@ -11917,6 +11937,7 @@ impl SessionDirectoryStore for SqliteStore {
             && update.permission_mode.is_none()
             && update.sandbox_mode.is_none()
             && update.default_target_id.is_none()
+            && update.context_sharing.is_none()
         {
             return self.get_session(id).await;
         }
@@ -11933,9 +11954,10 @@ impl SessionDirectoryStore for SqliteStore {
         let default_target_id = update
             .default_target_id
             .unwrap_or(existing.default_target_id);
+        let context_sharing = update.context_sharing.unwrap_or(existing.context_sharing);
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         sqlx::query(
-            "UPDATE sessions SET title = ?, status = ?, model_alias = ?, reasoning_effort = ?, permission_mode = ?, sandbox_mode = ?, default_target_id = ?, updated_at = ? WHERE id = ?",
+            "UPDATE sessions SET title = ?, status = ?, model_alias = ?, reasoning_effort = ?, permission_mode = ?, sandbox_mode = ?, default_target_id = ?, context_sharing = ?, updated_at = ? WHERE id = ?",
         )
             .bind(title)
             .bind(status.as_str())
@@ -11944,6 +11966,7 @@ impl SessionDirectoryStore for SqliteStore {
             .bind(permission_mode.map(|mode| mode.as_str()))
             .bind(sandbox_mode.map(|mode| mode.as_str()))
             .bind(default_target_id)
+            .bind(context_sharing.as_str())
             .bind(now)
             .bind(id)
             .execute(&self.pool)
@@ -42319,6 +42342,7 @@ mod tests {
                     permission_mode: None,
                     sandbox_mode: None,
                     default_target_id: None,
+                    ..Default::default()
                 },
             )
             .await
@@ -42336,6 +42360,7 @@ mod tests {
                     permission_mode: None,
                     sandbox_mode: None,
                     default_target_id: None,
+                    ..Default::default()
                 },
             )
             .await

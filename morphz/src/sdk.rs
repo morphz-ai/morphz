@@ -4753,6 +4753,23 @@ impl MorphzSdk {
         session: NewSession,
         evaluation: crate::memory::InitialSessionEvaluation,
     ) -> SdkResult<SessionRecord> {
+        self.create_session_with_options(
+            principal,
+            session,
+            crate::memory::InitialSessionOptions {
+                evaluation,
+                context_sharing: crate::memory::SessionContextSharing::Shared,
+            },
+        )
+        .await
+    }
+
+    pub async fn create_session_with_options(
+        &self,
+        principal: PrincipalAssertion,
+        session: NewSession,
+        options: crate::memory::InitialSessionOptions,
+    ) -> SdkResult<SessionRecord> {
         crate::memory::product_page::validate_title(&session.title)
             .map_err(|e| SdkError::new(SdkErrorCode::InvalidArgument, e.to_string()))?;
         if let Some(parent_session_id) = session.parent_session_id.as_deref() {
@@ -4760,7 +4777,7 @@ impl MorphzSdk {
                 .await?;
         }
         self.runtime
-            .create_session_for_principal_with_evaluation(session, principal, evaluation)
+            .create_session_for_principal_with_options(session, principal, options)
             .await
             .map_err(|error| SdkError::new(SdkErrorCode::Conflict, error.to_string()))
     }
@@ -4873,6 +4890,7 @@ impl MorphzSdk {
                     permission_mode: None,
                     sandbox_mode: None,
                     default_target_id: None,
+                    context_sharing: None,
                 },
             )
             .await
@@ -4886,8 +4904,8 @@ impl MorphzSdk {
     }
 
     /// Change whether a Session's conversation history participates in other
-    /// Sessions' automatic Context working sets. This is an administrative
-    /// privacy control, not participant-authored conversation content.
+    /// Sessions' automatic Context working sets from the administrative
+    /// control plane. Owning Principals may also update this via `update_session`.
     pub async fn set_session_context_sharing_as_operator(
         &self,
         session_id: &str,
@@ -5962,6 +5980,7 @@ mod tests {
                 permission_mode: None,
                 sandbox_mode: None,
                 default_target_id: None,
+                ..Default::default()
             },
         )
         .await

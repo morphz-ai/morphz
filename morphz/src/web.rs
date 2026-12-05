@@ -386,7 +386,7 @@ struct OperatorPrincipalSessionsQuery {
     ids: Option<String>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 struct CreateSessionRequest {
     id: Option<String>,
     agent_id: Option<String>,
@@ -394,6 +394,7 @@ struct CreateSessionRequest {
     title: Option<String>,
     mount: Option<ContextMountRequest>,
     initial_evaluation: Option<crate::memory::InitialSessionEvaluation>,
+    context_sharing: Option<crate::memory::SessionContextSharing>,
 }
 
 #[derive(serde::Deserialize)]
@@ -8596,7 +8597,7 @@ async fn handle_create_session(
     };
     match state
         .sdk
-        .create_session_with_evaluation(
+        .create_session_with_options(
             principal,
             NewSession {
                 id,
@@ -8606,7 +8607,10 @@ async fn handle_create_session(
                 title: bounded_title(request.title, "New Session"),
                 mount_kind: mount.mount_kind,
             },
-            evaluation,
+            crate::memory::InitialSessionOptions {
+                evaluation,
+                context_sharing: request.context_sharing.unwrap_or_default(),
+            },
         )
         .await
     {
@@ -9006,7 +9010,7 @@ async fn handle_update_session_policy(
                 return sdk_error_response(error);
             }
         }
-        if permission_mode.is_some() || sandbox_mode.is_some() {
+        if permission_mode.is_some() || sandbox_mode.is_some() || context_sharing.is_some() {
             match state.runtime.get_session(&session_id).await {
                 Ok(Some(_)) => {}
                 Ok(None) => {
@@ -9019,46 +9023,35 @@ async fn handle_update_session_policy(
                     return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
                 }
             }
-            if let Err(error) = state
+            return match state
                 .runtime
                 .update_session(
                     &session_id,
                     SessionUpdate {
                         permission_mode,
                         sandbox_mode: sandbox_mode.map(Some),
+                        context_sharing,
                         ..Default::default()
                     },
                 )
                 .await
             {
-                return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
-            }
-        }
-        return if let Some(sharing) = context_sharing {
-            match state
-                .sdk
-                .set_session_context_sharing_as_operator(&session_id, sharing)
-                .await
-            {
-                Ok(session) => Json(session).into_response(),
-                Err(error) => sdk_error_response(error),
-            }
-        } else {
-            match state.runtime.get_session(&session_id).await {
                 Ok(Some(session)) => Json(session).into_response(),
                 Ok(None) => error_response(
                     StatusCode::NOT_FOUND,
                     format!("Session '{session_id}' does not exist"),
                 ),
                 Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-            }
+            };
+        }
+        return match state.runtime.get_session(&session_id).await {
+            Ok(Some(session)) => Json(session).into_response(),
+            Ok(None) => error_response(
+                StatusCode::NOT_FOUND,
+                format!("Session '{session_id}' does not exist"),
+            ),
+            Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
         };
-    }
-    if context_sharing.is_some() {
-        return error_response(
-            StatusCode::FORBIDDEN,
-            "only the Operator may change Session context sharing",
-        );
     }
     let principal = match request_principal(&state, &headers, None) {
         Ok(principal) => principal,
@@ -9073,6 +9066,7 @@ async fn handle_update_session_policy(
                 permission_mode,
                 sandbox_mode: sandbox_mode.map(Some),
                 default_target_id,
+                context_sharing,
                 ..Default::default()
             },
         )
@@ -12933,6 +12927,7 @@ mod tests {
                 parent_session_id: None,
                 title: Some("TEST retention".into()),
                 mount: None,
+                context_sharing: None,
             }),
         )
         .await
@@ -13274,6 +13269,7 @@ mod tests {
                 parent_session_id: None,
                 title: Some("Harness HTTP".to_string()),
                 mount: None,
+                context_sharing: None,
             }),
         )
         .await
@@ -13474,6 +13470,7 @@ mod tests {
                 parent_session_id: None,
                 title: Some("Registered".to_string()),
                 mount: None,
+                context_sharing: None,
             }),
         )
         .await
@@ -14975,6 +14972,7 @@ mod tests {
                     context_id: Some("gateway-provider-conflict-context".to_string()),
                     context_title: Some("Must not remain".to_string()),
                 }),
+                context_sharing: None,
             }),
         )
         .await
@@ -15003,6 +15001,7 @@ mod tests {
                 parent_session_id: None,
                 title: Some("Owned parent".to_string()),
                 mount: None,
+                context_sharing: None,
             }),
         )
         .await
@@ -15026,6 +15025,7 @@ mod tests {
                     context_id: Some("gateway-foreign-child-context".to_string()),
                     context_title: Some("Must not remain".to_string()),
                 }),
+                context_sharing: None,
             }),
         )
         .await
@@ -15072,6 +15072,7 @@ mod tests {
                 model_alias: Some(model.into()),
                 reasoning_effort: Some(ReasoningEffort::Max),
             }),
+            context_sharing: None,
         };
         let invalid = handle_create_session(
             State(Arc::clone(&state)),
@@ -15166,6 +15167,7 @@ mod tests {
                 mount: Some(ContextMountRequest::ExistingContext {
                     context_id: "context-catalog-test".to_string(),
                 }),
+                context_sharing: None,
             }),
         )
         .await
@@ -15362,6 +15364,7 @@ mod tests {
                 parent_session_id: None,
                 title: None,
                 mount: None,
+                context_sharing: None,
             }),
         )
         .await
@@ -15379,6 +15382,7 @@ mod tests {
                 parent_session_id: None,
                 title: Some("A".to_string()),
                 mount: None,
+                context_sharing: None,
             }),
         )
         .await
@@ -15617,6 +15621,7 @@ mod tests {
                 parent_session_id: None,
                 title: Some("WeChat".to_string()),
                 mount: None,
+                context_sharing: None,
             }),
         )
         .await
@@ -16115,8 +16120,9 @@ mod tests {
             .unwrap();
         assert_eq!(refreshed["model_alias"], "fixture-model");
 
-        // Session context sharing is also an Operator-owned control-plane
-        // policy on `PATCH /api/sessions/:id/policy`.
+        // Session context sharing on `PATCH /api/sessions/:id/policy` may be
+        // updated by the Operator or the Session's owning Principal, while
+        // non-owning Principals remain rejected with 403 Forbidden.
         let operator_sharing_update = handle_update_session_policy(
             State(Arc::clone(&state)),
             Path("gateway-session-a".to_string()),
@@ -16139,7 +16145,29 @@ mod tests {
                 .context_sharing,
             crate::memory::SessionContextSharing::Isolated
         );
-        let participant_sharing_update = handle_update_session_policy(
+        let foreign_sharing_update = handle_update_session_policy(
+            State(Arc::clone(&state)),
+            Path("gateway-session-a".to_string()),
+            gateway_headers(Some("site-user-2")),
+            Query(AuthQuery::default()),
+            Json(UpdateSessionPolicyRequest {
+                context_sharing: Some(crate::memory::SessionContextSharing::Shared),
+                ..Default::default()
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(foreign_sharing_update.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            runtime
+                .get_session("gateway-session-a")
+                .await
+                .unwrap()
+                .unwrap()
+                .context_sharing,
+            crate::memory::SessionContextSharing::Isolated
+        );
+        let owner_sharing_update = handle_update_session_policy(
             State(Arc::clone(&state)),
             Path("gateway-session-a".to_string()),
             gateway_headers(Some("site-user-1")),
@@ -16151,7 +16179,16 @@ mod tests {
         )
         .await
         .into_response();
-        assert_eq!(participant_sharing_update.status(), StatusCode::FORBIDDEN);
+        assert_eq!(owner_sharing_update.status(), StatusCode::OK);
+        assert_eq!(
+            runtime
+                .get_session("gateway-session-a")
+                .await
+                .unwrap()
+                .unwrap()
+                .context_sharing,
+            crate::memory::SessionContextSharing::Shared
+        );
 
         // The exception is intentionally narrow: participant-owned metadata
         // remains read-only to the observing Operator.
@@ -16211,6 +16248,7 @@ mod tests {
                 parent_session_id: None,
                 title: Some("Dashboard".to_string()),
                 mount: None,
+                context_sharing: None,
             }),
         )
         .await
@@ -20029,6 +20067,7 @@ account = "xai-account"
                 parent_session_id: None,
                 title: Some("Attachment stage session".to_string()),
                 mount: None,
+                context_sharing: None,
             }),
         )
         .await
@@ -20278,6 +20317,7 @@ account = "xai-account"
                 parent_session_id: None,
                 title: Some("API Session".to_string()),
                 mount: None,
+                context_sharing: None,
             }),
         )
         .await
@@ -20294,6 +20334,7 @@ account = "xai-account"
                 parent_session_id: None,
                 title: Some("API Target".to_string()),
                 mount: None,
+                context_sharing: None,
             }),
         )
         .await
@@ -20545,6 +20586,7 @@ account = "xai-account"
                 parent_session_id: None,
                 title: Some("Stream Session".to_string()),
                 mount: None,
+                context_sharing: None,
             }),
         )
         .await
@@ -20781,6 +20823,7 @@ account = "xai-account"
                 parent_session_id: None,
                 title: Some("Reasoning Summary Restart".to_string()),
                 mount: None,
+                context_sharing: None,
             }),
         )
         .await
@@ -20875,6 +20918,7 @@ account = "xai-account"
                 parent_session_id: None,
                 title: Some("Observability Session".to_string()),
                 mount: None,
+                context_sharing: None,
             }),
         )
         .await
@@ -22981,6 +23025,7 @@ account = "xai-account"
                 mount: Some(ContextMountRequest::ExistingContext {
                     context_id: "context-test".to_string(),
                 }),
+                context_sharing: None,
             }),
         )
         .await
@@ -23003,6 +23048,7 @@ account = "xai-account"
                     context_id: Some("context-independent".to_string()),
                     context_title: Some("Inherited Mind".to_string()),
                 }),
+                context_sharing: None,
             }),
         )
         .await
@@ -23035,6 +23081,7 @@ account = "xai-account"
                 mount: Some(ContextMountRequest::ExistingContext {
                     context_id: "context-test".to_string(),
                 }),
+                context_sharing: None,
             }),
         )
         .await
@@ -23221,7 +23268,7 @@ account = "xai-account"
             .unwrap();
         let client = reqwest::Client::new();
 
-        // Create session via gateway principal
+        // Create session via gateway principal (defaults to shared; supports atomic isolated creation)
         let create_resp = client
             .post(format!("{base_url}/api/sessions"))
             .bearer_auth("gw-secret-token")
@@ -23231,6 +23278,41 @@ account = "xai-account"
             .await
             .unwrap();
         assert_eq!(create_resp.status(), StatusCode::CREATED);
+        let create_json: serde_json::Value = create_resp.json().await.unwrap();
+        assert_eq!(create_json["context_sharing"], "shared");
+
+        let create_isolated_resp = client
+            .post(format!("{base_url}/api/sessions"))
+            .bearer_auth("gw-secret-token")
+            .header("x-morphz-principal", "alice")
+            .json(&json!({
+                "id": "sess-isolated",
+                "title": "Private Initial",
+                "context_sharing": "isolated",
+                "mount": {
+                    "type": "existing_context",
+                    "context_id": "context-test"
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(create_isolated_resp.status(), StatusCode::CREATED);
+        let isolated_json: serde_json::Value = create_isolated_resp.json().await.unwrap();
+        assert_eq!(isolated_json["context_sharing"], "isolated");
+
+        let invalid_create_sharing = client
+            .post(format!("{base_url}/api/sessions"))
+            .bearer_auth("gw-secret-token")
+            .header("x-morphz-principal", "alice")
+            .json(&json!({"id":"sess-bad-sharing","title":"Bad","context_sharing":"read_only"}))
+            .send()
+            .await
+            .unwrap();
+        assert!(matches!(
+            invalid_create_sharing.status(),
+            StatusCode::UNPROCESSABLE_ENTITY | StatusCode::BAD_REQUEST
+        ));
 
         // 1. PATCH /api/sessions/:id rejects policy fields via deny_unknown_fields
         let bad_patch = client
@@ -23251,7 +23333,7 @@ account = "xai-account"
         );
 
         // 2. PATCH /api/sessions/:id/policy updates all public policy fields, rejects invalid enums,
-        //    and enforces Operator-only authority on `context_sharing`.
+        //    allows owning Principal & Operator on `context_sharing`, and forbids non-owning Principals.
         for mode in ["request_approval", "auto_review", "full_access"] {
             let set_policy = client
                 .patch(format!("{base_url}/api/sessions/sess-clean/policy"))
@@ -23322,15 +23404,29 @@ account = "xai-account"
         assert!(inherit_json["permission_mode"].is_null());
         assert!(inherit_json["default_target_id"].is_null());
 
-        let sharing_forbidden = client
+        let foreign_sharing_forbidden = client
             .patch(format!("{base_url}/api/sessions/sess-clean/policy"))
             .bearer_auth("gw-secret-token")
-            .header("x-morphz-principal", "alice")
+            .header("x-morphz-principal", "bob")
             .json(&json!({"context_sharing":"isolated"}))
             .send()
             .await
             .unwrap();
-        assert_eq!(sharing_forbidden.status(), StatusCode::FORBIDDEN);
+        assert_eq!(foreign_sharing_forbidden.status(), StatusCode::FORBIDDEN);
+
+        for sharing in ["isolated", "shared"] {
+            let owner_sharing_ok = client
+                .patch(format!("{base_url}/api/sessions/sess-clean/policy"))
+                .bearer_auth("gw-secret-token")
+                .header("x-morphz-principal", "alice")
+                .json(&json!({"context_sharing": sharing}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(owner_sharing_ok.status(), StatusCode::OK);
+            let sharing_json: serde_json::Value = owner_sharing_ok.json().await.unwrap();
+            assert_eq!(sharing_json["context_sharing"], sharing);
+        }
 
         let invalid_sharing = client
             .patch(format!("{base_url}/api/sessions/sess-clean/policy"))
@@ -23401,6 +23497,16 @@ account = "xai-account"
             .await
             .unwrap();
         assert_eq!(enc_ok.status(), StatusCode::OK);
+        let enc_json: serde_json::Value = enc_ok.json().await.unwrap();
+        let encoding = enc_json["encoding"].as_str().unwrap();
+        assert!(
+            encoding.contains("(isolated 1)"),
+            "isolated session `sess-isolated` created in the same context must be excluded from `sess-clean` working set: {encoding}"
+        );
+        assert!(
+            !encoding.contains("sess-isolated"),
+            "isolated session `sess-isolated` must not leak into `sess-clean` working set projection"
+        );
 
         // 4. POST /api/sessions/:id/turns/:root/thread is 405 Method Not Allowed, while /cancel routes to cancel handler (404 for nonexistent turn).
         let old_turn_post = client
