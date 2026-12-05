@@ -55,6 +55,8 @@ pub struct Head {
 pub struct Commit {
     pub protocol: String,
     pub schema: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_schema: Option<String>,
     pub base_revision: u64,
     pub sequence: u64,
     pub changes: Vec<Change>,

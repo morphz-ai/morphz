@@ -244,7 +244,7 @@ export class RuntimeProfileClient {
     const identity = await this.identity(access, active, expectedAgentId);
     // A missing entry is a valid default; a missing Custom API is not support.
     const capability = await this.call(
-      `/api/agents/${encodeURIComponent(identity.agentId)}/custom`,
+      `/api/agents/${encodeURIComponent(identity.agentId)}/custom?limit=1`,
       active,
     );
     if (capability === null)
@@ -252,7 +252,10 @@ export class RuntimeProfileClient {
         "invalid",
         "当前 Runtime 尚不支持 Profile 自定义上下文。",
       );
-    z.object({ entries: z.array(recordSchema) }).parse(capability);
+    z.object({
+      entries: z.array(recordSchema.omit({canonical_sexpr:true,canonical_authoring_state:true,canonical_format_version:true,created_by:true})).max(1),
+      has_more:z.boolean(),next_cursor:z.string().nullable(),
+    }).parse(capability);
     const [human, agent] = await Promise.all([
       this.readRecord("human", identity, active),
       this.readRecord("agent", identity, active),

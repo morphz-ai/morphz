@@ -10,6 +10,7 @@ import {
   terminalApplication,
   readerApplication,
   scriptStudioApplication,
+  writingApplication,
   applicationInstanceSchema,
   type ApplicationCatalogEntry,
 } from "../packages/core/src/applications.js";
@@ -73,6 +74,7 @@ test("Dock目录保留真实内置应用，安装包只匹配当前身份", () =
       browserApplication,
       readerApplication,
       scriptStudioApplication,
+      writingApplication,
       terminalApplication,
       installed("test.mine"),
     ].map(applicationKey),

@@ -1,3 +1,4 @@
+mod stage_catalog;
 use crate::approval_authority::{
     approval_decision_event, approval_escalation_event, stable_approval_identity, stable_grant_id,
 };
@@ -418,6 +419,7 @@ impl SqliteStore {
         CREATE INDEX IF NOT EXISTS idx_events_session_topic
             ON events(session_id, topic);
         CREATE INDEX IF NOT EXISTS idx_events_context_time ON events(context_id, timestamp);
+        CREATE INDEX IF NOT EXISTS idx_events_context_sequence ON events(context_id);
         CREATE INDEX IF NOT EXISTS idx_events_context_topic_time
             ON events(context_id, topic, timestamp);
         CREATE INDEX IF NOT EXISTS idx_events_activation_topic
@@ -2198,6 +2200,7 @@ impl SqliteStore {
             .execute(&pool).await?;
         migrate_thread_evaluation_policy_control(&pool).await?;
         crate::memory::directory::index::sqlite(&pool).await?;
+        crate::memory::product_page::sqlite(&pool).await?;
         for sql in crate::memory::delegation_page::INDEXES {
             sqlx::query(sql).execute(&pool).await?;
         }
@@ -3597,9 +3600,9 @@ async fn migrate_event_causal_columns(
     Ok(())
 }
 
-super::discussions::discussion_migration!(sqlx::Sqlite, true);
-super::discussions::discussion_projection!(sqlx::Sqlite);
-super::discussions::discussion_reads!(sqlx::Sqlite);
+super::lanes::lane_migration!(sqlx::Sqlite, true);
+super::lanes::lane_projection!(sqlx::Sqlite);
+super::lanes::lane_reads!(sqlx::Sqlite);
 
 async fn migrate_session_timeline(
     pool: &SqlitePool,
@@ -3632,7 +3635,8 @@ async fn migrate_session_timeline(
             .execute(pool)
             .await?;
     }
-    migrate_comment_discussions(pool).await?;
+    migrate_session_lanes(pool).await?;
+    super::lanes::migrate_session_lane_payloads_sqlite(pool).await?;
     if sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM schema_migrations WHERE version = ?")
         .bind(VERSION)
         .fetch_one(pool)
@@ -6341,6 +6345,11 @@ impl ContextCapabilityBindingStore for SqliteStore {
 
 #[async_trait::async_trait]
 impl StorageMaintenanceStore for SqliteStore {
+    async fn readiness_probe(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let _: i64 = sqlx::query_scalar("SELECT 1").fetch_one(&self.pool).await?;
+        Ok(())
+    }
+
     async fn prune_transient_storage(
         &self,
         policy: TransientStorageRetention,
@@ -8444,7 +8453,7 @@ async fn project_session_timeline_in_transaction(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use super::session_timeline::MutationKind;
 
-    project_event_discussion_route(tx, event).await?;
+    project_event_lane_route(tx, event).await?;
     let Some(entry) = super::session_timeline::classify(event, sequence) else {
         return Ok(());
     };
@@ -8531,7 +8540,7 @@ async fn project_session_timeline_in_transaction(
             }
         }
     }
-    project_discussion_in_transaction(tx, event, &entry).await?;
+    project_lane_in_transaction(tx, event, &entry).await?;
     Ok(())
 }
 
@@ -8939,7 +8948,7 @@ async fn interrupt_dialogue_turn_in_transaction(
         r#"WITH predecessor AS (
              SELECT request.event_id
              FROM session_message_requests request
-             WHERE request.discussion_id IS NULL AND request.session_id = ? AND request.event_id != ?
+             WHERE request.lane_id IS NULL AND request.session_id = ? AND request.event_id != ?
              ORDER BY request.created_at DESC, request.event_id DESC
              LIMIT 1
            )
@@ -9006,7 +9015,7 @@ async fn interrupt_dialogue_turn_in_transaction(
             r#"WITH predecessor AS (
                  SELECT request.event_id
                  FROM session_message_requests request
-                 WHERE request.discussion_id IS NULL AND request.session_id = ? AND request.event_id != ?
+                 WHERE request.lane_id IS NULL AND request.session_id = ? AND request.event_id != ?
                  ORDER BY request.created_at DESC, request.event_id DESC
                  LIMIT 1
                )
@@ -10949,31 +10958,6 @@ impl SessionDirectoryStore for SqliteStore {
             .collect())
     }
 
-    async fn list_principal_sessions(
-        &self,
-        principal_id: &str,
-        include_archived: bool,
-    ) -> Result<Vec<SessionRecord>, Box<dyn std::error::Error + Send + Sync>> {
-        let rows = sqlx::query(
-            r#"SELECT s.id, s.agent_id, s.context_id, s.parent_session_id, s.title,
-                      s.status, s.model_alias, s.reasoning_effort, s.permission_mode, s.sandbox_mode, s.default_target_id, s.context_sharing,
-                      s.created_at, s.updated_at, s.last_activity_at,
-                      sm.attention_state, sm.attention_revision, sm.attention_reason,
-                      sm.attention_changed_at, sm.attention_event_id
-               FROM sessions s
-               JOIN session_principal_bindings b ON b.session_id = s.id
-               JOIN session_mounts sm ON sm.session_id = s.id AND sm.unmounted_at IS NULL
-               WHERE b.principal_id = ? AND b.unbound_at IS NULL
-                 AND (? OR s.status != 'archived')
-               ORDER BY s.last_activity_at DESC, s.id"#,
-        )
-        .bind(principal_id)
-        .bind(include_archived)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.iter().map(session_from_row).collect())
-    }
-
     async fn list_context_principal_bindings(
         &self,
         context_id: &str,
@@ -11063,6 +11047,9 @@ impl SessionDirectoryStore for SqliteStore {
         root_context: NewCognitiveContext,
         initial_session: NewSession,
     ) -> Result<AgentBootstrapRecord, Box<dyn std::error::Error + Send + Sync>> {
+        crate::memory::product_page::validate_title(&agent.title)?;
+        crate::memory::product_page::validate_title(&root_context.title)?;
+        crate::memory::product_page::validate_title(&initial_session.title)?;
         if agent.id != root_context.agent_id
             || agent.id != initial_session.agent_id
             || agent.root_context_id != root_context.id
@@ -11166,6 +11153,7 @@ impl SessionDirectoryStore for SqliteStore {
         &self,
         agent: NewAgent,
     ) -> Result<AgentRecord, Box<dyn std::error::Error + Send + Sync>> {
+        crate::memory::product_page::validate_title(&agent.title)?;
         if let Some(existing) = self.get_agent(&agent.id).await? {
             if existing.root_context_id != agent.root_context_id {
                 return Err(format!(
@@ -11207,9 +11195,30 @@ impl SessionDirectoryStore for SqliteStore {
         let mut query = crate::memory::inventory::inventory_query!(sqlx::Sqlite, &request)?;
         let rows = query.build().fetch_all(&self.pool).await?;
         let limit = request.page_limit();
-        let has_more = rows.len() > limit;
-        let next_cursor = if has_more {
-            rows.get(limit - 1).map(|row| {
+        let mut page = RuntimeInventoryPage::default();
+        for row in rows.iter().take(limit) {
+            if request.kind == Leases && row.try_get::<i64, _>("inventory_over_budget")? != 0 {
+                return Err(format!("Capability Lease '{}' metadata exceeds byte budget; the exact lease and its permissions are preserved",row.try_get::<String,_>("id")?).into());
+            }
+            match request.kind {
+            Targets=>page.targets.push(execution_target_from_row(row)?), Nodes=>page.nodes.push(execution_node_from_row(row)?), Leases=>page.leases.push(capability_lease_from_row(row)?),
+            Objectives=>page.objectives.push(serde_json::json!({"id":row.get::<String,_>("id"),"context_id":row.get::<String,_>("context_id"),"stated_objective":row.get::<String,_>("stated_objective"),"status":row.get::<String,_>("status")})),
+        }
+        }
+        let retained = match request.kind {
+            Targets => crate::memory::product_page::bounded_len(&page.targets, limit)?,
+            Nodes => crate::memory::product_page::bounded_len(&page.nodes, limit)?,
+            Leases => crate::memory::product_page::bounded_len(&page.leases, limit)?,
+            Objectives => crate::memory::product_page::bounded_len(&page.objectives, limit)?,
+        };
+        page.targets.truncate(retained);
+        page.nodes.truncate(retained);
+        page.leases.truncate(retained);
+        page.objectives.truncate(retained);
+        page.has_more = rows.len() > retained;
+        page.next_cursor = if page.has_more {
+            retained.checked_sub(1).map(|index| {
+                let row = &rows[index];
                 crate::memory::directory::DirectoryCursor {
                     sort_at: row.get(if request.kind == Leases {
                         "issued_at"
@@ -11223,17 +11232,6 @@ impl SessionDirectoryStore for SqliteStore {
         } else {
             None
         };
-        let mut page = RuntimeInventoryPage {
-            has_more,
-            next_cursor,
-            ..Default::default()
-        };
-        for row in rows.iter().take(limit) {
-            match request.kind {
-            Targets=>page.targets.push(execution_target_from_row(row)?), Nodes=>page.nodes.push(execution_node_from_row(row)?), Leases=>page.leases.push(capability_lease_from_row(row)?),
-            Objectives=>page.objectives.push(serde_json::json!({"id":row.get::<String,_>("id"),"context_id":row.get::<String,_>("context_id"),"stated_objective":row.get::<String,_>("stated_objective"),"status":row.get::<String,_>("status")})),
-        }
-        }
         Ok(page)
     }
 
@@ -11248,24 +11246,59 @@ impl SessionDirectoryStore for SqliteStore {
         }
         let mut query = crate::memory::directory::directory_query!(sqlx::Sqlite, &request, false)?;
         let rows = query.build().fetch_all(&self.pool).await?;
-        let mut page = RuntimeDirectoryPage::default();
-        match request.kind {
-            RuntimeDirectoryKind::Agents => page.agents = rows.iter().map(agent_from_row).collect(),
-            RuntimeDirectoryKind::Contexts => {
-                page.contexts = rows.iter().map(context_from_row).collect()
-            }
-            RuntimeDirectoryKind::Sessions => {
-                page.sessions = rows.iter().map(session_from_row).collect()
+        for row in rows.iter().take(request.page_limit()) {
+            if row.try_get::<i64, _>("directory_over_budget")? != 0 {
+                return Err(format!("directory metadata exceeds byte budget for '{}'; original record is preserved and available by exact ID",row.try_get::<String,_>("id")?).into());
             }
         }
-        let cursor = rows.get(request.page_limit() - 1).map(|row| {
-            crate::memory::directory::DirectoryCursor {
-                sort_at: row.get("directory_sort_at"),
-                id: row.get("id"),
+        let mut page = RuntimeDirectoryPage::default();
+        match request.kind {
+            RuntimeDirectoryKind::Agents => {
+                page.agents = rows
+                    .iter()
+                    .take(request.page_limit())
+                    .map(agent_from_row)
+                    .collect()
             }
-            .encode()
-        });
-        page.finish(request.kind, request.page_limit(), cursor);
+            RuntimeDirectoryKind::Contexts => {
+                page.contexts = rows
+                    .iter()
+                    .take(request.page_limit())
+                    .map(context_from_row)
+                    .collect()
+            }
+            RuntimeDirectoryKind::Sessions => {
+                page.sessions = rows
+                    .iter()
+                    .take(request.page_limit())
+                    .map(session_from_row)
+                    .collect()
+            }
+        }
+        let retained = match request.kind {
+            RuntimeDirectoryKind::Agents => {
+                crate::memory::product_page::bounded_len(&page.agents, request.page_limit())?
+            }
+            RuntimeDirectoryKind::Contexts => {
+                crate::memory::product_page::bounded_len(&page.contexts, request.page_limit())?
+            }
+            RuntimeDirectoryKind::Sessions => {
+                crate::memory::product_page::bounded_len(&page.sessions, request.page_limit())?
+            }
+        };
+        let cursor = retained
+            .checked_sub(1)
+            .and_then(|index| rows.get(index))
+            .map(|row| {
+                crate::memory::directory::DirectoryCursor {
+                    sort_at: row.get("directory_sort_at"),
+                    id: row.get("id"),
+                }
+                .encode()
+            });
+        page.finish(request.kind, retained, cursor.clone());
+        page.has_more = rows.len() > retained;
+        page.next_cursor = if page.has_more { cursor } else { None };
         Ok(page)
     }
 
@@ -11289,6 +11322,7 @@ impl SessionDirectoryStore for SqliteStore {
         &self,
         context: NewCognitiveContext,
     ) -> Result<CognitiveContextRecord, Box<dyn std::error::Error + Send + Sync>> {
+        crate::memory::product_page::validate_title(&context.title)?;
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         sqlx::query(
             "INSERT INTO cognitive_contexts (id, agent_id, title, status, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?)",
@@ -11309,6 +11343,7 @@ impl SessionDirectoryStore for SqliteStore {
         &self,
         context: NewCognitiveContext,
     ) -> Result<CognitiveContextRecord, Box<dyn std::error::Error + Send + Sync>> {
+        crate::memory::product_page::validate_title(&context.title)?;
         if let Some(existing) = self.get_context(&context.id).await? {
             if existing.agent_id != context.agent_id {
                 return Err(format!(
@@ -11376,6 +11411,9 @@ impl SessionDirectoryStore for SqliteStore {
         id: &str,
         update: ContextUpdate,
     ) -> Result<Option<CognitiveContextRecord>, Box<dyn std::error::Error + Send + Sync>> {
+        if let Some(title) = &update.title {
+            crate::memory::product_page::validate_title(title)?;
+        }
         if update.title.is_none() && update.status.is_none() {
             return self.get_context(id).await;
         }
@@ -11486,6 +11524,7 @@ impl SessionDirectoryStore for SqliteStore {
         &self,
         session: NewSession,
     ) -> Result<SessionRecord, Box<dyn std::error::Error + Send + Sync>> {
+        crate::memory::product_page::validate_title(&session.title)?;
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let context = self
             .get_context(&session.context_id)
@@ -11561,6 +11600,7 @@ impl SessionDirectoryStore for SqliteStore {
         principal_id: &str,
         evaluation: crate::memory::InitialSessionEvaluation,
     ) -> Result<SessionRecord, Box<dyn std::error::Error + Send + Sync>> {
+        crate::memory::product_page::validate_title(&session.title)?;
         if self.get_principal(principal_id).await?.is_none() {
             return Err(format!("Principal '{principal_id}' 不存在").into());
         }
@@ -11867,6 +11907,9 @@ impl SessionDirectoryStore for SqliteStore {
         id: &str,
         update: SessionUpdate,
     ) -> Result<Option<SessionRecord>, Box<dyn std::error::Error + Send + Sync>> {
+        if let Some(title) = &update.title {
+            crate::memory::product_page::validate_title(title)?;
+        }
         if update.title.is_none()
             && update.status.is_none()
             && update.model_alias.is_none()
@@ -13515,6 +13558,124 @@ impl ActivationStore for SqliteStore {
                 .then_with(|| left.id.cmp(&right.id))
         });
         Ok(records)
+    }
+
+    async fn active_attempt_page(
+        &self,
+        context: &str,
+        session: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<crate::memory::product_page::ActiveAttemptRecord>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        use crate::memory::product_page::*;
+        let page = ReadPage::new(
+            serde_json::to_string(&("attempts", context, session))?,
+            cursor.map(str::to_owned),
+            limit,
+        );
+        let mut query = attempt_query!(sqlx::Sqlite, context, session, &page)?;
+        let records = query
+            .build()
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .enumerate()
+            .map(|(i, row)| -> Result<_, Error> {
+                let size = row.try_get::<Option<i64>, _>("payload_bytes")?.unwrap_or(0);
+                if i < limit && size > 16384 {
+                    return Err(
+                        "active model state exceeds metadata byte budget; inspect its exact Event"
+                            .into(),
+                    );
+                }
+                Ok(ActiveAttemptRecord {
+                    id: row.try_get("id")?,
+                    created_at: row.try_get("created_at")?,
+                    timestamp: row.try_get("timestamp")?,
+                    payload: row
+                        .try_get::<Option<String>, _>("payload")?
+                        .map(|raw| serde_json::from_str(&raw))
+                        .transpose()?,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        page.finish(records, |row| (row.created_at.clone(), row.id.clone()))
+    }
+
+    async fn thread_generation_activation_page(
+        &self,
+        context: &str,
+        root: &str,
+        generation: u64,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<ThreadActivationRecord>,
+        crate::memory::product_page::Error,
+    > {
+        use crate::memory::product_page::*;
+        let page = ReadPage::new(
+            serde_json::to_string(&("generation", context, root, generation))?,
+            cursor.map(str::to_owned),
+            limit,
+        );
+        let mut q = generation_query!(sqlx::Sqlite, context, root, generation, &page)?;
+        let rows = q.build().fetch_all(&self.pool).await?;
+        let coordinates = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.get::<String, _>("id"),
+                    row.get::<String, _>("created_at"),
+                )
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        let records = rows
+            .iter()
+            .map(thread_activation_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        page.finish(records, |row| {
+            (coordinates[&row.id].clone(), row.id.clone())
+        })
+    }
+
+    async fn active_activation_page(
+        &self,
+        context: &str,
+        session: Option<&str>,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<ThreadActivationRecord>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        use crate::memory::product_page::*;
+        let page = ReadPage::new(
+            serde_json::to_string(&("activations", context, session))?,
+            cursor.map(str::to_owned),
+            limit,
+        );
+        let mut query = active_query!(sqlx::Sqlite, context, session, &page)?;
+        let rows = query.build().fetch_all(&self.pool).await?;
+        let coordinates = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.get::<String, _>("id"),
+                    row.get::<String, _>("created_at"),
+                )
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        let records = rows
+            .iter()
+            .map(thread_activation_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        page.finish(records, |row| {
+            (coordinates[&row.id].clone(), row.id.clone())
+        })
     }
 
     async fn list_context_thread_activations(
@@ -16711,6 +16872,40 @@ impl ThreadStore for SqliteStore {
                 .then_with(|| left.id.cmp(&right.id))
         });
         Ok(records)
+    }
+
+    async fn cancellation_thread_page(
+        &self,
+        context: &str,
+        session: &str,
+        through: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<crate::memory::product_page::CancellationLocator>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        use crate::memory::product_page::*;
+        let page = ReadPage::new(
+            serde_json::to_string(&("cancel", context, session, through))?,
+            cursor.map(str::to_owned),
+            limit,
+        );
+        let mut query = cancellation_query!(sqlx::Sqlite, context, session, through, &page)?;
+        let records = query
+            .build()
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|row| -> Result<_, Error> {
+                Ok(CancellationLocator {
+                    id: row.try_get("id")?,
+                    revision: u64::try_from(row.try_get::<i64, _>("revision")?)?,
+                    created_at: row.try_get("created_at")?,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        page.finish(records, |row| (row.created_at.clone(), row.id.clone()))
     }
 
     async fn list_context_threads(
@@ -20467,7 +20662,7 @@ impl DeliveryIngressStore for SqliteStore {
                        FROM session_message_requests request
                        JOIN thread_signals signal ON signal.event_id = request.event_id
                        JOIN threads thread ON thread.id = signal.thread_id
-                       WHERE request.discussion_id IS NULL AND request.session_id = ?
+                       WHERE request.lane_id IS NULL AND request.session_id = ?
                          AND thread.session_id = request.session_id
                          AND thread.kind IN ('dialogue_turn', 'execution')
                          AND request.event_id != ?
@@ -25478,6 +25673,154 @@ impl ExecutionJobStore for SqliteStore {
         crate::memory::job_header::projection_request(bytes, max_bytes)
     }
 
+    async fn activation_job_cancellation_page(
+        &self,
+        activation: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<crate::memory::product_page::CancellationLocator>,
+        crate::memory::product_page::Error,
+    > {
+        use crate::memory::product_page::*;
+        let page = ReadPage::new(
+            serde_json::to_string(&("cancel-jobs", activation))?,
+            cursor.map(str::to_owned),
+            limit,
+        );
+        let mut q = job_cancel_query!(sqlx::Sqlite, activation, &page)?;
+        let records = q
+            .build()
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|row| -> Result<_, Error> {
+                Ok(CancellationLocator {
+                    id: row.try_get("id")?,
+                    revision: u64::try_from(row.try_get::<i64, _>("revision")?)?,
+                    created_at: row.try_get("created_at")?,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        page.finish(records, |row| (row.created_at.clone(), row.id.clone()))
+    }
+
+    async fn job_metadata_page(
+        &self,
+        mut filter: ExecutionJobFilter,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<crate::memory::job_header::JobHeader>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        use crate::memory::product_page::*;
+        if filter
+            .visible_principal_id
+            .as_deref()
+            .is_none_or(str::is_empty)
+            || filter.thread_ids.len() > 100
+            || filter.root_turn_ids.len() > 32
+        {
+            return Err("invalid Job page scope".into());
+        }
+        let page = ReadPage::new(job_scope(&filter), cursor.map(str::to_owned), limit);
+        page.key()?;
+        if !filter.root_turn_ids.is_empty() {
+            let context = filter
+                .context_id
+                .as_deref()
+                .ok_or("Job roots require Context scope")?;
+            let session = filter
+                .session_id
+                .as_deref()
+                .ok_or("Job roots require Session scope")?;
+            let mut points =
+                sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT id FROM threads WHERE context_id=");
+            points
+                .push_bind(context)
+                .push(" AND session_id=")
+                .push_bind(session)
+                .push(" AND root_turn_id IN (");
+            {
+                let mut values = points.separated(",");
+                for root in &filter.root_turn_ids {
+                    values.push_bind(root);
+                }
+            }
+            points.push(") LIMIT 33");
+            let selected = points
+                .build()
+                .fetch_all(&self.pool)
+                .await?
+                .into_iter()
+                .map(|row| row.get::<String, _>("id"))
+                .collect::<Vec<_>>();
+            if selected.len() > 32 {
+                return Err("root-to-Thread uniqueness invariant violated".into());
+            }
+            if selected.is_empty() {
+                return Ok(CursorPage {
+                    items: vec![],
+                    has_more: false,
+                    next_cursor: None,
+                });
+            }
+            // Root IDs are UNIQUE. This complete bounded point set is at most
+            // 32 rows, never a lifetime Thread scan or a silently cut prefix.
+            if filter.thread_id.is_some() || !filter.thread_ids.is_empty() {
+                filter.thread_ids = selected
+                    .into_iter()
+                    .filter(|id| {
+                        filter
+                            .thread_id
+                            .as_ref()
+                            .is_none_or(|selected| selected == id)
+                            && (filter.thread_ids.is_empty() || filter.thread_ids.contains(id))
+                    })
+                    .collect();
+                if filter.thread_ids.is_empty() {
+                    return Ok(CursorPage {
+                        items: vec![],
+                        has_more: false,
+                        next_cursor: None,
+                    });
+                }
+            } else {
+                filter.thread_ids = selected;
+            }
+        }
+        if let Some(thread) = &filter.thread_id {
+            if !filter.thread_ids.is_empty() {
+                filter.thread_ids.retain(|id| id == thread);
+                if filter.thread_ids.is_empty() {
+                    return Ok(CursorPage {
+                        items: vec![],
+                        has_more: false,
+                        next_cursor: None,
+                    });
+                }
+            }
+        }
+        filter.thread_ids.sort();
+        filter.thread_ids.dedup();
+        let mut query = job_query!(sqlx::Sqlite, &filter, &page)?;
+        let mut items = Vec::new();
+        for (index, row) in query
+            .build()
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .enumerate()
+        {
+            if index < limit && row.try_get::<i64, _>("progress_over_budget")? != 0 {
+                return Err("Job progress metadata exceeds byte budget; inspect the exact Job; original progress was preserved".into());
+            }
+            items.push(crate::memory::job_header::header_from_row!(&row));
+        }
+        page.finish(items, |row| (row.created_at.clone(), row.id.clone()))
+    }
+
     async fn read_job_header_page(
         &self,
         mut filter: ExecutionJobFilter,
@@ -28304,8 +28647,8 @@ impl EventStore for SqliteStore {
         if filter.main_presentation_only {
             builder.push(" AND main_presentation = 1");
         }
-        if let Some(discussion) = filter.discussion_id.as_ref() {
-            builder.push(" AND discussion_id = ").push_bind(discussion);
+        if let Some(lane) = filter.lane_id.as_ref() {
+            builder.push(" AND lane_id = ").push_bind(lane);
         }
         if filter.main_conversation_only {
             let topics = crate::sdk::conversation_event_topics()
@@ -28922,8 +29265,8 @@ fn sqlite_event_query_source(filter: &QueryFilter) -> &'static str {
         "events INDEXED BY sqlite_autoindex_events_1"
     } else if filter.activation_id.is_some() {
         "events INDEXED BY idx_events_activation_topic"
-    } else if filter.session_id.is_some() && filter.discussion_id.is_some() {
-        "events INDEXED BY idx_events_discussion_page"
+    } else if filter.session_id.is_some() && filter.lane_id.is_some() {
+        "events INDEXED BY idx_events_lane_page"
     } else if filter.session_id.is_some() && filter.main_conversation_only {
         "events INDEXED BY idx_events_main_conversation"
     } else if filter.session_id.is_some() && filter.main_presentation_only {
@@ -29137,26 +29480,21 @@ async fn finish_sqlite_recall_claim(
 
 #[async_trait::async_trait]
 impl super::SessionTimelineStore for SqliteStore {
-    async fn discussion_message_chunk(
+    async fn lane_message_chunk(
         &self,
         session: &str,
         principal: Option<&str>,
-        discussion: &str,
+        lane: &str,
         entry: &str,
         event: &str,
         offset: i64,
-    ) -> Result<Option<crate::discussion::MessageChunk>, Box<dyn std::error::Error + Send + Sync>>
-    {
-        if self
-            .session_discussion(session, principal, discussion)
-            .await?
-            .is_none()
-        {
+    ) -> Result<Option<crate::lane::MessageChunk>, Box<dyn std::error::Error + Send + Sync>> {
+        if self.session_lane(session, principal, lane).await?.is_none() {
             return Err(crate::steering::conflict(
-                "Discussion is unavailable in this scope",
+                "Lane is unavailable in this scope",
             ));
         }
-        read_discussion_chunk(&self.pool, session, discussion, entry, event, offset).await
+        read_lane_chunk(&self.pool, session, lane, entry, event, offset).await
     }
     async fn session_event_sequence(
         &self,
@@ -29171,41 +29509,38 @@ impl super::SessionTimelineStore for SqliteStore {
         .map(u64::try_from)
         .transpose()?)
     }
-    async fn discussion_root_route(
+    async fn lane_root_route(
         &self,
         session_id: &str,
         root_turn_id: &str,
-    ) -> Result<
-        Option<crate::discussion::DiscussionRootRoute>,
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
-        read_discussion_root_route(&self.pool, session_id, root_turn_id).await
+    ) -> Result<Option<crate::lane::LaneRootRoute>, Box<dyn std::error::Error + Send + Sync>> {
+        read_lane_root_route(&self.pool, session_id, root_turn_id).await
     }
 
     async fn query_scoped_session_timeline(
         &self,
         session_id: &str,
         principal_id: Option<&str>,
-        scope: &crate::discussion::TimelineScope,
+        scope: &crate::lane::TimelineScope,
         before: Option<&super::SessionTimelineCursor>,
         limit: usize,
         text_only: bool,
     ) -> Result<Vec<super::SessionTimelineItem>, Box<dyn std::error::Error + Send + Sync>> {
-        if let crate::discussion::TimelineScope::Discussion { id } = scope {
+        if let crate::lane::TimelineScope::Lane { id } = scope {
             if self
-                .session_discussion(session_id, principal_id, id)
+                .session_lane(session_id, principal_id, id)
                 .await?
                 .is_none()
             {
                 return Err(crate::steering::conflict(
-                    "Discussion is unavailable in this Principal/Session scope",
+                    "Lane is unavailable in this Principal/Session scope",
                 ));
             }
         }
         self.session_timeline_page(
             session_id,
             before,
-            limit.clamp(1, crate::discussion::MAX_PAGE_ROWS + 1),
+            limit.clamp(1, crate::lane::MAX_PAGE_ROWS + 1),
             None,
             text_only,
             Some(scope),
@@ -29213,21 +29548,18 @@ impl super::SessionTimelineStore for SqliteStore {
         .await
     }
 
-    async fn session_discussion(
+    async fn session_lane(
         &self,
         session_id: &str,
         principal_id: Option<&str>,
-        discussion_id: &str,
-    ) -> Result<
-        Option<crate::discussion::DiscussionDescriptor>,
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
-        Ok(read_discussion_descriptors(
+        lane_id: &str,
+    ) -> Result<Option<crate::lane::LaneDescriptor>, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(read_lane_descriptors(
             &self.pool,
             session_id,
             principal_id,
             None,
-            Some(discussion_id),
+            Some(lane_id),
             None,
             1,
         )
@@ -29235,25 +29567,24 @@ impl super::SessionTimelineStore for SqliteStore {
         .pop())
     }
 
-    async fn session_discussions(
+    async fn session_lanes(
         &self,
         session_id: &str,
         principal_id: Option<&str>,
-        source_key: &str,
-        before: Option<&crate::discussion::DiscussionCursor>,
+        source_key: Option<&str>,
+        before: Option<&crate::lane::LaneCursor>,
         limit: usize,
-    ) -> Result<
-        Vec<crate::discussion::DiscussionDescriptor>,
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
-        if source_key.is_empty() || source_key.len() > 512 {
-            return Err("A bounded source key is required".into());
+    ) -> Result<Vec<crate::lane::LaneDescriptor>, Box<dyn std::error::Error + Send + Sync>> {
+        if let Some(key) = source_key {
+            if key.is_empty() || key.len() > 512 {
+                return Err("A bounded source key is required".into());
+            }
         }
-        read_discussion_descriptors(
+        read_lane_descriptors(
             &self.pool,
             session_id,
             principal_id,
-            Some(source_key),
+            source_key,
             None,
             before,
             limit,
@@ -29345,23 +29676,23 @@ impl SqliteStore {
         limit: usize,
         entry_id: Option<&str>,
         text_only: bool,
-        scope: Option<&crate::discussion::TimelineScope>,
+        scope: Option<&crate::lane::TimelineScope>,
     ) -> Result<Vec<super::SessionTimelineItem>, Box<dyn std::error::Error + Send + Sync>> {
         let limit = i64::try_from(limit.clamp(1, 1_000))?;
-        let (limit, earlier_omitted) =
-            if let Some(crate::discussion::TimelineScope::Discussion { id }) = scope {
-                discussion_page_budget(&self.pool, session_id, id, before, limit, text_only).await?
-            } else {
-                (limit, false)
-            };
+        let (limit, earlier_omitted) = if let Some(crate::lane::TimelineScope::Lane { id }) = scope
+        {
+            lane_page_budget(&self.pool, session_id, id, before, limit, text_only).await?
+        } else {
+            (limit, false)
+        };
         if limit == 0 {
             return Ok(Vec::new());
         }
         let statement = if let Some(scope) = scope {
             if entry_id.is_some() {
-                return Err("An exact entry read cannot also select a discussion page".into());
+                return Err("An exact entry read cannot also select a lane page".into());
             }
-            super::discussions::scoped_timeline_statement(
+            super::lanes::scoped_timeline_statement(
                 &session_timeline_page_statement(false, before.is_some(), false),
                 before.is_some(),
                 scope,
@@ -29372,7 +29703,7 @@ impl SqliteStore {
             session_timeline_page_statement(entry_id.is_some(), before.is_some(), text_only)
         };
         let mut query = sqlx::query(&statement).bind(session_id);
-        if let Some(crate::discussion::TimelineScope::Discussion { id }) = scope {
+        if let Some(crate::lane::TimelineScope::Lane { id }) = scope {
             query = query.bind(id);
         }
         if let Some(entry_id) = entry_id {
@@ -30379,6 +30710,48 @@ mod tests {
         assert_eq!((first.size(), second.size()), (2, 2));
         first.close().await;
         second.close().await;
+    }
+
+    #[tokio::test]
+    async fn product_read_pages_sqlite() {
+        let file = TempSqliteDb::new().unwrap();
+        let store = SqliteStore::new(file.path().to_str().unwrap())
+            .await
+            .unwrap();
+        crate::memory::product_page::tests::fixture!(sqlx::Sqlite, &store);
+        sqlx::query("ANALYZE").execute(&store.pool).await.unwrap();
+        for (name, mut query) in crate::memory::product_page::tests::plans!(sqlx::Sqlite) {
+            use sqlx::Execute;
+            let sql = format!("EXPLAIN QUERY PLAN {}", query.sql());
+            let args = query.build().take_arguments().unwrap().unwrap();
+            let rows = sqlx::query_with(&sql, args)
+                .fetch_all(&store.pool)
+                .await
+                .unwrap();
+            let plan = rows
+                .iter()
+                .map(|row| row.get::<String, _>("detail"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            eprintln!("{name}: {plan}");
+            if name == "cancel" {
+                assert!(plan.contains("idx_product_cancel_session"), "{plan}");
+                assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+            }
+            if matches!(name, "active" | "attempts") {
+                assert!(plan.contains("idx_product_active_session"), "{plan}");
+            }
+            if name == "attempts" {
+                assert!(plan.contains("idx_events_activation_topic"), "{plan}");
+            }
+            assert!(
+                !plan.contains("SCAN threads")
+                    && !plan.contains("SCAN execution_jobs")
+                    && !plan.contains("SCAN events"),
+                "{name}: {plan}"
+            );
+        }
+        crate::memory::product_page::tests::contracts!(sqlx::Sqlite, &store);
     }
 
     #[tokio::test]
@@ -31814,9 +32187,13 @@ mod tests {
             3
         );
         let listed = store
-            .list_principal_sessions("principal:a", false)
+            .read_runtime_directory_page(crate::memory::RuntimeDirectoryQuery {
+                principal_id: Some("principal:a".into()),
+                ..Default::default()
+            })
             .await
-            .unwrap();
+            .unwrap()
+            .sessions;
         let listed_a1 = listed
             .iter()
             .find(|session| session.id == "identity-session-a1")
@@ -31850,9 +32227,13 @@ mod tests {
             .await
             .unwrap());
         let listed_after_restart = restarted
-            .list_principal_sessions("principal:b", false)
+            .read_runtime_directory_page(crate::memory::RuntimeDirectoryQuery {
+                principal_id: Some("principal:b".into()),
+                ..Default::default()
+            })
             .await
-            .unwrap();
+            .unwrap()
+            .sessions;
         assert_eq!(
             listed_after_restart[0].model_alias.as_deref(),
             Some("principal-route")
@@ -47089,25 +47470,25 @@ mod tests {
 }
 
 #[cfg(test)]
-mod discussion_query_tests {
+mod lane_query_tests {
     use super::*;
     #[tokio::test]
-    async fn discussion_scope_pages_use_indexed_keyset_before_payload_joins() {
+    async fn lane_scope_pages_use_indexed_keyset_before_payload_joins() {
         let directory = tempfile::tempdir().unwrap();
         let store = SqliteStore::new(directory.path().join("plans.sqlite").to_str().unwrap())
             .await
             .unwrap();
-        sqlx::query("WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<8191) INSERT INTO events(id,timestamp,actor,type,topic,payload) SELECT 'discussion-plan-'||i,'2026-11-04T01:00:00Z','Model','session_message','chat/reply',json_object('session_id','plans','text','TEST') FROM n").execute(&store.pool).await.unwrap();
-        sqlx::query("INSERT INTO session_message_timeline(session_id,entry_id,source_event_id,source_sequence,root_turn_id,visible_at_micros,display_kind,is_final,main_visible,discussion_id,metadata_only) SELECT 'plans',id,id,rowid,id,rowid,'reply',1,CASE WHEN rowid%1000=0 THEN 1 ELSE 0 END,CASE WHEN rowid%500=0 THEN 'requested' ELSE 'unrelated' END,CASE WHEN rowid%2=0 THEN 0 ELSE 1 END FROM events WHERE id LIKE 'discussion-plan-%'").execute(&store.pool).await.unwrap();
+        sqlx::query("WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<8191) INSERT INTO events(id,timestamp,actor,type,topic,payload) SELECT 'lane-plan-'||i,'2026-11-04T01:00:00Z','Model','session_message','chat/reply',json_object('session_id','plans','text','TEST') FROM n").execute(&store.pool).await.unwrap();
+        sqlx::query("INSERT INTO session_message_timeline(session_id,entry_id,source_event_id,source_sequence,root_turn_id,visible_at_micros,display_kind,is_final,main_visible,lane_id,metadata_only) SELECT 'plans',id,id,rowid,id,rowid,'reply',1,CASE WHEN rowid%1000=0 THEN 1 ELSE 0 END,CASE WHEN rowid%500=0 THEN 'requested' ELSE 'unrelated' END,CASE WHEN rowid%2=0 THEN 0 ELSE 1 END FROM events WHERE id LIKE 'lane-plan-%'").execute(&store.pool).await.unwrap();
         sqlx::query("ANALYZE").execute(&store.pool).await.unwrap();
         for scope in [
-            crate::discussion::TimelineScope::Main,
-            crate::discussion::TimelineScope::Discussion {
+            crate::lane::TimelineScope::Main,
+            crate::lane::TimelineScope::Lane {
                 id: "requested".into(),
             },
         ] {
             for before in [false, true] {
-                let statement = super::super::discussions::scoped_timeline_statement(
+                let statement = super::super::lanes::scoped_timeline_statement(
                     &session_timeline_page_statement(false, before, false),
                     before,
                     &scope,
@@ -47116,14 +47497,14 @@ mod discussion_query_tests {
                 );
                 let explain = format!("EXPLAIN QUERY PLAN {statement}");
                 let mut query = sqlx::query(&explain).bind("plans");
-                let index = if let crate::discussion::TimelineScope::Discussion { id } = &scope {
+                let index = if let crate::lane::TimelineScope::Lane { id } = &scope {
                     query = query.bind(id);
-                    "idx_discussion_timeline_text_page"
+                    "idx_lane_timeline_text_page"
                 } else {
                     "idx_main_timeline_text_page"
                 };
                 if before {
-                    query = query.bind(7000_i64).bind("discussion-plan-7000");
+                    query = query.bind(7000_i64).bind("lane-plan-7000");
                 }
                 let plan = query
                     .bind(3_i64)
@@ -47141,5 +47522,337 @@ mod discussion_query_tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn legacy_discussion_schema_migrates_losslessly_to_session_lanes() {
+        let directory = tempfile::tempdir().unwrap();
+        let db_path = directory.path().join("legacy-discussions.sqlite");
+        let db_str = db_path.to_str().unwrap();
+
+        // 1. Initialize a clean DB, then revert its lane schema back to the legacy discussion
+        //    schema with seeded rows to simulate an existing user database before upgrade.
+        {
+            let store = SqliteStore::new(db_str).await.unwrap();
+            sqlx::query("DROP TRIGGER IF EXISTS project_thread_lane")
+                .execute(&store.pool)
+                .await
+                .unwrap();
+            for idx in [
+                "idx_session_main_message_requests",
+                "idx_lane_source_page",
+                "idx_lane_operator_source_page",
+                "idx_lane_session_page",
+                "idx_lane_operator_session_page",
+                "idx_lane_roots_scope",
+                "idx_lane_timeline_page",
+                "idx_lane_timeline_text_page",
+                "idx_events_lane_page",
+            ] {
+                sqlx::query(&format!("DROP INDEX IF EXISTS {idx}"))
+                    .execute(&store.pool)
+                    .await
+                    .unwrap();
+            }
+            sqlx::query("ALTER TABLE session_lane_roots RENAME COLUMN lane_id TO discussion_id")
+                .execute(&store.pool)
+                .await
+                .unwrap();
+            sqlx::query("ALTER TABLE session_lane_roots RENAME TO session_discussion_roots")
+                .execute(&store.pool)
+                .await
+                .unwrap();
+            sqlx::query("ALTER TABLE session_lanes RENAME TO session_discussions")
+                .execute(&store.pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "ALTER TABLE session_message_timeline RENAME COLUMN lane_id TO discussion_id",
+            )
+            .execute(&store.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "ALTER TABLE session_message_requests RENAME COLUMN lane_id TO discussion_id",
+            )
+            .execute(&store.pool)
+            .await
+            .unwrap();
+            sqlx::query("ALTER TABLE events RENAME COLUMN lane_id TO discussion_id")
+                .execute(&store.pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "CREATE INDEX idx_discussion_timeline_page ON session_message_timeline (session_id,discussion_id,visible_at_micros DESC,entry_id DESC) WHERE discussion_id IS NOT NULL",
+            )
+            .execute(&store.pool)
+            .await
+            .unwrap();
+            sqlx::query("DELETE FROM schema_migrations WHERE version = ?")
+                .bind(super::super::lanes::SESSION_LANE_PAYLOAD_MIGRATION)
+                .execute(&store.pool)
+                .await
+                .unwrap();
+            let legacy_req = serde_json::json!({
+                "io_version": "1",
+                "client_message_id": "lane-legacy",
+                "message": {
+                    "format": { "id": "morphz.chat", "version": "1" },
+                    "content": { "encoding": "utf8", "value": "legacy discussion question" }
+                },
+                "discussion": {
+                    "id": "lane-legacy",
+                    "publish_to_session": false,
+                    "source": {
+                        "key": "k1",
+                        "title": "t1",
+                        "text": "body",
+                        "locator": { "kind": "doc" }
+                    }
+                }
+            });
+            let canonical_req: crate::session_io::Request = {
+                let mut v = legacy_req.clone();
+                let obj = v.as_object_mut().unwrap();
+                let disc = obj.remove("discussion").unwrap();
+                obj.insert("lane".into(), disc);
+                serde_json::from_value(v).unwrap()
+            };
+            let legacy_payload = serde_json::json!({
+                "session_id": "sess-legacy",
+                "principal_id": "p1",
+                "text": "legacy discussion question",
+                "discussion": {
+                    "id": "lane-legacy",
+                    "publish_to_session": false,
+                    "source": { "key": "k1", "title": "t1", "text": "body", "locator": { "kind": "doc" } }
+                },
+                "session_io": {
+                    "request": legacy_req,
+                    "request_fingerprint": "legacy-discussion-fingerprint-hash",
+                    "binding": {
+                        "io_version": "1",
+                        "limits": crate::session_io::Limits::default(),
+                        "input": {
+                            "format": { "id": "morphz.chat", "version": "1", "encoding": "utf8" },
+                            "validation": "registered",
+                            "schema_validation": "none",
+                            "definition": null
+                        },
+                        "accept_formats": [],
+                        "required_formats": [],
+                        "execution": null,
+                        "resources": []
+                    }
+                }
+            });
+            super::super::SessionDirectoryStore::create_agent_bundle(
+                &store,
+                super::super::NewAgent {
+                    id: "a1".into(),
+                    title: "Legacy Agent".into(),
+                    root_context_id: "c1".into(),
+                },
+                super::super::NewCognitiveContext {
+                    id: "c1".into(),
+                    agent_id: "a1".into(),
+                    title: "Legacy Context".into(),
+                },
+                super::super::NewSession {
+                    id: "sess-legacy".into(),
+                    agent_id: "a1".into(),
+                    context_id: "c1".into(),
+                    parent_session_id: None,
+                    title: "Legacy Session".into(),
+                    mount_kind: super::super::SessionMountKind::NewBlankContext,
+                },
+            )
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO events(id,timestamp,actor,type,topic,payload,session_id,main_presentation,discussion_id)
+                 VALUES ('evt-legacy-1','2026-11-04T01:00:00Z','User','session_message','chat/user_message',
+                 ?,'sess-legacy',0,'lane-legacy')",
+            )
+            .bind(serde_json::to_string(&legacy_payload).unwrap())
+            .execute(&store.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO session_message_requests(session_id,client_message_id,event_id,request_fingerprint,created_at,discussion_id)
+                 VALUES ('sess-legacy','lane-legacy','evt-legacy-1','legacy-discussion-fingerprint-hash','2026-11-04T01:00:00Z','lane-legacy')",
+            )
+            .execute(&store.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO session_discussions(session_id,id,principal_id,context_id,source_event_id,source_key,title,preview,locator_json,main_visible,created_at_micros)
+                 VALUES ('sess-legacy','lane-legacy','p1','c1','evt-legacy-1','k1','t1','body','{\"kind\":\"doc\"}',0,1000)",
+            )
+            .execute(&store.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO session_discussion_roots(session_id,root_turn_id,discussion_id,principal_id,context_id,input_bytes_bound,main_visible)
+                 VALUES ('sess-legacy','evt-legacy-1','lane-legacy','p1','c1',128,0)",
+            )
+            .execute(&store.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO session_message_timeline(session_id,entry_id,source_event_id,source_sequence,root_turn_id,visible_at_micros,display_kind,is_final,main_visible,discussion_id,metadata_only)
+                 VALUES ('sess-legacy','entry-legacy-1','evt-legacy-1',1,'evt-legacy-1',1000,'input',1,0,'lane-legacy',0)",
+            )
+            .execute(&store.pool)
+            .await
+            .unwrap();
+            store.pool.close().await;
+
+            // Verify expected canonical fingerprint outside the setup block.
+            assert_ne!(
+                canonical_req.fingerprint("p1"),
+                "legacy-discussion-fingerprint-hash"
+            );
+        }
+
+        // 2. Re-open with the upgraded SqliteStore and verify lossless schema + payload + fingerprint migration.
+        let upgraded = SqliteStore::new(db_str).await.unwrap();
+        let migrated_payload: String =
+            sqlx::query_scalar("SELECT payload FROM events WHERE id = 'evt-legacy-1'")
+                .fetch_one(&upgraded.pool)
+                .await
+                .unwrap();
+        let migrated_json: serde_json::Value = serde_json::from_str(&migrated_payload).unwrap();
+        assert!(migrated_json.get("discussion").is_none());
+        assert!(migrated_json.get("lane").is_some());
+        let accepted: crate::session_io::AcceptedInput = serde_json::from_value(
+            migrated_json.get("session_io").unwrap().clone(),
+        )
+        .expect("migrated session_io payload must deserialize into canonical AcceptedInput");
+        let expected_fp = accepted.request.fingerprint("p1");
+        assert_eq!(accepted.request_fingerprint, expected_fp);
+        assert_eq!(
+            accepted.request.lane.as_ref().map(|l| l.id.as_str()),
+            Some("lane-legacy")
+        );
+        let stored_fp: String = sqlx::query_scalar(
+            "SELECT request_fingerprint FROM session_message_requests WHERE event_id = 'evt-legacy-1'",
+        )
+        .fetch_one(&upgraded.pool)
+        .await
+        .unwrap();
+        assert_eq!(stored_fp, expected_fp);
+        let plan_rows = sqlx::query(
+            "EXPLAIN QUERY PLAN SELECT session_id, lane_id, rowid, id, payload \
+             FROM events \
+             WHERE lane_id IS NOT NULL AND session_id IS NOT NULL \
+               AND (session_id, lane_id, rowid) > ('a', 'b', 1) \
+             ORDER BY session_id ASC, lane_id ASC, rowid ASC LIMIT 200",
+        )
+        .fetch_all(&upgraded.pool)
+        .await
+        .unwrap();
+        let joined_plan = plan_rows
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined_plan.contains("idx_events_lane_page"),
+            "payload migration must seek idx_events_lane_page, got:\n{joined_plan}"
+        );
+        assert!(
+            !joined_plan.contains("TEMP B-TREE"),
+            "payload migration must avoid temp sort, got:\n{joined_plan}"
+        );
+        let update_plan_rows = sqlx::query(
+            "EXPLAIN QUERY PLAN UPDATE session_message_requests \
+             SET request_fingerprint = 'fp' \
+             WHERE session_id = 'sess-legacy' AND client_message_id = 'lane-legacy' AND event_id = 'evt-legacy-1'",
+        )
+        .fetch_all(&upgraded.pool)
+        .await
+        .unwrap();
+        let update_plan = update_plan_rows
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            update_plan.contains("SEARCH session_message_requests USING INDEX"),
+            "request fingerprint update must seek composite PK index, got:\n{update_plan}"
+        );
+        assert!(
+            !update_plan.contains("SCAN session_message_requests"),
+            "request fingerprint update must not full-scan session_message_requests, got:\n{update_plan}"
+        );
+        let context_seq_plan_rows = sqlx::query(
+            "EXPLAIN QUERY PLAN SELECT rowid AS event_sequence, id, timestamp, actor, type, topic, payload \
+             FROM events WHERE context_id = 'c1' AND rowid > 0 ORDER BY rowid ASC LIMIT 64",
+        )
+        .fetch_all(&upgraded.pool)
+        .await
+        .unwrap();
+        let context_seq_plan = context_seq_plan_rows
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            context_seq_plan.contains("idx_events_context_sequence"),
+            "context trajectory forward seek must use idx_events_context_sequence, got:\n{context_seq_plan}"
+        );
+        assert!(
+            !context_seq_plan.contains("TEMP B-TREE"),
+            "context trajectory forward seek must avoid temp sort, got:\n{context_seq_plan}"
+        );
+        let lane = super::super::SessionTimelineStore::session_lane(
+            &upgraded,
+            "sess-legacy",
+            Some("p1"),
+            "lane-legacy",
+        )
+        .await
+        .unwrap()
+        .expect("migrated lane descriptor must be preserved");
+        assert_eq!(lane.source_key, "k1");
+        assert_eq!(lane.source_event_id, "evt-legacy-1");
+        let route = super::super::SessionTimelineStore::lane_root_route(
+            &upgraded,
+            "sess-legacy",
+            "evt-legacy-1",
+        )
+        .await
+        .unwrap()
+        .expect("migrated lane root route must be preserved");
+        assert_eq!(route.lane_id, "lane-legacy");
+        assert!(!route.main_visible);
+        let all_lanes = super::super::SessionTimelineStore::session_lanes(
+            &upgraded,
+            "sess-legacy",
+            Some("p1"),
+            None,
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(all_lanes.len(), 1);
+        assert_eq!(all_lanes[0].id, "lane-legacy");
+        let timeline = super::super::SessionTimelineStore::query_scoped_session_timeline(
+            &upgraded,
+            "sess-legacy",
+            Some("p1"),
+            &crate::lane::TimelineScope::Lane {
+                id: "lane-legacy".into(),
+            },
+            None,
+            10,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(timeline.len(), 1);
+        assert_eq!(timeline[0].entry_id, "entry-legacy-1");
     }
 }

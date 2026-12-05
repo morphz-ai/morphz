@@ -169,7 +169,7 @@ export class RuntimeModelSettings {
       if (
         response.status === 404 &&
         method === "DELETE" &&
-        /^\/api\/runtime\/providers\/oauth\/[^/]+\/continue$/.test(path)
+        /^\/api\/admin\/providers\/oauth\/[^/]+\/continue$/.test(path)
       )
         return undefined;
       if (response.status === 424) {
@@ -185,7 +185,7 @@ export class RuntimeModelSettings {
       if (
         response.status === 409 &&
         method === "DELETE" &&
-        /^\/api\/runtime\/providers\/accounts\/[^/]+$/.test(path)
+        /^\/api\/admin\/providers\/accounts\/[^/]+$/.test(path)
       )
         throw new DomainError(
           "conflict",
@@ -219,21 +219,21 @@ export class RuntimeModelSettings {
     assertActive: () => void,
   ): Promise<ModelSettingsSnapshot> {
     const [raw, inference, services, annotations] = await Promise.all([
-      this.request("/api/runtime/providers", signal, assertActive).then((v) =>
+      this.request("/api/admin/providers", signal, assertActive).then((v) =>
         providersSchema.parse(v),
       ),
-      this.request("/api/runtime/inference", signal, assertActive).then((v) =>
+      this.request("/api/admin/inference", signal, assertActive).then((v) =>
         inferenceSchema.parse(v),
       ),
       this.request(
-        "/api/runtime/providers/oauth/services",
+        "/api/admin/providers/oauth/services",
         signal,
         assertActive,
       )
         .then((v) => servicesSchema.parse(v))
         .catch(() => null),
       this.request(
-        "/api/runtime/response-annotations",
+        "/api/admin/response-annotations",
         signal,
         assertActive,
       ).then((value) => z.object({ mode: z.enum(["off", "on"]) }).parse(value)),
@@ -323,7 +323,7 @@ export class RuntimeModelSettings {
           scope: z.literal("new_executions"),
           persistent: z.literal(true),
         }).parse(
-          await call("/api/runtime/response-annotations", "PUT", {
+          await call("/api/admin/response-annotations", "PUT", {
             mode: action.mode,
             expected_mode: action.expectedMode,
           }),
@@ -350,7 +350,7 @@ export class RuntimeModelSettings {
           })
           .parse(
             await call(
-              `/api/runtime/providers/accounts/${encodeURIComponent(action.accountId)}/connection`,
+              `/api/admin/providers/accounts/${encodeURIComponent(action.accountId)}/connection`,
               action.action === "api-connection-read" ? "GET" : "PUT",
               action.action === "api-connection-read"
                 ? undefined
@@ -383,7 +383,7 @@ export class RuntimeModelSettings {
       }
       if (action.action === "default") {
         const current = inferenceSchema.parse(
-          await call("/api/runtime/inference"),
+          await call("/api/admin/inference"),
         );
         if (current.model === action.model) return { kind: "saved" };
         if (current.model !== action.expectedCurrent)
@@ -403,7 +403,7 @@ export class RuntimeModelSettings {
         const levels = current.model_options?.find(
           (m) => m.id === action.model,
         )?.supported_reasoning_efforts;
-        await call("/api/runtime/inference", "PUT", {
+        await call("/api/admin/inference", "PUT", {
           model: action.model,
           ...(current.reasoning_effort &&
           levels &&
@@ -417,7 +417,7 @@ export class RuntimeModelSettings {
         const baseUrl = safeEndpoint(action.baseUrl);
         if (action.action === "discover") {
           const result = z.object({ models: z.array(z.string()) }).parse(
-            await call("/api/runtime/providers/discover-models", "POST", {
+            await call("/api/admin/providers/discover-models", "POST", {
               protocol: action.protocol,
               base_url: baseUrl,
               api_key: action.apiKey,
@@ -435,7 +435,7 @@ export class RuntimeModelSettings {
           route = `${provider}-model`;
         const credential = `${provider}-key`,
           name = `MORPHZ_API_${action.requestId.replaceAll("-", "_").toUpperCase()}`;
-        await call("/api/runtime/providers/setup", "PUT", {
+        await call("/api/admin/providers/setup", "PUT", {
           provider_id: provider,
           provider: {
             adapter: action.protocol.startsWith("openai-")
@@ -491,7 +491,7 @@ export class RuntimeModelSettings {
         action.action === "account-models"
       ) {
         const snapshot = providersSchema.parse(
-          await call("/api/runtime/providers"),
+          await call("/api/admin/providers"),
         );
         const account = snapshot.auth_accounts[action.accountId];
         if (action.action === "account-delete") {
@@ -515,7 +515,7 @@ export class RuntimeModelSettings {
             })
             .safeParse(
               await call(
-                `/api/runtime/providers/accounts/${encodeURIComponent(action.accountId)}`,
+                `/api/admin/providers/accounts/${encodeURIComponent(action.accountId)}`,
                 "DELETE",
               ),
             );
@@ -528,7 +528,7 @@ export class RuntimeModelSettings {
         }
         if (!account)
           throw new DomainError("not_found", "账号已不存在，请刷新。");
-        const path = `/api/runtime/providers/accounts/${encodeURIComponent(action.accountId)}`;
+        const path = `/api/admin/providers/accounts/${encodeURIComponent(action.accountId)}`;
         if (action.action === "account-refresh") {
           const diagnostic = z
             .object({
@@ -585,7 +585,7 @@ export class RuntimeModelSettings {
       }
       if (action.action === "oauth-start") {
         const services = servicesSchema.parse(
-          await call("/api/runtime/providers/oauth/services"),
+          await call("/api/admin/providers/oauth/services"),
         );
         if (!services.services.some((s) => s.id === action.service))
           throw new DomainError(
@@ -605,7 +605,7 @@ export class RuntimeModelSettings {
             flow: z.string(),
           })
           .parse(
-            await call("/api/runtime/providers/oauth/start", "POST", {
+            await call("/api/admin/providers/oauth/start", "POST", {
               service: action.service,
             }),
           );
@@ -640,7 +640,7 @@ export class RuntimeModelSettings {
       }
       if (!this.logins.has(action.loginId))
         throw new DomainError("forbidden", "登录已失效，请重新连接账号。");
-      const path = `/api/runtime/providers/oauth/${encodeURIComponent(action.loginId)}/continue`;
+      const path = `/api/admin/providers/oauth/${encodeURIComponent(action.loginId)}/continue`;
       if (action.action === "oauth-cancel") {
         await call(path, "DELETE");
         this.logins.delete(action.loginId);

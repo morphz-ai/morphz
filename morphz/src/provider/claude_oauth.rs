@@ -431,12 +431,20 @@ fn rename_request_name_values(value: &mut Value, names: &BTreeMap<String, String
             }
         }
         Value::Object(object) => {
-            if let Some(Value::String(name)) = object.get_mut("name") {
-                if let Some(mapped) = names.get(name).cloned() {
-                    *name = mapped;
+            if object.get("type").and_then(Value::as_str) == Some("tool_use") {
+                if let Some(Value::String(name)) = object.get_mut("name") {
+                    if let Some(mapped) = names.get(name).cloned() {
+                        *name = mapped;
+                    }
                 }
+                // Never recurse into `input`: user/business tool arguments may
+                // legitimately contain a `"name"` field equal to a tool name.
+                return;
             }
-            for value in object.values_mut() {
+            for (key, value) in object.iter_mut() {
+                if key == "input" {
+                    continue;
+                }
                 rename_request_name_values(value, names);
             }
         }
@@ -452,12 +460,18 @@ fn restore_name_values(value: &mut Value, names: &HashMap<String, String>) {
             }
         }
         Value::Object(object) => {
-            if let Some(Value::String(name)) = object.get_mut("name") {
-                if let Some(mapped) = names.get(name).cloned() {
-                    *name = mapped;
+            if object.get("type").and_then(Value::as_str) == Some("tool_use") {
+                if let Some(Value::String(name)) = object.get_mut("name") {
+                    if let Some(mapped) = names.get(name).cloned() {
+                        *name = mapped;
+                    }
                 }
+                return;
             }
-            for value in object.values_mut() {
+            for (key, value) in object.iter_mut() {
+                if key == "input" {
+                    continue;
+                }
                 restore_name_values(value, names);
             }
         }
@@ -623,6 +637,53 @@ mod tests {
         let mut event = json!({"type": "tool_use", "name": alias});
         aliases.restore_event(&mut event);
         assert_eq!(event["name"], "read");
+    }
+
+    #[test]
+    fn tool_aliases_do_not_rewrite_business_name_fields_inside_tool_input() {
+        let tools = vec![ToolDefinition {
+            name: "read".to_string(),
+            description: "Read a file".to_string(),
+            parameters: json!({"type": "object"}),
+        }];
+        let aliases = ClaudeOAuthToolAliases::for_tools(&tools, &"a".repeat(64));
+        let alias = aliases.forward.get("read").unwrap().clone();
+        let mut request = json!({
+            "tools": [{"name": "read", "description": "Read", "input_schema": {"type": "object"}}],
+            "messages": [{
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "tu_1",
+                    "name": "read",
+                    "input": {"name": "read", "nested": {"name": "read"}}
+                }]
+            }]
+        });
+        aliases.rename_request(&mut request);
+        assert_eq!(request["tools"][0]["name"], alias);
+        assert_eq!(request["messages"][0]["content"][0]["name"], alias);
+        assert_eq!(
+            request["messages"][0]["content"][0]["input"]["name"],
+            "read"
+        );
+        assert_eq!(
+            request["messages"][0]["content"][0]["input"]["nested"]["name"],
+            "read"
+        );
+
+        let mut response = json!({
+            "type": "content_block_start",
+            "content_block": {
+                "type": "tool_use",
+                "id": "tu_1",
+                "name": alias,
+                "input": {"name": alias}
+            }
+        });
+        aliases.restore_event(&mut response);
+        assert_eq!(response["content_block"]["name"], "read");
+        assert_eq!(response["content_block"]["input"]["name"], alias);
     }
 
     #[test]

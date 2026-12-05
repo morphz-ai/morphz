@@ -13,13 +13,18 @@ use serde_json::{json, Value};
 
 use crate::{
     llm::ToolDefinition,
-    memory::ExecutionRetrySafety,
-    tool::{Tool, CURRENT_EXECUTION_JOB},
+    memory::{DelegationStatus, ExecutionRetrySafety, SessionStore},
+    tool::{Tool, ToolExecutionJobContext, CURRENT_EXECUTION_JOB},
 };
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 const MAX_MANIFEST: u64 = 256 * 1024;
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
+pub(crate) const READER_HOST_TOOL: &str = "host_morphz";
+
+tokio::task_local! {
+    pub(crate) static CURRENT_HOST_DELEGATION_STORE: Option<(Arc<dyn SessionStore>, usize)>;
+}
 
 fn default_transport_timeout_secs() -> u64 {
     20
@@ -154,6 +159,50 @@ fn private_ipc_parent(path: &Path, owner: u32) -> Result<(), Error> {
 }
 
 impl HostTool {
+    /// Allow the Reader lane to reach the Host selected by the live
+    /// delegation's origin. The Host independently checks exact input
+    /// provenance and current object ACLs using the original Job route.
+    async fn allows_delegated_reader(
+        &self,
+        route: &ToolExecutionJobContext,
+        args: &Value,
+    ) -> Result<bool, Error> {
+        if self.name() != READER_HOST_TOOL || !is_reader_request(args) {
+            return Ok(false);
+        }
+        let Some(principal) = route.initiating_principal_id.as_deref() else {
+            return Ok(false);
+        };
+        let Some((store, depth)) = CURRENT_HOST_DELEGATION_STORE
+            .try_with(Clone::clone)
+            .ok()
+            .flatten()
+        else {
+            return Ok(false);
+        };
+        let mut session = route.session_id.clone();
+        let mut context = route.context_id.clone();
+        for _ in 0..depth.clamp(1, 64) {
+            let Some(delegation) = store.get_delegation_by_child_session(&session).await? else {
+                return Ok(false);
+            };
+            if delegation.status != DelegationStatus::Running
+                || delegation.child_context_id != context
+                || delegation.agent_id != route.agent_id
+                || delegation.initiating_principal_id.as_deref() != Some(principal)
+                || !store.verify_session_principal(&session, principal).await?
+            {
+                return Ok(false);
+            }
+            session = delegation.parent_session_id;
+            context = delegation.parent_context_id;
+            if self.registration.allows_context(&context) {
+                return store.verify_session_principal(&session, principal).await;
+            }
+        }
+        Ok(false)
+    }
+
     #[cfg(unix)]
     async fn local_request(&self, path: &str, request: &Value) -> Result<Vec<u8>, Error> {
         use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -228,6 +277,22 @@ impl HostTool {
         }
         let value = reply.value.ok_or("host tool IPC returned no value")?;
         Ok(serde_json::to_vec(&value)?)
+    }
+}
+
+fn is_reader_request(args: &Value) -> bool {
+    let at = |pointer| args.pointer(pointer).and_then(Value::as_str);
+    match at("/action") {
+        Some("reader") => matches!(at("/reader/action"), Some("catalog" | "contents" | "read")),
+        Some("operations") => match at("/operations/action") {
+            Some("list") => matches!(at("/operations/domain"), None | Some("reader")),
+            Some("describe" | "invoke") => matches!(
+                at("/operations/operationId"),
+                Some("reader.catalog" | "reader.contents" | "reader.read")
+            ),
+            _ => false,
+        },
+        _ => false,
     }
 }
 
@@ -382,10 +447,7 @@ impl Tool for HostTool {
             .ok()
             .flatten()
             .ok_or("host tool requires a Runtime-owned ExecutionJob")?;
-        if !self.registration.allows_context(&route.context_id)
-            || route.session_id.is_empty()
-            || route.parent_job_id.is_empty()
-        {
+        if route.session_id.is_empty() || route.parent_job_id.is_empty() {
             return Err("host tool is not authorized for this Context/Session".into());
         }
         if arguments.len() > 1024 * 1024 {
@@ -394,6 +456,11 @@ impl Tool for HostTool {
         let arguments: Value = serde_json::from_str(arguments)?;
         if !arguments.is_object() {
             return Err("host tool arguments must be an object".into());
+        }
+        if !self.registration.allows_context(&route.context_id)
+            && !self.allows_delegated_reader(&route, &arguments).await?
+        {
+            return Err("host tool is not authorized for this Context/Session".into());
         }
         let envelope = json!({
             "protocol": 1, "tool": self.name(), "arguments": arguments,

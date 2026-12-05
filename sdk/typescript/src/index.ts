@@ -112,6 +112,9 @@ export namespace context {
 }
 
 // Convenient top-level aliases of the canonical Context type contract.
+export type CustomSummary = Pick<context.Custom, "entry_id" | "key" | "revision" | "schema_tag" | "content_hash" | "enabled" | "created_at">;
+export interface CustomPage { entries: CustomSummary[]; has_more: boolean; next_cursor: string | null; }
+export interface ProductPageOptions { cursor?: string; limit?: number; }
 export type Custom = context.Custom;
 export type CustomKey = context.CustomKey;
 export type PutCustomCommand = context.PutCustomCommand;
@@ -132,9 +135,11 @@ export type AgentRomMutation = context.CustomMutation;
 /** @deprecated Use context.ThreadCustomManifest. */
 export type ThreadRomManifest = context.ThreadCustomManifest;
 
+export type SessionStatus = "active" | "archived";
+
 export interface UpdateSessionInput {
   title?: string;
-  status?: string;
+  status?: SessionStatus;
   /** Omit to preserve the current override; null restores Runtime inheritance. */
   permission_mode?: "request_approval" | "auto_review" | "full_access" | null;
 }
@@ -144,8 +149,22 @@ export interface SessionRecord {
   agent_id: string;
   context_id: string;
   title: string;
-  status: string;
+  status: SessionStatus;
   [key: string]: unknown;
+}
+
+/** One Runtime-owned directory page. Reading never drains the continuation. */
+export interface SessionPage {
+  sessions: SessionRecord[];
+  has_more: boolean;
+  next_cursor: string | null;
+}
+
+export interface SessionListOptions {
+  includeArchived?: boolean;
+  cursor?: string;
+  /** Runtime default: 50; maximum: 200. */
+  limit?: number;
 }
 
 /** Runtime-owned lineage facts, without Thread bodies or physical Job data. */
@@ -175,9 +194,36 @@ export interface ThreadFamily {
 export interface MorphzEvent {
   id: string;
   topic: string;
+  sequence?: number | null;
   payload: Record<string, unknown>;
   [key: string]: unknown;
 }
+
+export type AuthTicketPurpose = "ws" | "resource";
+
+export interface AuthTicketReceipt {
+  ticket: string;
+  purpose: AuthTicketPurpose;
+  expires_in_seconds: number;
+}
+
+export interface SessionEventsPage {
+  events: MorphzEvent[];
+  next_before_sequence: number | null;
+  latest_sequence: number | null;
+}
+
+export type SessionEventsOptions = {
+  afterSequence?: number;
+  beforeSequence?: number;
+  /** Runtime default: 100; maximum: 1000. */
+  limit?: number;
+  conversationOnly?: boolean;
+  rootTurnId?: string;
+  attemptId?: string;
+  /** Explicit lane selector: `"main"` or a specific lane ID. */
+  lane?: string;
+};
 
 export interface MessageReceipt {
   accepted: boolean;
@@ -204,13 +250,21 @@ export interface SessionApproval {
   objective_id: string | null;
   requested_scope: ApprovalScope;
   available_scopes: ApprovalScope[];
-  lease_expires_at: string | null;
+  lease_duration_secs: number | null;
   created_at: string;
   decided_at: string | null;
 }
 export interface SessionApprovalPage {
   approvals: SessionApproval[];
   truncated: boolean;
+  has_more: boolean;
+  next_cursor: string | null;
+}
+
+export interface SessionApprovalPageOptions {
+  cursor?: string;
+  /** Runtime default: 50; maximum: 200. */
+  limit?: number;
 }
 
 export type MessageAttachmentStageStatus = "uploading" | "ready" | "consumed";
@@ -224,14 +278,15 @@ export interface MessageAttachmentStage {
   media_type: string;
   size_bytes: number;
   offset: number;
-  expected_sha256?: string;
-  sha256?: string;
+  expected_sha256: string | null;
+  sha256: string | null;
   status: MessageAttachmentStageStatus;
   created_at: string;
   expires_at: string;
-  consumed_event_id?: string;
+  consumed_event_id: string | null;
 }
 
+export interface MessageAttachmentStagePage { stages: MessageAttachmentStage[]; has_more: boolean; next_cursor: string | null; }
 export interface CreateMessageAttachmentStageInput {
   stage_id?: string;
   client_message_id: string;
@@ -252,7 +307,7 @@ export interface SendMessageOptions {
     data_base64: string;
   }>;
   staged_attachment_ids?: string[];
-  references?: Array<Record<string, unknown>>;
+  references?: Array<{ kind: "session"; session_id: string }>;
   dispatch_mode?: "interrupt" | "parallel" | "follow_up";
   model_alias?: string;
   reasoning_effort?: string;
@@ -271,6 +326,30 @@ export class MorphzHttpError extends Error {
   }
 }
 
+function pageQuery(options: { cursor?: string; limit?: number }, maxCursorLength = 2048): URLSearchParams {
+  const query = new URLSearchParams();
+  if (options.cursor !== undefined) {
+    if (typeof options.cursor !== "string" || !options.cursor || options.cursor.length > maxCursorLength)
+      throw new RangeError(`cursor must be a nonempty Runtime cursor of at most ${maxCursorLength} characters`);
+    query.set("cursor", options.cursor);
+  }
+  if (options.limit !== undefined) {
+    boundedInteger(options.limit, "limit", 1, 200);
+    query.set("limit", String(options.limit));
+  }
+  return query;
+}
+
+function boundedInteger(value: number, name: string, min: number, max: number): void {
+  if (!Number.isSafeInteger(value) || value < min || value > max)
+    throw new RangeError(`${name} must be an integer between ${min} and ${max}`);
+}
+
+function optionalId(value: string | undefined, name: string, max: number): void {
+  if (value !== undefined && (typeof value !== "string" || !value || new TextEncoder().encode(value).byteLength > max))
+    throw new RangeError(`${name} must be a nonempty string of at most ${max} UTF-8 bytes`);
+}
+
 export class MorphzClient {
   readonly baseUrl: string;
   readonly serviceToken?: string;
@@ -279,7 +358,9 @@ export class MorphzClient {
   constructor(options: MorphzClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.serviceToken = options.serviceToken;
-    this.fetch = options.fetch ?? globalThis.fetch;
+    // Browser fetch is a host function, not a method of this SDK instance.
+    const transport = options.fetch ?? globalThis.fetch;
+    this.fetch = (input, init) => transport(input, init);
   }
 
   createContext(input: CreateContextInput): Promise<ContextRecord> {
@@ -298,8 +379,9 @@ export class MorphzClient {
   async listCustomAsOperator(
     agentId: string,
     principalScope?: string,
-  ): Promise<context.Custom[]> {
-    return this.listCustomAt("custom", agentId, principalScope);
+    options: ProductPageOptions = {},
+  ): Promise<CustomPage> {
+    return this.listCustomAt("custom", agentId, principalScope, options);
   }
 
   getCustomAsOperator(key: context.CustomKey): Promise<context.Custom> {
@@ -322,52 +404,44 @@ export class MorphzClient {
     );
   }
 
-  /** @deprecated Use listCustomAsOperator. This compatibility method requests /rom. */
+  /** @deprecated Use listCustomAsOperator. Routes to the canonical /custom endpoint. */
   async listAgentRomAsOperator(
     agentId: string,
     principalScope?: string,
-  ): Promise<AgentRomRecord[]> {
-    return this.listCustomAt("rom", agentId, principalScope);
+    options: ProductPageOptions = {},
+  ): Promise<CustomPage> {
+    return this.listCustomAsOperator(agentId, principalScope, options);
   }
 
-  /** @deprecated Use getCustomAsOperator. This compatibility method requests /rom. */
+  /** @deprecated Use getCustomAsOperator. Routes to the canonical /custom endpoint. */
   getAgentRomAsOperator(key: AgentRomKey): Promise<AgentRomRecord> {
-    return this.call(this.customPath("rom", key), undefined);
+    return this.getCustomAsOperator(key);
   }
 
-  /** @deprecated Use putCustomAsOperator. This compatibility method requests /rom. */
+  /** @deprecated Use putCustomAsOperator. Routes to the canonical /custom endpoint. */
   putAgentRomAsOperator(
     command: PutAgentRomCommand,
   ): Promise<AgentRomMutation> {
-    return this.putCustomAt("rom", command);
+    return this.putCustomAsOperator(command);
   }
 
-  /** @deprecated Use threadCustomAsOperator. This compatibility method requests /rom. */
+  /** @deprecated Use threadCustomAsOperator. Routes to the canonical /custom endpoint. */
   threadRomAsOperator(threadId: string): Promise<ThreadRomManifest> {
-    return this.call(
-      `/api/threads/${encodeURIComponent(threadId)}/rom`,
-      undefined,
-    );
+    return this.threadCustomAsOperator(threadId);
   }
 
-  private async listCustomAt(
-    resource: "custom" | "rom",
-    agentId: string,
-    principalScope?: string,
-  ): Promise<context.Custom[]> {
-    const query =
-      principalScope === undefined
-        ? ""
-        : `?${new URLSearchParams({ principal_scope: principalScope })}`;
-    const result = await this.call<{ entries: context.Custom[] }>(
-      `/api/agents/${encodeURIComponent(agentId)}/${resource}${query}`,
-      undefined,
-    );
-    return result.entries;
+  private listCustomAt(
+    resource: "custom", agentId: string, principalScope: string | undefined,
+    options: ProductPageOptions,
+  ): Promise<CustomPage> {
+    const query = pageQuery(options,8192);
+    if (options.limit !== undefined) boundedInteger(options.limit, "limit", 1, 100);
+    if (principalScope !== undefined) query.set("principal_scope", principalScope);
+    return this.call(`/api/agents/${encodeURIComponent(agentId)}/${resource}${query.size ? `?${query}` : ""}`, undefined);
   }
 
   private putCustomAt(
-    resource: "custom" | "rom",
+    resource: "custom",
     command: context.PutCustomCommand,
   ): Promise<context.CustomMutation> {
     if (
@@ -461,15 +535,20 @@ export class MorphzClient {
     );
   }
 
-  async listSessions(
+  listSessions(
     principal: MorphzPrincipal,
-    includeArchived = false,
-  ): Promise<SessionRecord[]> {
-    const result = await this.call<{ sessions: SessionRecord[] }>(
-      `/api/sessions?include_archived=${includeArchived}`,
+    options: SessionListOptions = {},
+  ): Promise<SessionPage> {
+    if (typeof options !== "object" || options === null)
+      throw new TypeError("Session list options must be an object");
+    if (options.includeArchived !== undefined && typeof options.includeArchived !== "boolean")
+      throw new TypeError("includeArchived must be a boolean");
+    const query = pageQuery(options);
+    query.set("include_archived", String(options.includeArchived ?? false));
+    return this.call(
+      `/api/sessions?${query}`,
       principal,
     );
-    return result.sessions;
   }
 
   sendMessage(
@@ -485,9 +564,9 @@ export class MorphzClient {
       {
         method: "POST",
         body: JSON.stringify({
+          ...options,
           text,
           client_message_id: clientMessageId,
-          ...options,
         }),
       },
     );
@@ -505,8 +584,18 @@ export class MorphzClient {
     );
   }
 
-  sessionPendingApprovals(principal: MorphzPrincipal, sessionId: string): Promise<SessionApprovalPage> {
-    return this.call(`/api/sessions/${encodeURIComponent(sessionId)}/approvals`, principal);
+  sessionPendingApprovals(
+    principal: MorphzPrincipal,
+    sessionId: string,
+    options: SessionApprovalPageOptions = {},
+  ): Promise<SessionApprovalPage> {
+    if (typeof options !== "object" || options === null)
+      throw new TypeError("Approval page options must be an object");
+    const query = pageQuery(options);
+    return this.call(
+      `/api/sessions/${encodeURIComponent(sessionId)}/approvals${query.size ? `?${query}` : ""}`,
+      principal,
+    );
   }
 
   sessionApproval(principal: MorphzPrincipal, sessionId: string, approvalId: string): Promise<SessionApproval> {
@@ -529,19 +618,14 @@ export class MorphzClient {
     );
   }
 
-  async listMessageAttachmentStages(
-    principal: MorphzPrincipal,
-    sessionId: string,
-    clientMessageId?: string,
-  ): Promise<MessageAttachmentStage[]> {
-    const query = new URLSearchParams();
-    if (clientMessageId) query.set("client_message_id", clientMessageId);
-    const suffix = query.size > 0 ? `?${query}` : "";
-    const result = await this.call<{ stages: MessageAttachmentStage[] }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/attachment-stages${suffix}`,
-      principal,
-    );
-    return result.stages;
+  listMessageAttachmentStages(
+    principal: MorphzPrincipal, sessionId: string, clientMessageId?: string,
+    options: ProductPageOptions = {},
+  ): Promise<MessageAttachmentStagePage> {
+    const query=pageQuery(options,8192);
+    if(options.limit!==undefined) boundedInteger(options.limit,"limit",1,100);
+    if(clientMessageId) query.set("client_message_id",clientMessageId);
+    return this.call(`/api/sessions/${encodeURIComponent(sessionId)}/attachment-stages${query.size ? `?${query}` : ""}`,principal);
   }
 
   uploadMessageAttachmentStage(
@@ -577,32 +661,79 @@ export class MorphzClient {
     );
   }
 
-  async sessionEvents(
+  sessionEvents(
     principal: MorphzPrincipal,
     sessionId: string,
-    options: { afterSequence?: number; limit?: number } = {},
-  ): Promise<MorphzEvent[]> {
+    options: SessionEventsOptions = {},
+  ): Promise<SessionEventsPage> {
+    if (typeof options !== "object" || options === null)
+      throw new TypeError("Event page options must be an object");
+    if (options.afterSequence !== undefined && options.beforeSequence !== undefined)
+      throw new RangeError("afterSequence and beforeSequence cannot be used together");
     const query = new URLSearchParams();
-    if (options.afterSequence !== undefined)
-      query.set("after_sequence", String(options.afterSequence));
-    query.set("limit", String(options.limit ?? 200));
-    const result = await this.call<{ events: MorphzEvent[] }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/events?${query}`,
+    for (const [name, value] of [
+      ["after_sequence", options.afterSequence],
+      ["before_sequence", options.beforeSequence],
+      ["limit", options.limit],
+    ] as const) {
+      if (value !== undefined) {
+        boundedInteger(value, name, name === "limit" ? 1 : 0, name === "limit" ? 1000 : Number.MAX_SAFE_INTEGER);
+        query.set(name, String(value));
+      }
+    }
+    if (options.conversationOnly !== undefined) {
+      if (typeof options.conversationOnly !== "boolean")
+        throw new TypeError("conversationOnly must be a boolean");
+      query.set("conversation_only", String(options.conversationOnly));
+    }
+    optionalId(options.rootTurnId, "rootTurnId", 512);
+    optionalId(options.attemptId, "attemptId", 256);
+    if (options.attemptId !== undefined && options.rootTurnId === undefined)
+      throw new RangeError("attemptId requires rootTurnId");
+    if (options.rootTurnId !== undefined) query.set("root_turn_id", options.rootTurnId);
+    if (options.attemptId !== undefined) query.set("attempt_id", options.attemptId);
+    if (options.lane !== undefined) {
+      optionalId(options.lane, "lane", 128);
+      query.set("lane", options.lane);
+    }
+    return this.call(
+      `/api/sessions/${encodeURIComponent(sessionId)}/events${query.size ? `?${query}` : ""}`,
       principal,
     );
-    return result.events;
   }
 
-  /** URL for a single-Session WebSocket subscription. Use TLS in production. */
-  sessionWebSocketUrl(
+  /** Exchange the service credential for a short-lived single-use ticket. */
+  issueAuthTicket(
+    purpose: AuthTicketPurpose = "ws",
+    principal?: MorphzPrincipal,
+  ): Promise<AuthTicketReceipt> {
+    return this.call("/api/auth/ticket", principal, {
+      method: "POST",
+      body: JSON.stringify({ purpose }),
+    });
+  }
+
+  /**
+   * Build a WebSocket URL for a single-Session subscription using a fresh
+   * single-use auth ticket (never embedding the service credential in the URL).
+   * Call once per initial connection and again for each reconnect.
+   */
+  async sessionWebSocketUrl(
     principal: MorphzPrincipal,
     sessionId: string,
-  ): string {
+  ): Promise<string> {
+    if (!principal.id) throw new Error("principal.id is required");
     const url = new URL("/ws", this.baseUrl);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("session_id", sessionId);
     url.searchParams.set("principal_id", principal.id);
-    if (this.serviceToken) url.searchParams.set("token", this.serviceToken);
+    if (this.serviceToken) {
+      const receipt = await this.issueAuthTicket("ws", principal);
+      if (!receipt?.ticket) {
+        throw new Error("Runtime did not return a WebSocket auth ticket");
+      }
+      url.searchParams.set("ticket", receipt.ticket);
+    }
     return url.toString();
   }
 

@@ -16,6 +16,7 @@ import {
   objectsApplication,
   readerApplication,
   scriptStudioApplication,
+  writingApplication,
   uiPackageHeaderSchema,
   type ApplicationInstance,
   type UiPackageHeader,
@@ -488,6 +489,7 @@ const builtinViewApps = [
   browserApplication,
   readerApplication,
   scriptStudioApplication,
+  writingApplication,
 ];
 function appView(row: AppViewRow): ApplicationInstance {
   return applicationInstanceSchema.parse({

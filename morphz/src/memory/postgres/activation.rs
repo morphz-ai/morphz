@@ -2264,6 +2264,121 @@ impl ActivationStore for PostgresStore {
         Ok(records)
     }
 
+    async fn active_attempt_page(
+        &self,
+        context: &str,
+        session: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<crate::memory::product_page::ActiveAttemptRecord>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        use crate::memory::product_page::*;
+        let page = ReadPage::new(
+            serde_json::to_string(&("attempts", context, session))?,
+            cursor.map(str::to_owned),
+            limit,
+        );
+        let mut query = attempt_query!(sqlx::Postgres, context, session, &page)?;
+        let records = query
+            .build()
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .enumerate()
+            .map(|(i, row)| -> Result<_, Error> {
+                let size = row.try_get::<Option<i64>, _>("payload_bytes")?.unwrap_or(0);
+                if i < limit && size > 16384 {
+                    return Err(
+                        "active model state exceeds metadata byte budget; inspect its exact Event"
+                            .into(),
+                    );
+                }
+                Ok(ActiveAttemptRecord {
+                    id: row.try_get("id")?,
+                    created_at: row.try_get("created_at")?,
+                    timestamp: row.try_get("timestamp")?,
+                    payload: row.try_get::<Option<serde_json::Value>, _>("payload")?,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        page.finish(records, |row| (row.created_at.clone(), row.id.clone()))
+    }
+
+    async fn thread_generation_activation_page(
+        &self,
+        context: &str,
+        root: &str,
+        generation: u64,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<ThreadActivationRecord>,
+        crate::memory::product_page::Error,
+    > {
+        use crate::memory::product_page::*;
+        let page = ReadPage::new(
+            serde_json::to_string(&("generation", context, root, generation))?,
+            cursor.map(str::to_owned),
+            limit,
+        );
+        let mut q = generation_query!(sqlx::Postgres, context, root, generation, &page)?;
+        let rows = q.build().fetch_all(&self.pool).await?;
+        let coordinates = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.get::<String, _>("id"),
+                    row.get::<String, _>("created_at"),
+                )
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        let records = rows
+            .iter()
+            .map(activation_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        page.finish(records, |row| {
+            (coordinates[&row.id].clone(), row.id.clone())
+        })
+    }
+
+    async fn active_activation_page(
+        &self,
+        context: &str,
+        session: Option<&str>,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<ThreadActivationRecord>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        use crate::memory::product_page::*;
+        let page = ReadPage::new(
+            serde_json::to_string(&("activations", context, session))?,
+            cursor.map(str::to_owned),
+            limit,
+        );
+        let mut query = active_query!(sqlx::Postgres, context, session, &page)?;
+        let rows = query.build().fetch_all(&self.pool).await?;
+        let coordinates = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.get::<String, _>("id"),
+                    row.get::<String, _>("created_at"),
+                )
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        let records = rows
+            .iter()
+            .map(activation_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        page.finish(records, |row| {
+            (coordinates[&row.id].clone(), row.id.clone())
+        })
+    }
+
     async fn list_context_thread_activations(
         &self,
         context_id: &str,

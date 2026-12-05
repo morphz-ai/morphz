@@ -42,7 +42,11 @@ import {
 import { understandingSourcesSchema } from "../../core/src/understanding.js";
 
 import { scriptToolSchema } from "../../core/src/script-tool.js";
-import { readerToolSchema, readerImportSchema } from "../../core/src/reader.js";
+import {
+  isReaderReadAction,
+  readerToolSchema,
+  readerImportSchema,
+} from "../../core/src/reader.js";
 import {
   applicationOperations,
   operationRequestSchema,
@@ -504,11 +508,20 @@ const envelopeSchema = z
     arguments: requestSchema,
   })
   .strict();
+function isReaderReadOperation(operationId: string) {
+  return (
+    operationId.startsWith("reader.") &&
+    isReaderReadAction(operationId.slice("reader.".length))
+  );
+}
+
 export type ToolScope = {
   projectId: string;
   /** The Runtime input belongs to Platform, not the legacy workspace. */
   platform?: boolean;
   platformSource?: "input" | "task-run";
+  /** Host-verified parent project Context for the Reader-only path. */
+  delegatedReaderContextId?: string;
   // Set by the Host's verified Runtime route, never accepted from tool arguments.
   crossProject?: boolean;
   conversationId?: string;
@@ -690,7 +703,10 @@ export function prepareHostTools(
 
 export type AgentToolOptions = {
   token: string;
-  resolveScope: (route: HostInvocation) => ToolScope | Promise<ToolScope>;
+  resolveScope: (
+    route: HostInvocation,
+    allowDelegatedReader?: boolean,
+  ) => ToolScope | Promise<ToolScope>;
   localFiles?: import("./local-files.js").LocalFiles;
   connectionStatus?: () => Promise<
     import("../../core/src/connection.js").ConnectionDetails
@@ -803,7 +819,19 @@ export class AgentTools {
     }
     if (envelope.arguments.action === "bookmarks")
       return this.callBookmarks(envelope);
-    const scope = this.options.resolveScope(envelope.invocation);
+    const args = envelope.arguments;
+    const operation =
+      args.action === "operations" ? args.operations : undefined;
+    const allowDelegatedReader =
+      args.action === "reader"
+        ? !!args.reader && isReaderReadAction(args.reader.action)
+        : operation?.action === "list"
+          ? !operation.domain || operation.domain === "reader"
+          : !!operation && isReaderReadOperation(operation.operationId);
+    const scope = this.options.resolveScope(
+      envelope.invocation,
+      allowDelegatedReader,
+    );
     return scope instanceof Promise
       ? scope.then((resolved) => this.callScoped(envelope, resolved))
       : this.callScoped(envelope, scope);
@@ -892,6 +920,7 @@ export class AgentTools {
         .filter(
           (op) =>
             platformOperationIds.has(op.id) &&
+            (!scope.delegatedReaderContextId || isReaderReadOperation(op.id)) &&
             (op.id !== "conversations.search" ||
               (scope.platformSource !== "task-run" &&
                 !!this.options.platformAgent?.supportsConversationSearch)) &&
@@ -1033,7 +1062,8 @@ export function runtimeAgentTools(
   const { browser, localFiles, readerOcr, bookmarkDomain } = capabilities;
   return new AgentTools({
     token,
-    resolveScope: (route) => runtime.toolScope(route),
+    resolveScope: (route, allowDelegatedReader) =>
+      runtime.toolScope(route, allowDelegatedReader),
     localFiles,
     connectionStatus: () => runtime.inspectConnection(),
     bookmarkDomain,

@@ -23,7 +23,7 @@ test("unspecified input keeps live Session inheritance; explicit choices and adm
       defaultReads++;
       response.writeHead(statusCode);
       response.end(JSON.stringify({ model: current }));
-    } else if (request.url === "/api/runtime/inference") {
+    } else if (request.url === "/api/admin/inference") {
       response.end(
         JSON.stringify({
           model: current,

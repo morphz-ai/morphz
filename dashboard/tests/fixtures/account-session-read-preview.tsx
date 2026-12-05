@@ -30,7 +30,7 @@ const api = new DashboardApiClient({
       body = { deleted: true }
     } else if (path.endsWith('/attempts')) body = []
     else if (path.endsWith('/oauth/services')) body = { services: [] }
-    else if (path === '/api/runtime/providers') body = {
+    else if (path === '/api/admin/providers') body = {
       generated_at: '', selected_model_alias: '', allowed_evaluation_models: [],
       permission_mode: '', reviewer: '', auth_adapters: [], provider_instances: {},
       model_routes: {}, discovered_models: [], auth_accounts: {

@@ -31,6 +31,13 @@ export const applicationIdentities = {
     foreground: ["#ffffff", "#e7dcff"],
     symbol: ["#8659ec", "#c4a5ff"],
   },
+  writing: {
+    id: "morphz.writing",
+    view: "writing",
+    field: ["#249e91", "#147374"],
+    foreground: ["#ffffff", "#c7ece3"],
+    symbol: ["#147374", "#a3e3d8"],
+  },
 } as const;
 
 export type ApplicationIdentity = keyof typeof applicationIdentities;

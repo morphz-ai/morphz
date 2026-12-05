@@ -9,14 +9,14 @@ const MAX_DRAFT_BYTES: usize = 256 * 1024;
 
 pub struct Streams {
     state: Mutex<State>,
-    discussion_activity_changed: tokio::sync::watch::Sender<u64>,
+    lane_activity_changed: tokio::sync::watch::Sender<u64>,
 }
 
 impl Default for Streams {
     fn default() -> Self {
         Self {
             state: Mutex::default(),
-            discussion_activity_changed: tokio::sync::watch::channel(0).0,
+            lane_activity_changed: tokio::sync::watch::channel(0).0,
         }
     }
 }
@@ -27,7 +27,7 @@ mod tests {
     #[tokio::test]
     async fn activity_wakeups_coalesce_retain_busy_changes_and_ignore_duplicate_phases() {
         let streams = Streams::default();
-        let mut changed = streams.subscribe_discussion_activity();
+        let mut changed = streams.subscribe_lane_activity();
         assert!(!changed.has_changed().unwrap());
         let mut input = Event::new(
             "root".into(),
@@ -35,8 +35,8 @@ mod tests {
             crate::event::TYPE_USER_MESSAGE.into(),
             "chat/user_message".into(),
             serde_json::from_value(json!({"session_id":"session", "root_turn_id":"root",
-                "client_message_id":"discussion", "principal_id":"human",
-                "discussion":{"id":"discussion"}}))
+                "client_message_id":"lane-a", "principal_id":"human",
+                "lane":{"id":"lane-a"}}))
             .unwrap(),
         );
         streams.observe(&mut input);
@@ -51,11 +51,11 @@ mod tests {
         assert!(changed.has_changed().unwrap());
         changed.changed().await.unwrap();
         assert!(!changed.has_changed().unwrap());
-        let responses = streams.discussion_activity("session", "discussion", Some("human"));
+        let responses = streams.lane_activity("session", "lane-a", Some("human"));
         assert_eq!(responses.len(), 1);
         assert_eq!(responses[0].phase, "reasoning");
         assert!(streams
-            .discussion_activity("session", "discussion", Some("other"))
+            .lane_activity("session", "lane-a", Some("other"))
             .is_empty());
         let mut duplicate = input.clone();
         duplicate.topic = "runtime/model_attempt_state".into();
@@ -72,7 +72,7 @@ mod tests {
         );
         changed.changed().await.unwrap();
         assert_eq!(
-            streams.discussion_activity("session", "discussion", Some("human"))[0].phase,
+            streams.lane_activity("session", "lane-a", Some("human"))[0].phase,
             "tool_call"
         );
     }
@@ -257,7 +257,7 @@ mod tests {
 }
 #[derive(Default)]
 struct State {
-    discussion_activity: super::discussion_activity::DiscussionActivity,
+    lane_activity: super::lane_activity::LaneActivity,
     drafts: BTreeMap<String, Value>,
     order: VecDeque<String>,
     closed: VecDeque<(String, Option<u64>)>,
@@ -268,14 +268,14 @@ impl Streams {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.discussion_activity.observe(event) {
+        if state.lane_activity.observe(event) {
             event
                 .payload
-                .insert("session_io_discussion_activity_changed".into(), json!(true));
+                .insert("session_io_lane_activity_changed".into(), json!(true));
             // This is a post-commit projection wakeup, independent of which
             // Web Event mirror wins Event-ID deduplication. Watch retains a
             // change received while a transport consumer is busy.
-            self.discussion_activity_changed
+            self.lane_activity_changed
                 .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
         }
         let Some(root) = event
@@ -415,20 +415,20 @@ impl Streams {
     pub fn snapshots(&self, session: &str) -> Vec<Value> {
         self.snapshots_for_roots(session, None)
     }
-    pub(crate) fn discussion_activity(
+    pub(crate) fn lane_activity(
         &self,
         session: &str,
-        discussion: &str,
+        lane: &str,
         principal: Option<&str>,
-    ) -> Vec<super::discussion_activity::ResponseActivity> {
+    ) -> Vec<super::lane_activity::ResponseActivity> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .discussion_activity
-            .snapshot(session, discussion, principal)
+            .lane_activity
+            .snapshot(session, lane, principal)
     }
-    pub(crate) fn subscribe_discussion_activity(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.discussion_activity_changed.subscribe()
+    pub(crate) fn subscribe_lane_activity(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.lane_activity_changed.subscribe()
     }
     pub fn snapshot_roots(&self, session: &str) -> Vec<String> {
         let state = self

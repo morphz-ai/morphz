@@ -50,7 +50,7 @@ async function runtimeFixture() {
       res.end(JSON.stringify({ error: state.token }));
       return;
     }
-    if (req.url === "/api/runtime/inference") {
+    if (req.url === "/api/admin/inference") {
       res.writeHead(state.modelStatus);
       res.end(
         JSON.stringify({
@@ -132,7 +132,7 @@ test("连接诊断只读并区分未授权、服务故障、模型未配置与�
       fixture.received.every(
         (r) =>
           r.method === "GET" &&
-          ["/api/status", "/api/runtime/inference"].includes(r.path),
+          ["/api/status", "/api/admin/inference"].includes(r.path),
       ),
     );
   } finally {

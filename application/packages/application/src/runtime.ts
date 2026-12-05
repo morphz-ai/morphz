@@ -609,23 +609,23 @@ function platformSourceFromRuntimeRoot(
     const native = z
       .object({
         request: z.object({
-          discussion: z.object({ id: z.string() }).optional(),
+          lane: z.object({ id: z.string() }).optional(),
         }),
       })
       .safeParse(event.payload.session_io);
     const canonical = z
       .object({ id: z.string() })
-      .safeParse(event.payload.discussion);
+      .safeParse(event.payload.lane ?? event.payload.discussion);
     if (metadata.source.commentDiscussion) {
       if (
         !native.success ||
         !canonical.success ||
-        native.data.request.discussion?.id !==
+        native.data.request.lane?.id !==
           metadata.source.commentDiscussion.id ||
         canonical.data.id !== metadata.source.commentDiscussion.id
       )
         return null;
-    } else if (native.success && native.data.request.discussion) return null;
+    } else if (native.success && native.data.request.lane) return null;
     const value = storedDataValue(
       accepted.data.request.message.content.value,
       budget,
@@ -1860,12 +1860,12 @@ export class RuntimeBridge {
       );
       const native = z
         .object({ id: z.string() })
-        .safeParse(event.payload.discussion);
+        .safeParse(event.payload.lane ?? event.payload.discussion);
       if (scope.discussionId) {
         const accepted = z
           .object({
             request: z.object({
-              discussion: z.object({ id: z.literal(scope.discussionId) }),
+              lane: z.object({ id: z.literal(scope.discussionId) }),
             }),
           })
           .safeParse(event.payload.session_io);
@@ -2083,12 +2083,9 @@ export class RuntimeBridge {
       messageLimit: 100,
       ...(this.supportsCommentDiscussions
         ? {
-            readScope: scope.discussionId
-              ? {
-                  scope: "discussion" as const,
-                  discussion_id: scope.discussionId,
-                }
-              : { scope: "main" as const },
+            readScope: {
+              lane: scope.discussionId ?? "main",
+            },
           }
         : {}),
       sessions: () => [sessionId],
@@ -3197,7 +3194,10 @@ export class RuntimeBridge {
     access: AccessContext,
   ) => Promise<PlatformReadGrant>;
   private messageAttachments?: MessageAttachmentService;
-  private platformAgentScope?: (route: HostInvocation) => Promise<ToolScope>;
+  private platformAgentScope?: (
+    route: HostInvocation,
+    allowDelegatedReader: boolean,
+  ) => Promise<ToolScope>;
   constructor(
     private store: WorkspaceStore,
     private config: RuntimeConfig,
@@ -3307,9 +3307,7 @@ export class RuntimeBridge {
   bindMessageAttachments(service?: MessageAttachmentService) {
     this.messageAttachments = service;
   }
-  bindPlatformAgentScope(
-    resolve?: (route: HostInvocation) => Promise<ToolScope>,
-  ) {
+  bindPlatformAgentScope(resolve?: RuntimeBridge["platformAgentScope"]) {
     this.platformAgentScope = resolve;
   }
   get supportsDirectedInput() {
@@ -5052,11 +5050,18 @@ export class RuntimeBridge {
       },
     };
   }
-  async toolScope(route: HostInvocation): Promise<ToolScope> {
+  async toolScope(
+    route: HostInvocation,
+    allowDelegatedReader = false,
+  ): Promise<ToolScope> {
     if (!this.platformAgentScope)
       throw new DomainError("forbidden", "Platform Agent 来源校验不可用。");
-    const scope = await this.platformAgentScope(route);
-    if (!scope.platform || route.context_id !== this.contextId(scope.projectId))
+    const scope = await this.platformAgentScope(route, allowDelegatedReader);
+    if (
+      !scope.platform ||
+      (scope.delegatedReaderContextId ?? route.context_id) !==
+        this.contextId(scope.projectId)
+    )
       throw new DomainError(
         "forbidden",
         "工具调用未绑定到此中心的已授权工作范围。",
@@ -5488,7 +5493,7 @@ export class RuntimeBridge {
         reasoning_effort: reasoningEffortSchema.nullable().optional(),
       })
       .passthrough()
-      .parse(await this.request("/api/runtime/inference"));
+      .parse(await this.request("/api/admin/inference"));
     const catalog: ModelCatalog = {
       current: raw.model ?? this.state.model,
       options:
@@ -5530,7 +5535,7 @@ export class RuntimeBridge {
               }),
             ),
           })
-          .parse(await this.request("/api/runtime/providers"));
+          .parse(await this.request("/api/admin/providers"));
         catalog.options = catalog.options.map((option) => {
           const names = new Set<string>();
           for (const candidate of providers.model_routes[option.id]
@@ -6546,7 +6551,7 @@ export class RuntimeBridge {
       })
       .parse(
         await this.discussionRead(
-          `${route.path}/discussions?${params}`,
+          `${route.path}/lanes?${params}`,
           access,
         ),
       );
@@ -6569,19 +6574,16 @@ export class RuntimeBridge {
     const route = await this.commentDiscussionRoute(scope, access);
     const value = z
       .object({
-        discussion: nativeDiscussionDescriptorSchema,
+        lane: nativeDiscussionDescriptorSchema,
         source: nativeDiscussionSourceSchema,
       })
       .parse(
         await this.discussionRead(
-          `${route.path}/discussions/${encodeURIComponent(id)}`,
+          `${route.path}/lanes/${encodeURIComponent(id)}`,
           access,
         ),
       );
-    if (
-      value.discussion.id !== id ||
-      value.discussion.session_id !== route.sessionId
-    )
+    if (value.lane.id !== id || value.lane.session_id !== route.sessionId)
       throw new DomainError("conflict", "讨论归属不一致，请重新打开。");
     const locator = value.source.locator;
     let quote: CommentDiscussion["quote"];
@@ -6644,7 +6646,7 @@ export class RuntimeBridge {
             "discussion-quote",
             route.sessionId,
             id,
-            value.discussion.source_event_id,
+            value.lane.source_event_id,
           ]),
         )
         .digest("hex");
@@ -6667,7 +6669,7 @@ export class RuntimeBridge {
       });
     } else throw new DomainError("invalid", "讨论来源格式不受当前客户端支持。");
     await route.authorize();
-    return { descriptor: value.discussion, quote };
+    return { descriptor: value.lane, quote };
   }
   async platformCommentDiscussionHistory(
     scope: { projectId: string; conversationId: string },
@@ -6678,8 +6680,7 @@ export class RuntimeBridge {
   ) {
     const route = await this.commentDiscussionRoute(scope, access);
     const params = new URLSearchParams({
-      scope: "discussion",
-      discussion_id: id,
+      lane: id,
       limit: String(limit),
       text_only: "true",
     });
@@ -6741,7 +6742,7 @@ export class RuntimeBridge {
       .object({ message: commentDiscussionChunkSchema })
       .parse(
         await this.discussionRead(
-          `${route.path}/discussions/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}?${query}`,
+          `${route.path}/lanes/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}?${query}`,
           access,
         ),
       );
@@ -6820,7 +6821,7 @@ export class RuntimeBridge {
       const params = new URLSearchParams({
         limit: this.supportsCommentDiscussions ? "50" : "100",
       });
-      if (this.supportsCommentDiscussions) params.set("scope", "main");
+      if (this.supportsCommentDiscussions) params.set("lane", "main");
       if (before) {
         params.set("before_time_micros", String(before.visible_at_micros));
         params.set("before_entry_id", before.entry_id);
@@ -10131,7 +10132,7 @@ export class RuntimeBridge {
       activation,
       ...(input.commentDiscussion
         ? {
-            discussion:
+            lane:
               input.commentDiscussion.id === input.id
                 ? {
                     id: input.commentDiscussion.id,
@@ -10469,7 +10470,7 @@ export class RuntimeBridge {
       if (initialEvaluation) {
         const capability = z
           .object({ initial_session_evaluation: z.literal(true) })
-          .safeParse(await this.request("/api/runtime/inference"));
+          .safeParse(await this.request("/api/admin/inference"));
         if (!capability.success)
           throw new DomainError(
             "invalid",
@@ -11122,7 +11123,7 @@ export class RuntimeBridge {
             enabled: z.boolean(),
             directed_input: z.boolean().default(false),
             client_metadata: z.boolean().default(false),
-            discussions: z.boolean().default(false),
+            lanes: z.boolean().default(false),
             harnesses: z
               .array(
                 z.object({
@@ -11152,7 +11153,7 @@ export class RuntimeBridge {
           .parse(await this.request("/api/session-io/capabilities"));
         clientMetadataCapability =
           io.enabled && io.client_metadata ? "supported" : "unsupported";
-        this.state.commentDiscussions = io.enabled && io.discussions;
+        this.state.commentDiscussions = io.enabled && io.lanes;
         this.loadedHarnesses = io.enabled ? (io.harnesses ?? null) : null;
         this.retainedHarnesses = io.enabled ? io.retained_harnesses : null;
         this.state.directedInput =

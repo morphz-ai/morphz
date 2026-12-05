@@ -683,6 +683,155 @@ impl ExecutionJobStore for PostgresStore {
         crate::memory::job_header::projection_request(bytes, max_bytes)
     }
 
+    async fn activation_job_cancellation_page(
+        &self,
+        activation: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<crate::memory::product_page::CancellationLocator>,
+        crate::memory::product_page::Error,
+    > {
+        use crate::memory::product_page::*;
+        let page = ReadPage::new(
+            serde_json::to_string(&("cancel-jobs", activation))?,
+            cursor.map(str::to_owned),
+            limit,
+        );
+        let mut q = job_cancel_query!(sqlx::Postgres, activation, &page)?;
+        let records = q
+            .build()
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|row| -> Result<_, Error> {
+                Ok(CancellationLocator {
+                    id: row.try_get("id")?,
+                    revision: u64::try_from(row.try_get::<i64, _>("revision")?)?,
+                    created_at: row.try_get("created_at")?,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        page.finish(records, |row| (row.created_at.clone(), row.id.clone()))
+    }
+
+    async fn job_metadata_page(
+        &self,
+        mut filter: ExecutionJobFilter,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<crate::memory::job_header::JobHeader>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        use crate::memory::product_page::*;
+        if filter
+            .visible_principal_id
+            .as_deref()
+            .is_none_or(str::is_empty)
+            || filter.thread_ids.len() > 100
+            || filter.root_turn_ids.len() > 32
+        {
+            return Err("invalid Job page scope".into());
+        }
+        let page = ReadPage::new(job_scope(&filter), cursor.map(str::to_owned), limit);
+        page.key()?;
+        if !filter.root_turn_ids.is_empty() {
+            let context = filter
+                .context_id
+                .as_deref()
+                .ok_or("Job roots require Context scope")?;
+            let session = filter
+                .session_id
+                .as_deref()
+                .ok_or("Job roots require Session scope")?;
+            let mut points = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+                "SELECT id FROM threads WHERE context_id=",
+            );
+            points
+                .push_bind(context)
+                .push(" AND session_id=")
+                .push_bind(session)
+                .push(" AND root_turn_id IN (");
+            {
+                let mut values = points.separated(",");
+                for root in &filter.root_turn_ids {
+                    values.push_bind(root);
+                }
+            }
+            points.push(") LIMIT 33");
+            let selected = points
+                .build()
+                .fetch_all(&self.pool)
+                .await?
+                .into_iter()
+                .map(|row| row.get::<String, _>("id"))
+                .collect::<Vec<_>>();
+            if selected.len() > 32 {
+                return Err("root-to-Thread uniqueness invariant violated".into());
+            }
+            if selected.is_empty() {
+                return Ok(CursorPage {
+                    items: vec![],
+                    has_more: false,
+                    next_cursor: None,
+                });
+            }
+            // Root IDs are UNIQUE. This complete bounded point set is at most
+            // 32 rows, never a lifetime Thread scan or a silently cut prefix.
+            if filter.thread_id.is_some() || !filter.thread_ids.is_empty() {
+                filter.thread_ids = selected
+                    .into_iter()
+                    .filter(|id| {
+                        filter
+                            .thread_id
+                            .as_ref()
+                            .is_none_or(|selected| selected == id)
+                            && (filter.thread_ids.is_empty() || filter.thread_ids.contains(id))
+                    })
+                    .collect();
+                if filter.thread_ids.is_empty() {
+                    return Ok(CursorPage {
+                        items: vec![],
+                        has_more: false,
+                        next_cursor: None,
+                    });
+                }
+            } else {
+                filter.thread_ids = selected;
+            }
+        }
+        if let Some(thread) = &filter.thread_id {
+            if !filter.thread_ids.is_empty() {
+                filter.thread_ids.retain(|id| id == thread);
+                if filter.thread_ids.is_empty() {
+                    return Ok(CursorPage {
+                        items: vec![],
+                        has_more: false,
+                        next_cursor: None,
+                    });
+                }
+            }
+        }
+        filter.thread_ids.sort();
+        filter.thread_ids.dedup();
+        let mut query = job_query!(sqlx::Postgres, &filter, &page)?;
+        let mut items = Vec::new();
+        for (index, row) in query
+            .build()
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .enumerate()
+        {
+            if index < limit && row.try_get::<i64, _>("progress_over_budget")? != 0 {
+                return Err("Job progress metadata exceeds byte budget; inspect the exact Job; original progress was preserved".into());
+            }
+            items.push(crate::memory::job_header::header_from_row!(&row));
+        }
+        page.finish(items, |row| (row.created_at.clone(), row.id.clone()))
+    }
+
     async fn read_job_header_page(
         &self,
         mut filter: ExecutionJobFilter,

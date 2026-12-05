@@ -81,7 +81,7 @@ test("Custom operator SDK keeps exact private scope, authoring state and command
   assert.equal(calls.length, 6, "Invalid revisions must not dispatch requests");
 });
 
-test("legacy ROM methods retain their explicit old Runtime paths and canonical wire types", async () => {
+test("legacy ROM methods forward cleanly to canonical /custom Runtime paths and wire types", async () => {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const client = new MorphzClient({
     baseUrl: "https://runtime.example",
@@ -114,10 +114,10 @@ test("legacy ROM methods retain their explicit old Runtime paths and canonical w
   assert.deepEqual(
     calls.map((call) => new URL(call.url).pathname),
     [
-      "/api/agents/agent%2Fone/rom",
-      "/api/agents/agent%2Fone/rom/example%2Fprofile",
-      "/api/agents/agent%2Fone/rom/example%2Fprofile",
-      "/api/threads/thread%2Fone/rom",
+      "/api/agents/agent%2Fone/custom",
+      "/api/agents/agent%2Fone/custom/example%2Fprofile",
+      "/api/agents/agent%2Fone/custom/example%2Fprofile",
+      "/api/threads/thread%2Fone/custom",
     ],
   );
   assert.deepEqual(JSON.parse(String(calls[2].init?.body)), command);
@@ -142,7 +142,7 @@ test("legacy ROM methods retain their explicit old Runtime paths and canonical w
   assert.equal(calls.length, 4);
 });
 
-test("a failed Custom write never retries through the legacy ROM path", async () => {
+test("a failed Custom write never retries after 404", async () => {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const client = new MorphzClient({
     baseUrl: "https://runtime.example",
@@ -184,7 +184,7 @@ test("a failed Custom write never retries through the legacy ROM path", async ()
     calls.map((call) => new URL(call.url).pathname),
     [
       "/api/agents/agent-one/custom/example.profile",
-      "/api/agents/agent-one/rom/example.profile",
+      "/api/agents/agent-one/custom/example.profile",
     ],
   );
   assert.equal(calls[0].init?.body, calls[1].init?.body);
@@ -261,18 +261,43 @@ test("structured HTTP errors preserve the stable SDK code", async () => {
   );
 });
 
-test("WebSocket URL carries service credential and Principal for the handshake", () => {
+test("WebSocket URL exchanges service credential for a single-use ticket and never leaks token in URL", async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  let seq = 0;
   const client = new MorphzClient({
     baseUrl: "https://runtime.example",
     serviceToken: "secret",
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init });
+      seq += 1;
+      return Response.json({
+        ticket: `one-time-ticket-${seq}`,
+        purpose: "ws",
+        expires_in_seconds: 30,
+      });
+    },
   });
-  const url = new URL(
-    client.sessionWebSocketUrl({ id: "site-user-7" }, "session/with space"),
+  const first = new URL(
+    await client.sessionWebSocketUrl({ id: "site-user-7" }, "session/with space"),
   );
-  assert.equal(url.protocol, "wss:");
-  assert.equal(url.searchParams.get("session_id"), "session/with space");
-  assert.equal(url.searchParams.get("principal_id"), "site-user-7");
-  assert.equal(url.searchParams.get("token"), "secret");
+  assert.equal(first.protocol, "wss:");
+  assert.equal(first.searchParams.get("session_id"), "session/with space");
+  assert.equal(first.searchParams.get("principal_id"), "site-user-7");
+  assert.equal(first.searchParams.get("ticket"), "one-time-ticket-1");
+  assert.equal(first.searchParams.has("token"), false);
+  assert.equal(new URL(calls[0].url).pathname, "/api/auth/ticket");
+  assert.equal(calls[0].init?.method, "POST");
+  assert.equal(
+    new Headers(calls[0].init?.headers).get("authorization"),
+    "Bearer secret",
+  );
+  assert.deepEqual(JSON.parse(String(calls[0].init?.body)), { purpose: "ws" });
+
+  // Reconnect mints a fresh single-use ticket.
+  const second = new URL(
+    await client.sessionWebSocketUrl({ id: "site-user-7" }, "session/with space"),
+  );
+  assert.equal(second.searchParams.get("ticket"), "one-time-ticket-2");
 });
 
 test("Context control calls use service authority while Session mutations carry Principal", async () => {
@@ -313,7 +338,37 @@ test("Session permission updates preserve explicit null and the participant iden
   }
 });
 
-test("Session list unwraps the HTTP collection envelope", async () => {
+test("message options cannot replace the explicit request text or durable command identity", async () => {
+  const requests: RequestInit[] = [];
+  const client = new MorphzClient({
+    baseUrl: "https://runtime.example",
+    fetch: async (url, init) => {
+      requests.push(init!);
+      return Response.json({ accepted: true, duplicate: false, event_id: "event", client_message_id: "original-command" });
+    },
+  });
+  await client.sendMessage({ id: "human" }, "session", "original text", "original-command", {
+    text: "accidental replacement", client_message_id: "different-command", dispatch_mode: "parallel",
+  } as never);
+  assert.deepEqual(JSON.parse(String(requests[0].body)), {
+    text: "original text", client_message_id: "original-command", dispatch_mode: "parallel",
+  });
+  assert.equal(requests.length, 1);
+});
+
+test("fetch is invoked without binding the SDK as a host-function receiver", async () => {
+  let requests = 0;
+  const transport: typeof fetch = async function (this: unknown) {
+    assert.equal(this, undefined);
+    requests++;
+    return Response.json({ sessions: [], has_more: false, next_cursor: null });
+  };
+  const client = new MorphzClient({ baseUrl: "https://runtime.example", fetch: transport });
+  await client.listSessions({ id: "human" });
+  assert.equal(requests, 1);
+});
+
+test("Session list retains the Runtime page envelope", async () => {
   const client = new MorphzClient({
     baseUrl: "https://runtime.example",
     fetch: async () =>
@@ -327,11 +382,15 @@ test("Session list unwraps the HTTP collection envelope", async () => {
             status: "active",
           },
         ],
+        has_more: false,
+        next_cursor: null,
       }),
   });
   const sessions = await client.listSessions({ id: "site-user-42" });
-  assert.equal(sessions.length, 1);
-  assert.equal(sessions[0].id, "session-a");
+  assert.equal(sessions.sessions.length, 1);
+  assert.equal(sessions.sessions[0].id, "session-a");
+  assert.equal(sessions.has_more, false);
+  assert.equal(sessions.next_cursor, null);
 });
 
 test("attachment staging keeps binary bytes out of JSON and preserves draft identity", async () => {
@@ -357,7 +416,7 @@ test("attachment staging keeps binary bytes out of JSON and preserves draft iden
       calls.push({ url: String(url), init });
       if (init?.method === "DELETE") return new Response(null, { status: 204 });
       if (String(url).includes("client_message_id="))
-        return Response.json({ stages: [stage] });
+        return Response.json({ stages: [stage], has_more: false, next_cursor: null });
       return Response.json(stage);
     },
   });
@@ -385,7 +444,7 @@ test("attachment staging keeps binary bytes out of JSON and preserves draft iden
   );
   await client.cancelMessageAttachmentStage(principal, "session-a", "stage-1");
 
-  assert.equal(listed[0].client_message_id, "message-1");
+  assert.equal(listed.stages[0].client_message_id, "message-1");
   const upload = calls[1];
   const uploadHeaders = new Headers(upload.init?.headers);
   assert.equal(upload.init?.method, "PUT");

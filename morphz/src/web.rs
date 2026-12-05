@@ -1,8 +1,10 @@
 use crate::approval::ApprovalDecision;
-#[path = "web_comment_discussions.rs"]
-mod comment_discussions_http;
 #[path = "web_session_io.rs"]
 mod session_io_http;
+#[path = "web_session_lanes.rs"]
+mod session_lanes_http;
+#[path = "web_trajectories.rs"]
+mod trajectories_http;
 use crate::artifact::ArtifactTransferStageKind;
 use crate::config::{
     save_managed_inference_at, AuthAccountConfig, ModelProtocol, ModelRouteConfig,
@@ -57,9 +59,10 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::sync::{broadcast, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{broadcast, watch, Mutex};
 use tower_http::{
     compression::CompressionLayer,
     cors::{AllowOrigin, CorsLayer},
@@ -143,12 +146,100 @@ impl RecentDashboardEventIds {
     }
 }
 
+const AUTH_TICKET_TTL_SECS: u64 = 30;
+const MAX_ACTIVE_AUTH_TICKETS: usize = 1024;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AuthTicketPurpose {
+    #[default]
+    Ws,
+    Resource,
+}
+
+#[derive(Debug, Clone)]
+struct IssuedAuthTicket {
+    purpose: AuthTicketPurpose,
+    is_operator: bool,
+    principal: Option<PrincipalAssertion>,
+    expires_at: Instant,
+}
+
+#[derive(Default)]
+struct AuthTicketStore {
+    tickets: std::sync::Mutex<HashMap<String, IssuedAuthTicket>>,
+}
+
+impl AuthTicketStore {
+    fn issue(
+        &self,
+        purpose: AuthTicketPurpose,
+        is_operator: bool,
+        principal: Option<PrincipalAssertion>,
+    ) -> Result<String, &'static str> {
+        let mut raw = [0u8; 32];
+        getrandom::fill(&mut raw).map_err(|_| "authentication ticket entropy unavailable")?;
+        let ticket = raw
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let now = Instant::now();
+        let expires_at = now + Duration::from_secs(AUTH_TICKET_TTL_SECS);
+        let mut guard = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, entry| entry.expires_at > now);
+        while guard.len() >= MAX_ACTIVE_AUTH_TICKETS {
+            if let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, entry)| entry.expires_at)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+        guard.insert(
+            ticket.clone(),
+            IssuedAuthTicket {
+                purpose,
+                is_operator,
+                principal,
+                expires_at,
+            },
+        );
+        Ok(ticket)
+    }
+
+    fn consume(
+        &self,
+        ticket: &str,
+        expected_purpose: AuthTicketPurpose,
+    ) -> Option<IssuedAuthTicket> {
+        let now = Instant::now();
+        let mut guard = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.remove(ticket)?;
+        if entry.expires_at <= now || entry.purpose != expected_purpose {
+            return None;
+        }
+        Some(entry)
+    }
+}
+
+#[derive(Default, serde::Deserialize)]
+struct IssueAuthTicketRequest {
+    #[serde(default)]
+    purpose: AuthTicketPurpose,
+}
+
 pub struct Server {
     runtime: MorphzRuntime,
     broadcast_tx: broadcast::Sender<Event>,
     default_agent_id: String,
     default_context_id: String,
     identity: ServerIdentityConfig,
+    shutting_down: Arc<AtomicBool>,
+    shutdown_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
+    server_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     #[cfg(feature = "remote-store")]
     host_request_gate: Option<Arc<crate::memory::remote::host_lifecycle::HostRequestGate>>,
 }
@@ -179,11 +270,19 @@ struct AppState {
     /// The embedded operator surface persists Provider, Account, Route and
     /// model-level inference choices here. Tests inject an isolated path.
     managed_config_path: Option<PathBuf>,
+    /// Short-lived, single-use authentication tickets for browser transports
+    /// (WebSocket upgrades and direct resource downloads) that cannot send
+    /// custom `Authorization` headers.
+    auth_tickets: Arc<AuthTicketStore>,
+    /// Flipped to true as soon as graceful shutdown begins so `/ready` fails
+    /// closed immediately while in-flight requests drain.
+    shutting_down: Arc<AtomicBool>,
 }
 
 #[derive(Default, serde::Deserialize)]
 struct AuthQuery {
     token: Option<String>,
+    ticket: Option<String>,
     session_id: Option<String>,
     principal_id: Option<String>,
     #[serde(default)]
@@ -195,6 +294,13 @@ struct ThreadFamilyHttpQuery {
     #[serde(flatten)]
     auth: AuthQuery,
     limit: Option<usize>,
+}
+
+#[derive(serde::Deserialize)]
+struct ThreadInputSourceHttpQuery {
+    #[serde(flatten)]
+    auth: AuthQuery,
+    delegated_source: Option<String>,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -316,16 +422,6 @@ enum ContextMountRequest {
 }
 
 #[derive(serde::Deserialize)]
-struct CreateIndependentSessionRequest {
-    source_context_id: String,
-    source_version: Option<u64>,
-    context_id: Option<String>,
-    context_title: Option<String>,
-    session_id: Option<String>,
-    session_title: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
 struct CreateAgentRequest {
     id: Option<String>,
     title: Option<String>,
@@ -437,6 +533,8 @@ struct CreateMessageAttachmentStageRequest {
 
 #[derive(serde::Deserialize)]
 struct MessageAttachmentStagesQuery {
+    cursor: Option<String>,
+    limit: Option<usize>,
     token: Option<String>,
     client_message_id: Option<String>,
 }
@@ -717,6 +815,7 @@ struct RevokeTargetAuthorizationRequest {
 
 #[derive(Default, serde::Deserialize)]
 struct ExecutionJobHttpQuery {
+    cursor: Option<String>,
     token: Option<String>,
     principal_id: Option<String>,
     context_id: Option<String>,
@@ -793,11 +892,18 @@ struct MutateFrameLifecycleRequest {
 }
 
 #[derive(Default, serde::Deserialize)]
+struct ProductPageHttpQuery {
+    #[serde(flatten)]
+    auth: AuthQuery,
+    cursor: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Default, serde::Deserialize)]
 struct EventQuery {
     #[serde(default)]
     head_only: bool,
-    scope: Option<String>,
-    discussion_id: Option<String>,
+    lane: Option<String>,
     token: Option<String>,
     principal_id: Option<String>,
     after_sequence: Option<u64>,
@@ -818,8 +924,7 @@ struct SessionTimelineHttpQuery {
     #[serde(default)]
     text_only: bool,
     limit: Option<usize>,
-    scope: Option<String>,
-    discussion_id: Option<String>,
+    lane: Option<String>,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -914,8 +1019,30 @@ impl Server {
             default_agent_id: defaults.agent_id,
             default_context_id: defaults.context_id,
             identity: ServerIdentityConfig::default(),
+            shutting_down: Arc::new(AtomicBool::new(false)),
+            shutdown_tx: Arc::new(Mutex::new(None)),
+            server_task: Arc::new(Mutex::new(None)),
             #[cfg(feature = "remote-store")]
             host_request_gate: None,
+        }
+    }
+
+    /// Marks the server unready (`/ready` -> 503), stops accepting new HTTP
+    /// connections, and waits up to `timeout` for in-flight requests to drain.
+    pub async fn shutdown(&self, timeout: Duration) {
+        self.shutting_down.store(true, Ordering::Release);
+        if let Some(tx) = self.shutdown_tx.lock().await.take() {
+            let _ = tx.send(true);
+        }
+        let handle = self.server_task.lock().await.take();
+        if let Some(handle) = handle {
+            if tokio::time::timeout(timeout, handle).await.is_err() {
+                tracing::warn!(
+                    timeout_ms = timeout.as_millis() as u64,
+                    event_code = "web.axum.shutdown_timeout",
+                    "HTTP server graceful drain exceeded timeout; proceeding with exit"
+                );
+            }
         }
     }
 
@@ -1098,6 +1225,8 @@ impl Server {
             identity: self.identity.clone(),
             core_config_path: crate::config::managed_config_path().ok(),
             managed_config_path: crate::config::managed_model_config_path().ok(),
+            auth_tickets: Arc::new(AuthTicketStore::default()),
+            shutting_down: Arc::clone(&self.shutting_down),
         });
 
         let addr: SocketAddr = addr_str.parse()?;
@@ -1145,138 +1274,143 @@ impl Server {
             .route("/favicon.svg", get(handle_dashboard_favicon))
             .route("/icons.svg", get(handle_dashboard_icons))
             .route("/health", get(|| async { StatusCode::OK }))
+            .route("/ready", get(handle_ready))
             .route("/metrics", get(handle_prometheus_metrics))
+            .route("/api/auth/ticket", post(handle_issue_auth_ticket))
             .route("/api/status", get(handle_status))
-            .route("/api/observability/turns", get(handle_recent_turn_traces))
             .route(
-                "/api/observability/turns/:root_turn_id",
+                "/api/admin/observability/turns",
+                get(handle_recent_turn_traces),
+            )
+            .route(
+                "/api/admin/observability/turns/:root_turn_id",
                 get(handle_turn_trace),
             )
-            .route("/api/runtime/system-prompt", get(handle_get_system_prompt))
-            .route("/api/overview", get(handle_get_runtime_overview))
+            .route("/api/admin/system-prompt", get(handle_get_system_prompt))
+            .route("/api/admin/overview", get(handle_get_runtime_overview))
             .route(
-                "/api/runtime/secrets",
+                "/api/admin/secrets",
                 get(handle_list_managed_secrets).post(handle_put_managed_secret),
             )
             .route(
-                "/api/runtime/secrets/import",
+                "/api/admin/secrets/import",
                 post(handle_import_managed_secret),
             )
             .route(
-                "/api/runtime/secrets/scope-options",
+                "/api/admin/secrets/scope-options",
                 get(handle_secret_scope_options),
             )
             .route(
-                "/api/runtime/secrets/:name",
+                "/api/admin/secrets/:name",
                 delete(handle_delete_managed_secret),
             )
             .route(
-                "/api/runtime/providers",
+                "/api/admin/providers",
                 get(handle_provider_control_snapshot),
             )
             .route(
-                "/api/runtime/providers/attempts",
+                "/api/admin/providers/attempts",
                 get(handle_recent_provider_attempts),
             )
             .route(
-                "/api/runtime/providers/accounts/:account_id",
+                "/api/admin/providers/accounts/:account_id",
                 patch(handle_control_provider_account).delete(handle_delete_provider_account),
             )
             .route(
-                "/api/runtime/providers/setup",
+                "/api/admin/providers/setup",
                 axum::routing::put(handle_put_provider_catalog_setup),
             )
             .route(
-                "/api/runtime/providers/discover-models",
+                "/api/admin/providers/discover-models",
                 post(handle_discover_provider_models),
             )
             .route(
-                "/api/runtime/providers/oauth/start",
+                "/api/admin/providers/oauth/start",
                 post(handle_start_oauth_provider_setup),
             )
             .route(
-                "/api/runtime/providers/oauth/callback",
+                "/api/admin/providers/oauth/callback",
                 get(handle_provider_oauth_callback).post(handle_submit_provider_oauth_callback),
             )
             .route(
-                "/api/runtime/providers/oauth/services",
+                "/api/admin/providers/oauth/services",
                 get(handle_oauth_provider_setup_services),
             )
             .route(
-                "/api/runtime/providers/instances/:provider_id",
+                "/api/admin/providers/instances/:provider_id",
                 axum::routing::put(handle_put_provider_instance_config),
             )
             .route(
-                "/api/runtime/providers/accounts/:account_id/config",
+                "/api/admin/providers/accounts/:account_id/config",
                 axum::routing::put(handle_put_auth_account_config),
             )
             .route(
-                "/api/runtime/providers/accounts/:account_id/connection",
+                "/api/admin/providers/accounts/:account_id/connection",
                 get(handle_get_api_connection).put(handle_update_api_connection),
             )
             .route(
-                "/api/runtime/providers/accounts/:account_id/models",
+                "/api/admin/providers/accounts/:account_id/models",
                 axum::routing::put(handle_put_provider_account_models),
             )
             .route(
-                "/api/runtime/providers/accounts/:account_id/test",
+                "/api/admin/providers/accounts/:account_id/test",
                 post(handle_diagnose_provider_account),
             )
             .route(
-                "/api/runtime/providers/accounts/:account_id/usage",
+                "/api/admin/providers/accounts/:account_id/usage",
                 get(handle_provider_subscription_usage),
             )
             .route(
-                "/api/runtime/providers/accounts/:account_id/refresh-models",
+                "/api/admin/providers/accounts/:account_id/refresh-models",
                 post(handle_refresh_provider_account_catalog),
             )
             .route(
-                "/api/runtime/providers/routes/:route_id",
+                "/api/admin/providers/routes/:route_id",
                 axum::routing::put(handle_put_model_route_config),
             )
             .route(
-                "/api/runtime/providers/routes/:route_id/test",
+                "/api/admin/providers/routes/:route_id/test",
                 post(handle_diagnose_model_route),
             )
             .route(
-                "/api/runtime/providers/routes/:route_id/refresh-models",
+                "/api/admin/providers/routes/:route_id/refresh-models",
                 post(handle_refresh_model_catalog),
             )
             .route(
-                "/api/runtime/permissions/auto-review-model",
+                "/api/admin/permissions/auto-review-model",
                 axum::routing::put(handle_update_auto_review_model),
             )
             .route(
-                "/api/runtime/evaluation-model-policy",
+                "/api/admin/evaluation-model-policy",
                 axum::routing::put(handle_update_evaluation_model_policy),
             )
             .route(
-                "/api/runtime/providers/accounts/:account_id/oauth/start",
+                "/api/admin/providers/accounts/:account_id/oauth/start",
                 post(handle_start_provider_oauth_login),
             )
             .route(
-                "/api/runtime/providers/accounts/:account_id/oauth/start/:adapter_id",
+                "/api/admin/providers/accounts/:account_id/oauth/start/:adapter_id",
                 post(handle_start_provider_oauth_login_using),
             )
             .route(
-                "/api/runtime/providers/accounts/:account_id/oauth/logout",
+                "/api/admin/providers/accounts/:account_id/oauth/logout",
                 post(handle_logout_provider_oauth_account),
             )
             .route(
-                "/api/runtime/providers/oauth/:login_id/continue",
+                "/api/admin/providers/oauth/:login_id/continue",
                 post(handle_continue_provider_oauth_login)
                     .delete(handle_cancel_provider_oauth_login),
             )
             .route(
-                "/api/runtime/inference",
+                "/api/admin/inference",
                 get(handle_get_inference).put(handle_update_inference),
             )
             .route(
-                "/api/runtime/response-annotations",
+                "/api/admin/response-annotations",
                 get(handle_get_response_annotations).put(handle_update_response_annotations),
             )
             .route(
-                "/api/runtime/harnesses",
+                "/api/admin/harnesses",
                 get(handle_list_harness_packages)
                     .post(handle_install_harness_package)
                     .layer(DefaultBodyLimit::max(
@@ -1569,21 +1703,41 @@ impl Server {
                 post(handle_mutate_frame_lifecycle),
             )
             .route(
+                "/api/contexts/:context_id/trajectories/export",
+                post(trajectories_http::export_context_trajectory),
+            )
+            .route(
+                "/api/contexts/:context_id/trajectories/verifiers",
+                post(trajectories_http::commit_verifier_result),
+            )
+            .route(
+                "/api/contexts/:context_id/trajectories/rewards",
+                post(trajectories_http::commit_reward_record),
+            )
+            .route(
+                "/api/trajectories/verify",
+                post(trajectories_http::verify_trajectory),
+            )
+            .route(
+                "/api/trajectories/training-episodes",
+                post(trajectories_http::derive_training_episode),
+            )
+            .route(
+                "/api/trajectories/training-episodes/verify",
+                post(trajectories_http::verify_training_episode),
+            )
+            .route(
                 "/api/sessions",
                 get(handle_list_sessions).post(handle_create_session),
             )
             .route(
-                "/api/operator/principals",
+                "/api/admin/principals",
                 get(handle_search_operator_principals),
             )
             .route("/api/principal/self", post(handle_ensure_self_principal))
             .route(
-                "/api/operator/principals/:principal_id/sessions",
+                "/api/admin/principals/:principal_id/sessions",
                 get(handle_list_operator_principal_sessions),
-            )
-            .route(
-                "/api/sessions/independent",
-                post(handle_create_independent_session),
             )
             .route(
                 "/api/sessions/:session_id",
@@ -1652,16 +1806,16 @@ impl Server {
                 get(handle_get_session_timeline),
             )
             .route(
-                "/api/sessions/:session_id/discussions",
-                get(comment_discussions_http::list),
+                "/api/sessions/:session_id/lanes",
+                get(session_lanes_http::list),
             )
             .route(
-                "/api/sessions/:session_id/discussions/:discussion_id",
-                get(comment_discussions_http::detail),
+                "/api/sessions/:session_id/lanes/:lane_id",
+                get(session_lanes_http::detail),
             )
             .route(
-                "/api/sessions/:session_id/discussions/:discussion_id/messages/:entry_id",
-                get(comment_discussions_http::message_chunk),
+                "/api/sessions/:session_id/lanes/:lane_id/messages/:entry_id",
+                get(session_lanes_http::message_chunk),
             )
             .route(
                 "/api/sessions/:session_id/timeline/entries/:entry_id",
@@ -1724,7 +1878,10 @@ impl Server {
                 "/api/contexts/:context_id/thread-groups/:group_id/members",
                 get(handle_group_member_page),
             )
-            .route("/api/objectives", post(handle_create_objective))
+            .route(
+                "/api/objectives",
+                get(handle_list_objectives).post(handle_create_objective),
+            )
             .route(
                 "/api/objectives/:objective_id/resume",
                 post(handle_resume_objective),
@@ -1790,11 +1947,24 @@ impl Server {
             "Dashboard API Server started"
         );
 
-        tokio::spawn(async move {
-            if let Err(e) = axum::serve(listener, app).await {
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        *self.shutdown_tx.lock().await = Some(shutdown_tx);
+        let handle = tokio::spawn(async move {
+            let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
+                loop {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                    if shutdown_rx.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            });
+            if let Err(e) = serve.await {
                 tracing::error!(event_code = "web.axum.run_failed", error = ?e, "Web Server Axum runtime failed");
             }
         });
+        *self.server_task.lock().await = Some(handle);
 
         Ok(())
     }
@@ -1947,9 +2117,124 @@ async fn handle_dashboard_fallback(uri: Uri) -> Response {
     handle_dashboard_index().await
 }
 
+fn request_has_url_token_query(uri: &Uri) -> bool {
+    let Some(query) = uri.query() else {
+        return false;
+    };
+    query.split('&').any(|pair| {
+        let key = pair.split('=').next().unwrap_or_default();
+        key.eq_ignore_ascii_case("token")
+    })
+}
+
 async fn normalize_api_error_responses(request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
+    if (path.starts_with("/api/") || path == "/api" || path == "/ws")
+        && request_has_url_token_query(request.uri())
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "URL query token is not accepted; send Authorization: Bearer header or exchange a one-time ticket via POST /api/auth/ticket",
+                "code": "url_token_forbidden"
+            })),
+        )
+            .into_response();
+    }
     normalize_api_error_response(&path, next.run(request).await)
+}
+
+async fn handle_ready(
+    State(state): State<Arc<AppState>>,
+    #[cfg(feature = "remote-store")] gate: Option<
+        axum::Extension<Arc<crate::memory::remote::host_lifecycle::HostRequestGate>>,
+    >,
+) -> Response {
+    let not_ready = |reason: &str, detail: Option<String>| {
+        let mut body = json!({ "ready": false, "reason": reason });
+        if let Some(detail) = detail {
+            body["detail"] = json!(detail);
+        }
+        let mut response = (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response();
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        response
+    };
+
+    if state.shutting_down.load(Ordering::Acquire) {
+        return not_ready("shutting_down", None);
+    }
+    #[cfg(feature = "remote-store")]
+    if let Some(axum::Extension(gate)) = gate {
+        if gate.is_parking() {
+            return not_ready("parking", None);
+        }
+    }
+    if let Err(error) = state.runtime.readiness_check().await {
+        return not_ready("storage_unavailable", Some(error));
+    }
+    let mut response = (StatusCode::OK, Json(json!({ "ready": true }))).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+async fn handle_issue_auth_ticket(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if !is_authorized(&state, &headers, None) {
+        return unauthorized_response();
+    }
+    let request: IssueAuthTicketRequest = if body.is_empty() {
+        IssueAuthTicketRequest::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(req) => req,
+            Err(error) => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    format!("invalid auth ticket request: {error}"),
+                )
+            }
+        }
+    };
+    let is_operator = is_operator_authorized(&state, &headers, None);
+    let principal = if is_operator {
+        None
+    } else {
+        match request_principal(&state, &headers, None) {
+            Ok(principal) => Some(principal),
+            Err(error) => return sdk_error_response(error),
+        }
+    };
+    match state
+        .auth_tickets
+        .issue(request.purpose, is_operator, principal)
+    {
+        Ok(ticket) => {
+            let mut response = (
+                StatusCode::OK,
+                Json(json!({
+                    "ticket": ticket,
+                    "purpose": request.purpose,
+                    "expires_in_secs": AUTH_TICKET_TTL_SECS,
+                })),
+            )
+                .into_response();
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                header::HeaderValue::from_static("no-store"),
+            );
+            response
+        }
+        Err(error) => error_response(StatusCode::SERVICE_UNAVAILABLE, error),
+    }
 }
 
 async fn observe_http_requests(
@@ -2221,41 +2506,75 @@ async fn handle_get_system_prompt(
     .into_response()
 }
 
+#[derive(Default, serde::Deserialize)]
+struct SecretCatalogHttpQuery {
+    #[serde(flatten)]
+    auth: AuthQuery,
+    collection: Option<String>,
+    backend: Option<String>,
+    cursor: Option<String>,
+    limit: Option<usize>,
+}
 async fn handle_list_managed_secrets(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
-) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    Query(query): Query<SecretCatalogHttpQuery>,
+) -> Response {
+    if !is_operator_authorized(&state, &headers, query.auth.token.as_deref()) {
         return unauthorized_response();
     }
-    let sdk = state.sdk.clone();
-    match tokio::task::spawn_blocking(move || {
-        let secrets = sdk
-            .list_managed_secrets()
-            .map_err(|error| error.to_string())?;
-        let import_candidates = sdk
-            .secret_import_candidates()
-            .map_err(|error| error.to_string())?;
-        let recent_usage = sdk
-            .recent_secret_usage(100)
-            .map_err(|error| error.to_string())?;
-        Ok::<_, String>(json!({
-            "secrets": secrets,
-            "default_value_backend": sdk.secret_backend_id(),
-            "backends": sdk.secret_backend_statuses(),
-            "import_candidates": import_candidates,
-            "recent_usage": recent_usage,
-        }))
-    })
-    .await
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=100).contains(&limit)
+        || query
+            .cursor
+            .as_ref()
+            .is_some_and(|v| v.is_empty() || v.len() > 8192)
     {
-        Ok(Ok(response)) => Json(response).into_response(),
-        Ok(Err(error)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error),
-        Err(error) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Secret Store worker failed: {error}"),
-        ),
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid Secret page budget or cursor",
+        );
+    }
+    let collection = query.collection.as_deref().unwrap_or("secrets");
+    if !matches!(collection, "secrets" | "imports" | "backends" | "usage")
+        || (collection == "imports" && query.backend.as_deref().is_none_or(str::is_empty))
+        || (collection != "imports" && query.backend.is_some())
+        || (collection == "usage" && query.cursor.is_some())
+    {
+        return error_response(StatusCode::BAD_REQUEST, "invalid Secret collection scope");
+    }
+    let sdk = state.sdk.clone();
+    match tokio::task::spawn_blocking(move || -> crate::sdk::SdkResult<serde_json::Value> {
+        let collection=query.collection.as_deref().unwrap_or("secrets");
+        let mut response=json!({"collection":collection,"secrets":[],"backends":[],"import_candidates":[],"recent_usage":[],"default_value_backend":sdk.secret_backend_id(),"has_more":false,"next_cursor":null});
+        match collection {
+            "secrets"=>{
+                let page=sdk.list_managed_secrets(query.cursor.as_deref(),limit)?;
+                response["secrets"]=json!(page.items);response["has_more"]=json!(page.has_more);response["next_cursor"]=json!(page.next_cursor);
+                if query.cursor.is_none() {
+                    let backends=sdk.secret_backend_descriptors(None,50)?;
+                    response["backends"]=json!(backends.items);response["backends_has_more"]=json!(backends.has_more);response["backends_next_cursor"]=json!(backends.next_cursor);
+                }
+            }
+            "backends"=>{
+                let page=sdk.secret_backend_descriptors(query.cursor.as_deref(),limit)?;
+                response["backends"]=json!(page.items);response["has_more"]=json!(page.has_more);response["next_cursor"]=json!(page.next_cursor);
+            }
+            "imports"=>{
+                let page=sdk.secret_import_page(query.backend.as_deref().expect("validated backend"),query.cursor.as_deref(),limit)?;
+                response["import_candidates"]=json!(page.items);response["has_more"]=json!(page.has_more);response["next_cursor"]=json!(page.next_cursor);
+            }
+            "usage"=>{
+                response["recent_usage"]=json!(sdk.recent_secret_usage(limit)?);
+                response["snapshot"]=json!({"kind":"recent_usage","limit":limit,"complete_history":false});
+            }
+            _=>unreachable!(),
+        }
+        Ok(response)
+    }).await {
+        Ok(Ok(response))=>Json(response).into_response(),
+        Ok(Err(error))=>sdk_error_response(error),
+        Err(_)=>error_response(StatusCode::INTERNAL_SERVER_ERROR,"Secret metadata worker failed"),
     }
 }
 
@@ -2437,11 +2756,6 @@ async fn handle_provider_control_snapshot(
 ) -> impl IntoResponse {
     if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
         return unauthorized_response();
-    }
-    if let Some(path) = state.managed_config_path.as_deref() {
-        if let Err(error) = state.sdk.prune_unfinished_oauth_accounts(path).await {
-            return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
-        }
     }
     match state.sdk.provider_control_snapshot().await {
         Ok(snapshot) => Json(snapshot).into_response(),
@@ -2746,9 +3060,8 @@ async fn handle_put_provider_catalog_setup(
         match tokio::task::spawn_blocking(move || {
             let name = secret.name.trim().to_string();
             if sdk
-                .list_managed_secrets()?
-                .iter()
-                .any(|existing| existing.name == name)
+                .managed_secret_metadata(&name)?
+                .is_some()
             {
                 return Err(SdkError::new(
                     SdkErrorCode::InvalidArgument,
@@ -4480,6 +4793,11 @@ async fn authorize_objective_request(
     operator_token: Option<&str>,
     objective_id: &str,
 ) -> Result<ObjectiveRecord, Response> {
+    // A Principal assertion is supplied by an authenticated ingress. Checking
+    // participation alone must not let a bare identity header read a Goal.
+    if !is_authorized(state, headers, operator_token) {
+        return Err(unauthorized_response());
+    }
     let operator = is_operator_authorized(state, headers, operator_token);
     let principal = if operator {
         None
@@ -4535,7 +4853,6 @@ fn bounded_title(value: Option<String>, fallback: &str) -> String {
 struct ResolvedMount {
     agent_id: String,
     context_id: String,
-    seed: Option<crate::orchestrator::context::MindSeedReceipt>,
     mount_kind: SessionMountKind,
 }
 
@@ -4581,7 +4898,6 @@ async fn resolve_context_mount(
             Ok(ResolvedMount {
                 agent_id: context.agent_id,
                 context_id,
-                seed: None,
                 mount_kind: SessionMountKind::ExistingContext,
             })
         }
@@ -4619,7 +4935,6 @@ async fn resolve_context_mount(
             Ok(ResolvedMount {
                 agent_id: agent.id,
                 context_id,
-                seed: None,
                 mount_kind: SessionMountKind::NewBlankContext,
             })
         }
@@ -4678,7 +4993,7 @@ async fn resolve_context_mount(
                 })
                 .await
                 .map_err(|error| (StatusCode::CONFLICT, error.to_string()))?;
-            let seed = state
+            let _seed = state
                 .runtime
                 .seed_context_from_mind(&source_context_id, source_version, &context_id)
                 .await
@@ -4686,7 +5001,6 @@ async fn resolve_context_mount(
             Ok(ResolvedMount {
                 agent_id: source.agent_id,
                 context_id,
-                seed: Some(seed),
                 mount_kind: SessionMountKind::NewContextFromMind,
             })
         }
@@ -4757,16 +5071,16 @@ async fn handle_list_agents(
     .await
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Default, Debug, serde::Deserialize)]
 struct CustomQuery {
+    cursor: Option<String>,
+    limit: Option<usize>,
     /// Optional immutable authoring revision; absence reads the current head.
     revision: Option<u64>,
     token: Option<String>,
     principal_scope: Option<String>,
 }
 
-// Both API generations use the same handlers and authenticated actor. In
-// particular, retrying a command through either path shares its one receipt.
 fn custom_operator_routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/agents/:agent_id/custom", get(handle_list_custom))
@@ -4775,12 +5089,6 @@ fn custom_operator_routes() -> Router<Arc<AppState>> {
             get(handle_get_custom).put(handle_put_custom),
         )
         .route("/api/threads/:thread_id/custom", get(handle_thread_custom))
-        .route("/api/agents/:agent_id/rom", get(handle_list_custom))
-        .route(
-            "/api/agents/:agent_id/rom/:namespace",
-            get(handle_get_custom).put(handle_put_custom),
-        )
-        .route("/api/threads/:thread_id/rom", get(handle_thread_custom))
 }
 
 async fn handle_list_custom(
@@ -4794,10 +5102,15 @@ async fn handle_list_custom(
     }
     match state
         .sdk
-        .list_custom_as_operator(&agent_id, query.principal_scope.as_deref())
+        .list_custom_as_operator(
+            &agent_id,
+            query.principal_scope.as_deref(),
+            query.cursor.as_deref(),
+            query.limit.unwrap_or(32),
+        )
         .await
     {
-        Ok(entries) => Json(json!({"entries":entries})).into_response(),
+        Ok(page) => Json(page).into_response(),
         Err(error) => sdk_error_response(error),
     }
 }
@@ -6231,6 +6544,7 @@ async fn handle_list_execution_jobs(
         .list_execution_jobs(
             &principal.principal_id,
             ExecutionJobQuery {
+                cursor: query.cursor,
                 context_id: query.context_id,
                 session_id: query.session_id,
                 thread_id: query.thread_id,
@@ -6245,7 +6559,7 @@ async fn handle_list_execution_jobs(
         )
         .await
     {
-        Ok(jobs) => Json(json!({ "jobs": jobs })).into_response(),
+        Ok(page) => Json(json!({"jobs":page.items,"has_more":page.has_more,"next_cursor":page.next_cursor,"metadata_only":true})).into_response(),
         Err(error) => sdk_error_response(error),
     }
 }
@@ -6689,20 +7003,29 @@ async fn handle_get_context_activations(
     State(state): State<Arc<AppState>>,
     Path(context_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(query): Query<ProductPageHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_operator_authorized(&state, &headers, query.auth.token.as_deref()) {
         return unauthorized_response();
+    }
+    let page = crate::memory::product_page::ReadPage::new(
+        serde_json::to_string(&("activations", &context_id, query.auth.session_id.as_deref()))
+            .expect("typed scope"),
+        query.cursor.clone(),
+        query.limit.unwrap_or(100),
+    );
+    if let Err(error) = page.key() {
+        return error_response(StatusCode::BAD_REQUEST, error.to_string());
     }
     match state.runtime.get_context(&context_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return error_response(StatusCode::NOT_FOUND, "Context does not exist"),
         Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
-    match state.runtime.active_thread_activations(&context_id).await {
+    match state.runtime.active_activation_page(&context_id, query.auth.session_id.as_deref(), query.cursor.as_deref(), query.limit.unwrap_or(100)).await {
         Ok(activations) => Json(json!({
             "context_id": context_id,
-            "activations": activations,
+            "activations": activations.items, "has_more":activations.has_more, "next_cursor":activations.next_cursor,
         }))
         .into_response(),
         Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
@@ -8323,77 +8646,6 @@ async fn handle_create_session(
     }
 }
 
-async fn handle_create_independent_session(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
-    Json(request): Json<CreateIndependentSessionRequest>,
-) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
-        return unauthorized_response();
-    }
-    let principal = match request_principal(&state, &headers, None) {
-        Ok(principal) => principal,
-        Err(error) => return sdk_error_response(error),
-    };
-    let session_id = request.session_id.unwrap_or_else(|| api_id("session"));
-    if let Err(error) = validate_identifier("session_id", &session_id) {
-        return error_response(StatusCode::BAD_REQUEST, error);
-    }
-    match state.runtime.get_session(&session_id).await {
-        Ok(Some(_)) => return error_response(StatusCode::CONFLICT, "Session ID already exists"),
-        Ok(None) => {}
-        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    }
-    let mount = match resolve_context_mount(
-        &state,
-        None,
-        Some(ContextMountRequest::NewContextFromMind {
-            source_context_id: request.source_context_id,
-            source_version: request.source_version,
-            context_id: request.context_id,
-            context_title: request.context_title,
-        }),
-    )
-    .await
-    {
-        Ok(mount) => mount,
-        Err((status, error)) => return error_response(status, error),
-    };
-    let context = match state.runtime.get_context(&mount.context_id).await {
-        Ok(Some(context)) => context,
-        Ok(None) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Seed Context could not be read after creation",
-            )
-        }
-        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    };
-    match state
-        .sdk
-        .create_session(
-            principal,
-            NewSession {
-                id: session_id,
-                agent_id: mount.agent_id,
-                context_id: mount.context_id,
-                parent_session_id: None,
-                title: bounded_title(request.session_title, "Independent Session"),
-                mount_kind: SessionMountKind::NewContextFromMind,
-            },
-        )
-        .await
-    {
-        Ok(session) => (
-            StatusCode::CREATED,
-            Json(json!({ "context": context, "session": session, "seed": mount.seed })),
-        )
-            .into_response(),
-        Err(error) => sdk_error_response(error),
-    }
-}
-
 async fn handle_get_session(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
@@ -8423,24 +8675,52 @@ async fn handle_get_session_observation_snapshot(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(query): Query<ProductPageHttpQuery>,
 ) -> impl IntoResponse {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    if !is_authorized(&state, &headers, query.auth.token.as_deref()) {
         return unauthorized_response();
     }
-    if let Err(error) = authorize_session_read(
+    let authorized = match authorize_session_read(
         &state,
         &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
+        query.auth.token.as_deref(),
+        query.auth.principal_id.as_deref(),
         &session_id,
     )
     .await
     {
-        return sdk_error_response(error);
+        Ok(session) => session,
+        Err(error) => return sdk_error_response(error),
+    };
+    let page = crate::memory::product_page::ReadPage::new(
+        serde_json::to_string(&("attempts", authorized.context_id, &session_id))
+            .expect("typed scope"),
+        query.cursor.clone(),
+        query.limit.unwrap_or(100),
+    );
+    if let Err(error) = page.key() {
+        return error_response(StatusCode::BAD_REQUEST, error.to_string());
     }
-    match model_attempt_snapshot_event(&state.runtime, &session_id).await {
+    match model_attempt_snapshot_event(
+        &state.runtime,
+        &session_id,
+        query.cursor.as_deref(),
+        query.limit.unwrap_or(100),
+    )
+    .await
+    {
         Ok(mut snapshot) => {
+            if let Err(error) = authorize_session_read(
+                &state,
+                &headers,
+                query.auth.token.as_deref(),
+                query.auth.principal_id.as_deref(),
+                &session_id,
+            )
+            .await
+            {
+                return sdk_error_response(error);
+            }
             // Attempt state is not a text-prefix snapshot. A reconnecting
             // client must not append suffixes to an unknowable active draft.
             snapshot
@@ -8448,9 +8728,9 @@ async fn handle_get_session_observation_snapshot(
                 .insert("draft_recovery".into(), json!("discard_until_durable"));
             ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response()
         }
-        Err(_) => error_response(
+        Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "Observation snapshot is unavailable",
+            format!("Observation snapshot is unavailable: {error}"),
         ),
     }
 }
@@ -9017,10 +9297,16 @@ async fn handle_list_message_attachment_stages(
     };
     match state
         .sdk
-        .list_message_attachment_stages(&principal, &session_id, query.client_message_id.as_deref())
+        .list_message_attachment_stages(
+            &principal,
+            &session_id,
+            query.client_message_id.as_deref(),
+            query.cursor.as_deref(),
+            query.limit.unwrap_or(50),
+        )
         .await
     {
-        Ok(stages) => Json(json!({ "stages": stages })).into_response(),
+        Ok(page) => Json(page).into_response(),
         Err(error) => sdk_error_response(error),
     }
 }
@@ -9234,8 +9520,7 @@ async fn handle_get_session_events(
             || query.before_sequence.is_some()
             || query.root_turn_id.is_some()
             || query.attempt_id.is_some()
-            || query.scope.is_some()
-            || query.discussion_id.is_some()
+            || query.lane.is_some()
         {
             return error_response(
                 StatusCode::BAD_REQUEST,
@@ -9257,8 +9542,8 @@ async fn handle_get_session_events(
             "after_sequence and before_sequence cannot be used together",
         );
     }
-    let read_principal = if query.scope.is_some() {
-        match comment_discussions_http::principal_scope(
+    let read_principal = if query.lane.is_some() {
+        match session_lanes_http::principal_scope(
             &state,
             &headers,
             query.token.as_deref(),
@@ -9273,11 +9558,10 @@ async fn handle_get_session_events(
     } else {
         None
     };
-    let read_scope = match comment_discussions_http::ReadScope::new(
+    let read_scope = match session_lanes_http::ReadScope::new(
         &session_id,
         read_principal,
-        query.scope.as_deref(),
-        query.discussion_id.as_deref(),
+        query.lane.as_deref(),
     ) {
         Ok(scope) => scope,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, error),
@@ -9285,10 +9569,7 @@ async fn handle_get_session_events(
     match read_scope.available(&state.runtime).await {
         Ok(true) => {}
         Ok(false) => {
-            return error_response(
-                StatusCode::NOT_FOUND,
-                "Discussion is unavailable in this scope",
-            )
+            return error_response(StatusCode::NOT_FOUND, "Lane is unavailable in this scope")
         }
         Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
@@ -9376,13 +9657,9 @@ async fn handle_get_session_timeline(
             )
         }
     };
-    let scope = match (query.scope.as_deref(), query.discussion_id.as_deref()) {
-        (None, None) => None,
-        (Some("main"), None) => Some(crate::discussion::TimelineScope::Main),
-        (Some("discussion"), Some(id)) if !id.is_empty() && id.len() <= 128 => {
-            Some(crate::discussion::TimelineScope::Discussion { id: id.to_owned() })
-        }
-        _ => return error_response(StatusCode::BAD_REQUEST, "Invalid timeline discussion scope"),
+    let scope = match crate::lane::TimelineScope::parse_lane_query(query.lane.as_deref()) {
+        Ok(scope) => scope,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, error),
     };
     let principal_scope = if scope.is_some() {
         if is_operator_authorized(&state, &headers, query.token.as_deref())
@@ -9409,23 +9686,20 @@ async fn handle_get_session_timeline(
         .clamp(
             1,
             if scope.is_some() {
-                crate::discussion::MAX_PAGE_ROWS
+                crate::lane::MAX_PAGE_ROWS
             } else {
                 100
             },
         );
-    if let Some(crate::discussion::TimelineScope::Discussion { id }) = scope.as_ref() {
+    if let Some(crate::lane::TimelineScope::Lane { id }) = scope.as_ref() {
         match state
             .runtime
-            .session_discussion(&session_id, principal_scope.as_deref(), id)
+            .session_lane(&session_id, principal_scope.as_deref(), id)
             .await
         {
             Ok(Some(_)) => {}
             Ok(None) => {
-                return error_response(
-                    StatusCode::NOT_FOUND,
-                    "Discussion is unavailable in this scope",
-                )
+                return error_response(StatusCode::NOT_FOUND, "Lane is unavailable in this scope")
             }
             Err(error) => {
                 return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
@@ -9462,10 +9736,7 @@ async fn handle_get_session_timeline(
             if entries.len() > limit {
                 entries.remove(0);
             }
-            if matches!(
-                scope,
-                Some(crate::discussion::TimelineScope::Discussion { .. })
-            ) {
+            if matches!(scope, Some(crate::lane::TimelineScope::Lane { .. })) {
                 let mut bytes = 0_usize;
                 let mut retained = 0_usize;
                 for entry in entries.iter().rev() {
@@ -9478,9 +9749,9 @@ async fn handle_get_session_timeline(
                             )
                         }
                     };
-                    if retained == 0 && size > crate::discussion::MAX_PAGE_BYTES {
-                        return comment_discussions_http::boundary_response(
-                            &crate::discussion::PageBudgetBoundary {
+                    if retained == 0 && size > crate::lane::MAX_PAGE_BYTES {
+                        return session_lanes_http::boundary_response(
+                            &crate::lane::PageBudgetBoundary {
                                 entry_id: entry.entry_id.clone(),
                                 event_id: entry.event.id.clone(),
                                 root_turn_id: entry.root_turn_id.clone(),
@@ -9493,7 +9764,7 @@ async fn handle_get_session_timeline(
                             query.text_only,
                         );
                     }
-                    if bytes.saturating_add(size) > crate::discussion::MAX_PAGE_BYTES {
+                    if bytes.saturating_add(size) > crate::lane::MAX_PAGE_BYTES {
                         break;
                     }
                     bytes += size;
@@ -9514,17 +9785,14 @@ async fn handle_get_session_timeline(
                     });
             let mut response =
                 json!({"entries":entries,"next_before":next_before,"text_only":query.text_only});
-            if let Some(scope) = query.scope {
-                response["scope"] = json!(scope);
-            }
-            if let Some(id) = query.discussion_id {
-                response["discussion_id"] = json!(id);
+            if let Some(lane) = query.lane {
+                response["lane"] = json!(lane);
             }
             Json(response).into_response()
         }
         Err(error) => {
-            if let Some(boundary) = error.downcast_ref::<crate::discussion::PageBudgetBoundary>() {
-                return comment_discussions_http::boundary_response(boundary, query.text_only);
+            if let Some(boundary) = error.downcast_ref::<crate::lane::PageBudgetBoundary>() {
+                return session_lanes_http::boundary_response(boundary, query.text_only);
             }
             error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
         }
@@ -9788,16 +10056,17 @@ async fn handle_get_session_thread_input_source(
     State(state): State<Arc<AppState>>,
     Path((session_id, thread_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(query): Query<ThreadInputSourceHttpQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
+    let auth = query.auth;
+    if !is_authorized(&state, &headers, auth.token.as_deref()) {
         return unauthorized_response();
     }
     let session = match authorize_session_read(
         &state,
         &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
+        auth.token.as_deref(),
+        auth.principal_id.as_deref(),
         &session_id,
     )
     .await
@@ -9810,7 +10079,38 @@ async fn handle_get_session_thread_input_source(
         .session_thread_input_source(&session_id, &thread_id)
         .await
     {
-        Ok(Some(view)) if view.thread.context_id == session.context_id => {
+        Ok(Some(mut view)) if view.thread.context_id == session.context_id => {
+            if query.delegated_source.as_deref() == Some("reader") {
+                // A shared Session may have multiple readers. Only the actual
+                // initiator, or the local operator, may resolve this origin.
+                let initiator = if is_operator_authorized(&state, &headers, auth.token.as_deref())
+                    && auth.principal_id.is_none()
+                {
+                    view.thread.initiating_principal_id.clone()
+                } else {
+                    match request_read_principal(
+                        &state,
+                        &headers,
+                        auth.token.as_deref(),
+                        auth.principal_id.as_deref(),
+                    ) {
+                        Ok(principal) => Some(principal.principal_id),
+                        Err(error) => return sdk_error_response(error),
+                    }
+                };
+                if initiator.is_some() && view.thread.initiating_principal_id == initiator {
+                    match state.runtime.delegated_thread_input(&view).await {
+                        Ok(Some(source)) => view.source = Some(source),
+                        Ok(None) => {}
+                        Err(error) => {
+                            return error_response(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                error.to_string(),
+                            );
+                        }
+                    }
+                }
+            }
             Json(view).into_response()
         }
         Ok(_) => error_response(StatusCode::NOT_FOUND, "Session Thread not found"),
@@ -9931,20 +10231,55 @@ async fn handle_get_session_event_attachment(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> Response {
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
-        return unauthorized_response();
-    }
-    let session = match authorize_session_read(
-        &state,
-        &headers,
-        query.token.as_deref(),
-        query.principal_id.as_deref(),
-        &session_id,
-    )
-    .await
-    {
-        Ok(session) => session,
-        Err(error) => return sdk_error_response(error),
+    let ticket_auth = if let Some(ticket) = query.ticket.as_deref() {
+        match state
+            .auth_tickets
+            .consume(ticket, AuthTicketPurpose::Resource)
+        {
+            Some(issued) => Some(issued),
+            None => return unauthorized_response(),
+        }
+    } else {
+        if !is_authorized(&state, &headers, None) {
+            return unauthorized_response();
+        }
+        None
+    };
+    let session = if let Some(issued) = ticket_auth {
+        if issued.is_operator {
+            match state.runtime.get_session(&session_id).await {
+                Ok(Some(session)) => session,
+                Ok(None) => return error_response(StatusCode::NOT_FOUND, "session not found"),
+                Err(error) => {
+                    return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                }
+            }
+        } else {
+            let Some(principal) = issued.principal else {
+                return unauthorized_response();
+            };
+            match state
+                .sdk
+                .get_session(&principal.principal_id, &session_id)
+                .await
+            {
+                Ok(session) => session,
+                Err(error) => return sdk_error_response(error),
+            }
+        }
+    } else {
+        match authorize_session_read(
+            &state,
+            &headers,
+            None,
+            query.principal_id.as_deref(),
+            &session_id,
+        )
+        .await
+        {
+            Ok(session) => session,
+            Err(error) => return sdk_error_response(error),
+        }
     };
     let event = match state
         .runtime
@@ -10408,6 +10743,88 @@ async fn handle_list_delegations(
     }
 }
 
+#[derive(Default, serde::Deserialize)]
+struct ListObjectivesQuery {
+    context_id: Option<String>,
+    session_id: Option<String>,
+    #[serde(default)]
+    include_terminal: bool,
+    cursor: Option<String>,
+    limit: Option<usize>,
+    metadata_only: Option<bool>,
+}
+
+async fn handle_list_objectives(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<ListObjectivesQuery>,
+) -> Response {
+    if !is_authorized(&state, &headers, None) {
+        return unauthorized_response();
+    }
+    let context_id = if is_operator_authorized(&state, &headers, None) {
+        if let Some(session_id) = query.session_id.as_deref() {
+            match state.runtime.get_session(session_id).await {
+                Ok(Some(session)) => session.context_id,
+                Ok(None) => return error_response(StatusCode::NOT_FOUND, "Session not found"),
+                Err(error) => {
+                    return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                }
+            }
+        } else {
+            query
+                .context_id
+                .unwrap_or_else(|| state.default_context_id.clone())
+        }
+    } else {
+        let Some(session_id) = query.session_id.as_deref() else {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "A non-Operator objectives query must specify session_id",
+            );
+        };
+        let session = match authorize_session_read(&state, &headers, None, None, session_id).await {
+            Ok(session) => session,
+            Err(error) => return sdk_error_response(error),
+        };
+        if let Some(requested_context) = query.context_id.as_deref() {
+            if requested_context != session.context_id {
+                return error_response(
+                    StatusCode::FORBIDDEN,
+                    "Requested context_id does not match the authorized Session",
+                );
+            }
+        }
+        session.context_id
+    };
+    if let Err(error) = validate_identifier("context_id", &context_id) {
+        return error_response(StatusCode::BAD_REQUEST, error);
+    }
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let metadata_only = query.metadata_only.unwrap_or(true);
+    match state
+        .runtime
+        .activity_collection_page(&crate::memory::activity_page::ActivityPageQuery {
+            context_id,
+            collection: crate::memory::activity_page::ActivityCollection::Objectives,
+            include_terminal: query.include_terminal,
+            cursor: query.cursor,
+            limit,
+            metadata_only,
+        })
+        .await
+    {
+        Ok(page) => Json(json!({
+            "objectives": page.objectives,
+            "bodies_loaded": !metadata_only,
+            "has_more": page.has_more,
+            "next_cursor": page.next_cursor,
+        }))
+        .into_response(),
+        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    }
+}
+
 async fn handle_read_objective(
     State(state): State<Arc<AppState>>,
     Path(objective_id): Path<String>,
@@ -10771,8 +11188,7 @@ async fn handle_cancel_delegation(
 
 #[derive(serde::Deserialize)]
 struct WebSocketReadQuery {
-    scope: Option<String>,
-    discussion_id: Option<String>,
+    lane: Option<String>,
     #[serde(flatten)]
     auth: AuthQuery,
     #[serde(default)]
@@ -10791,18 +11207,36 @@ async fn handle_ws_upgrade(
     let WebSocketReadQuery {
         auth: query,
         changes_only,
-        scope,
-        discussion_id,
+        lane,
     } = query;
-    if !is_authorized(&state, &headers, query.token.as_deref()) {
-        return unauthorized_response();
-    }
+    let ticket_auth = if let Some(ticket) = query.ticket.as_deref() {
+        match state.auth_tickets.consume(ticket, AuthTicketPurpose::Ws) {
+            Some(issued) => Some(issued),
+            None => return unauthorized_response(),
+        }
+    } else {
+        if !is_authorized(&state, &headers, None) {
+            return unauthorized_response();
+        }
+        None
+    };
+    let ws_is_operator = ticket_auth
+        .as_ref()
+        .map(|issued| issued.is_operator)
+        .unwrap_or_else(|| is_operator_authorized(&state, &headers, None));
+    let mut ticket_principal: Option<PrincipalAssertion> =
+        ticket_auth.and_then(|issued| issued.principal);
     if let Some(session_id) = query.session_id.as_deref() {
-        if !is_operator_authorized(&state, &headers, query.token.as_deref()) {
-            let principal = match request_principal(&state, &headers, query.principal_id.as_deref())
-            {
-                Ok(principal) => principal,
-                Err(error) => return sdk_error_response(error),
+        if !ws_is_operator {
+            let principal = match ticket_principal.clone() {
+                Some(principal) => principal,
+                None => match request_principal(&state, &headers, query.principal_id.as_deref()) {
+                    Ok(principal) => {
+                        ticket_principal = Some(principal.clone());
+                        principal
+                    }
+                    Err(error) => return sdk_error_response(error),
+                },
             };
             if let Err(error) = state
                 .sdk
@@ -10812,39 +11246,36 @@ async fn handle_ws_upgrade(
                 return sdk_error_response(error);
             }
         }
-    } else if !websocket_may_subscribe_globally(&state, &headers, query.token.as_deref()) {
+    } else if !ws_is_operator {
         return error_response(
             StatusCode::BAD_REQUEST,
             "a non-Operator WebSocket subscription must specify session_id",
         );
     }
-    if query.session_id.is_none() && (scope.is_some() || discussion_id.is_some()) {
+    if query.session_id.is_none() && lane.is_some() {
         return error_response(
             StatusCode::BAD_REQUEST,
-            "A discussion transport requires its Session",
+            "A lane transport requires its Session",
         );
     }
-    let principal = if scope.is_some() {
-        match comment_discussions_http::principal_scope(
-            &state,
-            &headers,
-            query.token.as_deref(),
-            query.principal_id.as_deref(),
-            query.session_id.as_deref().unwrap_or_default(),
-        )
-        .await
-        {
-            Ok(principal) => principal,
-            Err(error) => return error,
+    let principal = if lane.is_some() {
+        if ws_is_operator {
+            query
+                .principal_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(ToOwned::to_owned)
+        } else {
+            ticket_principal.as_ref().map(|p| p.principal_id.clone())
         }
     } else {
         None
     };
-    let read_scope = match comment_discussions_http::ReadScope::new(
+    let read_scope = match session_lanes_http::ReadScope::new(
         query.session_id.as_deref().unwrap_or_default(),
         principal,
-        scope.as_deref(),
-        discussion_id.as_deref(),
+        lane.as_deref(),
     ) {
         Ok(scope) => scope,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, error),
@@ -10852,10 +11283,7 @@ async fn handle_ws_upgrade(
     match read_scope.available(&state.runtime).await {
         Ok(true) => {}
         Ok(false) => {
-            return error_response(
-                StatusCode::NOT_FOUND,
-                "Discussion is unavailable in this scope",
-            )
+            return error_response(StatusCode::NOT_FOUND, "Lane is unavailable in this scope")
         }
         Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
@@ -10882,6 +11310,7 @@ async fn handle_ws_upgrade(
     })
 }
 
+#[cfg(test)]
 fn websocket_may_subscribe_globally(
     state: &AppState,
     headers: &HeaderMap,
@@ -10916,17 +11345,19 @@ fn is_operator_authorized(
 fn token_is_authorized(
     expected: Option<&str>,
     headers: &HeaderMap,
-    query_token: Option<&str>,
+    _query_token: Option<&str>,
 ) -> bool {
     let Some(expected) = expected else {
         return true;
     };
 
+    // URL query tokens are intentionally never accepted here; browsers must
+    // exchange a short-lived one-time ticket via `POST /api/auth/ticket`.
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
-    bearer == Some(expected) || query_token == Some(expected)
+    bearer == Some(expected)
 }
 
 fn dashboard_event_requires_session_touch(event: &Event) -> bool {
@@ -11166,7 +11597,7 @@ async fn handle_ws(
     session_filter: Option<String>,
     observe_model_requests: bool,
     changes_only: bool,
-    read_scope: comment_discussions_http::ReadScope,
+    read_scope: session_lanes_http::ReadScope,
 ) {
     let mut rx = state.broadcast_tx.subscribe();
     let observer_id = observe_model_requests
@@ -11248,7 +11679,7 @@ async fn handle_ws_connection(
     observe_model_requests: bool,
     changes_only: bool,
     rx: &mut broadcast::Receiver<Event>,
-    mut read_scope: comment_discussions_http::ReadScope,
+    mut read_scope: session_lanes_http::ReadScope,
 ) {
     // Subscribe before reading the durable state. Events committed during the
     // snapshot query remain queued in `rx`, so the client sees a consistent
@@ -11258,10 +11689,10 @@ async fn handle_ws_connection(
         !changes_only
             && !matches!(
                 read_scope.selected,
-                Some(crate::discussion::TimelineScope::Discussion { .. })
+                Some(crate::lane::TimelineScope::Lane { .. })
             )
     }) {
-        match model_attempt_snapshot_event(&state.runtime, session_id).await {
+        match model_attempt_snapshot_event(&state.runtime, session_id, None, 100).await {
             Ok(mut snapshot) => {
                 if read_scope.selected.is_some() {
                     if let Some(attempts) = snapshot
@@ -11361,25 +11792,46 @@ async fn handle_ws_connection(
 async fn model_attempt_snapshot_event(
     runtime: &MorphzRuntime,
     session_id: &str,
+    cursor: Option<&str>,
+    limit: usize,
 ) -> Result<Event, crate::runtime::RuntimeError> {
     let session = runtime
         .get_session(session_id)
         .await?
         .ok_or_else(|| format!("Session '{session_id}' does not exist"))?;
-    let active_activation_ids = runtime
-        .active_thread_activations(&session.context_id)
-        .await?
-        .into_iter()
-        .map(|activation| activation.id)
-        .collect::<HashSet<_>>();
-    let events = runtime
-        .query_events(QueryFilter {
-            session_id: Some(session_id.to_string()),
-            topic: Some("runtime/model_attempt_state".to_string()),
-            latest_k: Some(4_096),
-            ..Default::default()
-        })
+    let page = runtime
+        .active_attempt_page(&session.context_id, session_id, cursor, limit)
         .await?;
+    let active_activation_ids = page
+        .items
+        .iter()
+        .map(|row| row.id.clone())
+        .collect::<HashSet<_>>();
+    let mut events = Vec::new();
+    for row in page.items {
+        let Some(payload) = row.payload else {
+            continue;
+        };
+        let payload = payload
+            .as_object()
+            .ok_or("active model state has an invalid payload")?
+            .clone();
+        let timestamp = chrono::DateTime::parse_from_rfc3339(
+            row.timestamp
+                .as_deref()
+                .ok_or("active model state omitted its timestamp")?,
+        )?
+        .with_timezone(&chrono::Utc);
+        events.push(Event {
+            id: format!("model-state-{}", row.id),
+            sequence: None,
+            timestamp,
+            actor: "Runtime".into(),
+            event_type: "runtime_control".into(),
+            topic: "runtime/model_attempt_state".into(),
+            payload,
+        });
+    }
     let attempts = fold_active_model_attempts(events, &active_activation_ids);
     Ok(Event::new(
         format!(
@@ -11393,6 +11845,13 @@ async fn model_attempt_snapshot_event(
             ("context_id".to_string(), json!(session.context_id)),
             ("session_id".to_string(), json!(session_id)),
             ("attempts".to_string(), json!(attempts)),
+            ("activation_ids".to_string(), json!(active_activation_ids)),
+            ("has_more".to_string(), json!(page.has_more)),
+            ("next_cursor".to_string(), json!(page.next_cursor)),
+            (
+                "complete".to_string(),
+                json!(!page.has_more && cursor.is_none()),
+            ),
         ]
         .into_iter()
         .collect(),
@@ -11891,6 +12350,8 @@ mod tests {
                 identity: ServerIdentityConfig::default(),
                 core_config_path: Some(managed_config_path.clone()),
                 managed_config_path: Some(managed_config_path),
+                auth_tickets: Arc::new(AuthTicketStore::default()),
+                shutting_down: Arc::new(AtomicBool::new(false)),
             }),
             runtime,
         )
@@ -11908,7 +12369,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn discussion_activity_survives_durable_mirror_winning_before_local_projection() {
+    async fn lane_activity_survives_durable_mirror_winning_before_local_projection() {
         use crate::memory::EventStore;
         let database = TempSqliteDb::new().unwrap();
         // No Server mirror or model workers: both delivery orders are controlled.
@@ -11931,21 +12392,21 @@ mod tests {
             .unwrap();
         let session = runtime
             .ensure_session(NewSession {
-                id: "discussion-mirror-race".into(),
+                id: "lane-mirror-race".into(),
                 agent_id: runtime.identity().agent_id.clone(),
                 context_id: runtime.identity().context_id.clone(),
                 parent_session_id: None,
-                title: "TEST discussion mirror ordering".into(),
+                title: "TEST lane mirror ordering".into(),
                 mount_kind: SessionMountKind::ExistingContext,
             })
             .await
             .unwrap();
         let input = serde_json::json!({
-            "io_version":"1", "client_message_id":"mirror-discussion",
+            "io_version":"1", "client_message_id":"mirror-lane",
             "message":{"format":{"id":"morphz.chat","version":"1"},
-                "content":{"encoding":"utf8","value":"TEST discussion"}},
+                "content":{"encoding":"utf8","value":"TEST lane"}},
             "activation":{"dispatch_mode":"parallel"},
-            "discussion":{"id":"mirror-discussion","publish_to_session":false,
+            "lane":{"id":"mirror-lane","publish_to_session":false,
                 "source":{"key":"test:mirror","title":"TEST source","text":"selected text", "locator":{"kind":"test"}}}
         });
         let input = crate::session_io::Request::parse(
@@ -11961,12 +12422,7 @@ mod tests {
             State(state.clone()),
             Path(session.id().into()),
             HeaderMap::new(),
-            Query(
-                serde_json::from_value(json!({
-                    "scope":"discussion", "discussion_id":"mirror-discussion"
-                }))
-                .unwrap(),
-            ),
+            Query(serde_json::from_value(json!({"lane":"mirror-lane"})).unwrap()),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -12015,7 +12471,7 @@ mod tests {
         // A later durable marker proves the stream consumed this path first.
         assert!(!phase
             .payload
-            .contains_key("session_io_discussion_activity_changed"));
+            .contains_key("session_io_lane_activity_changed"));
         state.broadcast_tx.send(phase.clone()).unwrap();
         state.broadcast_tx.send(marker).unwrap();
         until(&mut body, "mirror-read-barrier").await;
@@ -12023,8 +12479,8 @@ mod tests {
         // the mirror's Event-ID deduplication suppresses its second broadcast.
         runtime.publish(phase).await.unwrap();
         let changed = until(&mut body, "\"phase\":\"reasoning\"").await;
-        assert!(changed.contains("discussion.activity"));
-        assert!(changed.contains("\"inputId\":\"mirror-discussion\""));
+        assert!(changed.contains("lane.activity"));
+        assert!(changed.contains("\"inputId\":\"mirror-lane\""));
     }
 
     #[test]
@@ -13415,11 +13871,11 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_auth_requires_matching_bearer_or_query_token() {
+    fn dashboard_auth_requires_bearer_header_and_rejects_query_token() {
         let mut headers = HeaderMap::new();
         headers.insert(header::AUTHORIZATION, "Bearer correct".parse().unwrap());
         assert!(token_is_authorized(Some("correct"), &headers, None));
-        assert!(token_is_authorized(
+        assert!(!token_is_authorized(
             Some("correct"),
             &HeaderMap::new(),
             Some("correct")
@@ -13429,6 +13885,665 @@ mod tests {
             &HeaderMap::new(),
             Some("wrong")
         ));
+    }
+
+    #[test]
+    fn url_token_query_detection_catches_api_and_ws_credentials() {
+        assert!(request_has_url_token_query(
+            &"/api/admin/overview?token=abc".parse().unwrap()
+        ));
+        assert!(request_has_url_token_query(
+            &"/ws?session_id=s1&TOKEN=abc".parse().unwrap()
+        ));
+        assert!(!request_has_url_token_query(
+            &"/ws?session_id=s1&ticket=abc".parse().unwrap()
+        ));
+        assert!(!request_has_url_token_query(
+            &"/api/admin/overview".parse().unwrap()
+        ));
+    }
+
+    #[test]
+    fn auth_ticket_store_is_single_use_and_purpose_bound() {
+        let store = AuthTicketStore::default();
+        let ticket = store.issue(AuthTicketPurpose::Ws, true, None).unwrap();
+        assert!(store
+            .consume(&ticket, AuthTicketPurpose::Resource)
+            .is_none());
+        // Consuming with the wrong purpose still burned the ticket.
+        assert!(store.consume(&ticket, AuthTicketPurpose::Ws).is_none());
+
+        let ticket2 = store.issue(AuthTicketPurpose::Ws, false, None).unwrap();
+        let issued = store.consume(&ticket2, AuthTicketPurpose::Ws).unwrap();
+        assert!(!issued.is_operator);
+        // Replay must fail.
+        assert!(store.consume(&ticket2, AuthTicketPurpose::Ws).is_none());
+    }
+
+    #[tokio::test]
+    async fn ready_probe_reflects_shutdown_and_issue_auth_ticket_requires_header() {
+        let (_db, state, _runtime) = test_state().await;
+        #[cfg(feature = "remote-store")]
+        let ready = handle_ready(State(Arc::clone(&state)), None).await;
+        #[cfg(not(feature = "remote-store"))]
+        let ready = handle_ready(State(Arc::clone(&state))).await;
+        assert_eq!(ready.status(), StatusCode::OK);
+
+        state.shutting_down.store(true, Ordering::Release);
+        #[cfg(feature = "remote-store")]
+        let draining = handle_ready(State(Arc::clone(&state)), None).await;
+        #[cfg(not(feature = "remote-store"))]
+        let draining = handle_ready(State(Arc::clone(&state))).await;
+        assert_eq!(draining.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let protected = Arc::new(AppState {
+            runtime: state.runtime.clone(),
+            sdk: MorphzSdk::new(state.runtime.clone()),
+            broadcast_tx: state.broadcast_tx.clone(),
+            auth_token: Some("op-secret".into()),
+            gateway_token: None,
+            default_agent_id: state.default_agent_id.clone(),
+            default_context_id: state.default_context_id.clone(),
+            identity: state.identity.clone(),
+            core_config_path: state.core_config_path.clone(),
+            managed_config_path: state.managed_config_path.clone(),
+            auth_tickets: Arc::new(AuthTicketStore::default()),
+            shutting_down: Arc::new(AtomicBool::new(false)),
+        });
+        let unauth = handle_issue_auth_ticket(
+            State(Arc::clone(&protected)),
+            HeaderMap::new(),
+            axum::body::Bytes::new(),
+        )
+        .await;
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, "Bearer op-secret".parse().unwrap());
+        let ok = handle_issue_auth_ticket(
+            State(Arc::clone(&protected)),
+            headers,
+            axum::body::Bytes::from_static(br#"{"purpose":"ws"}"#),
+        )
+        .await;
+        assert_eq!(ok.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(ok.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_slice(&body).unwrap();
+        let ticket = parsed["ticket"].as_str().unwrap();
+        assert!(protected
+            .auth_tickets
+            .consume(ticket, AuthTicketPurpose::Ws)
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn list_objectives_is_bounded_and_returns_created_objective() {
+        let (_db, state, runtime) = test_state().await;
+        runtime
+            .ensure_agent(NewAgent {
+                id: "agent-obj".into(),
+                title: "Objective Agent".into(),
+                root_context_id: "context-obj".into(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .ensure_context(NewCognitiveContext {
+                id: "context-obj".into(),
+                agent_id: "agent-obj".into(),
+                title: "Objective Context".into(),
+            })
+            .await
+            .unwrap();
+        let session = runtime
+            .ensure_session(NewSession {
+                id: "session-obj".into(),
+                agent_id: "agent-obj".into(),
+                context_id: "context-obj".into(),
+                parent_session_id: None,
+                title: "Objective Session".into(),
+                mount_kind: SessionMountKind::ExistingContext,
+            })
+            .await
+            .unwrap();
+        let created = handle_create_objective(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Query(AuthQuery::default()),
+            Json(CreateObjectiveRequest {
+                id: Some("obj-list-1".into()),
+                coordinator_session_id: session.id().into(),
+                delivery_session_id: None,
+                parent_objective_id: None,
+                stated_objective: "Ship Campaign C cleanly".into(),
+                token_budget: None,
+                model_selection: crate::model_selection::ModelSelection::default(),
+                harness: None,
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(created.status(), StatusCode::CREATED);
+
+        let listed = handle_list_objectives(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Query(ListObjectivesQuery {
+                context_id: Some("context-obj".into()),
+                session_id: None,
+                include_terminal: true,
+                cursor: None,
+                limit: Some(10),
+                metadata_only: Some(true),
+            }),
+        )
+        .await;
+        assert_eq!(listed.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(listed.into_body(), 1024 * 128)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        let objectives = payload["objectives"].as_array().unwrap();
+        assert_eq!(objectives.len(), 1);
+        assert_eq!(objectives[0]["stated_objective"], "Ship Campaign C cleanly");
+        assert_eq!(payload["has_more"], false);
+    }
+
+    #[tokio::test]
+    async fn trajectory_http_endpoints_export_verify_commit_and_derive_episode() {
+        let (_db, state, runtime) = test_state().await;
+        runtime
+            .ensure_agent(NewAgent {
+                id: "agent-traj".into(),
+                title: "Trajectory Agent".into(),
+                root_context_id: "context-traj".into(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .ensure_context(NewCognitiveContext {
+                id: "context-traj".into(),
+                agent_id: "agent-traj".into(),
+                title: "Trajectory Context".into(),
+            })
+            .await
+            .unwrap();
+        let session = runtime
+            .ensure_session(NewSession {
+                id: "session-traj".into(),
+                agent_id: "agent-traj".into(),
+                context_id: "context-traj".into(),
+                parent_session_id: None,
+                title: "Trajectory Session".into(),
+                mount_kind: SessionMountKind::ExistingContext,
+            })
+            .await
+            .unwrap();
+
+        // 1. Seed a Context state transaction + agent decision event, then commit verifier & reward via HTTP
+        let state_commit = Event::new(
+            "evt-traj-state-1".into(),
+            "Runtime".into(),
+            "context_state".into(),
+            "chat/context_tx_committed".into(),
+            serde_json::from_value(json!({
+                "context_id": "context-traj",
+                "session_id": session.id(),
+                "version": 1,
+                "context_revision": 1
+            }))
+            .unwrap(),
+        );
+        runtime.publish(state_commit).await.unwrap();
+        let evidence = Event::new(
+            "evt-traj-evidence-1".into(),
+            "Model".into(),
+            "agent_call".into(),
+            "chat/agent_call".into(),
+            serde_json::from_value(json!({
+                "context_id": "context-traj",
+                "session_id": session.id(),
+                "context_snapshot_version": 1,
+                "text": "Done",
+                "status": "ok"
+            }))
+            .unwrap(),
+        );
+        runtime.publish(evidence).await.unwrap();
+
+        let verifier_resp = trajectories_http::commit_verifier_result(
+            State(Arc::clone(&state)),
+            Path("context-traj".into()),
+            HeaderMap::new(),
+            Json(
+                serde_json::from_value(json!({
+                    "session_id": session.id(),
+                    "verifier": "cargo-test",
+                    "verifier_version": "1.0.0",
+                    "checked_property": "unit_tests_pass",
+                    "evidence_refs": ["evt-traj-evidence-1"],
+                    "status": "pass",
+                    "output": {"passed": 10},
+                    "producer": "ci-runner"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(verifier_resp.status(), StatusCode::CREATED);
+        let verifier_bytes = axum::body::to_bytes(verifier_resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let verifier_json: Value = serde_json::from_slice(&verifier_bytes).unwrap();
+        let verifier_event_id = verifier_json["event"]["id"].as_str().unwrap().to_string();
+
+        let reward_resp = trajectories_http::commit_reward_record(
+            State(Arc::clone(&state)),
+            Path("context-traj".into()),
+            HeaderMap::new(),
+            Json(
+                serde_json::from_value(json!({
+                    "session_id": session.id(),
+                    "policy": "verifiable-pass",
+                    "policy_version": "1.0.0",
+                    "sources": [verifier_event_id],
+                    "scope": "context",
+                    "attribution_target": "context-traj",
+                    "signal_type": "scalar",
+                    "value": 1.0,
+                    "aggregation": "final",
+                    "producer": "ci-runner",
+                    "timing": "online"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(reward_resp.status(), StatusCode::CREATED);
+
+        // 2. Export trajectory bundle via HTTP
+        let export_resp = trajectories_http::export_context_trajectory(
+            State(Arc::clone(&state)),
+            Path("context-traj".into()),
+            HeaderMap::new(),
+            Json(
+                serde_json::from_value(json!({
+                    "profiles": ["AT-Core", "AT-Evaluation", "AT-Training"],
+                    "include_payloads": true,
+                    "include_user_content": false,
+                    "rights": {
+                        "training": true
+                    }
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(export_resp.status(), StatusCode::OK);
+        let bundle_bytes = axum::body::to_bytes(export_resp.into_body(), 1024 * 512)
+            .await
+            .unwrap();
+        let bundle: crate::trajectory::AgentTrajectoryBundle =
+            serde_json::from_slice(&bundle_bytes).unwrap();
+        assert_eq!(bundle.scope.context_id, "context-traj");
+        assert_eq!(bundle.verifier_results.len(), 1);
+        assert_eq!(bundle.reward_records.len(), 1);
+
+        // 3. Verify trajectory bundle via HTTP
+        let verify_resp = trajectories_http::verify_trajectory(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Json(bundle.clone()),
+        )
+        .await;
+        assert_eq!(verify_resp.status(), StatusCode::OK);
+        let verify_bytes = axum::body::to_bytes(verify_resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let report: Value = serde_json::from_slice(&verify_bytes).unwrap();
+        assert_eq!(report["valid"], true);
+
+        // 4. Derive and verify training episode via HTTP
+        let derive_resp = trajectories_http::derive_training_episode(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Json(bundle),
+        )
+        .await;
+        assert_eq!(derive_resp.status(), StatusCode::OK);
+        let episode_bytes = axum::body::to_bytes(derive_resp.into_body(), 1024 * 512)
+            .await
+            .unwrap();
+        let episode: crate::trajectory::TrainingEpisode =
+            serde_json::from_slice(&episode_bytes).unwrap();
+        assert_eq!(episode.reward_refs.len(), 1);
+
+        let verify_ep_resp = trajectories_http::verify_training_episode(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Json(episode),
+        )
+        .await;
+        assert_eq!(verify_ep_resp.status(), StatusCode::OK);
+        let ep_report_bytes = axum::body::to_bytes(verify_ep_resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let ep_report: Value = serde_json::from_slice(&ep_report_bytes).unwrap();
+        assert_eq!(ep_report["valid"], true);
+
+        // 5. Verify HTTP response strictly respects actual serialized max_bytes & cursor continuation.
+        // A budget smaller than a single event + envelope must fail explicitly (400), never over-return.
+        let too_small_resp = trajectories_http::export_context_trajectory(
+            State(Arc::clone(&state)),
+            Path("context-traj".into()),
+            HeaderMap::new(),
+            Json(
+                serde_json::from_value(json!({
+                    "max_events": 100,
+                    "max_bytes": 1_500,
+                    "profiles": ["AT-Core"],
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(too_small_resp.status(), StatusCode::BAD_REQUEST);
+
+        let budget = 3_200usize;
+        let mut collected_ids = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut pages = 0usize;
+        loop {
+            pages += 1;
+            let page_resp = trajectories_http::export_context_trajectory(
+                State(Arc::clone(&state)),
+                Path("context-traj".into()),
+                HeaderMap::new(),
+                Json(
+                    serde_json::from_value(json!({
+                        "max_events": 100,
+                        "max_bytes": budget,
+                        "cursor": cursor,
+                        "profiles": ["AT-Core"],
+                    }))
+                    .unwrap(),
+                ),
+            )
+            .await;
+            assert_eq!(page_resp.status(), StatusCode::OK);
+            let page_bytes = axum::body::to_bytes(page_resp.into_body(), 1024 * 512)
+                .await
+                .unwrap();
+            assert!(
+                page_bytes.len() <= budget,
+                "HTTP trajectory response ({} bytes) exceeded max_bytes budget ({budget})",
+                page_bytes.len()
+            );
+            let page_bundle: crate::trajectory::AgentTrajectoryBundle =
+                serde_json::from_slice(&page_bytes).unwrap();
+            assert!(page_bundle.verify().valid);
+            collected_ids.extend(
+                page_bundle
+                    .nodes
+                    .iter()
+                    .map(|node| node.source_event_id.clone()),
+            );
+            if !page_bundle.completeness.has_more {
+                assert!(page_bundle.completeness.next_cursor.is_none());
+                break;
+            }
+            assert_eq!(page_bundle.completeness.status, "partial");
+            cursor = page_bundle.completeness.next_cursor;
+            assert!(cursor.is_some());
+        }
+        assert!(
+            pages >= 2,
+            "tight max_bytes must split across multiple HTTP pages"
+        );
+        assert!(collected_ids.contains(&"evt-traj-state-1".to_string()));
+        assert!(collected_ids.contains(&"evt-traj-evidence-1".to_string()));
+    }
+
+    #[tokio::test]
+    async fn trajectory_commit_rejects_missing_context_and_cross_context_session_or_objective() {
+        let (_db, state, runtime) = test_state().await;
+        for (agent_id, context_id, session_id) in [
+            ("agent-scope-a", "context-scope-a", "session-scope-a"),
+            ("agent-scope-b", "context-scope-b", "session-scope-b"),
+        ] {
+            runtime
+                .ensure_agent(NewAgent {
+                    id: agent_id.into(),
+                    title: agent_id.into(),
+                    root_context_id: context_id.into(),
+                })
+                .await
+                .unwrap();
+            runtime
+                .ensure_context(NewCognitiveContext {
+                    id: context_id.into(),
+                    agent_id: agent_id.into(),
+                    title: context_id.into(),
+                })
+                .await
+                .unwrap();
+            runtime
+                .ensure_session(NewSession {
+                    id: session_id.into(),
+                    agent_id: agent_id.into(),
+                    context_id: context_id.into(),
+                    parent_session_id: None,
+                    title: session_id.into(),
+                    mount_kind: SessionMountKind::ExistingContext,
+                })
+                .await
+                .unwrap();
+        }
+        runtime
+            .create_objective(crate::memory::NewObjective {
+                id: "objective-scope-b".to_string(),
+                agent_id: "agent-scope-b".to_string(),
+                context_id: "context-scope-b".to_string(),
+                coordinator_session_id: "session-scope-b".to_string(),
+                delivery_session_id: "session-scope-b".to_string(),
+                parent_objective_id: None,
+                source_event_id: "evt-scope-b-source".to_string(),
+                initiating_principal_id: None,
+                stated_objective: "Belongs strictly to Context B".to_string(),
+                model_alias: None,
+                reasoning_effort: None,
+                token_budget: None,
+            })
+            .await
+            .unwrap();
+
+        // 1. Verifier result with empty evidence_refs against a non-existent Context must be 404.
+        let missing_ctx_resp = trajectories_http::commit_verifier_result(
+            State(Arc::clone(&state)),
+            Path("context-does-not-exist".into()),
+            HeaderMap::new(),
+            Json(
+                serde_json::from_value(json!({
+                    "verifier": "cargo-test",
+                    "verifier_version": "1.0.0",
+                    "checked_property": "empty_evidence",
+                    "evidence_refs": [],
+                    "status": "pass",
+                    "output": {"ok": true},
+                    "producer": "ci-runner"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(missing_ctx_resp.status(), StatusCode::NOT_FOUND);
+        let ghost_export = trajectories_http::export_context_trajectory(
+            State(Arc::clone(&state)),
+            Path("context-does-not-exist".into()),
+            HeaderMap::new(),
+            Json(
+                serde_json::from_value(json!({
+                    "profiles": ["AT-Core", "AT-Evaluation"]
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(ghost_export.status(), StatusCode::OK);
+        let ghost_bytes = axum::body::to_bytes(ghost_export.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let ghost_bundle: crate::trajectory::AgentTrajectoryBundle =
+            serde_json::from_slice(&ghost_bytes).unwrap();
+        assert!(ghost_bundle.nodes.is_empty());
+        assert!(ghost_bundle.verifier_results.is_empty());
+
+        // 2. Context A verifier result linked to Context B's Session must be 400.
+        let cross_session_resp = trajectories_http::commit_verifier_result(
+            State(Arc::clone(&state)),
+            Path("context-scope-a".into()),
+            HeaderMap::new(),
+            Json(
+                serde_json::from_value(json!({
+                    "session_id": "session-scope-b",
+                    "verifier": "cargo-test",
+                    "verifier_version": "1.0.0",
+                    "checked_property": "cross_session",
+                    "evidence_refs": [],
+                    "status": "pass",
+                    "output": {"ok": true},
+                    "producer": "ci-runner"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(cross_session_resp.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Context A verifier result linked to Context B's Objective must be 400.
+        let cross_objective_resp = trajectories_http::commit_verifier_result(
+            State(Arc::clone(&state)),
+            Path("context-scope-a".into()),
+            HeaderMap::new(),
+            Json(
+                serde_json::from_value(json!({
+                    "objective_id": "objective-scope-b",
+                    "verifier": "cargo-test",
+                    "verifier_version": "1.0.0",
+                    "checked_property": "cross_objective",
+                    "evidence_refs": [],
+                    "status": "pass",
+                    "output": {"ok": true},
+                    "producer": "ci-runner"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(cross_objective_resp.status(), StatusCode::BAD_REQUEST);
+
+        // 4. Same scope checks apply to Reward Record commits (missing Context -> 404, cross-Context -> 400).
+        let valid_verifier_resp = trajectories_http::commit_verifier_result(
+            State(Arc::clone(&state)),
+            Path("context-scope-a".into()),
+            HeaderMap::new(),
+            Json(
+                serde_json::from_value(json!({
+                    "session_id": "session-scope-a",
+                    "verifier": "cargo-test",
+                    "verifier_version": "1.0.0",
+                    "checked_property": "valid_scope",
+                    "evidence_refs": [],
+                    "status": "pass",
+                    "output": {"ok": true},
+                    "producer": "ci-runner"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(valid_verifier_resp.status(), StatusCode::CREATED);
+        let valid_verifier_bytes = axum::body::to_bytes(valid_verifier_resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let valid_verifier_json: Value = serde_json::from_slice(&valid_verifier_bytes).unwrap();
+        let verifier_id = valid_verifier_json["event"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let missing_reward_ctx = trajectories_http::commit_reward_record(
+            State(Arc::clone(&state)),
+            Path("context-does-not-exist".into()),
+            HeaderMap::new(),
+            Json(
+                serde_json::from_value(json!({
+                    "policy": "verifiable-pass",
+                    "policy_version": "1.0.0",
+                    "sources": [],
+                    "scope": "context",
+                    "attribution_target": "context-does-not-exist",
+                    "signal_type": "scalar",
+                    "value": 1.0,
+                    "aggregation": "final",
+                    "producer": "ci-runner",
+                    "timing": "online"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(missing_reward_ctx.status(), StatusCode::NOT_FOUND);
+
+        let cross_reward_session = trajectories_http::commit_reward_record(
+            State(Arc::clone(&state)),
+            Path("context-scope-a".into()),
+            HeaderMap::new(),
+            Json(
+                serde_json::from_value(json!({
+                    "session_id": "session-scope-b",
+                    "policy": "verifiable-pass",
+                    "policy_version": "1.0.0",
+                    "sources": [verifier_id.clone()],
+                    "scope": "context",
+                    "attribution_target": "context-scope-a",
+                    "signal_type": "scalar",
+                    "value": 1.0,
+                    "aggregation": "final",
+                    "producer": "ci-runner",
+                    "timing": "online"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(cross_reward_session.status(), StatusCode::BAD_REQUEST);
+
+        let cross_reward_objective = trajectories_http::commit_reward_record(
+            State(Arc::clone(&state)),
+            Path("context-scope-a".into()),
+            HeaderMap::new(),
+            Json(
+                serde_json::from_value(json!({
+                    "objective_id": "objective-scope-b",
+                    "policy": "verifiable-pass",
+                    "policy_version": "1.0.0",
+                    "sources": [verifier_id],
+                    "scope": "context",
+                    "attribution_target": "context-scope-a",
+                    "signal_type": "scalar",
+                    "value": 1.0,
+                    "aggregation": "final",
+                    "producer": "ci-runner",
+                    "timing": "online"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(cross_reward_objective.status(), StatusCode::BAD_REQUEST);
     }
 
     #[test]
@@ -13483,6 +14598,8 @@ mod tests {
             },
             core_config_path: default_state.core_config_path.clone(),
             managed_config_path: default_state.managed_config_path.clone(),
+            auth_tickets: Arc::new(AuthTicketStore::default()),
+            shutting_down: Arc::new(AtomicBool::new(false)),
         });
         let original_sessions = runtime.list_sessions(true).await.unwrap();
         let original_agents = runtime.list_agents(true).await.unwrap();
@@ -13585,6 +14702,8 @@ mod tests {
             enabled: true,
         };
         let query = || CustomQuery {
+            cursor: None,
+            limit: None,
             revision: None,
             token: None,
             principal_scope: Some("rom-human".into()),
@@ -13665,6 +14784,8 @@ mod tests {
             Path("agent-test".into()),
             dashboard_headers(),
             Query(CustomQuery {
+                cursor: None,
+                limit: None,
                 revision: None,
                 token: None,
                 principal_scope: None,
@@ -13676,7 +14797,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
-            json!({"entries":[]})
+            json!({"entries":[],"has_more":false,"next_cursor":null})
         );
     }
 
@@ -13828,7 +14949,15 @@ mod tests {
                     .unwrap();
                 assert_eq!(response.status().as_u16(), 200);
                 let listed: Value = response.json().await.unwrap();
-                assert_eq!(listed["entries"], json!([committed["record"]]));
+                let summary: crate::context::CustomSummary =
+                    serde_json::from_value(committed["record"].clone()).unwrap();
+                assert_eq!(listed["entries"], json!([summary]));
+                assert_eq!(listed["has_more"], false);
+                assert!(listed["next_cursor"].is_null());
+                assert!(
+                    !listed.to_string().contains("canonical_sexpr")
+                        && !listed.to_string().contains("canonical_authoring_state")
+                );
             }
 
             // Host sparse-patch retries merge against their immutable expected
@@ -13926,7 +15055,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 response.json::<Value>().await.unwrap(),
-                json!({"entries":[]})
+                json!({"entries":[],"has_more":false,"next_cursor":null})
             );
             let response = client
                 .get(format!("{base_url}/api/threads/missing-thread/{resource}"))
@@ -14000,6 +15129,8 @@ mod tests {
             },
             core_config_path: default_state.core_config_path.clone(),
             managed_config_path: default_state.managed_config_path.clone(),
+            auth_tickets: Arc::new(AuthTicketStore::default()),
+            shutting_down: Arc::new(AtomicBool::new(false)),
         });
 
         let response = handle_create_session(
@@ -14304,6 +15435,8 @@ mod tests {
             },
             core_config_path: default_state.core_config_path.clone(),
             managed_config_path: default_state.managed_config_path.clone(),
+            auth_tickets: Arc::new(AuthTicketStore::default()),
+            shutting_down: Arc::new(AtomicBool::new(false)),
         });
         assert!(!websocket_may_subscribe_globally(
             &state,
@@ -14394,7 +15527,7 @@ mod tests {
         let gateway_secrets = handle_list_managed_secrets(
             State(Arc::clone(&state)),
             gateway_headers(Some("site-user-1")),
-            Query(AuthQuery::default()),
+            Query(SecretCatalogHttpQuery::default()),
         )
         .await
         .into_response();
@@ -14569,6 +15702,39 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        for mut untrusted in [HeaderMap::new(), gateway_headers(Some("site-user-1"))] {
+            // Preserve the real owner's assertion but remove or invalidate
+            // the service credential. Neither may reach the object read.
+            untrusted.remove(header::AUTHORIZATION);
+            for credential in [None, Some("Bearer incorrect-service")] {
+                let mut headers = untrusted.clone();
+                if let Some(value) = credential {
+                    headers.insert(header::AUTHORIZATION, value.parse().unwrap());
+                }
+                let denied = handle_read_objective(
+                    State(Arc::clone(&state)),
+                    Path("gateway-objective-a".into()),
+                    headers,
+                    Query(AuthQuery::default()),
+                )
+                .await;
+                assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+            }
+        }
+        for (headers, status) in [
+            (gateway_headers(Some("site-user-1")), StatusCode::OK),
+            (gateway_headers(Some("site-user-2")), StatusCode::FORBIDDEN),
+            (operator_headers.clone(), StatusCode::OK),
+        ] {
+            let observed = handle_read_objective(
+                State(Arc::clone(&state)),
+                Path("gateway-objective-a".into()),
+                headers,
+                Query(AuthQuery::default()),
+            )
+            .await;
+            assert_eq!(observed.status(), status);
+        }
         let foreign_objective_edit = handle_edit_objective(
             State(Arc::clone(&state)),
             Path("gateway-objective-a".to_string()),
@@ -15297,6 +16463,8 @@ mod tests {
             },
             core_config_path: default_state.core_config_path.clone(),
             managed_config_path: default_state.managed_config_path.clone(),
+            auth_tickets: Arc::new(AuthTicketStore::default()),
+            shutting_down: Arc::new(AtomicBool::new(false)),
         });
 
         let claim = handle_bind_session_principal(
@@ -15820,7 +16988,12 @@ mod tests {
             .into_response();
             assert_eq!(write.status(), StatusCode::UNAUTHORIZED);
         }
-        assert!(state.sdk.list_managed_secrets().unwrap().is_empty());
+        assert!(state
+            .sdk
+            .list_managed_secrets(None, 100)
+            .unwrap()
+            .items
+            .is_empty());
         let authorized = handle_get_api_connection(
             State(state),
             Path("missing-account".into()),
@@ -15927,7 +17100,7 @@ mod tests {
         assert!(!std::fs::read_to_string(&managed_config_path)
             .unwrap()
             .contains("dashboard-secret-value"));
-        let secrets = state.sdk.list_managed_secrets().unwrap();
+        let secrets = state.sdk.list_managed_secrets(None, 100).unwrap().items;
         assert_eq!(secrets.len(), 1);
         assert_eq!(secrets[0].name, "MORPHZ_PROVIDER_DASHBOARD_API_KEY");
 
@@ -15999,7 +17172,10 @@ mod tests {
             serde_json::to_value(saved).unwrap(),
             serde_json::to_value(expected).unwrap()
         );
-        assert_eq!(state.sdk.list_managed_secrets().unwrap(), secrets);
+        assert_eq!(
+            state.sdk.list_managed_secrets(None, 100).unwrap().items,
+            secrets
+        );
         let stale = state
             .sdk
             .update_api_connection(
@@ -16013,7 +17189,10 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(stale.code, SdkErrorCode::Conflict);
-        assert_eq!(state.sdk.list_managed_secrets().unwrap(), secrets);
+        assert_eq!(
+            state.sdk.list_managed_secrets(None, 100).unwrap().items,
+            secrets
+        );
         let rotated = state
             .sdk
             .update_api_connection(
@@ -16027,7 +17206,7 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(rotated.version, changed.version);
-        let updated_secrets = state.sdk.list_managed_secrets().unwrap();
+        let updated_secrets = state.sdk.list_managed_secrets(None, 100).unwrap().items;
         assert_eq!(
             updated_secrets.len(),
             1,
@@ -16224,7 +17403,12 @@ mod tests {
         assert!(!live.credentials.contains_key("credential-primary"));
         assert_eq!(live.llm.model, "route-backup");
         assert!(live.auth_accounts.contains_key("account-backup"));
-        assert!(state.sdk.list_managed_secrets().unwrap().is_empty());
+        assert!(state
+            .sdk
+            .list_managed_secrets(None, 100)
+            .unwrap()
+            .items
+            .is_empty());
 
         let managed_path = state.managed_config_path.as_deref().unwrap();
         let managed: AppConfig =
@@ -16291,7 +17475,12 @@ mod tests {
         .into_response();
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert!(state.sdk.list_managed_secrets().unwrap().is_empty());
+        assert!(state
+            .sdk
+            .list_managed_secrets(None, 100)
+            .unwrap()
+            .items
+            .is_empty());
         assert!(!state.managed_config_path.as_ref().unwrap().exists());
     }
 
@@ -17251,7 +18440,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provider_snapshot_migrates_legacy_unfinished_oauth_accounts_away() {
+    async fn provider_snapshot_is_read_only_for_unfinished_oauth_accounts() {
         let tmp = tempfile::tempdir().unwrap();
         let database_path = tmp.path().join("morphz.db");
         let mut registry = AuthAdapterRegistry::default();
@@ -17335,6 +18524,8 @@ mod tests {
             .iter()
             .all(|option| option.id != legacy_route_id));
 
+        let snapshot_before_get = runtime.provider_control_snapshot().await.unwrap();
+        let config_before_get = std::fs::read(&managed_path).unwrap();
         let response = handle_provider_control_snapshot(
             State(Arc::clone(&state)),
             HeaderMap::new(),
@@ -17343,13 +18534,17 @@ mod tests {
         .await
         .into_response();
         assert_eq!(response.status(), StatusCode::OK);
-        let migrated = runtime.provider_control_snapshot().await.unwrap();
-        assert!(!migrated.auth_accounts.contains_key(&setup.account_id));
-        assert!(!migrated.provider_instances.contains_key(&setup.provider_id));
-        assert!(!migrated.model_routes.contains_key(legacy_route_id));
-        assert!(!std::fs::read_to_string(managed_path)
-            .unwrap()
-            .contains(&setup.account_id));
+        let observed = runtime.provider_control_snapshot().await.unwrap();
+        assert!(observed.auth_accounts.contains_key(&setup.account_id));
+        assert!(observed.provider_instances.contains_key(&setup.provider_id));
+        assert!(observed.model_routes.contains_key(legacy_route_id));
+        assert_eq!(std::fs::read(&managed_path).unwrap(), config_before_get);
+        let mut before = serde_json::to_value(&snapshot_before_get).unwrap();
+        let mut after = serde_json::to_value(&observed).unwrap();
+        // The sampling clock is presentation metadata, not persisted state.
+        before.as_object_mut().unwrap().remove("generated_at");
+        after.as_object_mut().unwrap().remove("generated_at");
+        assert_eq!(before, after);
     }
 
     #[tokio::test]
@@ -19161,6 +20356,8 @@ account = "xai-account"
             Path("attachment-stage-session".to_string()),
             HeaderMap::new(),
             Query(MessageAttachmentStagesQuery {
+                cursor: None,
+                limit: None,
                 token: None,
                 client_message_id: Some("attachment-client-message-1".to_string()),
             }),
@@ -20055,7 +21252,7 @@ account = "xai-account"
             State(Arc::clone(&state)),
             Path("context-test".to_string()),
             HeaderMap::new(),
-            Query(AuthQuery::default()),
+            Query(ProductPageHttpQuery::default()),
         )
         .await
         .into_response();
@@ -20537,6 +21734,8 @@ account = "xai-account"
             },
             core_config_path: base.core_config_path.clone(),
             managed_config_path: base.managed_config_path.clone(),
+            auth_tickets: Arc::new(AuthTicketStore::default()),
+            shutting_down: Arc::new(AtomicBool::new(false)),
         });
         let request = |headers: HeaderMap, session: &str| {
             handle_get_session_thread_annotations(
@@ -21452,8 +22651,7 @@ account = "xai-account"
             Path("dialogue-page-session".to_string()),
             HeaderMap::new(),
             Query(EventQuery {
-                scope: None,
-                discussion_id: None,
+                lane: None,
                 head_only: false,
                 token: None,
                 principal_id: None,
@@ -21488,8 +22686,7 @@ account = "xai-account"
             Path("dialogue-page-session".to_string()),
             HeaderMap::new(),
             Query(EventQuery {
-                scope: None,
-                discussion_id: None,
+                lane: None,
                 head_only: false,
                 token: None,
                 principal_id: None,
@@ -21904,8 +23101,7 @@ account = "xai-account"
             Path("dialogue-tool-lifecycle-session".to_string()),
             HeaderMap::new(),
             Query(EventQuery {
-                scope: None,
-                discussion_id: None,
+                lane: None,
                 head_only: false,
                 token: None,
                 principal_id: None,
@@ -22048,17 +23244,22 @@ account = "xai-account"
         .into_response();
         assert_eq!(shared.status(), StatusCode::CREATED);
 
-        let independent = handle_create_independent_session(
+        let independent = handle_create_session(
             State(Arc::clone(&state)),
             HeaderMap::new(),
             Query(AuthQuery::default()),
-            Json(CreateIndependentSessionRequest {
-                source_context_id: "context-test".to_string(),
-                source_version: Some(0),
-                context_id: Some("context-independent".to_string()),
-                context_title: Some("Inherited Mind".to_string()),
-                session_id: Some("session-independent".to_string()),
-                session_title: Some("Independent".to_string()),
+            Json(CreateSessionRequest {
+                initial_evaluation: None,
+                id: Some("session-independent".to_string()),
+                agent_id: None,
+                parent_session_id: None,
+                title: Some("Independent".to_string()),
+                mount: Some(ContextMountRequest::NewContextFromMind {
+                    source_context_id: "context-test".to_string(),
+                    source_version: Some(0),
+                    context_id: Some("context-independent".to_string()),
+                    context_title: Some("Inherited Mind".to_string()),
+                }),
             }),
         )
         .await

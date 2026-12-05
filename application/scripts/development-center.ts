@@ -53,7 +53,7 @@ const keyName = argument("model-key-name");
 assert.match(keyName, /^[A-Z][A-Z0-9_]+$/);
 const key = parseEnv(privateText(argument("model-key-file")))[keyName]?.trim();
 assert.ok(key, "Selected model credential is absent; no configuration changed");
-const response = await fetch(`${source.url}/api/runtime/providers`, {
+const response = await fetch(`${source.url}/api/admin/providers`, {
   headers: { Authorization: `Bearer ${source.token}` },
   redirect: "error",
   signal: AbortSignal.timeout(10000),
@@ -261,7 +261,7 @@ try {
   );
   await ready(`${config.url}/api/status`, config.token);
   const active = await (
-    await fetch(`${config.url}/api/runtime/providers`, {
+    await fetch(`${config.url}/api/admin/providers`, {
       headers: { Authorization: `Bearer ${config.token}` },
       redirect: "error",
       signal: AbortSignal.timeout(10000),

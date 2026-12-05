@@ -188,7 +188,7 @@ test("Platform-only project sends a durable Runtime input without a legacy works
         enabled: true,
         resources: true,
         directed_input: true,
-        discussions: true,
+        lanes: true,
         client_metadata: clientMetadataAvailable,
         harnesses: [scriptStudioApplication.harness],
         formats: [
@@ -330,15 +330,15 @@ test("Platform-only project sends a durable Runtime input without a legacy works
         ? send(200, { event: accepted.event })
         : send(404, { error: "message not found" });
     }
-    if (request.method === "GET" && path.includes("/discussions")) {
+    if (request.method === "GET" && path.includes("/lanes")) {
       const items = [...acceptedRoots.values()].filter(
         (item) =>
           item.sessionId === sessionId &&
-          item.event.payload.discussion &&
-          (item.event.payload.discussion as any).source,
+          item.event.payload.lane &&
+          (item.event.payload.lane as any).source,
       );
       const descriptor = (item: (typeof items)[number]) => {
-        const route = item.event.payload.discussion as any;
+        const route = item.event.payload.lane as any;
         return {
           id: route.id,
           session_id: sessionId,
@@ -352,7 +352,7 @@ test("Platform-only project sends a durable Runtime input without a legacy works
           created_at_micros: Date.parse(item.event.timestamp) * 1000,
         };
       };
-      if (path.endsWith("/discussions")) {
+      if (path.endsWith("/lanes")) {
         const source = new URL(
           request.url!,
           "http://localhost",
@@ -361,7 +361,7 @@ test("Platform-only project sends a durable Runtime input without a legacy works
           items: items
             .filter(
               (item) =>
-                (item.event.payload.discussion as any).source.key === source,
+                !source || (item.event.payload.lane as any).source.key === source,
             )
             .map(descriptor),
           next_before: null,
@@ -369,14 +369,14 @@ test("Platform-only project sends a durable Runtime input without a legacy works
       }
       const id = decodeURIComponent(path.split("/").at(-1)!);
       const item = items.find(
-        (item) => (item.event.payload.discussion as any).id === id,
+        (item) => (item.event.payload.lane as any).id === id,
       );
       return item
         ? send(200, {
-            discussion: descriptor(item),
-            source: (item.event.payload.discussion as any).source,
+            lane: descriptor(item),
+            source: (item.event.payload.lane as any).source,
           })
-        : send(404, { error: "discussion not found" });
+        : send(404, { error: "lane not found" });
     }
     if (
       request.method === "GET" &&
@@ -495,12 +495,13 @@ test("Platform-only project sends a durable Runtime input without a legacy works
       const sorted = entries
         .filter((entry) => {
           const route = (entry.input_event ?? entry.root_event ?? entry.event)
-            .payload.discussion as
-            { id: string; publish_to_session?: boolean } | undefined;
-          if (query.get("scope") === "discussion")
-            return route?.id === query.get("discussion_id");
-          if (query.get("scope") === "main")
+            .payload.lane as
+            | { id: string; publish_to_session?: boolean }
+            | undefined;
+          const lane = query.get("lane");
+          if (lane === "main")
             return !route || route.publish_to_session === true;
+          if (lane) return route?.id === lane;
           return true;
         })
         .filter(
@@ -639,7 +640,7 @@ test("Platform-only project sends a durable Runtime input without a legacy works
       });
     }
     if (path.endsWith("/io/messages")) {
-      if (body.discussion && discussionAdmission) {
+      if (body.lane && discussionAdmission) {
         discussionAdmission.entered();
         await discussionAdmission.gate;
       }
@@ -679,13 +680,13 @@ test("Platform-only project sends a durable Runtime input without a legacy works
               // gateway-only Morphz principal mapping.
               principal_id: "runtime-local-human",
               client_message_id: body.client_message_id,
-              ...(body.discussion ? { discussion: body.discussion } : {}),
+              ...(body.lane ? { lane: body.lane } : {}),
               ...(attachments.length ? { attachments } : {}),
               session_io: {
                 request: {
                   io_version: body.io_version,
                   client_message_id: body.client_message_id,
-                  ...(body.discussion ? { discussion: body.discussion } : {}),
+                  ...(body.lane ? { lane: body.lane } : {}),
                   client_metadata: storedData(body.client_metadata),
                   message: {
                     format: body.message.format,
@@ -4425,10 +4426,10 @@ test("Platform-only project sends a durable Runtime input without a legacy works
     );
     await runtime.tick();
     const wire = sent.find((item) => item.client_message_id === discussionId)!;
-    assert.equal((wire.discussion as any).id, discussionId);
-    assert.equal((wire.discussion as any).source.text, discussionQuote.text);
+    assert.equal((wire.lane as any).id, discussionId);
+    assert.equal((wire.lane as any).source.text, discussionQuote.text);
     assert.equal((wire.activation as any).dispatch_mode, "parallel");
-    assert.equal((wire.discussion as any).publish_to_session, false);
+    assert.equal((wire.lane as any).publish_to_session, false);
     const discussionDirectory = await session().platformCommentDiscussions({
       ...commentScope,
       source: discussionQuote.source,
@@ -4556,7 +4557,7 @@ test("Platform-only project sends a durable Runtime input without a legacy works
     const followupWire = sent.find(
       (item) => item.client_message_id === followup.commandId,
     )!;
-    assert.deepEqual(followupWire.discussion, { id: discussionId });
+    assert.deepEqual(followupWire.lane, { id: discussionId });
     await assert.rejects(
       session().platformMessage({
         ...input(randomUUID(), commentProject, "wrong source"),

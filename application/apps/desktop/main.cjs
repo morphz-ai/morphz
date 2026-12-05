@@ -38,6 +38,7 @@ const {
 } = require("./appearance.cjs");
 const { rendererURL } = require("./development.cjs");
 const { registerApplicationBridge } = require("./application-bridge.cjs");
+const { registerWritingBridge } = require("./writing-bridge.cjs");
 const { createDesktopRuntimeRequest } = require("./runtime-network.cjs");
 const { createScriptExportSaver } = require("./script-export.cjs");
 const { createMessageImageOutput } = require("./message-images.cjs");
@@ -402,6 +403,8 @@ else {
         messageImages?.invalidate();
         host?.persistAuthentication();
       });
+      if (connection.mode === "local")
+        registerWritingBridge(ipcMain, requireMain, host, connection.directory);
       const { buildScriptDocx } =
         await import("../../dist/service/packages/core/src/script-studio-docx.js");
       scriptExports = createScriptExportSaver({

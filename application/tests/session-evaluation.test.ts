@@ -69,7 +69,7 @@ async function fixture() {
       const method = init.method ?? "GET";
       const body = typeof init.body === "string" ? JSON.parse(init.body) : null;
       calls.push({ path, method, body });
-      if (path === "/api/runtime/inference") {
+      if (path === "/api/admin/inference") {
         onCatalog?.();
         return Response.json({
           model: "isolated-model",

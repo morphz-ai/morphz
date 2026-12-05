@@ -102,15 +102,18 @@ export class RuntimePlatformAuthority {
         kind: "input" | "task-run";
         projectId: string;
         inputId: string | null;
+        delegatedReaderContextId?: string;
       },
       identity: RuntimePlatformIdentity,
     ) => Promise<T>,
+    allowDelegatedReader = false,
   ): Promise<T> {
     const source = await resolveRuntimeInvocationEvidence(
       route,
       this.evidence,
       this.options.taskRuns?.admissionForRuntime,
       this.options.taskRuns?.sourceEventForRuntime,
+      allowDelegatedReader,
     );
     const issuedSource: IssuedSource =
       source.kind === "input"
@@ -162,6 +165,9 @@ export class RuntimePlatformAuthority {
             issuedSource.kind === "input"
               ? issuedSource.inputId
               : issuedSource.admission.sourceInputId,
+          ...(source.kind === "input" && source.delegatedReaderContextId
+            ? { delegatedReaderContextId: source.delegatedReaderContextId }
+            : {}),
         },
         identity,
       );

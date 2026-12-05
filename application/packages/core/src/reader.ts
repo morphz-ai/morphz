@@ -294,6 +294,10 @@ export const readerReadSchema = z
   })
   .strict();
 
+export function isReaderReadAction(action: string) {
+  return action === "catalog" || action === "contents" || action === "read";
+}
+
 export const readerToolSchema = z.discriminatedUnion("action", [
   z
     .object({ action: z.literal("ocr"), request: readerOcrRequestSchema })
@@ -303,6 +307,11 @@ export const readerToolSchema = z.discriminatedUnion("action", [
       action: z.literal("catalog"),
       offset: z.number().int().nonnegative().default(0),
       limit: z.number().int().min(1).max(50).default(20),
+      after: z
+        .object({ key: z.iso.datetime(), contentId: id })
+        .strict()
+        .optional()
+        .describe("如有 nextCursor，原样传给 after 读取下一页。"),
     })
     .strict(),
   z
@@ -310,6 +319,8 @@ export const readerToolSchema = z.discriminatedUnion("action", [
       action: z.literal("contents"),
       artifactId: id,
       revision: z.number().int().positive(),
+      afterOrdinal: z.number().int().nonnegative().optional(),
+      limit: z.number().int().min(1).max(99).default(50),
     })
     .strict(),
   z

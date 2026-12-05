@@ -37,10 +37,10 @@ use crate::llm::{ModelRouteDiagnostic, ProviderAccountDiagnostic};
 pub use crate::memory::MessageDispatchMode;
 use crate::memory::{
     is_transient_storage_contention, AgentProviderBindingSet, AgentProviderPolicyMode,
-    ArtifactTransferExecutionRecord, CapabilityLeaseFilter, CapabilityLeaseMutation,
-    CapabilityLeaseRecord, CapabilityLeaseRestriction, CognitiveContextRecord,
-    ContextCapabilityBindingRecord, ContextUpdate, EdgeCommandMutation, EdgeCommandOutputChunk,
-    EdgeCommandRecord, EdgeCommandStatus, EdgeOutputStream, ExecutionJobFilter, ExecutionJobRecord,
+    ArtifactTransferExecutionRecord, CapabilityLeaseMutation, CapabilityLeaseRecord,
+    CapabilityLeaseRestriction, CognitiveContextRecord, ContextCapabilityBindingRecord,
+    ContextUpdate, EdgeCommandMutation, EdgeCommandOutputChunk, EdgeCommandRecord,
+    EdgeCommandStatus, EdgeOutputStream, ExecutionJobFilter, ExecutionJobRecord,
     ExecutionJobStatus, ExecutionNodeMutation, ExecutionNodeRecord, ExecutionNodeStatus,
     ExecutionTargetAuthorizationFilter, ExecutionTargetAuthorizationMutation,
     ExecutionTargetAuthorizationRecord, ExecutionTargetAuthorizationScope, ExecutionTargetFilter,
@@ -95,6 +95,17 @@ fn custom_sdk_error(error: Box<dyn std::error::Error + Send + Sync>) -> SdkError
         Some(crate::context::CustomError::Invalid(_)) => SdkErrorCode::InvalidArgument,
         Some(crate::context::CustomError::CommandReuse) => SdkErrorCode::Conflict,
         _ => SdkErrorCode::Internal,
+    };
+    SdkError::new(code, error.to_string())
+}
+
+fn trajectory_commit_sdk_error(error: Box<dyn std::error::Error + Send + Sync>) -> SdkError {
+    let code = match error.downcast_ref::<crate::trajectory::TrajectoryCommitError>() {
+        Some(crate::trajectory::TrajectoryCommitError::NotFound(_)) => SdkErrorCode::NotFound,
+        Some(crate::trajectory::TrajectoryCommitError::InvalidArgument(_)) => {
+            SdkErrorCode::InvalidArgument
+        }
+        None => SdkErrorCode::Internal,
     };
     SdkError::new(code, error.to_string())
 }
@@ -683,6 +694,7 @@ pub struct CancelEdgeBackgroundExecutionCommand {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExecutionJobQuery {
+    pub cursor: Option<String>,
     pub context_id: Option<String>,
     pub session_id: Option<String>,
     pub thread_id: Option<String>,
@@ -952,7 +964,7 @@ impl MorphzSdk {
         self.runtime
             .commit_trajectory_verifier_result(input)
             .await
-            .map_err(SdkError::internal)
+            .map_err(trajectory_commit_sdk_error)
     }
 
     pub async fn commit_trajectory_reward_record(
@@ -962,7 +974,7 @@ impl MorphzSdk {
         self.runtime
             .commit_trajectory_reward_record(input)
             .await
-            .map_err(SdkError::internal)
+            .map_err(trajectory_commit_sdk_error)
     }
 
     pub fn derive_training_episode(
@@ -1420,18 +1432,6 @@ impl MorphzSdk {
         self.runtime.secret_backend_id()
     }
 
-    pub fn secret_backend_statuses(&self) -> Vec<crate::secret_store::SecretBackendStatus> {
-        self.runtime.secret_backend_statuses()
-    }
-
-    pub fn secret_import_candidates(
-        &self,
-    ) -> SdkResult<Vec<crate::secret_store::SecretImportCandidate>> {
-        self.runtime
-            .secret_import_candidates()
-            .map_err(SdkError::internal)
-    }
-
     pub fn recent_secret_usage(
         &self,
         limit: usize,
@@ -1441,9 +1441,56 @@ impl MorphzSdk {
             .map_err(SdkError::internal)
     }
 
-    pub fn list_managed_secrets(&self) -> SdkResult<Vec<crate::secret_store::ManagedSecret>> {
+    pub fn managed_secret_metadata(
+        &self,
+        name: &str,
+    ) -> SdkResult<Option<crate::secret_store::ManagedSecret>> {
         self.runtime
-            .list_managed_secrets()
+            .managed_secret_metadata(name)
+            .map_err(SdkError::internal)
+    }
+    pub fn list_managed_secrets(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> SdkResult<crate::memory::product_page::CursorPage<crate::secret_store::ManagedSecret>>
+    {
+        validate_product_page("managed-secrets".into(), cursor, limit)?;
+        self.runtime
+            .list_managed_secrets(cursor, limit)
+            .map_err(SdkError::internal)
+    }
+    pub fn secret_import_page(
+        &self,
+        backend: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> SdkResult<
+        crate::memory::product_page::CursorPage<crate::secret_store::SecretImportCandidate>,
+    > {
+        self.runtime
+            .secret_import_page(backend, cursor, limit)
+            .map_err(|error| {
+                let code = match error.downcast_ref::<crate::secret_store::SecretPageError>() {
+                    Some(crate::secret_store::SecretPageError::InvalidArgument(_)) => {
+                        SdkErrorCode::InvalidArgument
+                    }
+                    Some(crate::secret_store::SecretPageError::SourceChanged) => {
+                        SdkErrorCode::Conflict
+                    }
+                    _ => SdkErrorCode::Internal,
+                };
+                SdkError::new(code, error.to_string())
+            })
+    }
+    pub fn secret_backend_descriptors(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> SdkResult<crate::memory::product_page::CursorPage<serde_json::Value>> {
+        validate_product_page("secret-backends".into(), cursor, limit)?;
+        self.runtime
+            .secret_backend_descriptors(cursor, limit)
             .map_err(SdkError::internal)
     }
 
@@ -2823,6 +2870,8 @@ impl MorphzSdk {
         &self,
         context: NewCognitiveContext,
     ) -> SdkResult<CognitiveContextRecord> {
+        crate::memory::product_page::validate_title(&context.title)
+            .map_err(|e| SdkError::new(SdkErrorCode::InvalidArgument, e.to_string()))?;
         self.runtime
             .create_context(context)
             .await
@@ -2859,9 +2908,23 @@ impl MorphzSdk {
         &self,
         agent_id: &str,
         principal_scope: Option<&str>,
-    ) -> SdkResult<Vec<Custom>> {
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> SdkResult<crate::context::CustomPage> {
+        validate_product_page(
+            serde_json::to_string(&("custom", agent_id, principal_scope))
+                .map_err(SdkError::internal)?,
+            cursor,
+            limit,
+        )?;
+        crate::context::validate_key(&CustomKey {
+            agent_id: agent_id.into(),
+            namespace: "scope".into(),
+            principal_scope: principal_scope.map(str::to_owned),
+        })
+        .map_err(|e| SdkError::new(SdkErrorCode::InvalidArgument, e.to_string()))?;
         self.runtime
-            .list_custom(agent_id, principal_scope)
+            .custom_metadata_page(agent_id, principal_scope, cursor, limit)
             .await
             .map_err(custom_sdk_error)
     }
@@ -2902,8 +2965,10 @@ impl MorphzSdk {
         &self,
         agent_id: &str,
         principal_scope: Option<&str>,
-    ) -> SdkResult<Vec<AgentRomRecord>> {
-        self.list_custom_as_operator(agent_id, principal_scope)
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> SdkResult<crate::context::CustomPage> {
+        self.list_custom_as_operator(agent_id, principal_scope, cursor, limit)
             .await
     }
 
@@ -3466,22 +3531,30 @@ impl MorphzSdk {
         thread_id: Option<String>,
         target_id: Option<String>,
         active_only: bool,
-    ) -> SdkResult<Vec<CapabilityLeaseRecord>> {
-        if principal_id.trim().is_empty() {
+        cursor: Option<String>,
+        limit: usize,
+    ) -> SdkResult<crate::memory::RuntimeInventoryPage> {
+        let query = crate::memory::RuntimeInventoryQuery {
+            kind: crate::memory::RuntimeInventoryKind::Leases,
+            principal_id: principal_id.into(),
+            context_id: None,
+            thread_id,
+            target_id,
+            active_only,
+            cursor,
+            limit,
+        };
+        if !(1..=200).contains(&limit) {
             return Err(SdkError::new(
                 SdkErrorCode::InvalidArgument,
-                "Principal ID cannot be empty",
+                "invalid Lease page limit",
             ));
         }
+        query
+            .validate()
+            .map_err(|e| SdkError::new(SdkErrorCode::InvalidArgument, e.to_string()))?;
         self.runtime
-            .list_capability_leases(CapabilityLeaseFilter {
-                principal_id: Some(principal_id.to_string()),
-                thread_id,
-                target_id,
-                active_at: active_only.then(chrono::Utc::now),
-                limit: Some(1_000),
-                ..Default::default()
-            })
+            .read_operator_inventory_page(query)
             .await
             .map_err(SdkError::internal)
     }
@@ -4302,37 +4375,50 @@ impl MorphzSdk {
         &self,
         principal_id: &str,
         query: ExecutionJobQuery,
-    ) -> SdkResult<Vec<ExecutionJobRecord>> {
-        let limit = query.limit.unwrap_or(200).clamp(1, 1_000);
-        if query.thread_ids.len() > 100 || query.root_turn_ids.len() > 1024 {
+    ) -> SdkResult<crate::memory::product_page::CursorPage<crate::memory::job_header::JobHeader>>
+    {
+        let limit = query.limit.unwrap_or(100);
+        if !(1..=100).contains(&limit)
+            || query.thread_ids.len() > 100
+            || query.root_turn_ids.len() > 32
+        {
             return Err(SdkError::new(
                 SdkErrorCode::InvalidArgument,
-                "Execution query scope exceeds its bound",
+                "Job query exceeds its row or scope budget",
             ));
         }
-        let mut jobs = self
-            .runtime
-            .list_execution_jobs(ExecutionJobFilter {
-                context_id: query.context_id,
-                session_id: query.session_id,
-                thread_id: query.thread_id,
-                thread_ids: query.thread_ids,
-                root_turn_ids: query.root_turn_ids,
-                visible_principal_id: Some(principal_id.to_owned()),
-                include_legacy_principal: self.runtime.identity().principal_id == principal_id,
-                target_id: query.target_id,
-                status: query.status,
-                include_terminal: query.include_terminal,
-                newest_first: query.newest_first,
-                // Scope and reader identity are both applied before LIMIT.
-                limit: Some(limit),
-                ..Default::default()
-            })
+        let filter = ExecutionJobFilter {
+            context_id: query.context_id,
+            session_id: query.session_id,
+            thread_id: query.thread_id,
+            thread_ids: query.thread_ids,
+            root_turn_ids: query.root_turn_ids,
+            visible_principal_id: Some(principal_id.into()),
+            include_legacy_principal: self.runtime.identity().principal_id == principal_id,
+            target_id: query.target_id,
+            status: query.status,
+            include_terminal: query.include_terminal,
+            newest_first: query.newest_first,
+            limit: Some(limit),
+            ..Default::default()
+        };
+        if !filter.root_turn_ids.is_empty()
+            && (filter.context_id.is_none() || filter.session_id.is_none())
+        {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidArgument,
+                "Job roots require Context and Session scope",
+            ));
+        }
+        validate_product_page(
+            crate::memory::product_page::job_scope(&filter),
+            query.cursor.as_deref(),
+            limit,
+        )?;
+        self.runtime
+            .job_metadata_page(filter, query.cursor.as_deref(), limit)
             .await
-            .map_err(SdkError::internal)?;
-        jobs.retain(|job| self.execution_job_visible_to_principal(job, principal_id));
-        jobs.truncate(limit);
-        Ok(jobs)
+            .map_err(SdkError::internal)
     }
 
     pub async fn submit_artifact_transfer(
@@ -4711,6 +4797,8 @@ impl MorphzSdk {
         session: NewSession,
         evaluation: crate::memory::InitialSessionEvaluation,
     ) -> SdkResult<SessionRecord> {
+        crate::memory::product_page::validate_title(&session.title)
+            .map_err(|e| SdkError::new(SdkErrorCode::InvalidArgument, e.to_string()))?;
         if let Some(parent_session_id) = session.parent_session_id.as_deref() {
             self.authorize_session(&principal.principal_id, parent_session_id)
                 .await?;
@@ -4876,17 +4964,6 @@ impl MorphzSdk {
             .map_err(SdkError::internal)
     }
 
-    pub async fn list_sessions(
-        &self,
-        principal_id: &str,
-        include_archived: bool,
-    ) -> SdkResult<Vec<SessionRecord>> {
-        self.runtime
-            .list_principal_sessions(principal_id, include_archived)
-            .await
-            .map_err(SdkError::internal)
-    }
-
     pub async fn create_message_attachment_stage(
         &self,
         principal: &PrincipalAssertion,
@@ -4940,14 +5017,26 @@ impl MorphzSdk {
         principal: &PrincipalAssertion,
         session_id: &str,
         client_message_id: Option<&str>,
-    ) -> SdkResult<Vec<crate::model_input::MessageAttachmentStage>> {
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> SdkResult<crate::model_input::MessageAttachmentStagePage> {
         self.authorize_session(&principal.principal_id, session_id)
             .await?;
-        self.runtime
+        let page = self
+            .runtime
             .message_attachment_stages()
-            .list(&principal.principal_id, session_id, client_message_id)
+            .list(
+                &principal.principal_id,
+                session_id,
+                client_message_id,
+                cursor,
+                limit,
+            )
             .await
-            .map_err(classify_message_attachment_stage_error)
+            .map_err(classify_message_attachment_stage_error)?;
+        self.authorize_session(&principal.principal_id, session_id)
+            .await?;
+        Ok(page)
     }
 
     pub async fn upload_message_attachment_stage<S, B, E>(
@@ -5583,7 +5672,11 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            sdk.list_sessions("principal-a", false).await.unwrap().len(),
+            sdk.list_sessions_page("principal-a", Default::default())
+                .await
+                .unwrap()
+                .sessions
+                .len(),
             1
         );
         let parent_error = sdk
@@ -5617,23 +5710,115 @@ mod tests {
             1
         );
         assert_eq!(
-            sdk.list_sessions(&default_principal.principal_id, false)
+            sdk.list_sessions_page(&default_principal.principal_id, Default::default())
                 .await
                 .unwrap()
+                .sessions
                 .len(),
             1
         );
         assert_eq!(
-            sdk.list_sessions(&default_principal.principal_id, false)
+            sdk.list_sessions_page(&default_principal.principal_id, Default::default())
                 .await
-                .unwrap()[0]
+                .unwrap()
+                .sessions[0]
                 .id,
             "session-legacy-unbound"
         );
         assert_eq!(
-            sdk.list_sessions("principal-a", false).await.unwrap().len(),
+            sdk.list_sessions_page("principal-a", Default::default())
+                .await
+                .unwrap()
+                .sessions
+                .len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn session_directory_sdk_preserves_scope_and_explicit_continuation() {
+        use crate::memory::{RuntimeDirectoryKind, RuntimeDirectoryQuery};
+        let (_database, sdk) = thread_family_sdk_fixture().await;
+        for index in 0..4 {
+            sdk.create_session(
+                principal("family-owner-a"),
+                NewSession {
+                    id: format!("page-sdk-{index}"),
+                    agent_id: "family-sdk-agent".into(),
+                    context_id: "family-sdk-context".into(),
+                    parent_session_id: None,
+                    title: format!("Page {index}"),
+                    mount_kind: SessionMountKind::ExistingContext,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let query = RuntimeDirectoryQuery {
+            // A caller cannot use this shared query type to change the SDK's
+            // selected directory or authenticated participant scope.
+            kind: RuntimeDirectoryKind::Agents,
+            principal_id: Some("family-owner-b".into()),
+            context_id: Some("family-sdk-context".into()),
+            limit: 2,
+            ..Default::default()
+        };
+        let mut page = sdk
+            .list_sessions_page("family-owner-a", query.clone())
+            .await
+            .unwrap();
+        assert_eq!(page.sessions.len(), 2);
+        assert!(page.has_more);
+        assert!(page.next_cursor.is_some());
+        assert!(page.agents.is_empty() && page.contexts.is_empty());
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            ids.extend(page.sessions.iter().map(|session| session.id.clone()));
+            if !page.has_more {
+                break;
+            }
+            let cursor = page.next_cursor.take().expect("a continuation is explicit");
+            page = sdk
+                .list_sessions_page(
+                    "family-owner-a",
+                    RuntimeDirectoryQuery {
+                        cursor: Some(cursor),
+                        ..query.clone()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        assert!(!page.has_more);
+        assert!(page.next_cursor.is_none());
+        ids.sort();
+        assert_eq!(
+            ids,
+            [
+                "family-sdk-a",
+                "page-sdk-0",
+                "page-sdk-1",
+                "page-sdk-2",
+                "page-sdk-3"
+            ]
+        );
+        let foreign = sdk
+            .list_sessions_page("family-owner-b", query.clone())
+            .await
+            .unwrap();
+        assert_eq!(foreign.sessions.len(), 1);
+        assert_eq!(foreign.sessions[0].id, "family-sdk-b");
+        assert!(!foreign.has_more);
+        let invalid = sdk
+            .list_sessions_page(
+                "family-owner-a",
+                RuntimeDirectoryQuery {
+                    cursor: Some("not-a-runtime-cursor".into()),
+                    ..query
+                },
+            )
+            .await;
+        assert!(invalid.is_err());
     }
 
     #[tokio::test]
@@ -5921,4 +6106,11 @@ mod tests {
             .unwrap();
         assert_eq!(received.id, "event-stream-a");
     }
+}
+
+fn validate_product_page(scope: String, cursor: Option<&str>, limit: usize) -> SdkResult<()> {
+    crate::memory::product_page::ReadPage::new(scope, cursor.map(str::to_owned), limit)
+        .key()
+        .map_err(|e| SdkError::new(SdkErrorCode::InvalidArgument, e.to_string()))?;
+    Ok(())
 }

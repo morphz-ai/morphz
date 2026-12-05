@@ -261,11 +261,10 @@ async fn run() -> Result<(), StoreError> {
     startup_phase("recovery_commit");
     let bind = required("MORPHZ_BIND")?;
     let gate = Arc::new(HostRequestGate::default());
-    Server::new(runtime.clone(), defaults)
+    let server = Server::new(runtime.clone(), defaults)
         .with_identity(gateway_identity)
-        .with_host_request_gate(gate.clone())
-        .start(&bind)
-        .await?;
+        .with_host_request_gate(gate.clone());
+    server.start(&bind).await?;
     startup_phase("http_ready");
     tracing::info!(
         event_code = "host.ready",
@@ -274,15 +273,45 @@ async fn run() -> Result<(), StoreError> {
     );
     let mut last_park_probe = Instant::now();
     let mut park_probe_interval = compute_policy.idle_timeout();
+    let shutdown = async {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        #[cfg(unix)]
+        let terminate = async {
+            if let Ok(mut sigterm) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            {
+                sigterm.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        #[cfg(not(unix))]
+        let terminate = std::future::pending::<()>();
+        tokio::select! {
+            () = ctrl_c => {},
+            () = terminate => {},
+        }
+    };
+    tokio::pin!(shutdown);
     loop {
         tokio::select! {
-            result = tokio::signal::ctrl_c() => { result?; return Ok(()); },
+            () = &mut shutdown => {
+                tracing::info!(event_code = "host.shutdown_signal", "Hosted Runtime received shutdown signal; draining HTTP server");
+                server.shutdown(Duration::from_secs(5)).await;
+                return Ok(());
+            },
             result = &mut observer_task => {
                 result??;
+                server.shutdown(Duration::from_secs(2)).await;
                 return Err("host observer stopped; process must be replaced".into());
             },
             () = tokio::time::sleep(Duration::from_millis(100)) => {
-                if store.ownership_lost() { return Err("compute ownership lost; process must be replaced".into()); }
+                if store.ownership_lost() {
+                    server.shutdown(Duration::from_secs(1)).await;
+                    return Err("compute ownership lost; process must be replaced".into());
+                }
                 // A busy native owner must not cause a Store scan every 100ms.
                 // Always-on only disables automatic idle park. The ownership
                 // check above still stops obsolete or administratively fenced
@@ -294,6 +323,7 @@ async fn run() -> Result<(), StoreError> {
                         if store.try_park(|| runtime.hosted_process_is_quiescent()).await? {
                             attempt.commit();
                             tracing::info!(event_code = "host.parked", "Runtime quiescence and next deadline committed; exiting idle compute");
+                            server.shutdown(Duration::from_secs(2)).await;
                             return Ok(());
                         }
                     }

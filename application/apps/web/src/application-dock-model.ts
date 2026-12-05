@@ -3,6 +3,7 @@ import {
   terminalApplication,
   readerApplication,
   scriptStudioApplication,
+  writingApplication,
   type ApplicationCatalogEntry,
 } from "../../../packages/core/src/applications.js";
 import type { Workspace } from "../../../packages/core/src/model.js";
@@ -20,6 +21,7 @@ export function authorizedApplications(
     browserApplication,
     readerApplication,
     scriptStudioApplication,
+    writingApplication,
     terminalApplication,
   ];
   const builtinKeys = new Set(builtins.map(applicationKey));

@@ -28,6 +28,7 @@ import {
   objectsApplication,
   readerApplication,
   scriptStudioApplication,
+  writingApplication,
 } from "../../../packages/core/src/applications.js";
 import {
   DomainError,
@@ -2335,6 +2336,7 @@ export class ApplicationSession {
                 terminalApplication,
                 readerApplication,
                 scriptStudioApplication,
+                writingApplication,
               ].find(
                 (item) =>
                   item.id === op.application!.id &&
@@ -2346,7 +2348,7 @@ export class ApplicationSession {
                   "当前应用版本不可用，请刷新工作台后重试；草稿已保留。",
                 );
               const instanceId =
-                manifest.id === objectsApplication.id
+                manifest.id === objectsApplication.id || manifest.id === writingApplication.id
                   ? domain.instanceIds.objects
                   : manifest.id === browserApplication.id
                     ? domain.instanceIds.browser
@@ -2363,7 +2365,7 @@ export class ApplicationSession {
               await domain.platform.authorizeApplicationProject(
                 actor,
                 instanceId,
-                manifest.id,
+                manifest.id === writingApplication.id ? objectsApplication.id : manifest.id,
                 op.projectId,
               );
               return {

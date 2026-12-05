@@ -100,6 +100,9 @@ impl HostRequestGate {
             active: AtomicBool::new(true),
         })
     }
+    pub fn is_parking(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).parking
+    }
     pub fn begin_park(self: &Arc<Self>, idle: Duration) -> Option<ParkAttempt> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
@@ -265,6 +268,7 @@ pub async fn gate_request(
         },
         None => gate.enter(
             request.uri().path() != "/health"
+                && request.uri().path() != "/ready"
                 && !is_passive_edge_request(request.method().as_str(), request.uri().path()),
         ),
     };

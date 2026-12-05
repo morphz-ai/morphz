@@ -46,6 +46,7 @@ export const applicationManifestSchema = z
             "script-studio",
             "reader",
             "terminal",
+            "writing",
           ]),
           presentation: z.enum(["workspace", "immersive"]).optional(),
         })
@@ -231,6 +232,18 @@ export const browserApplication: ApplicationManifest = {
   permissions: ["input.compose"],
   harness: null,
   ui: { type: "builtin", view: "browser", presentation: "workspace" },
+};
+
+export const writingApplication: ApplicationManifest = {
+  format: applicationManifestFormat,
+  id: "morphz.writing",
+  version: "1.0.0",
+  title: "写作",
+  description: "写文稿，与 Morphz 一起续写、校对和找灵感。",
+  icon: "document",
+  permissions: ["artifacts.read", "artifacts.write", "input.compose"],
+  harness: null,
+  ui: { type: "builtin", view: "writing", presentation: "workspace" },
 };
 
 export const terminalApplication: ApplicationManifest = {

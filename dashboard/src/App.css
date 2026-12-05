@@ -1806,7 +1806,11 @@ button.history-hint:disabled { cursor: wait; opacity: .7; }
 .kernel-diagnostics .admission-board { margin: 10px 0 0; }
 
 .causal-thread-list { max-height: min(68vh, 820px); overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-soft); scrollbar-color: var(--line-strong) var(--surface-soft); scrollbar-width: thin; }
+.credentials-view .history-more,
+.execution-plane-list .history-more,
 .causal-thread-list .history-more { display: block; margin: 12px auto; padding: 7px 12px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); color: var(--text-secondary); font: 650 10px/1 var(--mono); cursor: pointer; }
+.credentials-view .history-more:hover:not(:disabled),
+.execution-plane-list .history-more:hover:not(:disabled),
 .causal-thread-list .history-more:hover { border-color: var(--accent); color: var(--accent-strong); }
 .thread-phase-group > header { display: flex; align-items: center; gap: 8px; padding: 8px 15px; border-bottom: 1px solid var(--line); background: var(--surface); color: var(--faint); font: 700 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
 .thread-phase-group > header span { min-width: 18px; padding: 3px 5px; border-radius: 999px; background: var(--surface-raised); color: var(--text-secondary); text-align: center; }

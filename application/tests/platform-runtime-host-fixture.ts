@@ -30,7 +30,7 @@ export async function platformRuntimeHostFixture(
         response.setHeader("Content-Type", "application/json");
         if (request.url === "/api/status")
           response.end(JSON.stringify({ model: "isolated-model" }));
-        else if (request.url === "/api/runtime/inference")
+        else if (request.url === "/api/admin/inference")
           response.end(
             JSON.stringify({
               model: "isolated-model",

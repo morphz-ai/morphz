@@ -17,7 +17,7 @@ test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: "wait" });
 });
 
-test("活动结束保留对勾但不隐藏失败，步骤按真实时间正序且失败回执仍可见", async ({
+test("活动结束保留对勾且失败回执仍可见，步骤按创建时间倒序", async ({
   page,
 }, info) => {
   const threads: ExecutionActivity["threads"] = [];
@@ -141,10 +141,10 @@ test("活动结束保留对勾但不隐藏失败，步骤按真实时间正序�
   await ended.click();
   const rows = panel.locator(".execution-job");
   const expected = [
-    "TEST-system-first",
-    "TEST-z-nanos-first",
-    "TEST-a-nanos-second",
     "TEST-last-failed",
+    "TEST-a-nanos-second",
+    "TEST-z-nanos-first",
+    "TEST-system-first",
   ];
   await expect(rows).toHaveCount(4);
   expect(
@@ -152,12 +152,10 @@ test("活动结束保留对勾但不隐藏失败，步骤按真实时间正序�
       elements.map((element) => element.getAttribute("data-job-id")),
     ),
   ).toEqual(expected);
-  await expect(rows.first().locator("header strong")).toHaveText(
-    "读取系统版本",
-  );
-  await expect(rows.last().locator(".job-status")).toHaveText("失败");
-  await expect(rows.last().locator(".delivery-error")).toHaveText("连接超时");
-  await expect(rows.last().getByLabel("返回结果解读")).toHaveText(
+  await expect(rows.last().locator("header strong")).toHaveText("读取系统版本");
+  await expect(rows.first().locator(".job-status")).toHaveText("失败");
+  await expect(rows.first().locator(".delivery-error")).toHaveText("连接超时");
+  await expect(rows.first().getByLabel("返回结果解读")).toHaveText(
     "真实调用返回连接超时",
   );
   await expect(panel.locator(".execution-history-bound")).toHaveCount(0);
@@ -166,7 +164,7 @@ test("活动结束保留对勾但不隐藏失败，步骤按真实时间正序�
   await panel
     .getByRole("button", { name: "刷新执行记录", exact: true })
     .click();
-  await expect(rows.last().getByLabel("返回结果解读")).toHaveText(
+  await expect(rows.first().getByLabel("返回结果解读")).toHaveText(
     "刷新后的回执解读仍然指出连接超时",
   );
   expect(
@@ -175,9 +173,9 @@ test("活动结束保留对勾但不隐藏失败，步骤按真实时间正序�
     ),
   ).toEqual(expected);
   await panel.screenshot({
-    path: info.outputPath("ended-check-chronological-steps.png"),
+    path: info.outputPath("ended-check-newest-steps.png"),
   });
-  const error = rows.last().locator(".delivery-error");
+  const error = rows.first().locator(".delivery-error");
   await error.scrollIntoViewIfNeeded();
   await expect(error).toBeInViewport({ ratio: 1 });
   await panel.screenshot({
@@ -185,9 +183,7 @@ test("活动结束保留对勾但不隐藏失败，步骤按真实时间正序�
   });
 });
 
-test("读取上限仍保留，移除最近项数文案；刷新与步骤标题同轴且顺序不变", async ({
-  page,
-}) => {
+test("刷新保留最新步骤在顶部，单击后只续读更早的一页", async ({ page }) => {
   await mockPlatformConversation(page, () => ({
     inputs: [],
     runtime: {
@@ -216,7 +212,16 @@ test("读取上限仍保留，移除最近项数文案；刷新与步骤标题�
   await page.route("**/api/executions?*", (route) => {
     expect(route.request().method()).toBe("GET");
     reads.push(route.request().url());
-    return route.fulfill({ json: { jobs, approvals: [], limit: 3 } });
+    const cursor = new URL(route.request().url()).searchParams.get("jobCursor");
+    if (cursor !== null) expect(cursor).toBe("older-page");
+    return route.fulfill({
+      json: {
+        jobs: cursor === null ? jobs.slice(0, 2) : jobs.slice(2),
+        approvals: [],
+        limit: 2,
+        nextJobCursor: cursor === null ? "older-page" : null,
+      },
+    });
   });
   await page.goto("/");
   await openExecutionPanel(page);
@@ -247,6 +252,18 @@ test("读取上限仍保留，移除最近项数文案；刷新与步骤标题�
       .evaluateAll((elements) =>
         elements.map((element) => element.getAttribute("data-job-id")),
       ),
-  ).toEqual(["TEST-recent-0", "TEST-recent-1", "TEST-recent-2"]);
+  ).toEqual(["TEST-recent-2", "TEST-recent-1"]);
+  const afterRefresh = reads.length;
+  const loadMore = panel.getByRole("button", { name: "加载更多执行记录" });
+  await loadMore.click();
+  await expect(loadMore).toHaveCount(0);
+  expect(reads).toHaveLength(afterRefresh + 1);
+  expect(
+    await panel
+      .locator(".execution-job")
+      .evaluateAll((elements) =>
+        elements.map((element) => element.getAttribute("data-job-id")),
+      ),
+  ).toEqual(["TEST-recent-2", "TEST-recent-1", "TEST-recent-0"]);
   await expect(panel).not.toContainText("完整执行过程");
 });

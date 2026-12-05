@@ -1552,8 +1552,10 @@ async fn assert_execution_records(
         )
         .await
         .unwrap();
-    assert_eq!(physical.len(), 3);
+    assert!(!physical.has_more);
+    assert_eq!(physical.items.len(), 3);
     assert!(physical
+        .items
         .iter()
         .all(|job| job.initiating_principal_id.as_deref() == Some(HUMAN)));
     assert_eq!(

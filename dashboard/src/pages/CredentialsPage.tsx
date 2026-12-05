@@ -30,8 +30,9 @@ interface ManagedSecret {
 interface SecretBackendStatus {
   id: string
   storage_kind: string
-  available: boolean
-  writable: boolean
+  available: boolean | null
+  writable: boolean | null
+  checked?: boolean
   supports_import: boolean
   detail: string
 }
@@ -53,6 +54,10 @@ interface SecretUseAuditRecord {
 }
 
 interface SecretCatalogResponse {
+  has_more: boolean
+  next_cursor: string | null
+  backends_has_more?: boolean
+  backends_next_cursor?: string | null
   secrets: ManagedSecret[]
   default_value_backend: string
   backends: SecretBackendStatus[]
@@ -76,6 +81,8 @@ interface CredentialsPageProps {
 }
 
 const EMPTY_CATALOG: SecretCatalogResponse = {
+  has_more: false,
+  next_cursor: null,
   secrets: [],
   default_value_backend: '',
   backends: [],
@@ -84,11 +91,16 @@ const EMPTY_CATALOG: SecretCatalogResponse = {
 }
 
 const EMPTY_SCOPES: SecretScopeOptions = {
-  has_more: false, next_cursor: null,
+  has_more: false,
+  next_cursor: null,
   contexts: [],
   sessions: [],
   objectives: [],
   execution_targets: [],
+}
+
+function mergeRows<T>(before: T[], rows: T[], key: (row: T) => string) {
+  return [...new Map([...before, ...rows].map(row => [key(row), row])).values()]
 }
 
 export function CredentialsPage({ api, contextId, principalId }: CredentialsPageProps) {
@@ -107,55 +119,192 @@ export function CredentialsPage({ api, contextId, principalId }: CredentialsPage
   const [scopeBusy, setScopeBusy] = useState(false)
   const scopeSequence = useRef(0)
 
-  const refresh = useCallback(async () => {
-    setLoading(true)
-    try {
-      const nextCatalog = await api.get<SecretCatalogResponse>('/api/runtime/secrets')
-      setCatalog(nextCatalog)
-      setBackend(current => (
-        nextCatalog.backends.some(item => item.id === current)
-          ? current
-          : nextCatalog.default_value_backend || nextCatalog.backends[0]?.id || ''
-      ))
-      setError('')
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason))
-    } finally {
-      setLoading(false)
-    }
-  }, [api])
+  const catalogSequence = useRef(0)
+  const collectionSequences = useRef({ imports: 0, backends: 0, usage: 0 })
+  const auditSection = useRef<HTMLElement>(null)
+  const [usageLoaded, setUsageLoaded] = useState(false)
+  const [importsLoaded, setImportsLoaded] = useState(false)
+  const [importBusy, setImportBusy] = useState(false)
+  const usageRequested = useRef(false)
+  const invalidateCatalogReads = useCallback(() => {
+    catalogSequence.current++
+    collectionSequences.current.imports++
+    collectionSequences.current.backends++
+    collectionSequences.current.usage++
+  }, [])
+  const invalidateImportReads = useCallback(() => {
+    collectionSequences.current.imports++
+  }, [])
+
+  const [importPage, setImportPage] = useState({ has_more: false, next_cursor: null as string | null })
+  const refresh = useCallback(
+    async (cursor = '') => {
+      const sequence = ++catalogSequence.current
+      setLoading(true)
+      try {
+        const params = new URLSearchParams({ limit: '50' })
+        if (cursor) params.set('cursor', cursor)
+        const next = await api.get<SecretCatalogResponse>(`/api/admin/secrets?${params}`)
+        if (sequence !== catalogSequence.current) return
+        if (
+          next.secrets.length > 50 ||
+          next.has_more !== Boolean(next.next_cursor) ||
+          (next.has_more && next.next_cursor === cursor)
+        )
+          throw new Error('Secret continuation did not advance')
+        setCatalog(before => ({
+          ...before,
+          ...next,
+          secrets: cursor ? mergeRows(before.secrets, next.secrets, row => row.name) : next.secrets,
+          backends: cursor ? before.backends : next.backends,
+          import_candidates: before.import_candidates,
+          recent_usage: before.recent_usage,
+        }))
+        if (!cursor) setBackend(current => current || next.default_value_backend || next.backends[0]?.id || '')
+        setError('')
+      } catch (reason) {
+        if (sequence === catalogSequence.current) setError(reason instanceof Error ? reason.message : String(reason))
+      } finally {
+        if (sequence === catalogSequence.current) setLoading(false)
+      }
+    },
+    [api],
+  )
+
+  const loadCollection = useCallback(
+    async (collection: 'imports' | 'backends' | 'usage', cursor = '', importBackend = '') => {
+      const sequence = ++collectionSequences.current[collection]
+      const params = new URLSearchParams({ collection, limit: '50' })
+      if (collection === 'imports') {
+        if (!importBackend) return
+        params.set('backend', importBackend)
+      }
+      if (cursor) params.set('cursor', cursor)
+      if (collection === 'imports') setImportBusy(true)
+      try {
+        const next = await api.get<SecretCatalogResponse>(`/api/admin/secrets?${params}`)
+        if (sequence !== collectionSequences.current[collection]) return
+        if (next.has_more && (!next.next_cursor || next.next_cursor === cursor))
+          throw new Error('Secret collection continuation did not advance')
+        if (collection === 'imports') {
+          setCatalog(before => ({
+            ...before,
+            import_candidates: cursor
+              ? mergeRows(before.import_candidates, next.import_candidates, row => `${row.value_backend}:${row.name}`)
+              : next.import_candidates,
+          }))
+          setImportPage({ has_more: next.has_more, next_cursor: next.next_cursor })
+          setImportsLoaded(true)
+        } else if (collection === 'backends') {
+          setCatalog(before => ({
+            ...before,
+            backends: mergeRows(before.backends, next.backends, row => row.id),
+            backends_has_more: next.has_more,
+            backends_next_cursor: next.next_cursor,
+          }))
+        } else {
+          setCatalog(before => ({ ...before, recent_usage: next.recent_usage }))
+          setUsageLoaded(true)
+        }
+        setError('')
+      } catch (reason) {
+        if (sequence === collectionSequences.current[collection])
+          setError(reason instanceof Error ? reason.message : String(reason))
+      } finally {
+        if (collection === 'imports' && sequence === collectionSequences.current.imports) setImportBusy(false)
+      }
+    },
+    [api],
+  )
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void refresh()
     }, 0)
-    return () => window.clearTimeout(timer)
-  }, [refresh])
-
-  const loadScopePage = useCallback(async (cursor = '') => {
-    if (scopeKind === 'runtime') return
-    const sequence = ++scopeSequence.current
-    const params = new URLSearchParams({scope_kind: scopeKind, limit: '50', principal_id: principalId})
-    if (scopeKind === 'session' || scopeKind === 'objective') params.set('context_id', contextId)
-    if (cursor) params.set('cursor', cursor)
-    setScopeBusy(true)
-    try {
-      const page = await api.get<SecretScopeOptions>(`/api/runtime/secrets/scope-options?${params}`)
-      if (sequence !== scopeSequence.current) return
-      if (page.has_more && (!page.next_cursor || page.next_cursor === cursor)) throw new Error('Scope continuation did not advance')
-      const merge = <T extends {id: string}>(before: T[], rows: T[]) => [...new Map([...before, ...rows].map(row => [row.id, row])).values()]
-      setScopeOptions(before => !cursor ? page : {...page,
-        contexts: merge(before.contexts, page.contexts), sessions: merge(before.sessions, page.sessions),
-        objectives: merge(before.objectives, page.objectives), execution_targets: merge(before.execution_targets, page.execution_targets)})
-    } catch (reason) {
-      if (sequence === scopeSequence.current) setError(reason instanceof Error ? reason.message : String(reason))
-    } finally {if (sequence === scopeSequence.current) setScopeBusy(false)}
-  }, [api, contextId, principalId, scopeKind])
-
-  const invalidateScopeReads = useCallback(() => {scopeSequence.current++}, [])
+    return () => {
+      window.clearTimeout(timer)
+      invalidateCatalogReads()
+    }
+  }, [refresh, invalidateCatalogReads])
+  const importSupported = catalog.backends.find(item => item.id === backend)?.supports_import ?? false
   useEffect(() => {
-    const timer = window.setTimeout(() => {setScopeOptions(EMPTY_SCOPES); void loadScopePage()}, 0)
-    return () => {window.clearTimeout(timer); invalidateScopeReads()}
+    const sequence = ++collectionSequences.current.imports
+    if (mode !== 'import' || !backend) return
+    const timer = window.setTimeout(() => {
+      if (sequence !== collectionSequences.current.imports) return
+      setCatalog(before => ({ ...before, import_candidates: [] }))
+      setImportPage({ has_more: false, next_cursor: null })
+      setImportsLoaded(false)
+      setImportBusy(false)
+      if (importSupported) void loadCollection('imports', '', backend)
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      invalidateImportReads()
+    }
+  }, [mode, backend, importSupported, loadCollection, invalidateImportReads])
+  useEffect(() => {
+    const element = auditSection.current
+    if (!element || loading || usageLoaded || usageRequested.current) return
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        observer.disconnect()
+        usageRequested.current = true
+        void loadCollection('usage')
+      }
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [loading, usageLoaded, loadCollection])
+
+  const loadScopePage = useCallback(
+    async (cursor = '') => {
+      if (scopeKind === 'runtime') return
+      const sequence = ++scopeSequence.current
+      const params = new URLSearchParams({ scope_kind: scopeKind, limit: '50', principal_id: principalId })
+      if (scopeKind === 'session' || scopeKind === 'objective') params.set('context_id', contextId)
+      if (cursor) params.set('cursor', cursor)
+      setScopeBusy(true)
+      try {
+        const page = await api.get<SecretScopeOptions>(`/api/admin/secrets/scope-options?${params}`)
+        if (sequence !== scopeSequence.current) return
+        if (page.has_more && (!page.next_cursor || page.next_cursor === cursor))
+          throw new Error('Scope continuation did not advance')
+        const merge = <T extends { id: string }>(before: T[], rows: T[]) => [
+          ...new Map([...before, ...rows].map(row => [row.id, row])).values(),
+        ]
+        setScopeOptions(before =>
+          !cursor
+            ? page
+            : {
+                ...page,
+                contexts: merge(before.contexts, page.contexts),
+                sessions: merge(before.sessions, page.sessions),
+                objectives: merge(before.objectives, page.objectives),
+                execution_targets: merge(before.execution_targets, page.execution_targets),
+              },
+        )
+      } catch (reason) {
+        if (sequence === scopeSequence.current) setError(reason instanceof Error ? reason.message : String(reason))
+      } finally {
+        if (sequence === scopeSequence.current) setScopeBusy(false)
+      }
+    },
+    [api, contextId, principalId, scopeKind],
+  )
+
+  const invalidateScopeReads = useCallback(() => {
+    scopeSequence.current++
+  }, [])
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setScopeOptions(EMPTY_SCOPES)
+      void loadScopePage()
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      invalidateScopeReads()
+    }
   }, [loadScopePage, invalidateScopeReads])
 
   const availableImportCandidates = useMemo(
@@ -206,8 +355,8 @@ export function CredentialsPage({ api, contextId, principalId }: CredentialsPage
   useEffect(() => {
     if (mode !== 'import') return
     const timer = window.setTimeout(() => {
-      const selected = availableImportCandidates.find(candidate => candidate.name === name)
-        ?? availableImportCandidates[0]
+      const selected =
+        availableImportCandidates.find(candidate => candidate.name === name) ?? availableImportCandidates[0]
       setName(selected?.name ?? '')
       if (selected) setBackend(selected.value_backend)
       setValue('')
@@ -225,14 +374,28 @@ export function CredentialsPage({ api, contextId, principalId }: CredentialsPage
         scope_id: scopeKind === 'runtime' ? undefined : scopeId,
         value_backend: backend,
       }
-      if (mode === 'import') {
-        await api.command('/api/runtime/secrets/import', 'POST', payload)
-      } else {
-        await api.command('/api/runtime/secrets', 'POST', { ...payload, value })
-      }
+      const receipt =
+        mode === 'import'
+          ? await api.command<ManagedSecret>('/api/admin/secrets/import', 'POST', payload)
+          : await api.command<ManagedSecret>('/api/admin/secrets', 'POST', { ...payload, value })
+      if (
+        !receipt ||
+        receipt.name !== payload.name ||
+        typeof receipt.secret_ref !== 'string' ||
+        typeof receipt.updated_at !== 'string'
+      )
+        throw new Error('Secret command receipt is invalid; the outcome must be checked before retrying')
+      catalogSequence.current++
+      collectionSequences.current.imports++
+      setCatalog(before => ({
+        ...before,
+        secrets: mergeRows(before.secrets, [receipt], row => row.name),
+        import_candidates: before.import_candidates.filter(row => row.name !== receipt.name),
+      }))
       setName('')
       setValue('')
-      await refresh()
+      setLoading(false)
+      setImportBusy(false)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {
@@ -244,8 +407,15 @@ export function CredentialsPage({ api, contextId, principalId }: CredentialsPage
     setBusy(true)
     setError('')
     try {
-      await api.command(`/api/runtime/secrets/${encodeURIComponent(secretName)}`, 'DELETE')
-      await refresh()
+      const receipt = await api.command<{ deleted: boolean }>(
+        `/api/admin/secrets/${encodeURIComponent(secretName)}`,
+        'DELETE',
+      )
+      if (!receipt || typeof receipt.deleted !== 'boolean')
+        throw new Error('Secret deletion receipt is invalid; check the outcome before retrying')
+      catalogSequence.current++
+      setCatalog(before => ({ ...before, secrets: before.secrets.filter(row => row.name !== secretName) }))
+      setLoading(false)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {
@@ -263,10 +433,8 @@ export function CredentialsPage({ api, contextId, principalId }: CredentialsPage
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
-  const backendLabel = (item: SecretBackendStatus) => t(
-    `credentials.backends.${item.storage_kind}`,
-    { defaultValue: item.id },
-  )
+  const backendLabel = (item: SecretBackendStatus) =>
+    t(`credentials.backends.${item.storage_kind}`, { defaultValue: item.id })
   const selectedBackend = catalog.backends.find(item => item.id === backend)
 
   return (
@@ -277,14 +445,27 @@ export function CredentialsPage({ api, contextId, principalId }: CredentialsPage
           <h1>{t('credentials.heading')}</h1>
           <p>{t('credentials.description')}</p>
         </div>
-        <button type="button" onClick={() => void refresh()}>
+        <button
+          type="button"
+          onClick={() => {
+            void refresh()
+            if (mode === 'import' && importSupported) void loadCollection('imports', '', backend)
+            const rect = auditSection.current?.getBoundingClientRect()
+            if (rect && rect.top < window.innerHeight && rect.bottom > 0) {
+              usageRequested.current = true
+              void loadCollection('usage')
+            }
+          }}
+        >
           <RefreshCw size={14} /> {t('credentials.refresh')}
         </button>
       </header>
 
       <section className="credential-backends">
         <header>
-          <span><HardDrive size={15} /> {t('credentials.valueBackends')}</span>
+          <span>
+            <HardDrive size={15} /> {t('credentials.valueBackends')}
+          </span>
           <small>{t('credentials.backendChoiceHint')}</small>
         </header>
         <div>
@@ -302,24 +483,49 @@ export function CredentialsPage({ api, contextId, principalId }: CredentialsPage
               role="button"
               tabIndex={0}
             >
-              <span className={item.available ? 'is-available' : 'is-unavailable'}>
-                {item.available ? <CheckCircle2 size={15} /> : <TriangleAlert size={15} />}
+              <span
+                className={item.available === null ? undefined : item.available ? 'is-available' : 'is-unavailable'}
+              >
+                {item.available === null ? (
+                  <HardDrive size={15} />
+                ) : item.available ? (
+                  <CheckCircle2 size={15} />
+                ) : (
+                  <TriangleAlert size={15} />
+                )}
               </span>
               <div>
                 <strong>{backendLabel(item)}</strong>
                 <code>{item.id}</code>
                 <p>{item.detail}</p>
               </div>
-              <em>{item.available ? t('credentials.available') : t('credentials.unavailable')}</em>
+              <em>
+                {item.available === null
+                  ? t('credentials.notChecked')
+                  : item.available
+                    ? t('credentials.available')
+                    : t('credentials.unavailable')}
+              </em>
             </article>
           ))}
         </div>
+        {catalog.backends_has_more && (
+          <button
+            className="history-more"
+            type="button"
+            onClick={() => void loadCollection('backends', catalog.backends_next_cursor ?? '')}
+          >
+            {t('header.loadMorePrincipals')}
+          </button>
+        )}
       </section>
 
       <section className="credential-editor">
         <header>
           <div>
-            <span><KeyRound size={15} /> {t('credentials.editor')}</span>
+            <span>
+              <KeyRound size={15} /> {t('credentials.editor')}
+            </span>
             <small>{t('credentials.writeOnly')}</small>
           </div>
           <nav aria-label={t('credentials.mode')}>
@@ -337,7 +543,8 @@ export function CredentialsPage({ api, contextId, principalId }: CredentialsPage
             <select value={backend} onChange={event => setBackend(event.target.value)}>
               {catalog.backends.map(item => (
                 <option key={item.id} value={item.id}>
-                  {backendLabel(item)}{item.available ? '' : ` · ${t('credentials.unavailable')}`}
+                  {backendLabel(item)}
+                  {item.available === false ? ` · ${t('credentials.unavailable')}` : ''}
                 </option>
               ))}
             </select>
@@ -347,11 +554,18 @@ export function CredentialsPage({ api, contextId, principalId }: CredentialsPage
             {mode === 'import' ? (
               <select value={name} onChange={event => setName(event.target.value)}>
                 {availableImportCandidates.map(candidate => (
-                  <option key={`${candidate.value_backend}:${candidate.name}`} value={candidate.name}>{candidate.name}</option>
+                  <option key={`${candidate.value_backend}:${candidate.name}`} value={candidate.name}>
+                    {candidate.name}
+                  </option>
                 ))}
               </select>
             ) : (
-              <input autoComplete="off" placeholder="SERVICE_API_TOKEN" value={name} onChange={event => setName(event.target.value.toUpperCase())} />
+              <input
+                autoComplete="off"
+                placeholder="SERVICE_API_TOKEN"
+                value={name}
+                onChange={event => setName(event.target.value.toUpperCase())}
+              />
             )}
           </label>
           {mode === 'store' && (
@@ -369,27 +583,68 @@ export function CredentialsPage({ api, contextId, principalId }: CredentialsPage
           )}
           <label>
             <span>{t('credentials.scope')}</span>
-            <select value={scopeKind} onChange={event => {setScopeId(''); setScopeKind(event.target.value as SecretScopeKind)}}>
+            <select
+              value={scopeKind}
+              onChange={event => {
+                setScopeId('')
+                setScopeKind(event.target.value as SecretScopeKind)
+              }}
+            >
               {(['runtime', 'context', 'session', 'objective', 'execution_target'] as SecretScopeKind[]).map(scope => (
-                <option key={scope} value={scope}>{t(`runtime.secretScopes.${scope}`)}</option>
+                <option key={scope} value={scope}>
+                  {t(`runtime.secretScopes.${scope}`)}
+                </option>
               ))}
             </select>
           </label>
           {scopeKind !== 'runtime' && (
             <label className="credential-scope-entity">
               <span>{t('credentials.scopeEntity')}</span>
-              <select title={selectedScopeOptions.find(item => item.id === scopeId)?.label} value={scopeId} onChange={event => setScopeId(event.target.value)}>
-                {scopeId && !selectedScopeOptions.some(item => item.id === scopeId) && <option value={scopeId}>{scopeId}</option>}
-                {selectedScopeOptions.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+              <select
+                title={selectedScopeOptions.find(item => item.id === scopeId)?.label}
+                value={scopeId}
+                onChange={event => setScopeId(event.target.value)}
+              >
+                {scopeId && !selectedScopeOptions.some(item => item.id === scopeId) && (
+                  <option value={scopeId}>{scopeId}</option>
+                )}
+                {selectedScopeOptions.map(item => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
               </select>
-              {scopeOptions.has_more && <button className="history-more" type="button" disabled={scopeBusy} onClick={() => void loadScopePage(scopeOptions.next_cursor ?? '')}>{t('header.loadMorePrincipals')}</button>}
+              {scopeOptions.has_more && (
+                <button
+                  className="history-more"
+                  type="button"
+                  disabled={scopeBusy}
+                  onClick={() => void loadScopePage(scopeOptions.next_cursor ?? '')}
+                >
+                  {t('header.loadMorePrincipals')}
+                </button>
+              )}
               {scopeId && <code title={scopeId}>{scopeId}</code>}
             </label>
           )}
         </div>
-        {mode === 'import' && availableImportCandidates.length === 0 && (
-          <p className="credential-empty-note">{t('credentials.noImportCandidates')}</p>
+        {mode === 'import' && importPage.has_more && (
+          <button
+            className="history-more"
+            type="button"
+            disabled={importBusy}
+            onClick={() => void loadCollection('imports', importPage.next_cursor ?? '', backend)}
+          >
+            {t('header.loadMorePrincipals')}
+          </button>
         )}
+        {mode === 'import' &&
+          importsLoaded &&
+          !importBusy &&
+          !importPage.has_more &&
+          availableImportCandidates.length === 0 && (
+            <p className="credential-empty-note">{t('credentials.noImportCandidates')}</p>
+          )}
         {backend === 'morphz_env_file' && (
           <p className="credential-plaintext-warning">
             <TriangleAlert size={14} /> {t('credentials.plaintextWarning')}
@@ -400,13 +655,14 @@ export function CredentialsPage({ api, contextId, principalId }: CredentialsPage
           <button
             className="credential-primary-action"
             disabled={
-              busy
-              || !backend
-              || !selectedBackend?.available
-              || !selectedBackend.writable
-              || !name.trim()
-              || (mode === 'store' && !value)
-              || (scopeKind !== 'runtime' && !scopeId)
+              busy ||
+              !backend ||
+              !selectedBackend ||
+              selectedBackend.available === false ||
+              selectedBackend.writable === false ||
+              !name.trim() ||
+              (mode === 'store' && !value) ||
+              (scopeKind !== 'runtime' && !scopeId)
             }
             type="button"
             onClick={() => void submit()}
@@ -419,7 +675,9 @@ export function CredentialsPage({ api, contextId, principalId }: CredentialsPage
 
       <section className="credential-catalog">
         <header>
-          <span><FileKey2 size={15} /> {t('credentials.catalog')}</span>
+          <span>
+            <FileKey2 size={15} /> {t('credentials.catalog')}
+          </span>
           <b>{catalog.secrets.length}</b>
         </header>
         <div>
@@ -433,32 +691,56 @@ export function CredentialsPage({ api, contextId, principalId }: CredentialsPage
                 {t(`runtime.secretScopes.${secret.scope_kind}`)}
                 {secret.scope_id ? ` · ${shortId(secret.scope_id)}` : ''}
               </span>
-              <small>{secret.value_backend} · {formatAgo(secret.updated_at, t)}</small>
+              <small>
+                {secret.value_backend} · {formatAgo(secret.updated_at, t)}
+              </small>
               <nav>
-                <button type="button" title={t('credentials.rotate')} onClick={() => rotate(secret)}><RotateCw size={13} /></button>
-                <button type="button" title={t('runtime.revoke')} onClick={() => void revoke(secret.name)}><Trash2 size={13} /></button>
+                <button type="button" title={t('credentials.rotate')} onClick={() => rotate(secret)}>
+                  <RotateCw size={13} />
+                </button>
+                <button type="button" title={t('runtime.revoke')} onClick={() => void revoke(secret.name)}>
+                  <Trash2 size={13} />
+                </button>
               </nav>
             </article>
           ))}
           {!loading && catalog.secrets.length === 0 && <p>{t('runtime.noSecrets')}</p>}
+          {catalog.has_more && (
+            <button
+              className="history-more"
+              type="button"
+              disabled={loading}
+              onClick={() => void refresh(catalog.next_cursor ?? '')}
+            >
+              {t('header.loadMorePrincipals')}
+            </button>
+          )}
         </div>
       </section>
 
-      <section className="credential-audit">
+      <section className="credential-audit" ref={auditSection}>
         <header>
-          <span><ShieldCheck size={15} /> {t('credentials.recentUsage')}</span>
+          <span>
+            <ShieldCheck size={15} /> {t('credentials.recentUsage')}
+          </span>
           <small>{t('credentials.auditHint')}</small>
         </header>
         <div>
           {catalog.recent_usage.map((record, index) => (
             <article key={`${record.used_at}:${record.name}:${index}`}>
               <strong>{record.name}</strong>
-              <span>{record.context_id ? `${t('runtime.secretScopes.context')} ${shortId(record.context_id)}` : t('runtime.secretScopes.runtime')}</span>
-              <span>{record.session_id ? `${t('runtime.secretScopes.session')} ${shortId(record.session_id)}` : '—'}</span>
+              <span>
+                {record.context_id
+                  ? `${t('runtime.secretScopes.context')} ${shortId(record.context_id)}`
+                  : t('runtime.secretScopes.runtime')}
+              </span>
+              <span>
+                {record.session_id ? `${t('runtime.secretScopes.session')} ${shortId(record.session_id)}` : '—'}
+              </span>
               <small>{formatAgo(record.used_at, t)}</small>
             </article>
           ))}
-          {!loading && catalog.recent_usage.length === 0 && <p>{t('credentials.noUsage')}</p>}
+          {usageLoaded && catalog.recent_usage.length === 0 && <p>{t('credentials.noUsage')}</p>}
         </div>
       </section>
     </section>

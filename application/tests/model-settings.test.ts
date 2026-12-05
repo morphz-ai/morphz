@@ -107,7 +107,7 @@ async function fixture() {
       return;
     }
     const json = (value: unknown) => res.end(JSON.stringify(value));
-    if (req.url === "/api/runtime/providers") {
+    if (req.url === "/api/admin/providers") {
       const { existing: _removed, ...remaining } = providers.auth_accounts;
       return json({
         ...providers,
@@ -115,7 +115,7 @@ async function fixture() {
       });
     }
     if (
-      req.url === "/api/runtime/providers/accounts/existing" &&
+      req.url === "/api/admin/providers/accounts/existing" &&
       req.method === "DELETE"
     ) {
       if (state.deleteStatus !== 200) {
@@ -132,7 +132,7 @@ async function fixture() {
         credential: secret,
       });
     }
-    if (req.url === "/api/runtime/response-annotations") {
+    if (req.url === "/api/admin/response-annotations") {
       if (body) {
         const data = JSON.parse(body);
         if (
@@ -151,7 +151,7 @@ async function fixture() {
       }
       return json({ mode: state.annotations });
     }
-    if (req.url === "/api/runtime/providers/accounts/existing/connection")
+    if (req.url === "/api/admin/providers/accounts/existing/connection")
       return json({
         account_id: "existing",
         base_url: "https://example.com/v1",
@@ -164,14 +164,14 @@ async function fixture() {
         api_key: secret,
         credential_ref: secret,
       });
-    if (req.url === "/api/runtime/providers/oauth/services")
+    if (req.url === "/api/admin/providers/oauth/services")
       return json({
         services: [
           { id: "codex", auth_adapter: "codex-oauth" },
           { id: "xai", auth_adapter: "xai-oauth" },
         ],
       });
-    if (req.url === "/api/runtime/inference") {
+    if (req.url === "/api/admin/inference") {
       if (body) {
         const data = JSON.parse(body);
         state.model = data.model;
@@ -191,9 +191,9 @@ async function fixture() {
         ],
       });
     }
-    if (req.url === "/api/runtime/providers/discover-models")
+    if (req.url === "/api/admin/providers/discover-models")
       return json({ models: ["second", "first", "second"] });
-    if (req.url === "/api/runtime/providers/oauth/start")
+    if (req.url === "/api/admin/providers/oauth/start")
       return json({
         login_id: "login-1",
         account_id: "new-account",
@@ -202,7 +202,7 @@ async function fixture() {
         poll_interval_secs: 2,
         flow: "authorization_code_pkce",
       });
-    if (req.url === "/api/runtime/providers/oauth/login-1/continue") {
+    if (req.url === "/api/admin/providers/oauth/login-1/continue") {
       if (req.method === "DELETE") {
         res.writeHead(204);
         res.end();
@@ -413,7 +413,7 @@ test("account deletion verifies the selected snapshot, uses the existing Runtime
     assert.deepEqual(writes, [
       {
         method: "DELETE",
-        path: "/api/runtime/providers/accounts/existing",
+        path: "/api/admin/providers/accounts/existing",
         body: undefined,
       },
     ]);

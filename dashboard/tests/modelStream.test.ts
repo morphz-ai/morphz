@@ -686,3 +686,21 @@ test('reasoning summary follows the exact terminal model attempt across protocol
     undefined,
   )
 })
+
+
+test('partial observation pages preserve already accepted live attempts; only a complete snapshot can establish absence', () => {
+  let state = createLiveModelState('session-a')
+  state = modelStreamReducer(state, {type:'stream_batch',sessionId:'session-a',nowMs:1,items:[stream('attempt-a','dialogue-a',{kind:'started'}),stream('attempt-b','work-b',{kind:'started'})]})
+  state = modelStreamReducer(state, {type:'snapshot',sessionId:'session-a',nowMs:2,complete:false,items:[]})
+  assert.deepEqual(Object.keys(state.attempts).sort(), ['attempt-a','attempt-b'])
+  state = modelStreamReducer(state, {type:'snapshot',sessionId:'session-a',nowMs:3,complete:true,items:[]})
+  assert.deepEqual(Object.keys(state.attempts), [])
+})
+
+
+test('a partial observation page establishes absence only for its selected activations', () => {
+  let state = createLiveModelState('session-a')
+  state = modelStreamReducer(state, {type:'stream_batch',sessionId:'session-a',nowMs:1,items:[stream('attempt-a','dialogue-a',{kind:'started'}),stream('attempt-b','work-b',{kind:'started'})]})
+  state = modelStreamReducer(state, {type:'snapshot',sessionId:'session-a',nowMs:2,complete:false,coveredActivationIds:['dialogue-a'],items:[]})
+  assert.deepEqual(Object.keys(state.attempts), ['attempt-b'])
+})

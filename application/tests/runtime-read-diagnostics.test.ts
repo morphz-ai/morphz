@@ -35,7 +35,7 @@ test("a Session delta timeout preserves healthy transport, exact cursor and read
       const path = new URL(String(url)).pathname;
       if (path === "/api/status")
         return Response.json({ model: "isolated-model" });
-      if (path === "/api/runtime/inference")
+      if (path === "/api/admin/inference")
         return Response.json({
           model: "isolated-model",
           models: ["isolated-model"],

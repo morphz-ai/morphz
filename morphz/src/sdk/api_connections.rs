@@ -80,10 +80,10 @@ impl MorphzSdk {
         let name = credential
             .filter(|c| c.source == CredentialSource::Env)
             .and_then(|c| c.name.as_deref());
-        let secret = self
-            .list_managed_secrets()?
-            .into_iter()
-            .find(|s| Some(s.name.as_str()) == name);
+        let secret = name
+            .map(|name| self.managed_secret_metadata(name))
+            .transpose()?
+            .flatten();
         let key_editable = name.is_some()
             && secret
                 .as_ref()
@@ -194,10 +194,7 @@ impl MorphzSdk {
                     .name
                     .clone()
                     .expect("validated credential");
-                let existing = self
-                    .list_managed_secrets()?
-                    .into_iter()
-                    .find(|s| s.name == name);
+                let existing = self.managed_secret_metadata(&name)?;
                 let backend = existing
                     .map(|s| s.value_backend)
                     .or_else(|| account.secret_backend.clone())

@@ -8,6 +8,7 @@ import {
   readerApplication,
   scriptStudioApplication,
   objectsApplication,
+  writingApplication,
 } from "../packages/core/src/applications.js";
 import {
   AppIcon,
@@ -23,6 +24,7 @@ const builtins = [
   readerApplication,
   scriptStudioApplication,
   terminalApplication,
+  writingApplication,
 ];
 
 function artworkWithoutInstanceIds(markup: string) {
@@ -37,11 +39,12 @@ test("bundled applications have separate identities independent of host accents"
   assert.equal(applicationIdentity(browserApplication), "browser");
   assert.equal(applicationIdentity(readerApplication), "reader");
   assert.equal(applicationIdentity(scriptStudioApplication), "studio");
+  assert.equal(applicationIdentity(writingApplication), "writing");
   assert.equal(applicationIdentity(objectsApplication), undefined);
   assert.equal(
     new Set(Object.values(applicationIdentities).map((x) => x.field.join()))
       .size,
-    4,
+    5,
   );
 });
 
@@ -175,6 +178,7 @@ test("bundled images use fresh independent fields and simple opaque foregrounds"
     browser: ["#268bff", "#1655dd"],
     reader: ["#ffab45", "#f9792d"],
     studio: ["#a06cff", "#7050e8"],
+    writing: ["#249e91", "#147374"],
   };
   const shapes = new Set<string>();
   for (const app of builtins) {

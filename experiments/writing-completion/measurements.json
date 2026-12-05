@@ -1,0 +1,356 @@
+{
+  "date": "2026-11-22",
+  "scope": "One model, one real native memory snapshot, one dedicated TEST Session; sequential order, no independent-sample or p95 claim.",
+  "sourceMindRevision": 1016,
+  "stats": {
+    "samples": 6,
+    "firstTextMedianMs": 4928.295562500001,
+    "commitMedianMs": 5570.533958,
+    "inputTokensTotal": 1029818,
+    "outputTokensTotal": 3273,
+    "reasoningTokensTotal": 3118
+  },
+  "samples": [
+    {
+      "id": "scene",
+      "title": "场景续写",
+      "status": "completed",
+      "candidate": "她塞进大衣内袋，指尖在信封边缘停留片刻，才转身踩着积水往巷子深处走去。",
+      "metrics": {
+        "subscribedMs": 10.83966700000002,
+        "receiptMs": 68.42416700000001,
+        "firstTextMs": 5344.787625,
+        "firstUsableMs": 5461.454875,
+        "commitMs": 6249.218417,
+        "finishedMs": 6251.876625
+      },
+      "usage": [
+        {
+          "input_tokens": 169669,
+          "uncached_input_tokens": 107205,
+          "cached_input_tokens": 62464,
+          "output_tokens": 466,
+          "reasoning_tokens": 440,
+          "total_tokens": 170135,
+          "raw": [
+            {
+              "input_tokens": 169669,
+              "input_tokens_details": {
+                "cached_tokens": 62464
+              },
+              "output_tokens": 466,
+              "output_tokens_details": {
+                "reasoning_tokens": 440
+              },
+              "total_tokens": 170135
+            }
+          ]
+        }
+      ],
+      "draftUpdates": 6,
+      "requestedModel": "deepseek-v4.1-flash-1017",
+      "actualModel": "deepseek-v4.1-flash-1017",
+      "effort": "max",
+      "mechanicalChecks": {
+        "checksPassed": true,
+        "failures": [],
+        "characters": 35,
+        "humanReviewRequired": true
+      }
+    },
+    {
+      "id": "suffix",
+      "title": "光标中段衔接",
+      "status": "completed",
+      "candidate": "巷口有人低声哼着，调子走了样，词却一句不差",
+      "metrics": {
+        "subscribedMs": 17.5595000000003,
+        "receiptMs": 51.59754199999952,
+        "firstTextMs": 5879.437667,
+        "firstUsableMs": 5880.452125,
+        "commitMs": 6719.176084000001,
+        "finishedMs": 6726.923500000001
+      },
+      "usage": [
+        {
+          "input_tokens": 170469,
+          "uncached_input_tokens": 107493,
+          "cached_input_tokens": 62976,
+          "output_tokens": 740,
+          "reasoning_tokens": 721,
+          "total_tokens": 171209,
+          "raw": [
+            {
+              "input_tokens": 170469,
+              "input_tokens_details": {
+                "cached_tokens": 62976
+              },
+              "output_tokens": 740,
+              "output_tokens_details": {
+                "reasoning_tokens": 721
+              },
+              "total_tokens": 171209
+            }
+          ]
+        }
+      ],
+      "draftUpdates": 5,
+      "requestedModel": "deepseek-v4.1-flash-1017",
+      "actualModel": "deepseek-v4.1-flash-1017",
+      "effort": "max",
+      "mechanicalChecks": {
+        "checksPassed": true,
+        "failures": [],
+        "characters": 21,
+        "humanReviewRequired": true
+      }
+    },
+    {
+      "id": "timeline",
+      "title": "时间线约束",
+      "status": "completed",
+      "candidate": "裹紧棉袄，骑车赶到县邮电局，在长话窗口排了半个多小时，才把电话打进姐姐的宿舍楼。",
+      "metrics": {
+        "subscribedMs": 1.723375000001397,
+        "receiptMs": 18.39983300000131,
+        "firstTextMs": 4272.614041999999,
+        "firstUsableMs": 4274.365583000001,
+        "commitMs": 4941.569667000002,
+        "finishedMs": 4942.2917080000025
+      },
+      "usage": [
+        {
+          "input_tokens": 171248,
+          "uncached_input_tokens": 107760,
+          "cached_input_tokens": 63488,
+          "output_tokens": 469,
+          "reasoning_tokens": 438,
+          "total_tokens": 171717,
+          "raw": [
+            {
+              "input_tokens": 171248,
+              "input_tokens_details": {
+                "cached_tokens": 63488
+              },
+              "output_tokens": 469,
+              "output_tokens_details": {
+                "reasoning_tokens": 438
+              },
+              "total_tokens": 171717
+            }
+          ]
+        }
+      ],
+      "draftUpdates": 6,
+      "requestedModel": "deepseek-v4.1-flash-1017",
+      "actualModel": "deepseek-v4.1-flash-1017",
+      "effort": "max",
+      "mechanicalChecks": {
+        "checksPassed": true,
+        "failures": [],
+        "characters": 40,
+        "humanReviewRequired": true
+      }
+    },
+    {
+      "id": "memory-product",
+      "title": "真实记忆中的产品",
+      "status": "completed",
+      "candidate": "记忆该归用户所有：写了什么、改过什么、为什么改，都留下痕迹，也都能撤回。",
+      "metrics": {
+        "subscribedMs": 1.6338749999995343,
+        "receiptMs": 24.877166000002035,
+        "firstTextMs": 4661.055875000002,
+        "firstUsableMs": 4661.134666000002,
+        "commitMs": 5377.166291000001,
+        "finishedMs": 5378.190000000002
+      },
+      "usage": [
+        {
+          "input_tokens": 172024,
+          "uncached_input_tokens": 107768,
+          "cached_input_tokens": 64256,
+          "output_tokens": 441,
+          "reasoning_tokens": 415,
+          "total_tokens": 172465,
+          "raw": [
+            {
+              "input_tokens": 172024,
+              "input_tokens_details": {
+                "cached_tokens": 64256
+              },
+              "output_tokens": 441,
+              "output_tokens_details": {
+                "reasoning_tokens": 415
+              },
+              "total_tokens": 172465
+            }
+          ]
+        }
+      ],
+      "draftUpdates": 5,
+      "requestedModel": "deepseek-v4.1-flash-1017",
+      "actualModel": "deepseek-v4.1-flash-1017",
+      "effort": "max",
+      "mechanicalChecks": {
+        "checksPassed": true,
+        "failures": [],
+        "characters": 36,
+        "humanReviewRequired": true
+      }
+    },
+    {
+      "id": "memory-voice",
+      "title": "记忆中的表达偏好",
+      "status": "completed",
+      "candidate": "有不同意见就直接说，别为了顺我的意思绕路；对不上的地方，我们摊开改。",
+      "metrics": {
+        "subscribedMs": 1.908791999998357,
+        "receiptMs": 22.347207999999227,
+        "firstTextMs": 4284.011332999999,
+        "firstUsableMs": 4284.440500000001,
+        "commitMs": 4497.239125,
+        "finishedMs": 4497.712667
+      },
+      "usage": [
+        {
+          "input_tokens": 172805,
+          "uncached_input_tokens": 108293,
+          "cached_input_tokens": 64512,
+          "output_tokens": 433,
+          "reasoning_tokens": 407,
+          "total_tokens": 173238,
+          "raw": [
+            {
+              "input_tokens": 172805,
+              "input_tokens_details": {
+                "cached_tokens": 64512
+              },
+              "output_tokens": 433,
+              "output_tokens_details": {
+                "reasoning_tokens": 407
+              },
+              "total_tokens": 173238
+            }
+          ]
+        }
+      ],
+      "draftUpdates": 5,
+      "requestedModel": "deepseek-v4.1-flash-1017",
+      "actualModel": "deepseek-v4.1-flash-1017",
+      "effort": "max",
+      "mechanicalChecks": {
+        "checksPassed": true,
+        "failures": [],
+        "characters": 34,
+        "humanReviewRequired": true
+      }
+    },
+    {
+      "id": "argument",
+      "title": "论述接续",
+      "status": "completed",
+      "candidate": "让作者不必反复交代设定、核对细节、提防前后矛盾，把力气留给他自己才做得了的判断。",
+      "metrics": {
+        "subscribedMs": 4.363499999999476,
+        "receiptMs": 21.923917000000074,
+        "firstTextMs": 5195.535250000001,
+        "firstUsableMs": 5196.033125000002,
+        "commitMs": 5763.901624999999,
+        "finishedMs": 5764.407082999998
+      },
+      "usage": [
+        {
+          "input_tokens": 173603,
+          "uncached_input_tokens": 108835,
+          "cached_input_tokens": 64768,
+          "output_tokens": 724,
+          "reasoning_tokens": 697,
+          "total_tokens": 174327,
+          "raw": [
+            {
+              "input_tokens": 173603,
+              "input_tokens_details": {
+                "cached_tokens": 64768
+              },
+              "output_tokens": 724,
+              "output_tokens_details": {
+                "reasoning_tokens": 697
+              },
+              "total_tokens": 174327
+            }
+          ]
+        }
+      ],
+      "draftUpdates": 7,
+      "requestedModel": "deepseek-v4.1-flash-1017",
+      "actualModel": "deepseek-v4.1-flash-1017",
+      "effort": "max",
+      "mechanicalChecks": {
+        "checksPassed": true,
+        "failures": [],
+        "characters": 40,
+        "humanReviewRequired": true
+      }
+    },
+    {
+      "id": "original-app",
+      "title": "原 Morphz 内置浏览器实测",
+      "status": "completed",
+      "candidate": "她没有起身，只用指腹把翘起的封口一点点压平，又对着门缝漏进的天光看了许久，才把它塞进贴身的口袋。",
+      "metrics": {
+        "subscribedMs": 18.079749999997148,
+        "receiptMs": 77.76137500000186,
+        "firstTextMs": 7509.802833000002,
+        "firstUsableMs": 7510.593499999995,
+        "commitMs": 8302.677375,
+        "finishedMs": 8305.837583
+      },
+      "usage": [
+        {
+          "input_tokens": 174375,
+          "uncached_input_tokens": 108839,
+          "cached_input_tokens": 65536,
+          "output_tokens": 471,
+          "reasoning_tokens": 435,
+          "total_tokens": 174846,
+          "raw": [
+            {
+              "input_tokens": 174375,
+              "input_tokens_details": {
+                "cached_tokens": 65536
+              },
+              "output_tokens": 471,
+              "output_tokens_details": {
+                "reasoning_tokens": 435
+              },
+              "total_tokens": 174846
+            }
+          ]
+        }
+      ],
+      "draftUpdates": 10,
+      "requestedModel": "deepseek-v4.1-flash-1017",
+      "actualModel": "deepseek-v4.1-flash-1017",
+      "effort": "max",
+      "mechanicalChecks": {
+        "checksPassed": true,
+        "failures": [],
+        "characters": 48,
+        "humanReviewRequired": true
+      }
+    }
+  ],
+  "preflightFailure": {
+    "status": "client-integration-failure",
+    "cause": "An ordinary chat/assistant_call with an empty tool_calls list was mistaken for physical tool work. Fixed and regression-tested before the six-case baseline.",
+    "metrics": {
+      "firstTextMs": 5292.514125,
+      "finishedMs": 5495.688417
+    },
+    "inputTokens": 169083,
+    "outputTokens": 349,
+    "reasoningTokens": 321,
+    "cancelConfirmed": true
+  }
+}

@@ -96,6 +96,20 @@ export class DashboardApiClient {
     return this.readJson<T>(path, response, true)
   }
 
+  async issueAuthTicket(
+    purpose: 'ws' | 'resource' = 'ws',
+    options: Pick<RequestInit, 'signal'> = {},
+  ): Promise<string | undefined> {
+    if (!this.token) return undefined
+    const result = await this.command<{ ticket: string }>(
+      '/api/auth/ticket',
+      'POST',
+      { purpose },
+      options,
+    )
+    return result?.ticket || undefined
+  }
+
   async upload<T>(path: string, body: BodyInit, offset: number): Promise<T> {
     const response = await this.response(path, {
       method: 'PUT',

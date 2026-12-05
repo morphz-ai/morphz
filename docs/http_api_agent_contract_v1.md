@@ -2,7 +2,7 @@
 
 > 本文描述适合外部客户端和 AI agent 使用的稳定最小接口面：Context、Session、Message、Event 和单 Session WebSocket；同时定义只面向 Runtime Operator 的只读全局 Overview。
 > 实现依据：`morphz/src/web.rs`、`morphz/src/sdk.rs`、`sdk/typescript/src/index.ts`。  
-> 最后按实现重新导出：2026-09-02。
+> 基础导出：2026-09-02；分页与订阅说明按实现核对：2026-11-16。
 > `/api/execution-*`、`/api/edge/*`、`/api/objectives`、Inspector/调度/记忆维护等端点属于内部控制面，不在本文的兼容性承诺内。
 
 ## 1. 给调用方的最短说明
@@ -14,7 +14,8 @@ Morphz 是异步会话 Runtime。调用方应：
 3. 为每条用户消息生成唯一且可重试复用的 `client_message_id`。
 4. 有文件时先流式上传到 `/attachment-stages`；随后
    `POST /api/sessions/{session_id}/messages`，`202` 只表示消息已接受，不表示模型已回答。
-5. 使用事件轮询或 WebSocket 等待 `topic == "chat/reply"`，并读取 `payload.text`。
+5. 建立 WebSocket 订阅，再以有界 Event History 读取闭合初始/重连缺口；等待
+   `topic == "chat/reply"`，读取 `payload.text`。健康连接不定时轮询数据库或 HTTP。
 6. WebSocket 断线、丢事件或进程重启后，以 HTTP Event History 作为权威恢复来源。
 
 如果只需实现一个最小客户端，只实现以下四个调用即可：
@@ -253,12 +254,21 @@ POST /api/sessions
 ### 列出、读取和更新 Session
 
 ```http
-GET /api/sessions?include_archived=false
+GET /api/sessions?include_archived=false&limit=50
 ```
 
 ```json
-{ "sessions": [/* Session */] }
+{
+  "sessions": [/* Session */],
+  "has_more": true,
+  "next_cursor": "<Runtime continuation>"
+}
 ```
+
+`limit` 默认 50，最多 200。仅在需要下一页时传入上次的 `cursor`，并保留相同的筛选
+和身份范围。`has_more=false` 时 `next_cursor=null`。不要循环读尽所有页来绘制首屏。
+TypeScript `listSessions(principal, { includeArchived, cursor, limit })` 返回完整页对象；
+SDK 不展开为全量数组。
 
 ```http
 GET /api/sessions/{session_id}
@@ -498,17 +508,23 @@ GET /api/sessions/{session_id}/events?before_sequence=1000&limit=200
 ```json
 {
   "events": [/* Event */],
-  "next_before_sequence": 800
+  "next_before_sequence": 800,
+  "latest_sequence": 999
 }
 ```
 
-增量消费算法：
+按需读取与订阅：
 
-1. 将本地 `last_sequence` 初始设为 `0`。
-2. 请求 `after_sequence=last_sequence`。
-3. 按 `sequence` 处理事件，并更新最大值。
-4. 没有终态时继续轮询（建议带退避和整体超时）。
-5. 收到目标回合的 `chat/reply`、`chat/no_reply` 或明确失败事件后停止等待。
+1. 先建立单 Session 订阅，再读取最新有界页或从已接受游标闭合重连缺口；不要从
+   `0` 扫完整历史来绘制首屏。首次订阅收到的并发变化不能被较旧首屏覆盖。
+2. `after_sequence` 用于初始/重连缺口的有限补读，按 `sequence` 更新已接受游标；
+   健康空闲没有新的读取需求，不定时调用 Event History。
+3. 用户向上阅读时才用 `before_sequence=next_before_sequence` 请求更早的一页。
+4. `scope=main` 只读主对话；`scope=discussion&discussion_id=...` 只读指定讨论；
+   身份仍来自经过认证的入口，游标或 discussion ID 不能授予读取权限。
+5. TypeScript `sessionEvents` 返回完整页；省略的限制使用 Runtime 默认值。未知结果、
+   故障或权限错误应保留原游标与诊断，不转换成「没有更多消息」。
+6. 用 `root_turn_id` 分清并发回合；`chat/reply`、`chat/no_reply` 和明确失败分别处理。
 
 ### 消息时间线与原始输入归属
 
@@ -876,8 +892,8 @@ WebSocket 则把 principal_id 和 token 放进 query string。
    [{"name":"image.png","media_type":"image/png","data_base64":"..."}]。
    最多 8 个附件，单个解码后 20 MiB、合计 40 MiB；也允许 text="" 的纯附件消息。
    202/200 仅表示已接受；网络失败必须复用同一个 client_message_id 重试。
-4. 用 GET /api/sessions/{id}/events?after_sequence={cursor}&limit=200 读取事件，
-   或订阅 /ws?session_id={id} 降低延迟。
+4. 先订阅 /ws?session_id={id}，再用一次有界 Event History 读取闭合初始缺口；
+   重连从已接受的 cursor 补缺。健康空闲不轮询；更早消息仅按需读取。
 5. 只把 topic=chat/reply 的 payload.text 当作最终文字答复；
    chat/progress 和 runtime/model_stream 都不是最终答复。
 6. 用 event.sequence 保存持久游标。WebSocket 断线后通过 HTTP events 补漏。

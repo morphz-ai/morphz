@@ -7,6 +7,8 @@
 //! explicit product configuration; merely defining a PostgreSQL URL never
 //! changes the active backend.
 
+mod stage_catalog;
+
 use crate::config::CognitiveStoreBackend;
 use crate::context_store::{ContextStateCommit, ContextStateHead, ContextStateRecord};
 use crate::event::Event;
@@ -51,9 +53,9 @@ use std::sync::Arc;
 use tokio::sync::Notify;
 
 type StoreError = Box<dyn std::error::Error + Send + Sync>;
-super::discussions::discussion_migration!(sqlx::Postgres, false);
-super::discussions::discussion_projection!(sqlx::Postgres);
-super::discussions::discussion_reads!(sqlx::Postgres);
+super::lanes::lane_migration!(sqlx::Postgres, false);
+super::lanes::lane_projection!(sqlx::Postgres);
+super::lanes::lane_reads!(sqlx::Postgres);
 
 // Stable database-scoped lock for schema installation. It is held on a
 // dedicated connection so a Store configured with a one-connection pool can
@@ -638,8 +640,14 @@ impl PostgresStore {
                 .await?;
             store
                 .run_versioned_migration(
-                    "20261104_01_comment_discussions",
-                    migrate_comment_discussions(&store.pool),
+                    "20261205_01_session_lanes",
+                    migrate_session_lanes(&store.pool),
+                )
+                .await?;
+            store
+                .run_versioned_migration(
+                    super::lanes::SESSION_LANE_PAYLOAD_MIGRATION,
+                    super::lanes::migrate_session_lane_payloads_postgres(&store.pool),
                 )
                 .await?;
             store
@@ -771,6 +779,7 @@ impl PostgresStore {
                     crate::memory::directory::index::postgres(&store.pool),
                 )
                 .await?;
+            store.run_versioned_migration("20261116_01_product_pages", crate::memory::product_page::postgres(&store.pool)).await?;
             store.run_versioned_migration(
                 "20261101_03_session_priority_index",
                 crate::memory::directory::priority::postgres(&store.pool),
@@ -2369,7 +2378,7 @@ impl PostgresStore {
         ] {
             sqlx::query(statement).execute(&self.pool).await?;
         }
-        migrate_comment_discussions(&self.pool).await?;
+        migrate_session_lanes(&self.pool).await?;
         // Only the derived input identity changed. Keep every immutable Event
         // and rebuild its client-visible index key from that source.
         sqlx::query("DELETE FROM session_message_timeline WHERE display_kind = 'input'")
@@ -4764,6 +4773,11 @@ impl ContextCapabilityBindingStore for PostgresStore {
 
 #[async_trait::async_trait]
 impl StorageMaintenanceStore for PostgresStore {
+    async fn readiness_probe(&self) -> Result<(), StoreError> {
+        let _: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&self.pool).await?;
+        Ok(())
+    }
+
     async fn prune_transient_storage(
         &self,
         policy: TransientStorageRetention,
@@ -5186,7 +5200,7 @@ async fn project_session_timeline_in_tx(
 ) -> Result<(), StoreError> {
     use super::session_timeline::MutationKind;
 
-    project_event_discussion_route(tx, event).await?;
+    project_event_lane_route(tx, event).await?;
     let Some(entry) = super::session_timeline::classify(event, sequence) else {
         return Ok(());
     };
@@ -5273,7 +5287,7 @@ async fn project_session_timeline_in_tx(
             }
         }
     }
-    project_discussion_in_transaction(tx, event, &entry).await?;
+    project_lane_in_transaction(tx, event, &entry).await?;
     Ok(())
 }
 
@@ -5883,8 +5897,8 @@ impl EventStore for PostgresStore {
         if filter.main_presentation_only {
             builder.push(" AND main_presentation = 1");
         }
-        if let Some(discussion) = filter.discussion_id.as_ref() {
-            builder.push(" AND discussion_id = ").push_bind(discussion);
+        if let Some(lane) = filter.lane_id.as_ref() {
+            builder.push(" AND lane_id = ").push_bind(lane);
         }
         if filter.main_conversation_only {
             let topics = crate::sdk::conversation_event_topics()
@@ -6542,26 +6556,21 @@ async fn finish_pg_recall_claim(
 
 #[async_trait::async_trait]
 impl super::SessionTimelineStore for PostgresStore {
-    async fn discussion_message_chunk(
+    async fn lane_message_chunk(
         &self,
         session: &str,
         principal: Option<&str>,
-        discussion: &str,
+        lane: &str,
         entry: &str,
         event: &str,
         offset: i64,
-    ) -> Result<Option<crate::discussion::MessageChunk>, Box<dyn std::error::Error + Send + Sync>>
-    {
-        if self
-            .session_discussion(session, principal, discussion)
-            .await?
-            .is_none()
-        {
+    ) -> Result<Option<crate::lane::MessageChunk>, Box<dyn std::error::Error + Send + Sync>> {
+        if self.session_lane(session, principal, lane).await?.is_none() {
             return Err(crate::steering::conflict(
-                "Discussion is unavailable in this scope",
+                "Lane is unavailable in this scope",
             ));
         }
-        read_discussion_chunk(&self.pool, session, discussion, entry, event, offset).await
+        read_lane_chunk(&self.pool, session, lane, entry, event, offset).await
     }
     async fn session_event_sequence(
         &self,
@@ -6576,41 +6585,38 @@ impl super::SessionTimelineStore for PostgresStore {
         .map(u64::try_from)
         .transpose()?)
     }
-    async fn discussion_root_route(
+    async fn lane_root_route(
         &self,
         session_id: &str,
         root_turn_id: &str,
-    ) -> Result<
-        Option<crate::discussion::DiscussionRootRoute>,
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
-        read_discussion_root_route(&self.pool, session_id, root_turn_id).await
+    ) -> Result<Option<crate::lane::LaneRootRoute>, Box<dyn std::error::Error + Send + Sync>> {
+        read_lane_root_route(&self.pool, session_id, root_turn_id).await
     }
 
     async fn query_scoped_session_timeline(
         &self,
         session_id: &str,
         principal_id: Option<&str>,
-        scope: &crate::discussion::TimelineScope,
+        scope: &crate::lane::TimelineScope,
         before: Option<&super::SessionTimelineCursor>,
         limit: usize,
         text_only: bool,
     ) -> Result<Vec<super::SessionTimelineItem>, Box<dyn std::error::Error + Send + Sync>> {
-        if let crate::discussion::TimelineScope::Discussion { id } = scope {
+        if let crate::lane::TimelineScope::Lane { id } = scope {
             if self
-                .session_discussion(session_id, principal_id, id)
+                .session_lane(session_id, principal_id, id)
                 .await?
                 .is_none()
             {
                 return Err(crate::steering::conflict(
-                    "Discussion is unavailable in this Principal/Session scope",
+                    "Lane is unavailable in this Principal/Session scope",
                 ));
             }
         }
         self.session_timeline_page(
             session_id,
             before,
-            limit.clamp(1, crate::discussion::MAX_PAGE_ROWS + 1),
+            limit.clamp(1, crate::lane::MAX_PAGE_ROWS + 1),
             None,
             text_only,
             Some(scope),
@@ -6618,21 +6624,18 @@ impl super::SessionTimelineStore for PostgresStore {
         .await
     }
 
-    async fn session_discussion(
+    async fn session_lane(
         &self,
         session_id: &str,
         principal_id: Option<&str>,
-        discussion_id: &str,
-    ) -> Result<
-        Option<crate::discussion::DiscussionDescriptor>,
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
-        Ok(read_discussion_descriptors(
+        lane_id: &str,
+    ) -> Result<Option<crate::lane::LaneDescriptor>, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(read_lane_descriptors(
             &self.pool,
             session_id,
             principal_id,
             None,
-            Some(discussion_id),
+            Some(lane_id),
             None,
             1,
         )
@@ -6640,25 +6643,24 @@ impl super::SessionTimelineStore for PostgresStore {
         .pop())
     }
 
-    async fn session_discussions(
+    async fn session_lanes(
         &self,
         session_id: &str,
         principal_id: Option<&str>,
-        source_key: &str,
-        before: Option<&crate::discussion::DiscussionCursor>,
+        source_key: Option<&str>,
+        before: Option<&crate::lane::LaneCursor>,
         limit: usize,
-    ) -> Result<
-        Vec<crate::discussion::DiscussionDescriptor>,
-        Box<dyn std::error::Error + Send + Sync>,
-    > {
-        if source_key.is_empty() || source_key.len() > 512 {
-            return Err("A bounded source key is required".into());
+    ) -> Result<Vec<crate::lane::LaneDescriptor>, Box<dyn std::error::Error + Send + Sync>> {
+        if let Some(key) = source_key {
+            if key.is_empty() || key.len() > 512 {
+                return Err("A bounded source key is required".into());
+            }
         }
-        read_discussion_descriptors(
+        read_lane_descriptors(
             &self.pool,
             session_id,
             principal_id,
-            Some(source_key),
+            source_key,
             None,
             before,
             limit,
@@ -6761,23 +6763,23 @@ impl PostgresStore {
         limit: usize,
         entry_id: Option<&str>,
         text_only: bool,
-        scope: Option<&crate::discussion::TimelineScope>,
+        scope: Option<&crate::lane::TimelineScope>,
     ) -> Result<Vec<super::SessionTimelineItem>, Box<dyn std::error::Error + Send + Sync>> {
         let limit = i64::try_from(limit.clamp(1, 1_000))?;
-        let (limit, earlier_omitted) =
-            if let Some(crate::discussion::TimelineScope::Discussion { id }) = scope {
-                discussion_page_budget(&self.pool, session_id, id, before, limit, text_only).await?
-            } else {
-                (limit, false)
-            };
+        let (limit, earlier_omitted) = if let Some(crate::lane::TimelineScope::Lane { id }) = scope
+        {
+            lane_page_budget(&self.pool, session_id, id, before, limit, text_only).await?
+        } else {
+            (limit, false)
+        };
         if limit == 0 {
             return Ok(Vec::new());
         }
         let statement = if let Some(scope) = scope {
             if entry_id.is_some() {
-                return Err("An exact entry read cannot also select a discussion page".into());
+                return Err("An exact entry read cannot also select a lane page".into());
             }
-            super::discussions::scoped_timeline_statement(
+            super::lanes::scoped_timeline_statement(
                 &session_timeline_page_statement(false, before.is_some(), false),
                 before.is_some(),
                 scope,
@@ -6788,7 +6790,7 @@ impl PostgresStore {
             session_timeline_page_statement(entry_id.is_some(), before.is_some(), text_only)
         };
         let mut query = sqlx::query(&statement).bind(session_id);
-        if let Some(crate::discussion::TimelineScope::Discussion { id }) = scope {
+        if let Some(crate::lane::TimelineScope::Lane { id }) = scope {
             query = query.bind(id);
         }
         if let Some(entry_id) = entry_id {
@@ -10044,6 +10046,77 @@ mod tests {
     use super::parse_time;
 
     #[tokio::test]
+    #[ignore = "requires a dedicated PostgreSQL test database"]
+    async fn product_read_pages_postgres() {
+        use super::PostgresStore;
+        use sqlx::{Execute, Row};
+        let url = std::env::var("MORPHZ_TEST_POSTGRES_URL").expect("dedicated PostgreSQL required");
+        let schema = format!(
+            "morphz_product_pages_{}_{}",
+            std::process::id(),
+            chrono::Utc::now()
+                .timestamp_nanos_opt()
+                .unwrap()
+                .unsigned_abs()
+        );
+        let admin = sqlx::PgPool::connect(&url).await.unwrap();
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let sep = if url.contains('?') { '&' } else { '?' };
+        let scoped = format!("{url}{sep}options=-csearch_path%3D{schema}%2Cpublic");
+        let store = PostgresStore::new(&scoped, 4).await.unwrap();
+        crate::memory::product_page::tests::fixture!(sqlx::Postgres, &store);
+        sqlx::query("ANALYZE threads,thread_activations,execution_jobs,events")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        for (name, mut query) in crate::memory::product_page::tests::plans!(sqlx::Postgres) {
+            let mut built = query.build();
+            let args = built.take_arguments().unwrap().unwrap();
+            let row = sqlx::query_with(
+                &format!("EXPLAIN(ANALYZE,BUFFERS,FORMAT JSON) {}", built.sql()),
+                args,
+            )
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+            let plan: serde_json::Value = row.get(0);
+            eprintln!("{name}: {plan}");
+            fn check(node: &serde_json::Value, name: &str) {
+                if node["Relation Name"] == "threads" {
+                    assert_ne!(node["Node Type"], "Seq Scan", "{name}: {node}");
+                }
+                if matches!(
+                    node["Relation Name"].as_str(),
+                    Some("threads" | "thread_activations" | "execution_jobs" | "events")
+                ) {
+                    assert!(
+                        node["Actual Rows"].as_u64().unwrap_or(0)
+                            + node["Rows Removed by Filter"].as_u64().unwrap_or(0)
+                            <= 16,
+                        "{name} read beyond the selected page: {node}"
+                    );
+                }
+                if let Some(children) = node["Plans"].as_array() {
+                    for child in children {
+                        check(child, name);
+                    }
+                }
+            }
+            check(&plan[0]["Plan"], name);
+        }
+        crate::memory::product_page::tests::contracts!(sqlx::Postgres, &store);
+        store.pool.close().await;
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
+    }
+
+    #[tokio::test]
     #[ignore = "requires an explicitly prepared dedicated PostgreSQL test database"]
     async fn message_claim_locks_session_before_principal_binding_postgres() {
         use super::*;
@@ -11232,8 +11305,8 @@ mod discussion_query_tests {
             if url.contains('?') { '&' } else { '?' }
         );
         let store = PostgresStore::new(&scoped, 4).await.unwrap();
-        sqlx::query("INSERT INTO events(id,timestamp,actor,type,topic,payload) SELECT 'discussion-plan-'||i,'2026-11-04T01:00:00Z','Model','session_message','chat/reply',jsonb_build_object('session_id','plans','text','TEST') FROM generate_series(1,8192) i").execute(&store.pool).await.unwrap();
-        sqlx::query("INSERT INTO session_message_timeline(session_id,entry_id,source_event_id,source_sequence,root_turn_id,visible_at_micros,display_kind,is_final,main_visible,discussion_id,metadata_only) SELECT 'plans',id,id,sequence,id,sequence,'reply',true,CASE WHEN sequence%1000=0 THEN 1 ELSE 0 END,CASE WHEN sequence%500=0 THEN 'requested' ELSE 'unrelated' END,sequence%2<>0 FROM events WHERE id LIKE 'discussion-plan-%'").execute(&store.pool).await.unwrap();
+        sqlx::query("INSERT INTO events(id,timestamp,actor,type,topic,payload) SELECT 'lane-plan-'||i,'2026-11-04T01:00:00Z','Model','session_message','chat/reply',jsonb_build_object('session_id','plans','text','TEST') FROM generate_series(1,8192) i").execute(&store.pool).await.unwrap();
+        sqlx::query("INSERT INTO session_message_timeline(session_id,entry_id,source_event_id,source_sequence,root_turn_id,visible_at_micros,display_kind,is_final,main_visible,lane_id,metadata_only) SELECT 'plans',id,id,sequence,id,sequence,'reply',true,CASE WHEN sequence%1000=0 THEN 1 ELSE 0 END,CASE WHEN sequence%500=0 THEN 'requested' ELSE 'unrelated' END,sequence%2<>0 FROM events WHERE id LIKE 'lane-plan-%'").execute(&store.pool).await.unwrap();
         sqlx::query("ANALYZE session_message_timeline")
             .execute(&store.pool)
             .await
@@ -11259,13 +11332,13 @@ mod discussion_query_tests {
             }
         }
         for scope in [
-            crate::discussion::TimelineScope::Main,
-            crate::discussion::TimelineScope::Discussion {
+            crate::lane::TimelineScope::Main,
+            crate::lane::TimelineScope::Lane {
                 id: "requested".into(),
             },
         ] {
             for before in [false, true] {
-                let statement = super::super::discussions::scoped_timeline_statement(
+                let statement = super::super::lanes::scoped_timeline_statement(
                     &session_timeline_page_statement(false, before, false),
                     before,
                     &scope,
@@ -11274,14 +11347,14 @@ mod discussion_query_tests {
                 );
                 let explain = format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {statement}");
                 let mut query = sqlx::query_scalar::<_, serde_json::Value>(&explain).bind("plans");
-                let index = if let crate::discussion::TimelineScope::Discussion { id } = &scope {
+                let index = if let crate::lane::TimelineScope::Lane { id } = &scope {
                     query = query.bind(id);
-                    "idx_discussion_timeline_text_page"
+                    "idx_lane_timeline_text_page"
                 } else {
                     "idx_main_timeline_text_page"
                 };
                 if before {
-                    query = query.bind(7000_i64).bind("discussion-plan-7000");
+                    query = query.bind(7000_i64).bind("lane-plan-7000");
                 }
                 let plan = query.bind(3_i64).fetch_one(&store.pool).await.unwrap();
                 assert!(plan.to_string().contains(index), "{plan}");

@@ -857,7 +857,7 @@ try {
       await fetch(base + "/api/status", { headers: operatorHeaders })
     ).json();
     const catalogBefore = await (
-      await fetch(base + "/api/runtime/harnesses", { headers: operatorHeaders })
+      await fetch(base + "/api/admin/harnesses", { headers: operatorHeaders })
     ).json();
     assert.ok(
       !catalogBefore.harnesses.some(

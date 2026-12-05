@@ -853,6 +853,40 @@ impl ThreadStore for PostgresStore {
         Ok(records)
     }
 
+    async fn cancellation_thread_page(
+        &self,
+        context: &str,
+        session: &str,
+        through: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<crate::memory::product_page::CancellationLocator>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        use crate::memory::product_page::*;
+        let page = ReadPage::new(
+            serde_json::to_string(&("cancel", context, session, through))?,
+            cursor.map(str::to_owned),
+            limit,
+        );
+        let mut query = cancellation_query!(sqlx::Postgres, context, session, through, &page)?;
+        let records = query
+            .build()
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|row| -> Result<_, Error> {
+                Ok(CancellationLocator {
+                    id: row.try_get("id")?,
+                    revision: u64::try_from(row.try_get::<i64, _>("revision")?)?,
+                    created_at: row.try_get("created_at")?,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        page.finish(records, |row| (row.created_at.clone(), row.id.clone()))
+    }
+
     async fn list_context_threads(
         &self,
         context_id: &str,

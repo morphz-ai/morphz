@@ -7,6 +7,7 @@ use crate::approval::{
     CAPABILITY_LEASE_OBJECTIVE_REQUEST_KEY,
 };
 
+mod delegated_input;
 mod execution_model;
 mod execution_records;
 mod execution_workspace;
@@ -109,8 +110,7 @@ pub use crate::scheduler::{
     SchedulerSource, SchedulerSummary, SchedulerThreadGroupSnapshot, SchedulerThreadSnapshot,
 };
 use crate::secret_store::{
-    ManagedSecret, SecretBackendStatus, SecretImportCandidate, SecretScopeKind, SecretStore,
-    SecretUseAuditRecord,
+    ManagedSecret, SecretImportCandidate, SecretScopeKind, SecretStore, SecretUseAuditRecord,
 };
 use crate::timer::TimerEngine;
 use crate::tool::{
@@ -786,6 +786,11 @@ pub enum ThreadInputSource {
     Input {
         input_event: Event,
         root_thread_id: Option<String>,
+    },
+    DelegatedInput {
+        input_event: Event,
+        origin_session_id: String,
+        origin_context_id: String,
     },
     Schedule {
         schedule_id: String,
@@ -1774,7 +1779,9 @@ impl MorphzRuntimeBuilder {
         let message_attachment_stages = crate::model_input::MessageAttachmentStageStore::new(
             &self.config.background_task.artifact_dir,
             std::time::Duration::from_secs(self.config.model_input.attachment_stage_ttl.as_secs()),
-        )?;
+        )?
+        .with_index(Arc::clone(&store) as Arc<dyn crate::memory::AttachmentStageIndexStore>);
+        message_attachment_stages.initialize_index().await?;
         let managed_ssh_backend = Arc::new(crate::execution_target::ManagedSshBackend::new(
             Arc::clone(&store) as Arc<dyn crate::memory::EdgeExecutionStore>,
             Arc::clone(&runtime_managed_ssh_endpoints),
@@ -2232,20 +2239,20 @@ impl MorphzRuntime {
     pub fn session_io_snapshots(&self, session: &str) -> Vec<serde_json::Value> {
         self.inner.bus.session_io_snapshots(session)
     }
-    pub(crate) fn session_io_discussion_activity(
+    pub(crate) fn session_io_lane_activity(
         &self,
         session: &str,
-        discussion: &str,
+        lane: &str,
         principal: Option<&str>,
-    ) -> Vec<crate::session_io::discussion_activity::ResponseActivity> {
+    ) -> Vec<crate::session_io::lane_activity::ResponseActivity> {
         self.inner
             .bus
-            .session_io_discussion_activity(session, discussion, principal)
+            .session_io_lane_activity(session, lane, principal)
     }
-    pub(crate) fn subscribe_session_io_discussion_activity(
+    pub(crate) fn subscribe_session_io_lane_activity(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<u64>> {
-        self.inner.bus.subscribe_session_io_discussion_activity()
+        self.inner.bus.subscribe_session_io_lane_activity()
     }
     pub fn session_io_snapshot_roots(&self, session: &str) -> Vec<String> {
         self.inner.bus.session_io_snapshot_roots(session)
@@ -2269,6 +2276,18 @@ impl MorphzRuntime {
     /// and Prometheus export.
     pub fn observability(&self) -> Arc<crate::observability::Observability> {
         Arc::clone(&self.inner.observability)
+    }
+
+    /// Fixed-cost readiness probe for load balancers and orchestrators.
+    /// Verifies that the authoritative Store is reachable (and, under
+    /// `remote-store`, that this compute instance still holds its lease)
+    /// without reading any collection tables.
+    pub async fn readiness_check(&self) -> Result<(), String> {
+        self.inner
+            .store
+            .readiness_probe()
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// Process-local Context capacity counters used by diagnostics and load
@@ -3397,17 +3416,6 @@ impl MorphzRuntime {
         self.inner.secret_store.backend_id()
     }
 
-    pub fn secret_backend_statuses(&self) -> Vec<SecretBackendStatus> {
-        self.inner.secret_store.backend_statuses()
-    }
-
-    pub fn secret_import_candidates(&self) -> Result<Vec<SecretImportCandidate>, RuntimeError> {
-        self.inner
-            .secret_store
-            .import_candidates()
-            .map_err(Into::into)
-    }
-
     pub fn recent_secret_usage(
         &self,
         limit: usize,
@@ -3418,8 +3426,42 @@ impl MorphzRuntime {
             .map_err(Into::into)
     }
 
-    pub fn list_managed_secrets(&self) -> Result<Vec<ManagedSecret>, RuntimeError> {
-        self.inner.secret_store.list().map_err(Into::into)
+    pub fn managed_secret_metadata(
+        &self,
+        name: &str,
+    ) -> Result<Option<ManagedSecret>, RuntimeError> {
+        self.inner.secret_store.metadata(name).map_err(Into::into)
+    }
+    pub fn list_managed_secrets(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<crate::memory::product_page::CursorPage<ManagedSecret>, RuntimeError> {
+        self.inner
+            .secret_store
+            .metadata_page(cursor, limit)
+            .map_err(Into::into)
+    }
+    pub fn secret_import_page(
+        &self,
+        backend: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<crate::memory::product_page::CursorPage<SecretImportCandidate>, RuntimeError> {
+        self.inner
+            .secret_store
+            .import_page(backend, cursor, limit)
+            .map_err(Into::into)
+    }
+    pub fn secret_backend_descriptors(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<crate::memory::product_page::CursorPage<serde_json::Value>, RuntimeError> {
+        self.inner
+            .secret_store
+            .backend_descriptors(cursor, limit)
+            .map_err(Into::into)
     }
 
     pub fn put_managed_secret(
@@ -3941,17 +3983,6 @@ impl MorphzRuntime {
         query: crate::memory::RuntimeDirectoryQuery,
     ) -> Result<crate::memory::RuntimeDirectoryPage, RuntimeError> {
         self.inner.store.read_runtime_directory_page(query).await
-    }
-
-    pub async fn list_principal_sessions(
-        &self,
-        principal_id: &str,
-        archived: bool,
-    ) -> Result<Vec<SessionRecord>, RuntimeError> {
-        self.inner
-            .store
-            .list_principal_sessions(principal_id, archived)
-            .await
     }
 
     pub async fn search_principals(
@@ -5045,6 +5076,19 @@ impl MorphzRuntime {
         self.inner.store.get_custom_revision(key, revision).await
     }
 
+    pub async fn custom_metadata_page(
+        &self,
+        agent: &str,
+        scope: Option<&str>,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<crate::context::CustomPage, RuntimeError> {
+        self.inner
+            .store
+            .custom_metadata_page(agent, scope, cursor, limit)
+            .await
+    }
+
     pub async fn list_custom(
         &self,
         agent_id: &str,
@@ -5744,6 +5788,21 @@ impl MorphzRuntime {
         job_id: &str,
     ) -> Result<Option<ExecutionJobRecord>, RuntimeError> {
         self.inner.store.get_execution_job(job_id).await
+    }
+
+    pub async fn job_metadata_page(
+        &self,
+        filter: ExecutionJobFilter,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<crate::memory::job_header::JobHeader>,
+        RuntimeError,
+    > {
+        self.inner
+            .store
+            .job_metadata_page(filter, cursor, limit)
+            .await
     }
 
     pub async fn list_execution_jobs(
@@ -7386,18 +7445,18 @@ impl MorphzRuntime {
         self.inner.store.query(filter).await
     }
 
-    pub async fn discussion_message_chunk(
+    pub async fn lane_message_chunk(
         &self,
         session: &str,
         principal: Option<&str>,
-        discussion: &str,
+        lane: &str,
         entry: &str,
         event: &str,
         offset: i64,
-    ) -> Result<Option<crate::discussion::MessageChunk>, RuntimeError> {
+    ) -> Result<Option<crate::lane::MessageChunk>, RuntimeError> {
         self.inner
             .store
-            .discussion_message_chunk(session, principal, discussion, entry, event, offset)
+            .lane_message_chunk(session, principal, lane, entry, event, offset)
             .await
     }
     pub async fn session_event_sequence(
@@ -7406,14 +7465,14 @@ impl MorphzRuntime {
     ) -> Result<Option<u64>, RuntimeError> {
         self.inner.store.session_event_sequence(session_id).await
     }
-    pub async fn discussion_root_route(
+    pub async fn lane_root_route(
         &self,
         session_id: &str,
         root_turn_id: &str,
-    ) -> Result<Option<crate::discussion::DiscussionRootRoute>, RuntimeError> {
+    ) -> Result<Option<crate::lane::LaneRootRoute>, RuntimeError> {
         self.inner
             .store
-            .discussion_root_route(session_id, root_turn_id)
+            .lane_root_route(session_id, root_turn_id)
             .await
     }
 
@@ -7421,7 +7480,7 @@ impl MorphzRuntime {
         &self,
         session_id: &str,
         principal_scope: Option<&str>,
-        scope: &crate::discussion::TimelineScope,
+        scope: &crate::lane::TimelineScope,
         before: Option<&SessionTimelineCursor>,
         limit: usize,
         text_only: bool,
@@ -7443,29 +7502,29 @@ impl MorphzRuntime {
         Ok(entries)
     }
 
-    pub async fn session_discussion(
+    pub async fn session_lane(
         &self,
         session_id: &str,
         principal_scope: Option<&str>,
-        discussion_id: &str,
-    ) -> Result<Option<crate::discussion::DiscussionDescriptor>, RuntimeError> {
+        lane_id: &str,
+    ) -> Result<Option<crate::lane::LaneDescriptor>, RuntimeError> {
         self.inner
             .store
-            .session_discussion(session_id, principal_scope, discussion_id)
+            .session_lane(session_id, principal_scope, lane_id)
             .await
     }
 
-    pub async fn session_discussions(
+    pub async fn session_lanes(
         &self,
         session_id: &str,
         principal_scope: Option<&str>,
-        source_key: &str,
-        before: Option<&crate::discussion::DiscussionCursor>,
+        source_key: Option<&str>,
+        before: Option<&crate::lane::LaneCursor>,
         limit: usize,
-    ) -> Result<Vec<crate::discussion::DiscussionDescriptor>, RuntimeError> {
+    ) -> Result<Vec<crate::lane::LaneDescriptor>, RuntimeError> {
         self.inner
             .store
-            .session_discussions(session_id, principal_scope, source_key, before, limit)
+            .session_lanes(session_id, principal_scope, source_key, before, limit)
             .await
     }
 
@@ -7723,12 +7782,76 @@ impl MorphzRuntime {
             .find(|event| event.id == event_id))
     }
 
-    /// Commit an immutable, versioned verifier fact after proving every
-    /// declared Evidence reference exists in the same Context.
+    async fn validate_trajectory_fact_scope(
+        &self,
+        fact_kind: &str,
+        context_id: &str,
+        session_id: Option<&str>,
+        objective_id: Option<&str>,
+    ) -> Result<(), RuntimeError> {
+        use crate::trajectory::TrajectoryCommitError;
+        if context_id.trim().is_empty() {
+            return Err(Box::new(TrajectoryCommitError::InvalidArgument(format!(
+                "{fact_kind} context_id must not be empty"
+            ))));
+        }
+        if self.inner.store.get_context(context_id).await?.is_none() {
+            return Err(Box::new(TrajectoryCommitError::NotFound(format!(
+                "{fact_kind} Context '{context_id}' does not exist"
+            ))));
+        }
+        if let Some(session_id) = session_id {
+            if session_id.trim().is_empty() {
+                return Err(Box::new(TrajectoryCommitError::InvalidArgument(format!(
+                    "{fact_kind} session_id must not be empty"
+                ))));
+            }
+            let Some(session) = self.inner.store.get_session(session_id).await? else {
+                return Err(Box::new(TrajectoryCommitError::NotFound(format!(
+                    "{fact_kind} Session '{session_id}' does not exist"
+                ))));
+            };
+            if session.context_id != context_id {
+                return Err(Box::new(TrajectoryCommitError::InvalidArgument(format!(
+                    "{fact_kind} Session '{session_id}' does not belong to Context '{context_id}'"
+                ))));
+            }
+        }
+        if let Some(objective_id) = objective_id {
+            if objective_id.trim().is_empty() {
+                return Err(Box::new(TrajectoryCommitError::InvalidArgument(format!(
+                    "{fact_kind} objective_id must not be empty"
+                ))));
+            }
+            let Some(objective) = self.inner.store.get_objective(objective_id).await? else {
+                return Err(Box::new(TrajectoryCommitError::NotFound(format!(
+                    "{fact_kind} Objective '{objective_id}' does not exist"
+                ))));
+            };
+            if objective.context_id != context_id {
+                return Err(Box::new(TrajectoryCommitError::InvalidArgument(format!(
+                    "{fact_kind} Objective '{objective_id}' does not belong to Context '{context_id}'"
+                ))));
+            }
+        }
+        Ok(())
+    }
+
+    /// Commit an immutable, versioned verifier fact after proving the target
+    /// Context (and optional Session/Objective) and every declared Evidence
+    /// reference exist in that same Context.
     pub async fn commit_trajectory_verifier_result(
         &self,
         input: crate::trajectory::CommitVerifierResult,
     ) -> Result<Event, RuntimeError> {
+        use crate::trajectory::TrajectoryCommitError;
+        self.validate_trajectory_fact_scope(
+            "Verifier Result",
+            &input.context_id,
+            input.session_id.as_deref(),
+            input.objective_id.as_deref(),
+        )
+        .await?;
         for evidence_id in &input.evidence_refs {
             let exists = self
                 .inner
@@ -7743,14 +7866,15 @@ impl MorphzRuntime {
                 .into_iter()
                 .any(|event| event.id == *evidence_id);
             if !exists {
-                return Err(format!(
+                return Err(Box::new(TrajectoryCommitError::NotFound(format!(
                     "Verifier Result Evidence '{}' does not exist in Context '{}'",
                     evidence_id, input.context_id
-                )
-                .into());
+                ))));
             }
         }
-        let event = crate::trajectory::verifier_result_event(&input)?;
+        let event = crate::trajectory::verifier_result_event(&input).map_err(|error| {
+            Box::new(TrajectoryCommitError::InvalidArgument(error)) as RuntimeError
+        })?;
         self.commit_trajectory_fact(event).await
     }
 
@@ -7760,6 +7884,14 @@ impl MorphzRuntime {
         &self,
         input: crate::trajectory::CommitRewardRecord,
     ) -> Result<Event, RuntimeError> {
+        use crate::trajectory::TrajectoryCommitError;
+        self.validate_trajectory_fact_scope(
+            "Reward Record",
+            &input.context_id,
+            input.session_id.as_deref(),
+            input.objective_id.as_deref(),
+        )
+        .await?;
         for source_id in &input.sources {
             let source = self
                 .inner
@@ -7774,10 +7906,10 @@ impl MorphzRuntime {
                 .into_iter()
                 .find(|event| event.id == *source_id)
                 .ok_or_else(|| {
-                    format!(
+                    Box::new(TrajectoryCommitError::NotFound(format!(
                         "Reward source '{}' does not exist in Context '{}'",
                         source_id, input.context_id
-                    )
+                    ))) as RuntimeError
                 })?;
             if !matches!(
                 source.topic.as_str(),
@@ -7785,14 +7917,15 @@ impl MorphzRuntime {
                     | "runtime/yao/outcome"
                     | "runtime/trajectory/reward"
             ) {
-                return Err(format!(
+                return Err(Box::new(TrajectoryCommitError::InvalidArgument(format!(
                     "Reward source '{}' is not an Outcome, Verifier Result, or Reward Record",
                     source_id
-                )
-                .into());
+                ))));
             }
         }
-        let event = crate::trajectory::reward_record_event(&input)?;
+        let event = crate::trajectory::reward_record_event(&input).map_err(|error| {
+            Box::new(TrajectoryCommitError::InvalidArgument(error)) as RuntimeError
+        })?;
         self.commit_trajectory_fact(event).await
     }
 
@@ -8362,42 +8495,61 @@ impl MorphzRuntime {
         let Some(session) = self.inner.store.get_session(session_id).await? else {
             return Ok(0);
         };
-        let threads = self
-            .inner
-            .store
-            .list_context_threads(&session.context_id, false)
-            .await?
-            .into_iter()
-            .filter(|thread| thread.session_id == session_id && thread.created_at <= requested_at)
-            .collect::<Vec<_>>();
+        let through = requested_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        let mut cursor: Option<String> = None;
         let mut cancelled = 0usize;
-        for mut current in threads {
-            for _ in 0..8 {
-                if current.lifecycle.is_terminal() {
-                    break;
-                }
-                match self
-                    .control_thread(
-                        &session.context_id,
-                        &current.id,
-                        current.revision,
-                        ThreadControlAction::Cancel,
-                        reason,
-                    )
-                    .await?
-                {
-                    ThreadMutation::Updated(_) => {
-                        cancelled = cancelled.saturating_add(1);
-                        break;
-                    }
-                    ThreadMutation::Conflict { current: changed }
-                        if !changed.lifecycle.is_terminal() =>
+        loop {
+            let page = self
+                .inner
+                .store
+                .cancellation_thread_page(
+                    &session.context_id,
+                    session_id,
+                    &through,
+                    cursor.as_deref(),
+                    64,
+                )
+                .await?;
+            for locator in page.items {
+                let mut revision = locator.revision;
+                for attempt in 0..8 {
+                    match self
+                        .control_thread(
+                            &session.context_id,
+                            &locator.id,
+                            revision,
+                            ThreadControlAction::Cancel,
+                            reason,
+                        )
+                        .await?
                     {
-                        current = changed;
+                        ThreadMutation::Updated(_) => {
+                            cancelled = cancelled.saturating_add(1);
+                            break;
+                        }
+                        ThreadMutation::Conflict { current }
+                            if !current.lifecycle.is_terminal() =>
+                        {
+                            if attempt == 7 {
+                                return Err("Session cancellation encountered repeated revision conflicts; remaining cancellation is not confirmed".into());
+                            }
+                            revision = current.revision;
+                        }
+                        ThreadMutation::Conflict { .. } | ThreadMutation::NotFound => break,
                     }
-                    ThreadMutation::Conflict { .. } | ThreadMutation::NotFound => break,
                 }
             }
+            if !page.has_more {
+                break;
+            }
+            let next = page
+                .next_cursor
+                .ok_or("cancellation page omitted its continuation")?;
+            if cursor.as_ref() == Some(&next) {
+                return Err("cancellation cursor did not advance".into());
+            }
+            cursor = Some(next);
+            tokio::task::yield_now().await;
         }
         Ok(cancelled)
     }
@@ -8452,6 +8604,34 @@ impl MorphzRuntime {
             .get_session(session_id)
             .await?
             .ok_or_else(|| format!("Session '{}' does not exist", session_id).into())
+    }
+
+    pub async fn active_activation_page(
+        &self,
+        context: &str,
+        session: Option<&str>,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<crate::memory::product_page::CursorPage<ThreadActivationRecord>, RuntimeError> {
+        self.inner
+            .store
+            .active_activation_page(context, session, cursor, limit)
+            .await
+    }
+    pub async fn active_attempt_page(
+        &self,
+        context: &str,
+        session: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<crate::memory::product_page::ActiveAttemptRecord>,
+        RuntimeError,
+    > {
+        self.inner
+            .store
+            .active_attempt_page(context, session, cursor, limit)
+            .await
     }
 
     pub async fn active_thread_activations(
@@ -13141,11 +13321,9 @@ impl SessionHandle {
         // read on every accepted message.
         let client_message_id = client_message_id.unwrap_or_else(|| runtime_id("client"));
         validate_client_message_id(&client_message_id)?;
-        let discussion = io
-            .as_ref()
-            .and_then(|input| input.request.discussion.clone());
-        if let Some(discussion) = discussion.as_ref() {
-            discussion.validate(&client_message_id).map_err(|message| {
+        let lane = io.as_ref().and_then(|input| input.request.lane.clone());
+        if let Some(lane) = lane.as_ref() {
+            lane.validate(&client_message_id).map_err(|message| {
                 Box::new(MessageIngressError::new(
                     MessageIngressErrorKind::InvalidArgument,
                     message,
@@ -13154,7 +13332,7 @@ impl SessionHandle {
             if dispatch_mode != Some(MessageDispatchMode::Parallel) {
                 return Err(Box::new(MessageIngressError::new(
                     MessageIngressErrorKind::InvalidArgument,
-                    "Discussion input requires an explicit parallel dispatch mode",
+                    "Lane input requires an explicit parallel dispatch mode",
                 )));
             }
         }
@@ -13440,8 +13618,8 @@ impl SessionHandle {
             ("dispatch_mode".to_string(), json!(dispatch_mode.as_str())),
             ("coordination_mode".to_string(), json!(coordination_mode)),
         ]);
-        if let Some(discussion) = discussion {
-            payload.insert("discussion".into(), serde_json::to_value(discussion)?);
+        if let Some(lane) = lane {
+            payload.insert("lane".into(), serde_json::to_value(lane)?);
         }
         if let Some(protocol) = response_annotations {
             payload.insert("requested_response_annotations".into(), json!(protocol));
@@ -16782,6 +16960,22 @@ mod tests {
             .await
             .unwrap();
         let context_id = "trajectory-loop-context";
+        runtime
+            .ensure_agent(NewAgent {
+                id: "trajectory-loop-agent".to_string(),
+                title: "Trajectory Loop Agent".to_string(),
+                root_context_id: context_id.to_string(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .ensure_context(NewCognitiveContext {
+                id: context_id.to_string(),
+                agent_id: "trajectory-loop-agent".to_string(),
+                title: "Trajectory Loop Context".to_string(),
+            })
+            .await
+            .unwrap();
         let evidence = Event::new(
             "trajectory-loop-evidence".to_string(),
             "Runtime-Test".to_string(),
@@ -16838,15 +17032,11 @@ mod tests {
             &runtime,
             crate::trajectory::TrajectoryExportRequest {
                 context_id: context_id.to_string(),
-                objective_id: None,
-                activation_id: None,
-                start_time: None,
-                end_time: None,
                 max_events: 100,
                 profiles: vec!["AT-Core".to_string(), "AT-Evaluation".to_string()],
                 include_payloads: true,
                 include_user_content: false,
-                rights: crate::trajectory::TrajectoryRights::default(),
+                ..crate::trajectory::TrajectoryExportRequest::default()
             },
         )
         .await
@@ -20251,15 +20441,11 @@ mod tests {
             &runtime,
             crate::trajectory::TrajectoryExportRequest {
                 context_id: runtime.identity().context_id.clone(),
-                objective_id: None,
-                activation_id: None,
-                start_time: None,
-                end_time: None,
                 max_events: 1_000,
                 profiles: vec!["AT-Core".to_string()],
                 include_payloads: true,
                 include_user_content: true,
-                rights: crate::trajectory::TrajectoryRights::default(),
+                ..crate::trajectory::TrajectoryExportRequest::default()
             },
         )
         .await
@@ -20401,15 +20587,11 @@ mod tests {
             &runtime,
             crate::trajectory::TrajectoryExportRequest {
                 context_id: runtime.identity().context_id.clone(),
-                objective_id: None,
-                activation_id: None,
-                start_time: None,
-                end_time: None,
                 max_events: 1_000,
                 profiles: vec!["AT-Core".to_string()],
                 include_payloads: true,
                 include_user_content: true,
-                rights: crate::trajectory::TrajectoryRights::default(),
+                ..crate::trajectory::TrajectoryExportRequest::default()
             },
         )
         .await
@@ -24284,6 +24466,69 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn session_cancellation_uses_exact_session_pages_and_excludes_unrelated_corrupt_history()
+    {
+        use crate::memory::ThreadLifecycle;
+        let file = TempSqliteDb::new().unwrap();
+        let store = Arc::new(
+            crate::memory::sqlite::SqliteStore::new(file.path().to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let artifacts = tempfile::tempdir().unwrap();
+        let mut config = AppConfig::default();
+        config.background_task.artifact_dir = artifacts.path().to_string_lossy().into_owned();
+        let runtime = MorphzRuntime::builder(config, Arc::new(ReplyClient))
+            .database_path(file.path().to_string_lossy())
+            .store("TEST isolated cancellation", store.clone())
+            .build()
+            .await
+            .unwrap();
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite:{}", file.path().display()))
+            .await
+            .unwrap();
+        crate::memory::product_page::tests::fixture!(sqlx::Sqlite, store.as_ref(), &pool);
+        sqlx::query("UPDATE threads SET completion_contract_json='TEST-invalid-unrelated-json' WHERE id='page-noise-1'").execute(&pool).await.unwrap();
+        let single = crate::sdk::MorphzSdk::new(runtime.clone())
+            .cancel_session_thread("page-human", "page-session", "page-root-0000", 1)
+            .await
+            .unwrap();
+        assert!(
+            matches!(single,ThreadMutation::Updated(ref thread) if thread.lifecycle==ThreadLifecycle::Cancelled)
+        );
+        let cutoff = chrono::DateTime::parse_from_rfc3339("2026-11-02T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(
+            runtime
+                .cancel_session_threads_before("page-session", "TEST session cancellation", cutoff)
+                .await
+                .unwrap(),
+            74
+        );
+        let open: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM threads WHERE status='open'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(open, 10001);
+        let future = runtime
+            .inner
+            .store
+            .get_thread("page-future")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(future.lifecycle, ThreadLifecycle::Open);
+        assert!(runtime
+            .active_activation_page("page-context", Some("page-session"), None, 100)
+            .await
+            .unwrap()
+            .items
+            .is_empty());
+        pool.close().await;
     }
 
     #[tokio::test]

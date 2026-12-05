@@ -3194,7 +3194,7 @@ fn runtime_oauth_callback_url(public_base_url: &str) -> Result<String, String> {
         );
     }
     let prefix = url.path().trim_end_matches('/');
-    url.set_path(&format!("{prefix}/api/runtime/providers/oauth/callback"));
+    url.set_path(&format!("{prefix}/api/admin/providers/oauth/callback"));
     Ok(url.to_string())
 }
 
@@ -3472,7 +3472,7 @@ impl AuthAdapter for AntigravityOAuthAdapter {
             OAuthCallbackMode::Loopback
         } else if self
             .redirect_uri
-            .contains("/api/runtime/providers/oauth/callback")
+            .contains("/api/admin/providers/oauth/callback")
         {
             OAuthCallbackMode::Runtime
         } else {
@@ -5728,11 +5728,11 @@ mod tests {
     fn runtime_oauth_callback_url_preserves_mount_prefix_and_requires_https() {
         assert_eq!(
             runtime_oauth_callback_url("https://morphz.example/runtime").unwrap(),
-            "https://morphz.example/runtime/api/runtime/providers/oauth/callback"
+            "https://morphz.example/runtime/api/admin/providers/oauth/callback"
         );
         assert_eq!(
             runtime_oauth_callback_url("http://localhost:8080").unwrap(),
-            "http://localhost:8080/api/runtime/providers/oauth/callback"
+            "http://localhost:8080/api/admin/providers/oauth/callback"
         );
         assert!(runtime_oauth_callback_url("http://192.168.1.61:8080").is_err());
         assert!(runtime_oauth_callback_url("https://user:pass@morphz.example").is_err());

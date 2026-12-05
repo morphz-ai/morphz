@@ -23,6 +23,10 @@ pub struct JobHeader {
     pub result_event_id: Option<String>,
     pub approval_ref: Option<String>,
     pub request_loaded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_ref: Option<String>,
 }
 
 /// Internal annotation proof, never a replacement physical request. Oversized
@@ -174,6 +178,8 @@ macro_rules! header_from_row {
             result_event_id: r.get("result_event_id"),
             approval_ref: r.get("approval_ref"),
             request_loaded: false,
+            claimed_by: r.get("claimed_by"),
+            progress_ref: r.get("progress_ref"),
         }
     }};
 }
@@ -269,7 +275,7 @@ macro_rules! header_query {($db:ty,$filter:expr,$before:expr)=>{{
  for (index,column) in ["id","revision","activation_id","thread_id","agent_id","context_id","session_id","initiating_principal_id","target_id","tool_name","tool_call_id","status","created_at","updated_at","cancel_requested_at","error","exit_code","result_event_id","approval_ref"].iter().enumerate(){
   if index>0{query.push(",");}if *column=="error"{query.push("SUBSTR(source.error,1,1024) AS error");}else if *column=="tool_call_id"{query.push("CASE WHEN LENGTH(source.tool_call_id)<=512 THEN source.tool_call_id ELSE NULL END AS tool_call_id");}else{query.push("source.").push(*column);}
  }
- query.push(" FROM (");
+ query.push(",NULL AS claimed_by,NULL AS progress_ref FROM (");
  let thread_scopes=if original.thread_ids.is_empty(){vec![original.thread_id.clone()]}else{original.thread_ids.iter().map(|id|Some(id.clone())).collect::<Vec<_>>()};
  let mut branch=0;
  for thread in thread_scopes {for legacy in 0..if original.include_legacy_principal{2}else{1} {

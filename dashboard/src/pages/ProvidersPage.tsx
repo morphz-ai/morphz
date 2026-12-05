@@ -433,15 +433,15 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
-      const oauthServicesRequest = api.get<OAuthSetupServicesResponse>('/api/runtime/providers/oauth/services')
+      const oauthServicesRequest = api.get<OAuthSetupServicesResponse>('/api/admin/providers/oauth/services')
         .then(data => ({ data, error: '' }))
         .catch(reason => ({
           data: undefined,
           error: reason instanceof Error ? reason.message : String(reason),
         }))
       const [nextSnapshot, nextAttempts, nextOAuthServices] = await Promise.all([
-        api.get<ProviderControlSnapshot>('/api/runtime/providers'),
-        api.get<ModelUsageRecord[]>('/api/runtime/providers/attempts?limit=40'),
+        api.get<ProviderControlSnapshot>('/api/admin/providers'),
+        api.get<ModelUsageRecord[]>('/api/admin/providers/attempts?limit=40'),
         oauthServicesRequest,
       ])
       setSnapshot(nextSnapshot)
@@ -480,7 +480,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     const timer = window.setTimeout(async () => {
       try {
         const progress = await api.command<OAuthLoginProgress>(
-          `/api/runtime/providers/oauth/${encodeURIComponent(loginId)}/continue`,
+          `/api/admin/providers/oauth/${encodeURIComponent(loginId)}/continue`,
           'POST',
           { kind: 'poll' },
         )
@@ -550,7 +550,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     setDiscoveredModels([])
     try {
       const response = await api.command<{ models: string[] }>(
-        '/api/runtime/providers/discover-models',
+        '/api/admin/providers/discover-models',
         'POST',
         {
           protocol: setup.protocol,
@@ -626,7 +626,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
           : undefined,
       )
       const receipt = await api.command<CatalogMutationReceipt>(
-        '/api/runtime/providers/setup',
+        '/api/admin/providers/setup',
         'PUT',
         payload,
       )
@@ -658,7 +658,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     setError('')
     try {
       const next = await api.command<OAuthLoginChallenge>(
-        '/api/runtime/providers/oauth/start',
+        '/api/admin/providers/oauth/start',
         'POST',
         { service },
       )
@@ -696,7 +696,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     setBusyAccount(accountId)
     setError('')
     try {
-      await api.command(`/api/runtime/providers/accounts/${encodeURIComponent(accountId)}`, 'PATCH', {
+      await api.command(`/api/admin/providers/accounts/${encodeURIComponent(accountId)}`, 'PATCH', {
         action: record.effective_enabled ? 'disable' : 'enable',
         expected_revision: record.state?.revision,
       })
@@ -715,7 +715,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     setError('')
     try {
       await api.command<CatalogMutationReceipt>(
-        `/api/runtime/providers/accounts/${encodeURIComponent(id)}`,
+        `/api/admin/providers/accounts/${encodeURIComponent(id)}`,
         'DELETE',
       )
       setAccountPendingDeletion(null)
@@ -747,8 +747,8 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     try {
       const next = await api.command<OAuthLoginChallenge>(
         adapterId
-          ? `/api/runtime/providers/accounts/${encodeURIComponent(accountId)}/oauth/start/${encodeURIComponent(adapterId)}`
-          : `/api/runtime/providers/accounts/${encodeURIComponent(accountId)}/oauth/start`,
+          ? `/api/admin/providers/accounts/${encodeURIComponent(accountId)}/oauth/start/${encodeURIComponent(adapterId)}`
+          : `/api/admin/providers/accounts/${encodeURIComponent(accountId)}/oauth/start`,
         'POST',
       )
       const authorizationUrl = next.authorization_url
@@ -846,12 +846,12 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     try {
       const progress = manualCallback
         ? (await api.command<OAuthCallbackSubmission>(
-            '/api/runtime/providers/oauth/callback',
+            '/api/admin/providers/oauth/callback',
             'POST',
             { redirect_url: callbackResponse },
           )).progress
         : await api.command<OAuthLoginProgress>(
-            `/api/runtime/providers/oauth/${encodeURIComponent(challenge.login_id)}/continue`,
+            `/api/admin/providers/oauth/${encodeURIComponent(challenge.login_id)}/continue`,
             'POST',
             { kind: 'poll' },
           )
@@ -927,7 +927,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     setAuthorizationResponse('')
     if (loginId) {
       void api.command(
-        `/api/runtime/providers/oauth/${encodeURIComponent(loginId)}/continue`,
+        `/api/admin/providers/oauth/${encodeURIComponent(loginId)}/continue`,
         'DELETE',
       ).catch(() => undefined)
     }
@@ -947,7 +947,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     setBusyAccount(accountId)
     setError('')
     try {
-      await api.command(`/api/runtime/providers/accounts/${encodeURIComponent(accountId)}/oauth/logout`, 'POST')
+      await api.command(`/api/admin/providers/accounts/${encodeURIComponent(accountId)}/oauth/logout`, 'POST')
       await refresh()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -998,10 +998,10 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
       body = { ...body, label: displayName }
     }
     const endpoint = catalogEditor.kind === 'provider_instance'
-      ? `/api/runtime/providers/instances/${encodeURIComponent(id)}`
+      ? `/api/admin/providers/instances/${encodeURIComponent(id)}`
       : catalogEditor.kind === 'auth_account'
-        ? `/api/runtime/providers/accounts/${encodeURIComponent(id)}/config`
-        : `/api/runtime/providers/routes/${encodeURIComponent(id)}`
+        ? `/api/admin/providers/accounts/${encodeURIComponent(id)}/config`
+        : `/api/admin/providers/routes/${encodeURIComponent(id)}`
     setError('')
     try {
       const receipt = await api.command<CatalogMutationReceipt>(endpoint, 'PUT', body)
@@ -1020,7 +1020,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     setError('')
     try {
       const result = await api.command<ModelRouteDiagnostic>(
-        `/api/runtime/providers/routes/${encodeURIComponent(routeId)}/test`,
+        `/api/admin/providers/routes/${encodeURIComponent(routeId)}/test`,
         'POST',
         { account_id: accountId },
       )
@@ -1043,7 +1043,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     setError('')
     try {
       const result = await api.command<ProviderAccountDiagnostic>(
-        `/api/runtime/providers/accounts/${encodeURIComponent(accountId)}/refresh-models`,
+        `/api/admin/providers/accounts/${encodeURIComponent(accountId)}/refresh-models`,
         'POST',
         {},
       )
@@ -1061,7 +1061,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     setError('')
     try {
       const result = await api.command<ModelRouteDiagnostic>(
-        `/api/runtime/providers/routes/${encodeURIComponent(routeId)}/refresh-models`,
+        `/api/admin/providers/routes/${encodeURIComponent(routeId)}/refresh-models`,
         'POST',
         { account_id: accountId },
       )
@@ -1109,7 +1109,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     })
     try {
       const result = await api.command<ProviderAccountDiagnostic>(
-        `/api/runtime/providers/accounts/${encodeURIComponent(accountId)}/refresh-models`,
+        `/api/admin/providers/accounts/${encodeURIComponent(accountId)}/refresh-models`,
         'POST',
         {},
       )
@@ -1171,7 +1171,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     setModelEditor(current => current ? { ...current, error: '', errorKind: '' } : current)
     try {
       const receipt = await api.command<CatalogMutationReceipt>(
-        `/api/runtime/providers/accounts/${encodeURIComponent(modelEditor.accountId)}/models`,
+        `/api/admin/providers/accounts/${encodeURIComponent(modelEditor.accountId)}/models`,
         'PUT',
         {
           models: selections,
@@ -1230,7 +1230,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     setError('')
     try {
       const receipt = await api.command<CatalogMutationReceipt>(
-        '/api/runtime/evaluation-model-policy',
+        '/api/admin/evaluation-model-policy',
         'PUT',
         {
           primary_model: primaryModel,
@@ -1252,7 +1252,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     setError('')
     try {
       const receipt = await api.command<CatalogMutationReceipt>(
-        '/api/runtime/permissions/auto-review-model',
+        '/api/admin/permissions/auto-review-model',
         'PUT',
         { model: reviewerModel || null },
       )

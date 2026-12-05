@@ -53,7 +53,7 @@ async function fixture(backend: "sqlite" | "postgres") {
     response.setHeader("Content-Type", "application/json");
     if (request.url === "/api/status")
       response.end(JSON.stringify({ model: "controlled" }));
-    else if (request.url === "/api/runtime/inference")
+    else if (request.url === "/api/admin/inference")
       response.end(
         JSON.stringify({ model: "controlled", models: ["controlled"] }),
       );

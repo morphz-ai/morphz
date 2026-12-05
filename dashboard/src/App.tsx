@@ -1,3 +1,4 @@
+import { mergeJobPage } from './app/jobPage'
 import { CommentDiscussionPanel, CommentDiscussionMarks } from './components/CommentDiscussions'
 import { StreamStatus } from './components/StreamStatus'
 import { useCommentDiscussions } from './components/useCommentDiscussions'
@@ -175,7 +176,7 @@ import type { CapabilityDeltaSummary, CapabilityLeaseSummary } from './pages/Run
 import { ThreadCausalCard } from './pages/ThreadCausalCard'
 import { CORE_HTTP_URL, CORE_WS_URL } from './api/deployment'
 import { DashboardApiError } from './api/client'
-import { DASHBOARD_API, getDashboardToken } from './api/runtime'
+import { DASHBOARD_API } from './api/runtime'
 import { submitThreadControl } from './app/threadControl'
 import { visibleReads } from './app/visibleReads'
 import { objectiveControlReceipt } from './app/objectiveControl'
@@ -3401,6 +3402,11 @@ export default function App() {
   const [executionNodes, setExecutionNodes] = useState<ExecutionNodeSummary[]>([])
   const [capabilityLeases, setCapabilityLeases] = useState<CapabilityLeaseSummary[]>([])
   const [executionJobs, setExecutionJobs] = useState<ExecutionJobSummary[]>([])
+  const [executionJobScope,setExecutionJobScope]=useState<string | null>(null)
+  const executionJobScopeRef=useRef<string | null>(null)
+  const executionJobPageScopeRef=useRef<string | null>(null)
+  const runtimeReadEpoch=useRef(0)
+
   const [schedulerSnapshot, setSchedulerSnapshot] = useState<SchedulerSnapshot | null>(null)
   const workControlVersion = useRef(0)
   const [attentionAcknowledgements, setAttentionAcknowledgements] = useState<AttentionAcknowledgement[]>([])
@@ -3563,8 +3569,10 @@ export default function App() {
   const [openMemberGroups, setOpenMemberGroups] = useState<Set<string>>(() => new Set())
   const [groupMemberPages, setGroupMemberPages] = useState<Record<string, {members: SchedulerThreadGroupSnapshot['members']; outcomes: SchedulerThreadGroupSnapshot['outcomes']; next_cursor: string | null; has_more: boolean}>>({})
   const groupPageRequests = useRef(new Set<string>())
-  const [runtimeCursors, setRuntimeCursors] = useState<Record<'targets' | 'nodes' | 'leases', string | null>>({targets: null, nodes: null, leases: null})
+  const [runtimeCursors, setRuntimeCursors] = useState<Record<'targets' | 'nodes' | 'leases' | 'jobs', string | null>>({targets: null, nodes: null, leases: null, jobs: null})
   const [runtimePageBusy, setRuntimePageBusy] = useState(false)
+  useLayoutEffect(()=>{runtimeReadEpoch.current++},[view,principalScope?.principal.id])
+
   const directoryDemandRef = useRef({contextsOpen: false, sessionsOpen: false})
   const selectedScopeRef = useRef({ sessionId: route.sessionId || '', contextId: route.contextId || '' })
   const principalScopeRef = useRef<PrincipalDirectoryEntry | null>(null)
@@ -3809,36 +3817,49 @@ export default function App() {
   }, [directoryBusy, directoryCursors, selectedAgentId])
 
   const loadRuntimeCatalog = useCallback(async () => {
+    if(activeViewRef.current!=='runtime') return
+    const readEpoch=runtimeReadEpoch.current
     const principalId = principalScopeRef.current?.principal.id
     const prefix = principalId ? `principal_id=${encodeURIComponent(principalId)}&` : ''
     const [targets, nodes, leases, jobs] = await Promise.all([
       DASHBOARD_API.get<{targets: ExecutionTargetSummary[]; next_cursor: string | null}>(`/api/execution-targets?${prefix}limit=50`),
-      DASHBOARD_API.get<{nodes: ExecutionNodeSummary[]; next_cursor: string | null}>('/api/edge/nodes?limit=50'),
-      DASHBOARD_API.get<{leases: CapabilityLeaseSummary[]; next_cursor: string | null}>('/api/capability-leases?active_only=true&limit=50'),
-      DASHBOARD_API.get<{jobs: ExecutionJobSummary[]}>('/api/execution-jobs?include_terminal=true&newest_first=true&limit=100'),
+      DASHBOARD_API.get<{nodes: ExecutionNodeSummary[]; next_cursor: string | null}>(`/api/edge/nodes?${prefix}limit=50`),
+      DASHBOARD_API.get<{leases: CapabilityLeaseSummary[]; next_cursor: string | null}>(`/api/capability-leases?${prefix}active_only=true&limit=50`),
+      DASHBOARD_API.get<{jobs: ExecutionJobSummary[]; next_cursor: string | null}>(`/api/execution-jobs?${prefix}include_terminal=true&newest_first=true&limit=100`),
     ])
-    if (activeViewRef.current !== 'runtime' || principalId !== principalScopeRef.current?.principal.id) return
+    if (readEpoch!==runtimeReadEpoch.current || activeViewRef.current !== 'runtime' || principalId !== principalScopeRef.current?.principal.id) return
     setExecutionTargets(targets.targets); setExecutionNodes(nodes.nodes)
-    setCapabilityLeases(leases.leases); setExecutionJobs(jobs.jobs)
-    setRuntimeCursors({targets: targets.next_cursor, nodes: nodes.next_cursor, leases: leases.next_cursor})
+    setCapabilityLeases(leases.leases)
+    const sameOwner=executionJobScopeRef.current===(principalId ?? '')
+    executionJobScopeRef.current=principalId ?? '';setExecutionJobScope(principalId ?? '')
+    setExecutionJobs(before=>mergeJobPage(sameOwner ? before : [],jobs.jobs,true))
+    const samePageOwner=executionJobPageScopeRef.current===(principalId ?? '')
+    executionJobPageScopeRef.current=principalId ?? ''
+    // A head invalidation updates loaded rows, not the continuation already
+    // accepted by explicit older-page reads (including a completed null cursor).
+    setRuntimeCursors(before=>({targets: targets.next_cursor, nodes: nodes.next_cursor, leases: leases.next_cursor, jobs: samePageOwner ? before.jobs : jobs.next_cursor}))
   }, [])
 
-  const loadMoreRuntimeInventory = async (kind: 'targets' | 'nodes' | 'leases') => {
+  const loadMoreRuntimeInventory = async (kind: 'targets' | 'nodes' | 'leases' | 'jobs') => {
+    if(activeViewRef.current!=='runtime') return
+    const readEpoch=runtimeReadEpoch.current
     const cursor = runtimeCursors[kind]
     if (!cursor || runtimePageBusy) return
     const principalId = principalScopeRef.current?.principal.id
-    const path = {targets: '/api/execution-targets', nodes: '/api/edge/nodes', leases: '/api/capability-leases'}[kind]
+    const path = {targets: '/api/execution-targets', nodes: '/api/edge/nodes', leases: '/api/capability-leases', jobs: '/api/execution-jobs'}[kind]
     const params = new URLSearchParams({limit: '50', cursor})
     if (principalId) params.set('principal_id', principalId)
     if (kind === 'leases') params.set('active_only', 'true')
+    if (kind === 'jobs') {params.set('include_terminal', 'true'); params.set('newest_first', 'true')}
     setRuntimePageBusy(true)
     try {
-      const page = await DASHBOARD_API.get<{targets: ExecutionTargetSummary[]; nodes: ExecutionNodeSummary[]; leases: CapabilityLeaseSummary[]; next_cursor: string | null}>(`${path}?${params}`)
-      if (activeViewRef.current !== 'runtime' || principalId !== principalScopeRef.current?.principal.id) return
+      const page = await DASHBOARD_API.get<{targets: ExecutionTargetSummary[]; nodes: ExecutionNodeSummary[]; leases: CapabilityLeaseSummary[]; jobs: ExecutionJobSummary[]; next_cursor: string | null}>(`${path}?${params}`)
+      if (readEpoch!==runtimeReadEpoch.current || activeViewRef.current !== 'runtime' || principalId !== principalScopeRef.current?.principal.id) return
       if (page.next_cursor === cursor) throw new Error('Inventory continuation did not advance')
       if (kind === 'targets') setExecutionTargets(before => mergeDirectoryPage(before, page.targets))
       if (kind === 'nodes') setExecutionNodes(before => mergeDirectoryPage(before, page.nodes))
       if (kind === 'leases') setCapabilityLeases(before => mergeDirectoryPage(before, page.leases))
+      if (kind === 'jobs') setExecutionJobs(before => mergeJobPage(before, page.jobs))
       setRuntimeCursors(before => ({...before, [kind]: page.next_cursor}))
     } catch (reason) {setError(reason instanceof Error ? reason.message : String(reason))}
     finally {setRuntimePageBusy(false)}
@@ -3887,11 +3908,19 @@ export default function App() {
   }, [])
 
   const loadExecutionJobs = useCallback(async () => {
+    if(activeViewRef.current!=='runtime') return
+    const readEpoch=runtimeReadEpoch.current
+    const principalId=principalScopeRef.current?.principal.id
+    const prefix=principalId ? `principal_id=${encodeURIComponent(principalId)}&` : ''
     try {
       const result = await DASHBOARD_API.tryGet<{ jobs?: ExecutionJobSummary[] }>(
-        '/api/execution-jobs?include_terminal=true&newest_first=true&limit=100',
+        `/api/execution-jobs?${prefix}include_terminal=true&newest_first=true&limit=100`,
       )
-      if (result) setExecutionJobs(result.jobs ?? [])
+      if (result && readEpoch===runtimeReadEpoch.current && activeViewRef.current==='runtime' && principalId===principalScopeRef.current?.principal.id) {
+        const sameOwner=executionJobScopeRef.current===(principalId ?? '')
+        executionJobScopeRef.current=principalId ?? '';setExecutionJobScope(principalId ?? '')
+        setExecutionJobs(before=>mergeJobPage(sameOwner ? before : [],result.jobs ?? [],true))
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
@@ -3908,7 +3937,7 @@ export default function App() {
       const params = new URLSearchParams({ query, limit: '20' })
       if (cursor) params.set('cursor', cursor)
       const page = await DASHBOARD_API.get<PrincipalDirectoryPage>(
-        `/api/operator/principals?${params.toString()}`,
+        `/api/admin/principals?${params.toString()}`,
       )
       if (requestSequence !== principalSearchRequestSequence.current) return
       setPrincipalSearchEntries(current => append ? [...current, ...page.entries] : page.entries)
@@ -4072,15 +4101,18 @@ export default function App() {
 
   const cancelExecutionJob = useCallback(async (jobId: string, revision: number) => {
     try {
-      await DASHBOARD_API.command(`/api/execution-jobs/${encodeURIComponent(jobId)}/cancel`, 'POST', {
+      const principalId=principalScopeRef.current?.principal.id
+      const query=principalId ? `?principal_id=${encodeURIComponent(principalId)}` : ''
+      const receipt=await DASHBOARD_API.command<ExecutionJobSummary>(`/api/execution-jobs/${encodeURIComponent(jobId)}/cancel${query}`, 'POST', {
         expected_revision: revision,
         reason: 'Cancelled from Dashboard',
       })
-      await loadRuntimeCatalog()
+      if(receipt.id!==jobId || !Number.isSafeInteger(receipt.revision) || receipt.revision<revision) throw new Error('Job cancellation receipt is invalid; check its outcome before retrying')
+      if(principalId===principalScopeRef.current?.principal.id) setExecutionJobs(before=>mergeJobPage(before,[receipt]))
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
-  }, [loadRuntimeCatalog])
+  }, [])
 
   const loadSession = useCallback(async (sessionId: string, contextId: string, invalidated?: readonly AuthoritativeQuery[]) => {
     if (!sessionId || !contextId || !['dialogue', 'scheduler', 'cognition', 'overview'].includes(activeViewRef.current)) return
@@ -4363,7 +4395,7 @@ export default function App() {
     try {
       const sessionsPerContext = activeViewRef.current === 'runtime' ? 24 : 6
       const snapshot = await DASHBOARD_API.get<RuntimeOverview>(
-        `/api/overview?context_limit=40&sessions_per_context=${sessionsPerContext}`,
+        `/api/admin/overview?context_limit=40&sessions_per_context=${sessionsPerContext}`,
       )
       if (controlVersion !== workControlVersion.current) return
       setRuntimeOverview(snapshot)
@@ -4382,7 +4414,7 @@ export default function App() {
         context_limit: '1',
         sessions_per_context: '200',
       })
-      const expanded = await DASHBOARD_API.get<RuntimeOverview>(`/api/overview?${params.toString()}`)
+      const expanded = await DASHBOARD_API.get<RuntimeOverview>(`/api/admin/overview?${params.toString()}`)
       const expandedContext = expanded.contexts[0]
       if (!expandedContext) return
       setRuntimeOverview(current => current ? {
@@ -4528,7 +4560,7 @@ export default function App() {
   const loadSystemPrompt = useCallback(async () => {
     setSystemPromptLoading(true)
     try {
-      const inspection = await DASHBOARD_API.get<SystemPromptInspection>('/api/runtime/system-prompt')
+      const inspection = await DASHBOARD_API.get<SystemPromptInspection>('/api/admin/system-prompt')
       setSystemPrompt(inspection)
       setError('')
     } catch (reason) {
@@ -4855,44 +4887,55 @@ export default function App() {
     const connect = () => {
       if (disposed) return
       reconnectTimer = undefined
-      const params = new URLSearchParams({changes_only:'true'})
-      const token = getDashboardToken()
-      if (token) params.set('token', token)
-      const query = params.size > 0 ? `?${params}` : ''
-      const nextSocket = new WebSocket(`${CORE_WS_URL}${query}`)
-      socket = nextSocket
-      nextSocket.onopen = () => {
-        if (disposed || socket !== nextSocket) return
-        scheduleRefresh(['overview', 'scheduler', 'events', 'execution-jobs'])
-      }
-      nextSocket.onmessage = messageEvent => {
-        if (disposed || socket !== nextSocket) return
+      void (async () => {
+        const params = new URLSearchParams({ changes_only: 'true' })
         try {
-          const event = JSON.parse(messageEvent.data) as MorphzEvent
-          const globalPage = view === 'runtime' || (view === 'overview' && !route.contextId)
-          const invalidated = invalidatedQueriesForTopic(event.topic)
-          if (!globalPage && event.payload.context_id !== selectedContextId) {
-            if (invalidated.includes('catalog')) scheduleRefresh(['catalog'])
-            return
-          }
-          if (eventHistoryInvalidatedByTopic(event.topic)) invalidated.push('events')
-          if (invalidated.length) scheduleRefresh(invalidated)
+          const ticket = await DASHBOARD_API.issueAuthTicket('ws')
+          if (disposed) return
+          if (ticket) params.set('ticket', ticket)
         } catch {
-          // The primary Session socket owns user-facing parse diagnostics.
-          // This connection is only an invalidation channel.
+          if (!disposed) {
+            reconnectTimer = window.setTimeout(connect, 3_000)
+          }
+          return
         }
-      }
-      nextSocket.onclose = () => {
-        if (disposed || socket !== nextSocket) return
-        socket = undefined
-        reconnectTimer = window.setTimeout(connect, 3_000)
-      }
-      nextSocket.onerror = () => {
-        // A WebSocket error is not guaranteed to produce a prompt close event.
-        // Close this exact transport so the close path deterministically
-        // replaces it instead of leaving an unusable half-open connection.
-        nextSocket.close()
-      }
+        if (disposed) return
+        const query = params.size > 0 ? `?${params}` : ''
+        const nextSocket = new WebSocket(`${CORE_WS_URL}${query}`)
+        socket = nextSocket
+        nextSocket.onopen = () => {
+          if (disposed || socket !== nextSocket) return
+          scheduleRefresh(['overview', 'scheduler', 'events', 'execution-jobs'])
+        }
+        nextSocket.onmessage = messageEvent => {
+          if (disposed || socket !== nextSocket) return
+          try {
+            const event = JSON.parse(messageEvent.data) as MorphzEvent
+            const globalPage = view === 'runtime' || (view === 'overview' && !route.contextId)
+            const invalidated = invalidatedQueriesForTopic(event.topic)
+            if (!globalPage && event.payload.context_id !== selectedContextId) {
+              if (invalidated.includes('catalog')) scheduleRefresh(['catalog'])
+              return
+            }
+            if (eventHistoryInvalidatedByTopic(event.topic)) invalidated.push('events')
+            if (invalidated.length) scheduleRefresh(invalidated)
+          } catch {
+            // The primary Session socket owns user-facing parse diagnostics.
+            // This connection is only an invalidation channel.
+          }
+        }
+        nextSocket.onclose = () => {
+          if (disposed || socket !== nextSocket) return
+          socket = undefined
+          reconnectTimer = window.setTimeout(connect, 3_000)
+        }
+        nextSocket.onerror = () => {
+          // A WebSocket error is not guaranteed to produce a prompt close event.
+          // Close this exact transport so the close path deterministically
+          // replaces it instead of leaving an unusable half-open connection.
+          nextSocket.close()
+        }
+      })()
     }
     connect()
     return () => {
@@ -5126,22 +5169,33 @@ export default function App() {
       if (disposed) return
       reconnectTimer = undefined
       setWsStatus('connecting')
-      const params = new URLSearchParams({ session_id: selectedSessionId, scope:"main" })
-      if (metadataOnly) params.set('changes_only','true')
-      const token = getDashboardToken()
-      if (token) params.set('token', token)
-      if (observesExactModelRequests(view, cognitionView)) {
-        params.set('observe_model_requests', 'true')
-      }
-      const nextSocket = new WebSocket(`${CORE_WS_URL}?${params}`)
-      socket = nextSocket
-      nextSocket.onopen = () => {
-        if (disposed || socket !== nextSocket) return
-        setWsStatus('connected')
-        schedulerHistoryVersionRef.current++
-        void loadSession(selectedSessionId, selectedContextId)
-      }
-      nextSocket.onmessage = messageEvent => {
+      void (async () => {
+        const params = new URLSearchParams({ session_id: selectedSessionId, lane: 'main' })
+        if (metadataOnly) params.set('changes_only', 'true')
+        try {
+          const ticket = await DASHBOARD_API.issueAuthTicket('ws')
+          if (disposed) return
+          if (ticket) params.set('ticket', ticket)
+        } catch {
+          if (!disposed) {
+            setWsStatus('disconnected')
+            reconnectTimer = window.setTimeout(connect, 3_000)
+          }
+          return
+        }
+        if (disposed) return
+        if (observesExactModelRequests(view, cognitionView)) {
+          params.set('observe_model_requests', 'true')
+        }
+        const nextSocket = new WebSocket(`${CORE_WS_URL}?${params}`)
+        socket = nextSocket
+        nextSocket.onopen = () => {
+          if (disposed || socket !== nextSocket) return
+          setWsStatus('connected')
+          schedulerHistoryVersionRef.current++
+          void loadSession(selectedSessionId, selectedContextId)
+        }
+        nextSocket.onmessage = messageEvent => {
         if (disposed || socket !== nextSocket) return
         try {
           const event = JSON.parse(messageEvent.data) as MorphzEvent
@@ -5174,7 +5228,7 @@ export default function App() {
                   } satisfies ModelAttemptStateItem]
                 })
               : []
-            dispatchModelStream({ type: 'snapshot', sessionId: selectedSessionId, items, nowMs: Date.now() })
+            dispatchModelStream({ type: 'snapshot', sessionId: selectedSessionId, items, nowMs: Date.now(), complete: event.payload.complete !== false && event.payload.has_more !== true, coveredActivationIds: Array.isArray(event.payload.activation_ids) ? event.payload.activation_ids.filter((id): id is string => typeof id === 'string') : [] })
             return
           }
           if (event.topic === 'runtime/model_attempt_state') {
@@ -5333,6 +5387,7 @@ export default function App() {
         // close handler so the Session socket always reconnects.
         nextSocket.close()
       }
+      })()
     }
     connect()
     return () => {
@@ -9699,7 +9754,7 @@ export default function App() {
               inventoryCursors={runtimeCursors}
               inventoryBusy={runtimePageBusy}
               onLoadMoreInventory={kind => void loadMoreRuntimeInventory(kind)}
-              executionJobs={executionJobs}
+              executionJobs={executionJobScope===(principalScope?.principal.id ?? '') ? executionJobs : []}
               onRefresh={() => void loadRuntimeCatalog().catch(reason => setError(String(reason)))}
               onRefreshOverview={() => void loadRuntimeOverview()}
               onOpenSession={(contextId, sessionId) => {

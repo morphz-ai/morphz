@@ -377,6 +377,7 @@
     "oauthSetupSaved": "The account is ready after authorization completes."
   },
   "credentials": {
+    "notChecked": "Not checked",
     "eyebrow": "Operator security control plane",
     "heading": "Managed credentials",
     "description": "Manage credential aliases, authoritative scopes and value backends. Models can discover aliases but can never read values.",

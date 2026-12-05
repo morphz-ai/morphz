@@ -1,30 +1,22 @@
-//! Thin authenticated reads over Runtime's indexed discussion projections.
+//! Thin authenticated reads over Runtime's indexed Session Lane projections.
 use super::*;
 
 /// A transport read owner. Routes are immutable native projections and cached
 /// only for this bounded connection; source bodies never enter this cache.
 pub(super) struct ReadScope {
-    pub selected: Option<crate::discussion::TimelineScope>,
+    pub selected: Option<crate::lane::TimelineScope>,
     session: String,
     principal: Option<String>,
-    routes: std::collections::HashMap<String, Option<crate::discussion::DiscussionRootRoute>>,
+    routes: std::collections::HashMap<String, Option<crate::lane::LaneRootRoute>>,
     order: std::collections::VecDeque<String>,
 }
 impl ReadScope {
     pub fn new(
         session: &str,
         principal: Option<String>,
-        scope: Option<&str>,
-        discussion: Option<&str>,
+        lane: Option<&str>,
     ) -> Result<Self, &'static str> {
-        let selected = match (scope, discussion) {
-            (None, None) => None,
-            (Some("main"), None) => Some(crate::discussion::TimelineScope::Main),
-            (Some("discussion"), Some(id)) if !id.is_empty() && id.len() <= 128 => {
-                Some(crate::discussion::TimelineScope::Discussion { id: id.into() })
-            }
-            _ => return Err("Invalid transport discussion scope"),
-        };
+        let selected = crate::lane::TimelineScope::parse_lane_query(lane)?;
         Ok(Self {
             selected,
             session: session.into(),
@@ -48,9 +40,9 @@ impl ReadScope {
         &self,
         runtime: &MorphzRuntime,
     ) -> Result<bool, crate::runtime::RuntimeError> {
-        if let Some(crate::discussion::TimelineScope::Discussion { id }) = &self.selected {
+        if let Some(crate::lane::TimelineScope::Lane { id }) = &self.selected {
             return Ok(runtime
-                .session_discussion(&self.session, self.principal.as_deref(), id)
+                .session_lane(&self.session, self.principal.as_deref(), id)
                 .await?
                 .is_some());
         }
@@ -58,20 +50,18 @@ impl ReadScope {
     }
     pub fn filter(&self, filter: &mut QueryFilter) {
         match &self.selected {
-            Some(crate::discussion::TimelineScope::Main) => filter.main_presentation_only = true,
-            Some(crate::discussion::TimelineScope::Discussion { id }) => {
-                filter.discussion_id = Some(id.clone())
-            }
+            Some(crate::lane::TimelineScope::Main) => filter.main_presentation_only = true,
+            Some(crate::lane::TimelineScope::Lane { id }) => filter.lane_id = Some(id.clone()),
             None => {}
         }
     }
     pub(super) fn activity(&self, runtime: &MorphzRuntime) -> Option<serde_json::Value> {
-        let Some(crate::discussion::TimelineScope::Discussion { id }) = &self.selected else {
+        let Some(crate::lane::TimelineScope::Lane { id }) = &self.selected else {
             return None;
         };
         Some(json!({
             "id": id,
-            "responses": runtime.session_io_discussion_activity(&self.session, id, self.principal.as_deref()),
+            "responses": runtime.session_io_lane_activity(&self.session, id, self.principal.as_deref()),
         }))
     }
     pub async fn root(
@@ -86,7 +76,7 @@ impl ReadScope {
             return Err("Invalid stream root identity".into());
         }
         if !self.routes.contains_key(root) {
-            let route = runtime.discussion_root_route(&self.session, root).await?;
+            let route = runtime.lane_root_route(&self.session, root).await?;
             self.routes.insert(root.into(), route);
             self.order.push_back(root.into());
             while self.order.len() > 512 {
@@ -97,18 +87,14 @@ impl ReadScope {
         }
         let route = self.routes.get(root).and_then(Option::as_ref);
         Ok(match &self.selected {
-            Some(crate::discussion::TimelineScope::Main) => {
-                route.is_none_or(|route| route.main_visible)
-            }
-            Some(crate::discussion::TimelineScope::Discussion { id }) => {
-                route.is_some_and(|route| {
-                    &route.discussion_id == id
-                        && self
-                            .principal
-                            .as_deref()
-                            .is_none_or(|principal| principal == route.principal_id)
-                })
-            }
+            Some(crate::lane::TimelineScope::Main) => route.is_none_or(|route| route.main_visible),
+            Some(crate::lane::TimelineScope::Lane { id }) => route.is_some_and(|route| {
+                &route.lane_id == id
+                    && self
+                        .principal
+                        .as_deref()
+                        .is_none_or(|principal| principal == route.principal_id)
+            }),
             None => true,
         })
     }
@@ -131,7 +117,7 @@ impl ReadScope {
         }
         Ok(matches!(
             self.selected,
-            Some(crate::discussion::TimelineScope::Main)
+            Some(crate::lane::TimelineScope::Main)
         ))
     }
 }
@@ -140,7 +126,7 @@ impl ReadScope {
 pub(super) struct ListQuery {
     #[serde(flatten)]
     auth: AuthQuery,
-    source_key: String,
+    source_key: Option<String>,
     before_time_micros: Option<i64>,
     before_id: Option<String>,
     limit: Option<usize>,
@@ -188,13 +174,15 @@ pub(super) async fn list(
         Ok(value) => value,
         Err(error) => return error,
     };
-    if query.source_key.is_empty() || query.source_key.len() > 512 {
-        return error_response(StatusCode::BAD_REQUEST, "A bounded source key is required");
+    if let Some(source_key) = query.source_key.as_deref() {
+        if source_key.is_empty() || source_key.len() > 512 {
+            return error_response(StatusCode::BAD_REQUEST, "A bounded source key is required");
+        }
     }
     let before = match (query.before_time_micros, query.before_id) {
         (None, None) => None,
         (Some(created_at_micros), Some(id)) if !id.is_empty() && id.len() <= 128 => {
-            Some(crate::discussion::DiscussionCursor {
+            Some(crate::lane::LaneCursor {
                 created_at_micros,
                 id,
             })
@@ -202,20 +190,20 @@ pub(super) async fn list(
         _ => {
             return error_response(
                 StatusCode::BAD_REQUEST,
-                "A discussion cursor requires its time and identity",
+                "A lane cursor requires its time and identity",
             )
         }
     };
     let limit = query
         .limit
         .unwrap_or(20)
-        .clamp(1, crate::discussion::MAX_PAGE_ROWS);
+        .clamp(1, crate::lane::MAX_PAGE_ROWS);
     match state
         .runtime
-        .session_discussions(
+        .session_lanes(
             &session,
             principal.as_deref(),
-            &query.source_key,
+            query.source_key.as_deref(),
             before.as_ref(),
             limit + 1,
         )
@@ -226,12 +214,14 @@ pub(super) async fn list(
             if has_earlier {
                 items.pop();
             }
-            let next_before = has_earlier.then(|| items.last()).flatten().map(|item| {
-                crate::discussion::DiscussionCursor {
-                    created_at_micros: item.created_at_micros,
-                    id: item.id.clone(),
-                }
-            });
+            let next_before =
+                has_earlier
+                    .then(|| items.last())
+                    .flatten()
+                    .map(|item| crate::lane::LaneCursor {
+                        created_at_micros: item.created_at_micros,
+                        id: item.id.clone(),
+                    });
             Json(json!({"items":items,"next_before":next_before})).into_response()
         }
         Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
@@ -265,47 +255,44 @@ pub(super) async fn detail(
         Err(error) => return error,
     };
     if id.is_empty() || id.len() > 128 {
-        return error_response(StatusCode::BAD_REQUEST, "Invalid discussion identity");
+        return error_response(StatusCode::BAD_REQUEST, "Invalid lane identity");
     }
-    let discussion = match state
+    let lane = match state
         .runtime
-        .session_discussion(&session, principal.as_deref(), &id)
+        .session_lane(&session, principal.as_deref(), &id)
         .await
     {
         Ok(Some(value)) => value,
         Ok(None) => {
-            return error_response(
-                StatusCode::NOT_FOUND,
-                "Discussion is unavailable in this scope",
-            )
+            return error_response(StatusCode::NOT_FOUND, "Lane is unavailable in this scope")
         }
         Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
     if query.metadata_only {
-        return Json(json!({"discussion":discussion})).into_response();
+        return Json(json!({"lane":lane})).into_response();
     }
     match state.runtime.session_message_event(&session, &id).await {
-        Ok(Some(event)) if event.id == discussion.source_event_id => {
-            match crate::discussion::from_event(&event) {
+        Ok(Some(event)) if event.id == lane.source_event_id => {
+            match crate::lane::from_event(&event) {
                 Ok(Some(input)) if input.id == id && input.source.is_some() => {
-                    Json(json!({"discussion":discussion,"source":input.source})).into_response()
+                    Json(json!({"lane":lane,"source":input.source})).into_response()
                 }
                 _ => error_response(
                     StatusCode::CONFLICT,
-                    "Discussion source projection does not match its accepted input",
+                    "Lane source projection does not match its accepted input",
                 ),
             }
         }
         Ok(_) => error_response(
             StatusCode::CONFLICT,
-            "Discussion's accepted source input is unavailable",
+            "Lane's accepted source input is unavailable",
         ),
         Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
 }
 
 pub(super) fn boundary_response(
-    boundary: &crate::discussion::PageBudgetBoundary,
+    boundary: &crate::lane::PageBudgetBoundary,
     text_only: bool,
 ) -> Response {
     Json(json!({"entries":[],"text_only":text_only,"next_before":{"visible_at_micros":boundary.visible_at_micros,"entry_id":boundary.entry_id},"content_boundary":{
@@ -351,7 +338,7 @@ pub(super) async fn message_chunk(
     }
     match state
         .runtime
-        .discussion_message_chunk(
+        .lane_message_chunk(
             &session,
             principal.as_deref(),
             &id,

@@ -269,7 +269,7 @@ impl RemoteRuntimeStore {
         Ok(parked)
     }
 
-    fn validate_head(&self, head: &Head, schema: &str) -> Result<(), StoreError> {
+    fn validate_head_counters_and_protocol(&self, head: &Head) -> Result<(), StoreError> {
         const MAX_SAFE_COUNTER: u64 = (1 << 53) - 1;
         if head.revision > MAX_SAFE_COUNTER
             || head.sequence > MAX_SAFE_COUNTER
@@ -281,6 +281,11 @@ impl RemoteRuntimeStore {
         if head.protocol != PROTOCOL {
             return Err("unsupported remote RuntimeStore protocol".into());
         }
+        Ok(())
+    }
+
+    fn validate_head(&self, head: &Head, schema: &str) -> Result<(), StoreError> {
+        self.validate_head_counters_and_protocol(head)?;
         if head.schema.as_ref().is_some_and(|remote| remote != schema) {
             return Err("remote RuntimeStore schema mismatch; explicit migration required".into());
         }
@@ -290,11 +295,12 @@ impl RemoteRuntimeStore {
     async fn restore(&self) -> Result<Replica, StoreError> {
         let mut replica = Replica::create().await?;
         let head = self.transport.head(&self.fence).await?;
-        self.validate_head(&head, &replica.schema)?;
+        self.validate_head_counters_and_protocol(&head)?;
         if head.schema.is_none() {
             let commit = Commit {
                 protocol: PROTOCOL.into(),
                 schema: replica.schema.clone(),
+                expected_schema: None,
                 base_revision: head.revision,
                 sequence: head.sequence + 1,
                 changes: replica.seed().await?,
@@ -303,7 +309,8 @@ impl RemoteRuntimeStore {
             self.validate_head(&head, &replica.schema)?;
             replica.revision = head.revision;
             replica.sequence = head.sequence;
-        } else {
+            replica.install_journal().await?;
+        } else if head.schema.as_deref() == Some(replica.schema.as_str()) {
             replica.clear_seed().await?;
             let mut after = None;
             loop {
@@ -331,8 +338,214 @@ impl RemoteRuntimeStore {
             }
             replica.revision = head.revision;
             replica.sequence = head.sequence;
+            replica.install_journal().await?;
+        } else {
+            let remote_schema = head
+                .schema
+                .clone()
+                .ok_or("invalid remote RuntimeStore head")?;
+            if remote_schema.len() != 64
+                || !remote_schema
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return Err(
+                    "remote RuntimeStore schema mismatch; explicit migration required".into(),
+                );
+            }
+            const MIGRATION_BATCH_MAX_ROWS: i64 = 5_000;
+            const MIGRATION_BATCH_MAX_BYTES: usize = 4 * 1024 * 1024;
+            replica.clear_seed().await?;
+            let mut legacy_tombstones: Vec<(String, String)> = Vec::new();
+            let mut after = None;
+            loop {
+                let page = self
+                    .transport
+                    .page(&self.fence, head.revision, after.as_deref())
+                    .await?;
+                if page.head != head {
+                    return Err("remote RuntimeStore snapshot changed during restore".into());
+                }
+                replica
+                    .import_legacy_discussion_records(&page.records, &mut legacy_tombstones)
+                    .await?;
+                if page.next.is_none() {
+                    break;
+                }
+                if page.records.is_empty() || page.next == after {
+                    return Err("remote RuntimeStore snapshot did not advance".into());
+                }
+                after = page.next;
+            }
+            if replica
+                .has_migration(crate::memory::lanes::SESSION_LANE_PAYLOAD_MIGRATION)
+                .await?
+            {
+                return Err(
+                    "remote RuntimeStore schema mismatch; explicit migration required".into(),
+                );
+            }
+            replica.finish_import().await?;
+            if self.transport.head(&self.fence).await? != head {
+                return Err("remote RuntimeStore ownership or revision changed".into());
+            }
+            replica.install_journal().await?;
+            crate::memory::lanes::migrate_session_lane_payloads_sqlite(replica.pool()).await?;
+
+            // Stream migration deltas in bounded batches (<= 4 MiB / <= 5,000 rows each)
+            // under the existing schema so any crash before the final atomic schema flip
+            // resumes cleanly and idempotently, never exceeding MAX_COMMIT_BYTES (8 MiB).
+            let mut current_revision = head.revision;
+            let mut current_sequence = head.sequence;
+            let commit_batch = |schema: String,
+                                expected_schema: Option<String>,
+                                base_revision: u64,
+                                sequence: u64,
+                                changes: Vec<protocol::Change>|
+             -> Result<Commit, StoreError> {
+                let commit = Commit {
+                    protocol: PROTOCOL.into(),
+                    schema,
+                    expected_schema,
+                    base_revision,
+                    sequence,
+                    changes,
+                };
+                if serde_json::to_vec(&commit)?.len() > protocol::MAX_COMMIT_BYTES
+                    || commit.changes.iter().any(|change| {
+                        serde_json::to_vec(change)
+                            .map_or(true, |bytes| bytes.len() > protocol::MAX_RECORD_BYTES)
+                    })
+                {
+                    return Err("remote RuntimeStore migration exceeds backend capacity".into());
+                }
+                Ok(commit)
+            };
+
+            // Phase A1: Upsert migrated session_lanes and session_lane_roots in bounded batches.
+            for table_name in ["session_lanes", "session_lane_roots"] {
+                let mut after_rowid: i64 = 0;
+                loop {
+                    let (batch, next_rowid) = replica
+                        .export_table_batch(
+                            table_name,
+                            after_rowid,
+                            MIGRATION_BATCH_MAX_ROWS,
+                            MIGRATION_BATCH_MAX_BYTES,
+                        )
+                        .await?;
+                    if batch.is_empty() {
+                        break;
+                    }
+                    let commit = commit_batch(
+                        remote_schema.clone(),
+                        None,
+                        current_revision,
+                        current_sequence + 1,
+                        batch,
+                    )?;
+                    let receipt = self.transport.commit(&self.fence, &commit).await?;
+                    self.validate_head(&receipt, &remote_schema)?;
+                    current_revision = receipt.revision;
+                    current_sequence = receipt.sequence;
+                    match next_rowid {
+                        Some(rowid) => after_rowid = rowid,
+                        None => break,
+                    }
+                }
+            }
+
+            // Phase A2: Upsert payload-rewritten events & session_message_requests in bounded batches.
+            {
+                let mut delta_cursor: Option<(String, String)> = None;
+                loop {
+                    let (batch, next_cursor) = replica
+                        .export_delta_batch(
+                            delta_cursor.as_ref(),
+                            false,
+                            MIGRATION_BATCH_MAX_ROWS,
+                            MIGRATION_BATCH_MAX_BYTES,
+                        )
+                        .await?;
+                    if batch.is_empty() {
+                        break;
+                    }
+                    let commit = commit_batch(
+                        remote_schema.clone(),
+                        None,
+                        current_revision,
+                        current_sequence + 1,
+                        batch,
+                    )?;
+                    let receipt = self.transport.commit(&self.fence, &commit).await?;
+                    self.validate_head(&receipt, &remote_schema)?;
+                    current_revision = receipt.revision;
+                    current_sequence = receipt.sequence;
+                    delta_cursor = next_cursor;
+                }
+            }
+
+            // Phase A3: Tombstone legacy session_discussions & session_discussion_roots in bounded batches.
+            if !legacy_tombstones.is_empty() {
+                let mut idx = 0;
+                while idx < legacy_tombstones.len() {
+                    let mut batch = Vec::new();
+                    let mut bytes: usize = 0;
+                    while idx < legacy_tombstones.len()
+                        && (batch.len() as i64) < MIGRATION_BATCH_MAX_ROWS
+                    {
+                        let (ref table, ref key) = legacy_tombstones[idx];
+                        let tombstone = protocol::Change {
+                            table: table.clone(),
+                            key: key.clone(),
+                            values: None,
+                        };
+                        let change_bytes = serde_json::to_vec(&tombstone)?.len() + 2;
+                        if !batch.is_empty()
+                            && bytes.saturating_add(change_bytes) > MIGRATION_BATCH_MAX_BYTES
+                        {
+                            break;
+                        }
+                        bytes = bytes.saturating_add(change_bytes);
+                        batch.push(tombstone);
+                        idx += 1;
+                    }
+                    let commit = commit_batch(
+                        remote_schema.clone(),
+                        None,
+                        current_revision,
+                        current_sequence + 1,
+                        batch,
+                    )?;
+                    let receipt = self.transport.commit(&self.fence, &commit).await?;
+                    self.validate_head(&receipt, &remote_schema)?;
+                    current_revision = receipt.revision;
+                    current_sequence = receipt.sequence;
+                }
+            }
+
+            // Phase B: Final atomic schema-switch commit after all data batches are durably committed.
+            let (migration_markers, _) = replica
+                .export_delta_batch(
+                    None,
+                    true,
+                    MIGRATION_BATCH_MAX_ROWS,
+                    MIGRATION_BATCH_MAX_BYTES,
+                )
+                .await?;
+            let commit = commit_batch(
+                replica.schema.clone(),
+                Some(remote_schema),
+                current_revision,
+                current_sequence + 1,
+                migration_markers,
+            )?;
+            let migrated_head = self.transport.commit(&self.fence, &commit).await?;
+            self.validate_head(&migrated_head, &replica.schema)?;
+            replica.clear_journal().await?;
+            replica.revision = migrated_head.revision;
+            replica.sequence = migrated_head.sequence;
         }
-        replica.install_journal().await?;
         Ok(replica)
     }
 
@@ -397,6 +610,7 @@ impl RemoteRuntimeStore {
         let commit = Commit {
             protocol: PROTOCOL.into(),
             schema: replica.schema.clone(),
+            expected_schema: None,
             base_revision: replica.revision,
             sequence: replica.sequence + 1,
             changes,

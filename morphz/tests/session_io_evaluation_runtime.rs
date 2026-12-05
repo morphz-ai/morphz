@@ -771,6 +771,181 @@ async fn single_infer_returns_the_declared_value_without_a_relay_or_annotation_r
     assert!(streamed[0].sequence < reply.sequence);
 }
 
+#[derive(Default)]
+struct ManuscriptModel(Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl Client for ManuscriptModel {
+    async fn create_completion(
+        &self,
+        _: Vec<Message>,
+        _: Vec<ToolDefinition>,
+    ) -> Result<Response, DynError> {
+        panic!("expected the bound infer request")
+    }
+
+    async fn create_completion_bound_stream_with_options(
+        &self,
+        _: &ModelAttemptBinding,
+        messages: Vec<Message>,
+        _: Vec<ToolDefinition>,
+        _: Option<PromptTokenCount>,
+        stream: ModelStreamSender,
+        options: ModelRequestOptions,
+    ) -> Result<Response, DynError> {
+        assert_eq!(
+            options.tool_choice,
+            Some(morphz::llm::ModelToolChoice::None)
+        );
+        let index = {
+            let mut inputs = self.0.lock().unwrap();
+            inputs.push(
+                messages
+                    .iter()
+                    .map(morphz::llm::model_visible_message_text)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            inputs.len()
+        };
+        let content = json!(format!("TEST_MANUSCRIPT_REPLY_{index}")).to_string();
+        stream.send(ModelStreamEvent::Started)?;
+        stream.send(ModelStreamEvent::TextDelta {
+            text: content.clone(),
+        })?;
+        stream.send(ModelStreamEvent::Completed)?;
+        Ok(Response {
+            content,
+            tool_calls: vec![],
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn input_context_projects_only_selected_mind_and_the_exact_infer_input() {
+    use morphz::harness::ExactHarnessRef;
+    use morphz::harness_package::HarnessPackage;
+    use morphz::memory::{sqlite::SqliteStore, RuntimeStore};
+    use morphz::orchestrator::context::ContextEngine;
+    use morphz::session_io::InputContext;
+
+    let temp = tempfile::TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(temp.path().join("runtime.sqlite").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let model = Arc::new(ManuscriptModel::default());
+    let mut config = AppConfig::default();
+    config.orchestrator.response_annotations = Protocol::Off;
+    config.permissions.workspace_root = temp.path().display().to_string();
+    let engine = ContextEngine::new(store.clone(), config.orchestrator.clone())
+        .with_context_store(store.clone());
+    let runtime = MorphzRuntime::builder(config, model.clone())
+        .store("sqlite:manuscript-context", store as Arc<dyn RuntimeStore>)
+        .harness_package(
+            HarnessPackage::from_source(
+                "TEST-manuscript.hns",
+                r#"
+                    (manifest (id "TEST-manuscript") (version "1.0.0") (title "TEST manuscript"))
+                    (contract (identity "TEST manuscript isolation"))
+                    (infer (requires (tools)) (returns String) "Continue this manuscript")
+                "#,
+            )
+            .unwrap(),
+        )
+        .build()
+        .await
+        .unwrap();
+    runtime.start().await.unwrap();
+    let identity = runtime.identity();
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "manuscript-session".into(),
+            agent_id: identity.agent_id.clone(),
+            context_id: identity.context_id.clone(),
+            parent_session_id: None,
+            title: "TEST manuscript".into(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    engine
+        .apply_context_transaction(
+            &identity.context_id,
+            session.id(),
+            "(context-tx (base-version 0) (create author (fact TEST_CLOSE_VIEWPOINT)) (create key-plot (fact TEST_BURIED_KEY)) (create ferry-plot (fact TEST_LAST_FERRY)))",
+        )
+        .await
+        .unwrap();
+    let mut replies = runtime.subscribe("chat/reply", 4);
+    for (index, (text, frames)) in [
+        ("TEST_OLD_BOOK_DRAFT", None),
+        (
+            "TEST_SCENE_ON_THE_FERRY",
+            Some(vec!["author", "ferry-plot"]),
+        ),
+        ("TEST_SCENE_WITH_THE_LOCK", Some(vec!["author", "key-plot"])),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut request = Request::parse(
+            json!({"io_version":"1","client_message_id":format!("manuscript-{index}"),
+                "activation":{"dispatch_mode":"parallel"},
+                "message":{"format":{"id":"morphz.chat","version":"1"},
+                    "content":{"encoding":"json","value":{"text":text}}}})
+            .to_string()
+            .as_bytes(),
+            &Limits::default(),
+        )
+        .unwrap();
+        request.activation.harness = Some(ExactHarnessRef {
+            id: "TEST-manuscript".into(),
+            version: "1.0.0".into(),
+        });
+        request.activation.input_context = frames.map(|ids| InputContext {
+            frame_ids: ids.into_iter().map(str::to_owned).collect(),
+        });
+        let root = session
+            .send_io_as_principal(request, &identity.principal_id)
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let reply = replies.recv().await.unwrap();
+                if reply.payload["root_turn_id"] == root.id {
+                    break reply;
+                }
+            }
+        })
+        .await
+        .expect("the original input must reach the public reply boundary");
+        assert_eq!(
+            reply.payload["text"],
+            format!("TEST_MANUSCRIPT_REPLY_{}", index + 1)
+        );
+    }
+
+    let inputs = model.0.lock().unwrap();
+    assert_eq!(inputs.len(), 3);
+    assert!(inputs[0].contains("TEST_BURIED_KEY"));
+    assert!(inputs[0].contains("TEST_LAST_FERRY"));
+    assert!(inputs[0].contains("TEST_OLD_BOOK_DRAFT"));
+    assert!(inputs[1].contains("TEST_SCENE_ON_THE_FERRY"));
+    assert!(inputs[1].contains("TEST_CLOSE_VIEWPOINT"));
+    assert!(inputs[1].contains("TEST_LAST_FERRY"));
+    assert!(!inputs[1].contains("TEST_BURIED_KEY"));
+    assert!(!inputs[1].contains("TEST_OLD_BOOK_DRAFT"));
+    assert!(!inputs[1].contains("TEST_MANUSCRIPT_REPLY_1"));
+    assert!(inputs[2].contains("TEST_SCENE_WITH_THE_LOCK"));
+    assert!(inputs[2].contains("TEST_CLOSE_VIEWPOINT"));
+    assert!(inputs[2].contains("TEST_BURIED_KEY"));
+    assert!(!inputs[2].contains("TEST_LAST_FERRY"));
+    assert!(!inputs[2].contains("TEST_SCENE_ON_THE_FERRY"));
+    assert!(!inputs[2].contains("TEST_MANUSCRIPT_REPLY_2"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn missing_native_call_identity_never_executes_work_or_requests_a_repair() {
     let (_temp, _runtime, model, args, _root, reply) = run(true, false, true).await;

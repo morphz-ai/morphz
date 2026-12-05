@@ -50,7 +50,7 @@ export class ConversationFeed {
       sessions: () => string[];
       initialCursor?: (sessionId: string) => number;
       messageLimit?: number;
-      readScope?: { scope: "main" | "discussion"; discussion_id?: string };
+      readScope?: { lane: string };
       url: string;
       headers: () => Record<string, string>;
       request: (path: string) => Promise<unknown>;
@@ -363,16 +363,18 @@ export class ConversationFeed {
         if (!this.active(id, c) || c.ioAbort !== controller) return;
         const frame = raw as {
           type?: unknown;
-          discussionActivity?: unknown;
+          laneActivity?: unknown;
         } | null;
-        const discussion = this.options.readScope?.discussion_id;
+        const lane =
+          this.options.readScope?.lane && this.options.readScope.lane !== "main"
+            ? this.options.readScope.lane
+            : undefined;
         if (
-          discussion &&
-          (frame?.type === "stream.opened" ||
-            frame?.type === "discussion.activity")
+          lane &&
+          (frame?.type === "stream.opened" || frame?.type === "lane.activity")
         ) {
-          const activity = parseDiscussionActivity(frame.discussionActivity);
-          if (activity?.id === discussion) c.discussionActivity = activity;
+          const activity = parseDiscussionActivity(frame.laneActivity);
+          if (activity?.id === lane) c.discussionActivity = activity;
           else if (frame.type === "stream.opened")
             c.discussionActivity = undefined;
           this.notify();

@@ -123,7 +123,7 @@ export async function inspectRuntimeConnection(
         ...result,
         message: "运行服务已连接；模型配置由工作空间管理员管理。",
       };
-    const models = await request("/api/runtime/inference");
+    const models = await request("/api/admin/inference");
     if (models.status === 401 || models.status === 403)
       return {
         ...result,

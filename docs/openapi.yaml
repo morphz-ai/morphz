@@ -1,0 +1,715 @@
+openapi: 3.1.0
+info:
+  title: Morphz Cognitive Runtime API
+  version: 0.2.0
+  summary: Bounded, indexed, multi-principal HTTP & streaming API for Morphz Cognitive Runtime.
+  description: |
+    Morphz separates its HTTP surface into four clean namespaces:
+    - **Health & Probes**: `/health` (liveness), `/ready` (readiness & graceful drain), `/metrics` (Prometheus).
+    - **Core Product API (`/api/*`)**: Agents, Contexts, Sessions, Session IO, Session Lanes, Objectives, Approvals, Schedules, and Agent Trajectories.
+    - **Admin & Operator Plane (`/api/admin/*`)**: Providers, Secrets, Principals, Runtime Overview, Inference defaults, Harnesses, and Turn Observability.
+    - **Edge Node M2M Protocol (`/api/edge/*`)**: Signed pairing, heartbeats, job claims, and artifact transfers for remote Edge Nodes.
+
+    ### Authentication
+    - All API endpoints require header authentication (`Authorization: Bearer <token>`).
+    - URL query credentials (`?token=`) are strictly forbidden on `/api/*` and `/ws` (returns `400 Bad Request`, `code: "url_token_forbidden"`).
+    - Browser WebSockets and direct resource downloads exchange a Bearer header for a single-use, 30-second, purpose-bound ticket via `POST /api/auth/ticket` and pass `?ticket=<ticket>`.
+    - Trusted Gateways assert end-user identity via `X-Morphz-Principal` (and optional `X-Morphz-Principal-Provider`, `X-Morphz-Principal-Assurance`).
+
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local Morphz Runtime
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Probes
+    description: Liveness, readiness, and metrics endpoints.
+  - name: Auth
+    description: One-time ticket exchange and self-principal provisioning.
+  - name: Agents & Contexts
+    description: Persistent agent identities and shared cognitive contexts.
+  - name: Sessions & Messaging
+    description: Multi-principal sessions, Session IO v1 messaging, and bounded history reads.
+  - name: Session Lanes
+    description: Parallel anchored dialogue lanes within a shared Session.
+  - name: Objectives & Approvals
+    description: Autonomous long-running objectives, schedules, and human-in-the-loop approvals.
+  - name: Agent Trajectories
+    description: Portable trajectory export, verification, verifier/reward commit, and RL training-episode derivation.
+  - name: Admin
+    description: Operator-only control plane under `/api/admin/*`.
+
+paths:
+  /health:
+    get:
+      tags: [Probes]
+      summary: Liveness probe
+      security: []
+      responses:
+        '200':
+          description: Process is alive.
+
+  /ready:
+    get:
+      tags: [Probes]
+      summary: Readiness probe
+      description: Returns `200 OK` when store/runtime is healthy and accepting traffic, or `503 Service Unavailable` during graceful shutdown (`SIGTERM`), host parking, or store/lease loss.
+      security: []
+      responses:
+        '200':
+          description: Runtime is ready.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ready }
+        '503':
+          description: Runtime is draining, parking, or storage is unreachable.
+
+  /api/auth/ticket:
+    post:
+      tags: [Auth]
+      summary: Issue a single-use, purpose-bound short-lived ticket
+      description: Exchanges a valid `Authorization: Bearer` header for a 30-second single-use ticket usable on `/ws?ticket=...` or attachment resource downloads.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [purpose]
+              properties:
+                purpose:
+                  type: string
+                  enum: [ws, resource]
+      responses:
+        '200':
+          description: Single-use ticket issued (`Cache-Control: no-store`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ticket: { type: string }
+                  purpose: { type: string, enum: [ws, resource] }
+                  expires_in_seconds: { type: integer, example: 30 }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/principal/self:
+    post:
+      tags: [Auth]
+      summary: Ensure caller Principal record exists
+      responses:
+        '200':
+          description: Principal ensured.
+
+  /api/agents:
+    get:
+      tags: [Agents & Contexts]
+      summary: List Agents (bounded keyset paginated)
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: include_archived
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Paginated Agent directory.
+    post:
+      tags: [Agents & Contexts]
+      summary: Create an Agent with its root Context and primary Session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: { type: string }
+                title: { type: string }
+                root_context_id: { type: string }
+                root_context_title: { type: string }
+                initial_session_id: { type: string }
+                initial_session_title: { type: string }
+      responses:
+        '201':
+          description: Agent bundle created.
+
+  /api/contexts:
+    get:
+      tags: [Agents & Contexts]
+      summary: List Contexts (bounded keyset paginated)
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Paginated Context directory.
+    post:
+      tags: [Agents & Contexts]
+      summary: Create a Context
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agent_id]
+              properties:
+                id: { type: string }
+                agent_id: { type: string }
+                title: { type: string }
+      responses:
+        '201':
+          description: Context created.
+
+  /api/contexts/{context_id}/working-set:
+    get:
+      tags: [Agents & Contexts]
+      summary: Read Context working-set summary
+      parameters:
+        - $ref: '#/components/parameters/ContextId'
+      responses:
+        '200':
+          description: Working-set state.
+
+  /api/sessions:
+    get:
+      tags: [Sessions & Messaging]
+      summary: List Sessions (bounded keyset paginated)
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Paginated Session directory.
+    post:
+      tags: [Sessions & Messaging]
+      summary: Create a Session (existing Context, blank Context, or forked Mind)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: { type: string }
+                agent_id: { type: string }
+                title: { type: string }
+                parent_session_id: { type: string }
+                mount:
+                  oneOf:
+                    - type: object
+                      required: [type, context_id]
+                      properties:
+                        type: { const: existing_context }
+                        context_id: { type: string }
+                    - type: object
+                      required: [type]
+                      properties:
+                        type: { const: new_blank_context }
+                        context_id: { type: string }
+                        context_title: { type: string }
+                    - type: object
+                      required: [type, source_context_id]
+                      properties:
+                        type: { const: new_context_from_mind }
+                        source_context_id: { type: string }
+                        source_version: { type: integer }
+                        context_id: { type: string }
+                        context_title: { type: string }
+      responses:
+        '201':
+          description: Session created.
+
+  /api/sessions/{session_id}:
+    get:
+      tags: [Sessions & Messaging]
+      summary: Get Session metadata
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Session detail.
+    patch:
+      tags: [Sessions & Messaging]
+      summary: Update Session metadata, model, or lifecycle state
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Session updated.
+
+  /api/sessions/{session_id}/principal:
+    get:
+      tags: [Sessions & Messaging]
+      summary: Inspect Principals bound to a Session
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Principal bindings.
+    post:
+      tags: [Sessions & Messaging]
+      summary: Bind a Principal to a Session
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [principal_id]
+              properties:
+                principal_id: { type: string }
+      responses:
+        '200':
+          description: Principal bound.
+
+  /api/sessions/{session_id}/io/messages:
+    post:
+      tags: [Sessions & Messaging]
+      summary: Send a typed Session IO v1 message (supports Main and Session Lanes)
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [io_version, client_message_id, message]
+              properties:
+                io_version: { type: string, example: "1" }
+                client_message_id: { type: string }
+                message: { type: object }
+                lane:
+                  $ref: '#/components/schemas/LaneInput'
+                activation:
+                  type: object
+                  properties:
+                    dispatch_mode: { type: string, enum: [interrupt, follow_up, parallel] }
+                    model_alias: { type: string }
+                    reasoning_effort: { type: string }
+      responses:
+        '200':
+          description: Durable acceptance receipt.
+
+  /api/sessions/{session_id}/io/stream:
+    get:
+      tags: [Sessions & Messaging]
+      summary: Stream live Session IO output & lane activity (SSE)
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/LaneQuery'
+        - name: after
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Server-Sent Events stream (`text/event-stream`).
+
+  /api/sessions/{session_id}/timeline:
+    get:
+      tags: [Sessions & Messaging]
+      summary: Read bounded keyset-paginated Session timeline
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/LaneQuery'
+        - name: text_only
+          in: query
+          schema: { type: boolean, default: false }
+        - name: before_time_micros
+          in: query
+          schema: { type: integer }
+        - name: before_entry_id
+          in: query
+          schema: { type: string }
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Bounded timeline page with `next_before` cursor.
+
+  /api/sessions/{session_id}/lanes:
+    get:
+      tags: [Session Lanes]
+      summary: List Session Lanes (optionally filtered by `source_key`)
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - name: source_key
+          in: query
+          required: false
+          schema: { type: string, maxLength: 512 }
+        - name: before_time_micros
+          in: query
+          schema: { type: integer }
+        - name: before_id
+          in: query
+          schema: { type: string }
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated list of `LaneDescriptor` items.
+
+  /api/sessions/{session_id}/lanes/{lane_id}:
+    get:
+      tags: [Session Lanes]
+      summary: Read a single Session Lane descriptor and its anchor source
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/LaneId'
+        - name: metadata_only
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Lane descriptor and immutable source anchor.
+
+  /api/sessions/{session_id}/lanes/{lane_id}/messages/{entry_id}:
+    get:
+      tags: [Session Lanes]
+      summary: Read a bounded character chunk of an oversized Lane message
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+        - $ref: '#/components/parameters/LaneId'
+        - name: entry_id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: event_id
+          in: query
+          required: true
+          schema: { type: string }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: Message text chunk and `next_offset`.
+
+  /api/objectives:
+    get:
+      tags: [Objectives & Approvals]
+      summary: List Objectives (bounded keyset paginated)
+      parameters:
+        - name: context_id
+          in: query
+          schema: { type: string }
+        - name: session_id
+          in: query
+          description: Required for non-Operator callers to authorize Context scope.
+          schema: { type: string }
+        - name: include_terminal
+          in: query
+          schema: { type: boolean, default: false }
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated Objective collection.
+    post:
+      tags: [Objectives & Approvals]
+      summary: Create an autonomous Objective
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [coordinator_session_id, stated_objective]
+              properties:
+                id: { type: string }
+                coordinator_session_id: { type: string }
+                stated_objective: { type: string }
+                token_budget: { type: integer, minimum: 1 }
+      responses:
+        '201':
+          description: Objective created.
+
+  /api/objectives/{objective_id}:
+    get:
+      tags: [Objectives & Approvals]
+      summary: Read an Objective
+      parameters:
+        - name: objective_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Objective detail. }
+    patch:
+      tags: [Objectives & Approvals]
+      summary: Edit an Objective
+      parameters:
+        - name: objective_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Objective updated. }
+    delete:
+      tags: [Objectives & Approvals]
+      summary: Delete an Objective
+      parameters:
+        - name: objective_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Objective deleted. }
+
+  /api/approvals:
+    get:
+      tags: [Objectives & Approvals]
+      summary: List pending approvals
+      responses:
+        '200': { description: Pending approvals list. }
+
+  /api/approvals/{approval_id}:
+    get:
+      tags: [Objectives & Approvals]
+      summary: Get approval detail
+      parameters:
+        - name: approval_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Approval record. }
+    post:
+      tags: [Objectives & Approvals]
+      summary: Submit an approval decision (approve / deny)
+      parameters:
+        - name: approval_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Decision recorded. }
+
+  /api/contexts/{context_id}/trajectories/export:
+    post:
+      tags: [Agent Trajectories]
+      summary: Export a portable, verifiable Agent Trajectory Bundle
+      parameters:
+        - $ref: '#/components/parameters/ContextId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                objective_id: { type: string }
+                activation_id: { type: string }
+                start_time: { type: string, format: date-time }
+                end_time: { type: string, format: date-time }
+                max_events: { type: integer, minimum: 1, default: 500, maximum: 5000 }
+                max_bytes: { type: integer, minimum: 256, default: 2097152, maximum: 8388608 }
+                cursor: { type: string, description: "Opaque continuation cursor (`seq:<sequence>`) from `completeness.next_cursor`" }
+                profiles:
+                  type: array
+                  items: { type: string, enum: [AT-Core, AT-Evaluation, AT-Training] }
+                  default: [AT-Core]
+                include_payloads: { type: boolean, default: true }
+                include_user_content: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Portable `AgentTrajectoryBundle` with integrity hash and completeness proof.
+
+  /api/contexts/{context_id}/trajectories/verifiers:
+    post:
+      tags: [Agent Trajectories]
+      summary: Commit an authoritative verifier result into the Context event log
+      parameters:
+        - $ref: '#/components/parameters/ContextId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [verifier, verifier_version, checked_property, evidence_refs, status, output, producer]
+              properties:
+                session_id: { type: string }
+                objective_id: { type: string }
+                verifier: { type: string }
+                verifier_version: { type: string }
+                checked_property: { type: string }
+                evidence_refs: { type: array, items: { type: string } }
+                status: { type: string, enum: [pass, fail, indeterminate, error, invalidated] }
+                output: {}
+                producer: { type: string }
+      responses:
+        '201':
+          description: Verifier event committed.
+
+  /api/contexts/{context_id}/trajectories/rewards:
+    post:
+      tags: [Agent Trajectories]
+      summary: Commit a reward attribution record into the Context event log
+      parameters:
+        - $ref: '#/components/parameters/ContextId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [policy, policy_version, sources, scope, attribution_target, signal_type, value, aggregation, producer, timing]
+              properties:
+                session_id: { type: string }
+                objective_id: { type: string }
+                policy: { type: string }
+                policy_version: { type: string }
+                sources: { type: array, items: { type: string } }
+                scope: { type: string }
+                attribution_target: { type: string }
+                signal_type: { type: string }
+                value: {}
+                aggregation: { type: string }
+                producer: { type: string }
+                timing: { type: string, enum: [online, retrospective] }
+      responses:
+        '201':
+          description: Reward record committed.
+
+  /api/trajectories/verify:
+    post:
+      tags: [Agent Trajectories]
+      summary: Verify an untrusted Agent Trajectory Bundle without mutating Runtime state
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Verification report (`valid`, diagnostics, digest check).
+
+  /api/trajectories/training-episodes:
+    post:
+      tags: [Agent Trajectories]
+      summary: Derive a deterministic RL Training Episode from an Agent Trajectory Bundle
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Derived `TrainingEpisode`.
+
+  /api/trajectories/training-episodes/verify:
+    post:
+      tags: [Agent Trajectories]
+      summary: Verify a derived RL Training Episode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: Training Episode verification report.
+
+  /api/admin/overview:
+    get:
+      tags: [Admin]
+      summary: Operator runtime overview (bounded)
+      responses:
+        '200': { description: Runtime overview. }
+
+  /api/admin/providers:
+    get:
+      tags: [Admin]
+      summary: Inspect provider instances, auth accounts, and model routes
+      responses:
+        '200': { description: Provider control snapshot. }
+
+  /api/admin/secrets:
+    get:
+      tags: [Admin]
+      summary: List managed secret metadata (never returns secret values)
+      responses:
+        '200': { description: Secret catalog. }
+    post:
+      tags: [Admin]
+      summary: Store or update a managed secret
+      responses:
+        '200': { description: Secret stored. }
+
+  /api/admin/principals:
+    get:
+      tags: [Admin]
+      summary: Search registered Principals (operator-only)
+      responses:
+        '200': { description: Paginated Principal list. }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+
+  parameters:
+    ContextId:
+      name: context_id
+      in: path
+      required: true
+      schema: { type: string }
+    SessionId:
+      name: session_id
+      in: path
+      required: true
+      schema: { type: string }
+    LaneId:
+      name: lane_id
+      in: path
+      required: true
+      schema: { type: string }
+    LaneQuery:
+      name: lane
+      in: query
+      description: Optional Session Lane filter. Use `main` for the primary session view, or `<lane_id>` for a specific parallel lane.
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100 }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+
+  schemas:
+    LaneAnchor:
+      type: object
+      required: [key, title, text, locator]
+      properties:
+        key: { type: string, maxLength: 512 }
+        title: { type: string, maxLength: 500 }
+        text: { type: string, maxLength: 30000 }
+        locator: { type: object }
+    LaneInput:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+          description: Must equal `client_message_id` on the first turn of a new lane.
+        source:
+          $ref: '#/components/schemas/LaneAnchor'
+        publish_to_session:
+          type: boolean
+          default: false
+
+  responses:
+    Unauthorized:
+      description: Missing or invalid Bearer token / ticket.

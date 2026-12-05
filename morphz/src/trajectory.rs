@@ -18,8 +18,14 @@ use crate::runtime::MorphzRuntime;
 
 pub const AGENT_TRAJECTORY_SPEC_VERSION: &str = "0.1";
 pub const AGENT_TRAJECTORY_EXPORTER_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const DEFAULT_TRAJECTORY_MAX_EVENTS: usize = 500;
+pub const MAX_TRAJECTORY_MAX_EVENTS: usize = 5_000;
+pub const DEFAULT_TRAJECTORY_MAX_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_TRAJECTORY_MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const MIN_TRAJECTORY_MAX_BYTES: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct TrajectoryRights {
     pub retention: bool,
     pub local_evaluation: bool,
@@ -55,6 +61,10 @@ pub struct TrajectoryExportRequest {
     pub end_time: Option<DateTime<Utc>>,
     #[serde(default = "default_max_events")]
     pub max_events: usize,
+    #[serde(default = "default_max_bytes")]
+    pub max_bytes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
     #[serde(default = "default_profiles")]
     pub profiles: Vec<String>,
     #[serde(default = "default_true")]
@@ -65,8 +75,42 @@ pub struct TrajectoryExportRequest {
     pub rights: TrajectoryRights,
 }
 
+impl Default for TrajectoryExportRequest {
+    fn default() -> Self {
+        Self {
+            context_id: String::new(),
+            objective_id: None,
+            activation_id: None,
+            start_time: None,
+            end_time: None,
+            max_events: default_max_events(),
+            max_bytes: default_max_bytes(),
+            cursor: None,
+            profiles: default_profiles(),
+            include_payloads: true,
+            include_user_content: false,
+            rights: TrajectoryRights::default(),
+        }
+    }
+}
+
 fn default_max_events() -> usize {
-    10_000
+    DEFAULT_TRAJECTORY_MAX_EVENTS
+}
+
+fn default_max_bytes() -> usize {
+    DEFAULT_TRAJECTORY_MAX_BYTES
+}
+
+pub fn parse_trajectory_cursor(cursor: &str) -> Result<u64, String> {
+    let raw = cursor
+        .strip_prefix("seq:")
+        .ok_or_else(|| "Trajectory cursor must have the form 'seq:<sequence>'".to_string())?;
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Trajectory cursor must contain an unsigned integer sequence".to_string());
+    }
+    raw.parse::<u64>()
+        .map_err(|_| "Trajectory cursor sequence is out of range".to_string())
 }
 
 fn default_profiles() -> Vec<String> {
@@ -126,6 +170,12 @@ pub struct TrajectoryCompleteness {
     pub status: String,
     pub reason: String,
     pub material_omissions: Vec<String>,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -200,6 +250,22 @@ pub struct VerifierResult {
     pub output: JsonValue,
     pub asserted_at_node: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrajectoryCommitError {
+    NotFound(String),
+    InvalidArgument(String),
+}
+
+impl std::fmt::Display for TrajectoryCommitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(message) | Self::InvalidArgument(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for TrajectoryCommitError {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CommitVerifierResult {
@@ -330,29 +396,99 @@ impl AgentTrajectoryExporter {
         request: TrajectoryExportRequest,
     ) -> Result<AgentTrajectoryBundle, String> {
         validate_request(&request)?;
-        let events = runtime
-            .query_events(QueryFilter {
-                context_id: Some(request.context_id.clone()),
-                objective_id: request.objective_id.clone(),
-                activation_id: request.activation_id.clone(),
-                start_time: request.start_time,
-                end_time: request.end_time,
-                top_k: Some(request.max_events),
-                ..QueryFilter::default()
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-        Self::export_events(request, events)
+        const FETCH_CHUNK: usize = 64;
+        let mut cursor_seq = request
+            .cursor
+            .as_deref()
+            .map(parse_trajectory_cursor)
+            .transpose()?
+            .unwrap_or(0);
+        let target_limit = request.max_events.saturating_add(1);
+        let mut collected = Vec::new();
+        let mut fetched_payload_bytes: usize = 0;
+        let mut has_more_hint = false;
+
+        // Read in small indexed keyset chunks so a tight max_bytes budget never
+        // materializes an entire 5,000-event page of raw payloads from SQLite/PG.
+        while collected.len() < target_limit {
+            let chunk_size = (target_limit - collected.len()).min(FETCH_CHUNK);
+            let chunk = runtime
+                .query_events(QueryFilter {
+                    context_id: Some(request.context_id.clone()),
+                    objective_id: request.objective_id.clone(),
+                    activation_id: request.activation_id.clone(),
+                    start_time: request.start_time,
+                    end_time: request.end_time,
+                    after_sequence: Some(cursor_seq),
+                    top_k: Some(chunk_size),
+                    ..QueryFilter::default()
+                })
+                .await
+                .map_err(|error| error.to_string())?;
+            if chunk.is_empty() {
+                break;
+            }
+            let chunk_len = chunk.len();
+            let mut next_seq = cursor_seq;
+            for event in chunk {
+                if let Some(seq) = event.sequence {
+                    if seq > next_seq {
+                        next_seq = seq;
+                    }
+                }
+                if request.include_payloads {
+                    let mut scratch = BTreeSet::new();
+                    let projected =
+                        redact_payload(&event, request.include_user_content, &mut scratch);
+                    fetched_payload_bytes = fetched_payload_bytes.saturating_add(
+                        estimated_event_serialized_bytes(&event, Some(&projected))?,
+                    );
+                } else {
+                    fetched_payload_bytes = fetched_payload_bytes
+                        .saturating_add(estimated_event_serialized_bytes(&event, None)?);
+                }
+                collected.push(event);
+                if collected.len() >= target_limit {
+                    break;
+                }
+                if fetched_payload_bytes > request.max_bytes && collected.len() >= 2 {
+                    // We already fetched more projected bytes than the response budget allows;
+                    // stop reading further pages from the database and let export_events trim
+                    // to the exact final serialized bundle budget.
+                    has_more_hint = true;
+                    break;
+                }
+            }
+            if has_more_hint || chunk_len < chunk_size || next_seq <= cursor_seq {
+                break;
+            }
+            cursor_seq = next_seq;
+        }
+        Self::export_events_with_hint(request, collected, has_more_hint)
     }
 
     pub fn export_events(
         request: TrajectoryExportRequest,
+        events: Vec<Event>,
+    ) -> Result<AgentTrajectoryBundle, String> {
+        Self::export_events_with_hint(request, events, false)
+    }
+
+    fn export_events_with_hint(
+        request: TrajectoryExportRequest,
         mut events: Vec<Event>,
+        store_has_more: bool,
     ) -> Result<AgentTrajectoryBundle, String> {
         validate_request(&request)?;
+        let after_sequence = request
+            .cursor
+            .as_deref()
+            .map(parse_trajectory_cursor)
+            .transpose()?;
         events.retain(|event| {
             event.payload.get("context_id").and_then(JsonValue::as_str)
                 == Some(request.context_id.as_str())
+                && after_sequence.is_none_or(|seq| event.sequence.is_some_and(|s| s > seq))
         });
         events.sort_by(|left, right| {
             left.sequence
@@ -360,196 +496,344 @@ impl AgentTrajectoryExporter {
                 .then_with(|| left.timestamp.cmp(&right.timestamp))
                 .then_with(|| left.id.cmp(&right.id))
         });
+        let mut truncated_by: Option<&'static str> = if store_has_more {
+            Some("max_bytes")
+        } else {
+            None
+        };
         if events.len() > request.max_events {
             events.truncate(request.max_events);
+            truncated_by = Some("max_events");
         }
 
-        let event_ids = events
-            .iter()
-            .map(|event| event.id.as_str())
-            .collect::<HashSet<_>>();
-        let mut nodes = Vec::with_capacity(events.len());
-        let mut edges = Vec::new();
-        let mut states = BTreeMap::<u64, TrajectoryState>::new();
-        let mut outcomes = Vec::new();
-        let mut verifier_results = Vec::new();
-        let mut reward_records = Vec::new();
-        let mut bindings = BTreeMap::<String, BTreeSet<String>>::new();
-        let mut redacted_fields = BTreeSet::new();
-        let mut plan_sequences = HashMap::<String, Vec<(u64, String)>>::new();
-
-        for event in &events {
-            collect_bindings(event, &mut bindings);
-            if let (Some(plan_id), Some(sequence)) = (
-                event
-                    .payload
-                    .get("plan_execution_id")
-                    .and_then(JsonValue::as_str),
-                event
-                    .payload
-                    .get("effect_sequence")
-                    .and_then(JsonValue::as_u64),
-            ) {
-                plan_sequences
-                    .entry(plan_id.to_string())
-                    .or_default()
-                    .push((sequence, event.id.clone()));
-            }
-
-            let mut external_parents = Vec::new();
-            for &(field, relation) in causal_fields() {
-                let Some(parent_id) = event.payload.get(field).and_then(JsonValue::as_str) else {
-                    continue;
-                };
-                if event_ids.contains(parent_id) {
-                    edges.push(edge(parent_id, &event.id, relation));
-                } else {
-                    external_parents.push(ExternalParent {
-                        relation: relation.to_string(),
-                        source_id: parent_id.to_string(),
-                        availability: "referenced_outside_scope".to_string(),
-                    });
-                }
-            }
-
-            let (state_before, state_after) = collect_context_states(event, &mut states);
-            if let Some(outcome) = outcome_from_event(event) {
-                outcomes.push(outcome);
-            }
-            if let Some(result) = verifier_result_from_event(event) {
-                verifier_results.push(result);
-            }
-            if let Some(record) = reward_record_from_event(event) {
-                reward_records.push(record);
-            }
-            let payload = request
-                .include_payloads
-                .then(|| redact_payload(event, request.include_user_content, &mut redacted_fields));
-            nodes.push(TrajectoryNode {
-                node_id: node_id(&event.id),
-                kind: node_kind(event).to_string(),
-                source_event_id: event.id.clone(),
-                sequence: event.sequence,
-                timestamp: event.timestamp,
-                actor: event.actor.clone(),
-                authority_class: authority_class(&event.actor).to_string(),
-                topic: event.topic.clone(),
-                status: event_status(event).to_string(),
-                state_before,
-                state_after,
-                external_parents,
-                payload,
+        // Pre-redact payloads once and apply a coarse payload pre-filter before measuring
+        // the exact final serialized JSON size of the complete AgentTrajectoryBundle.
+        let mut kept_events = Vec::with_capacity(events.len());
+        let mut kept_payloads: Vec<Option<JsonValue>> = Vec::with_capacity(events.len());
+        let mut event_redactions_list: Vec<BTreeSet<String>> = Vec::with_capacity(events.len());
+        let mut accumulated_bytes: usize = 0;
+        for event in events {
+            let mut event_redactions = BTreeSet::new();
+            let projected_payload = request.include_payloads.then(|| {
+                redact_payload(&event, request.include_user_content, &mut event_redactions)
             });
+            let estimated_bytes =
+                estimated_event_serialized_bytes(&event, projected_payload.as_ref())?;
+            if !kept_events.is_empty()
+                && accumulated_bytes.saturating_add(estimated_bytes) > request.max_bytes
+            {
+                truncated_by = Some("max_bytes");
+                break;
+            }
+            accumulated_bytes = accumulated_bytes.saturating_add(estimated_bytes);
+            kept_events.push(event);
+            kept_payloads.push(projected_payload);
+            event_redactions_list.push(event_redactions);
         }
 
-        for events in plan_sequences.values_mut() {
-            events.sort_by_key(|(sequence, _)| *sequence);
-            for pair in events.windows(2) {
-                if pair[0].0 < pair[1].0 {
-                    edges.push(edge(&pair[0].1, &pair[1].1, "precedes_in_plan"));
+        let build_prefix = |len: usize,
+                            trunc: Option<&'static str>|
+         -> Result<(AgentTrajectoryBundle, usize), String> {
+            let mut redacted_fields = BTreeSet::new();
+            for set in &event_redactions_list[..len] {
+                redacted_fields.extend(set.iter().cloned());
+            }
+            let bundle = build_trajectory_bundle(
+                &request,
+                &kept_events[..len],
+                &kept_payloads[..len],
+                redacted_fields,
+                trunc,
+            )?;
+            let serialized_len = serde_json::to_vec(&bundle)
+                .map_err(|error| error.to_string())?
+                .len();
+            Ok((bundle, serialized_len))
+        };
+
+        let (full_bundle, full_len) = build_prefix(kept_events.len(), truncated_by)?;
+        if full_len <= request.max_bytes {
+            return Ok(full_bundle);
+        }
+        if kept_events.is_empty() {
+            return Err(format!(
+                "Trajectory empty envelope ({full_len} bytes) exceeds max_bytes budget ({} bytes)",
+                request.max_bytes
+            ));
+        }
+
+        // Exact binary search over prefix length [1..=kept_events.len()] using actual
+        // complete serialized bundle bytes (envelope + derived states/edges + payloads + digest).
+        let (first_bundle, first_len) = build_prefix(1, Some("max_bytes"))?;
+        if first_len > request.max_bytes {
+            return Err(format!(
+                "Trajectory bundle with 1 event ({first_len} bytes) exceeds max_bytes budget ({} bytes)",
+                request.max_bytes
+            ));
+        }
+        let mut best_bundle = first_bundle;
+        let mut low: usize = 2;
+        let mut high: usize = kept_events.len().saturating_sub(1);
+        while low <= high {
+            let mid = low + (high - low) / 2;
+            let (candidate, candidate_len) = build_prefix(mid, Some("max_bytes"))?;
+            if candidate_len <= request.max_bytes {
+                best_bundle = candidate;
+                low = mid + 1;
+            } else {
+                if mid == 0 {
+                    break;
                 }
+                high = mid - 1;
             }
         }
-        edges.sort_by(|left, right| left.edge_id.cmp(&right.edge_id));
-        edges.dedup_by(|left, right| left.edge_id == right.edge_id);
-
-        let likely_truncated = events.len() == request.max_events;
-        let terminal = request.objective_id.is_some()
-            && events.iter().any(|event| {
-                event
-                    .payload
-                    .get("objective_status")
-                    .and_then(JsonValue::as_str)
-                    .is_some_and(|status| matches!(status, "completed" | "cancelled" | "failed"))
-            });
-        let (completeness_status, completeness_reason) = if likely_truncated {
-            (
-                "partial",
-                "selection reached max_events; later in-scope facts may exist",
-            )
-        } else if terminal {
-            (
-                "complete",
-                "selected Objective reached a Runtime terminal state",
-            )
-        } else {
-            (
-                "open",
-                "selected scope has no represented terminal boundary",
-            )
-        };
-        let first_sequence = events.first().and_then(|event| event.sequence);
-        let last_sequence = events.last().and_then(|event| event.sequence);
-        let trajectory_id = stable_trajectory_id(&request, &events)?;
-        let mut operations = vec!["causal_projection".to_string()];
-        if !request.include_user_content {
-            operations.push("user_content_redaction".to_string());
-        }
-        if !request.include_payloads {
-            operations.push("event_payload_omission".to_string());
-        }
-        let mut bundle = AgentTrajectoryBundle {
-            spec_version: AGENT_TRAJECTORY_SPEC_VERSION.to_string(),
-            profiles: request.profiles.clone(),
-            trajectory_id,
-            source: TrajectorySource {
-                implementation: "Morphz Runtime".to_string(),
-                exporter_version: AGENT_TRAJECTORY_EXPORTER_VERSION.to_string(),
-                authority_domain: format!("context:{}", request.context_id),
-                first_sequence,
-                last_sequence,
-            },
-            scope: TrajectoryScope {
-                context_id: request.context_id,
-                objective_id: request.objective_id,
-                activation_id: request.activation_id,
-                selection: "indexed Event causal scope".to_string(),
-                event_count: events.len(),
-            },
-            completeness: TrajectoryCompleteness {
-                status: completeness_status.to_string(),
-                reason: completeness_reason.to_string(),
-                material_omissions: if request.include_payloads {
-                    Vec::new()
-                } else {
-                    vec!["raw Event payloads".to_string()]
-                },
-            },
-            bindings: bindings
-                .into_iter()
-                .map(|(kind, values)| (kind, values.into_iter().collect()))
-                .collect(),
-            states: states.into_values().collect(),
-            nodes,
-            edges,
-            outcomes,
-            verifier_results,
-            reward_records,
-            transform: TrajectoryTransform {
-                exporter: format!("morphz-at-exporter@{}", AGENT_TRAJECTORY_EXPORTER_VERSION),
-                operations,
-            },
-            disclosure: TrajectoryDisclosure {
-                private_reasoning: "not_collected".to_string(),
-                user_content: if request.include_user_content {
-                    "included".to_string()
-                } else {
-                    "redacted".to_string()
-                },
-                raw_event_payloads: if request.include_payloads {
-                    "included_with_secret_redaction".to_string()
-                } else {
-                    "omitted".to_string()
-                },
-                redacted_fields: redacted_fields.into_iter().collect(),
-            },
-            rights: request.rights,
-            integrity: unsigned_integrity(),
-            extensions: BTreeMap::new(),
-        };
-        bundle.seal_integrity()?;
-        Ok(bundle)
+        Ok(best_bundle)
     }
+}
+
+fn build_trajectory_bundle(
+    request: &TrajectoryExportRequest,
+    events: &[Event],
+    kept_payloads: &[Option<JsonValue>],
+    mut redacted_fields: BTreeSet<String>,
+    truncated_by: Option<&'static str>,
+) -> Result<AgentTrajectoryBundle, String> {
+    let event_ids = events
+        .iter()
+        .map(|event| event.id.as_str())
+        .collect::<HashSet<_>>();
+    let mut nodes = Vec::with_capacity(events.len());
+    let mut edges = Vec::new();
+    let mut states = BTreeMap::<u64, TrajectoryState>::new();
+    let mut outcomes = Vec::new();
+    let mut verifier_results = Vec::new();
+    let mut reward_records = Vec::new();
+    let mut bindings = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut plan_sequences = HashMap::<String, Vec<(u64, String)>>::new();
+
+    for (event, payload) in events.iter().zip(kept_payloads.iter()) {
+        collect_bindings(event, &mut bindings);
+        if let (Some(plan_id), Some(sequence)) = (
+            event
+                .payload
+                .get("plan_execution_id")
+                .and_then(JsonValue::as_str),
+            event
+                .payload
+                .get("effect_sequence")
+                .and_then(JsonValue::as_u64),
+        ) {
+            plan_sequences
+                .entry(plan_id.to_string())
+                .or_default()
+                .push((sequence, event.id.clone()));
+        }
+
+        let mut external_parents = Vec::new();
+        for &(field, relation) in causal_fields() {
+            let Some(parent_id) = event.payload.get(field).and_then(JsonValue::as_str) else {
+                continue;
+            };
+            if event_ids.contains(parent_id) {
+                edges.push(edge(parent_id, &event.id, relation));
+            } else {
+                external_parents.push(ExternalParent {
+                    relation: relation.to_string(),
+                    source_id: parent_id.to_string(),
+                    availability: "referenced_outside_scope".to_string(),
+                });
+            }
+        }
+
+        let (state_before, state_after) = collect_context_states(event, &mut states);
+        if let Some(mut outcome) = outcome_from_event(event) {
+            if let Some(value) = outcome.value.as_mut() {
+                redact_derived_value(
+                    value,
+                    "outcomes.value",
+                    request.include_user_content,
+                    &mut redacted_fields,
+                );
+            }
+            outcomes.push(outcome);
+        }
+        if let Some(mut result) = verifier_result_from_event(event) {
+            redact_derived_value(
+                &mut result.output,
+                "verifier_results.output",
+                request.include_user_content,
+                &mut redacted_fields,
+            );
+            verifier_results.push(result);
+        }
+        if let Some(mut record) = reward_record_from_event(event) {
+            redact_derived_value(
+                &mut record.value,
+                "reward_records.value",
+                request.include_user_content,
+                &mut redacted_fields,
+            );
+            reward_records.push(record);
+        }
+        nodes.push(TrajectoryNode {
+            node_id: node_id(&event.id),
+            kind: node_kind(event).to_string(),
+            source_event_id: event.id.clone(),
+            sequence: event.sequence,
+            timestamp: event.timestamp,
+            actor: event.actor.clone(),
+            authority_class: authority_class(&event.actor).to_string(),
+            topic: event.topic.clone(),
+            status: event_status(event).to_string(),
+            state_before,
+            state_after,
+            external_parents,
+            payload: payload.clone(),
+        });
+    }
+
+    for state in states.values_mut() {
+        if let Some(delta) = state.delta.as_mut() {
+            redact_derived_value(
+                delta,
+                "states.delta",
+                request.include_user_content,
+                &mut redacted_fields,
+            );
+        }
+    }
+
+    for events in plan_sequences.values_mut() {
+        events.sort_by_key(|(sequence, _)| *sequence);
+        for pair in events.windows(2) {
+            if pair[0].0 < pair[1].0 {
+                edges.push(edge(&pair[0].1, &pair[1].1, "precedes_in_plan"));
+            }
+        }
+    }
+    edges.sort_by(|left, right| left.edge_id.cmp(&right.edge_id));
+    edges.dedup_by(|left, right| left.edge_id == right.edge_id);
+
+    let has_more = truncated_by.is_some();
+    let next_cursor = if has_more {
+        events
+            .last()
+            .and_then(|event| event.sequence)
+            .map(|sequence| format!("seq:{sequence}"))
+    } else {
+        None
+    };
+    let terminal = !has_more
+        && request.objective_id.is_some()
+        && events.iter().any(|event| {
+            event
+                .payload
+                .get("objective_status")
+                .and_then(JsonValue::as_str)
+                .is_some_and(|status| matches!(status, "completed" | "cancelled" | "failed"))
+        });
+    let (completeness_status, completeness_reason) = match truncated_by {
+        Some("max_bytes") => (
+            "partial",
+            "selection reached max_bytes; continue with next_cursor",
+        ),
+        Some("max_events") => (
+            "partial",
+            "selection reached max_events; continue with next_cursor",
+        ),
+        _ if request.cursor.is_some() => (
+            "partial",
+            "selection started from continuation cursor; earlier in-scope facts are omitted",
+        ),
+        _ if terminal => (
+            "complete",
+            "selected Objective reached a Runtime terminal state",
+        ),
+        _ => (
+            "open",
+            "selected scope has no represented terminal boundary",
+        ),
+    };
+    let mut material_omissions = Vec::new();
+    if !request.include_payloads {
+        material_omissions.push("raw Event payloads".to_string());
+    }
+    if request.cursor.is_some() {
+        material_omissions.push("events before continuation cursor".to_string());
+    }
+    if let Some(boundary) = truncated_by {
+        material_omissions.push(format!("events beyond {boundary} budget"));
+    }
+    let first_sequence = events.first().and_then(|event| event.sequence);
+    let last_sequence = events.last().and_then(|event| event.sequence);
+    let trajectory_id = stable_trajectory_id(request, events)?;
+    let mut operations = vec!["causal_projection".to_string()];
+    if !request.include_user_content {
+        operations.push("user_content_redaction".to_string());
+    }
+    if !request.include_payloads {
+        operations.push("event_payload_omission".to_string());
+    }
+    let mut bundle = AgentTrajectoryBundle {
+        spec_version: AGENT_TRAJECTORY_SPEC_VERSION.to_string(),
+        profiles: request.profiles.clone(),
+        trajectory_id,
+        source: TrajectorySource {
+            implementation: "Morphz Runtime".to_string(),
+            exporter_version: AGENT_TRAJECTORY_EXPORTER_VERSION.to_string(),
+            authority_domain: format!("context:{}", request.context_id),
+            first_sequence,
+            last_sequence,
+        },
+        scope: TrajectoryScope {
+            context_id: request.context_id.clone(),
+            objective_id: request.objective_id.clone(),
+            activation_id: request.activation_id.clone(),
+            selection: "indexed Event causal scope".to_string(),
+            event_count: events.len(),
+        },
+        completeness: TrajectoryCompleteness {
+            status: completeness_status.to_string(),
+            reason: completeness_reason.to_string(),
+            material_omissions,
+            has_more,
+            next_cursor,
+            truncated_by: truncated_by.map(str::to_string),
+        },
+        bindings: bindings
+            .into_iter()
+            .map(|(kind, values)| (kind, values.into_iter().collect()))
+            .collect(),
+        states: states.into_values().collect(),
+        nodes,
+        edges,
+        outcomes,
+        verifier_results,
+        reward_records,
+        transform: TrajectoryTransform {
+            exporter: format!("morphz-at-exporter@{}", AGENT_TRAJECTORY_EXPORTER_VERSION),
+            operations,
+        },
+        disclosure: TrajectoryDisclosure {
+            private_reasoning: "not_collected".to_string(),
+            user_content: if request.include_user_content {
+                "included".to_string()
+            } else {
+                "redacted".to_string()
+            },
+            raw_event_payloads: if request.include_payloads {
+                "included_with_secret_redaction".to_string()
+            } else {
+                "omitted".to_string()
+            },
+            redacted_fields: redacted_fields.into_iter().collect(),
+        },
+        rights: request.rights.clone(),
+        integrity: unsigned_integrity(),
+        extensions: BTreeMap::new(),
+    };
+    bundle.seal_integrity()?;
+    Ok(bundle)
 }
 
 impl AgentTrajectoryBundle {
@@ -711,13 +995,21 @@ pub fn verify_bundle(bundle: &AgentTrajectoryBundle) -> TrajectoryVerificationRe
         }
         source_fact_ids.insert(reward.reward_id.as_str());
     }
+    let is_partial = bundle.completeness.status == "partial";
     for reward in &bundle.reward_records {
         for source in &reward.sources {
             if !source_fact_ids.contains(source.as_str()) {
-                errors.push(format!(
-                    "Reward Record '{}' references unknown source fact '{}'",
-                    reward.reward_id, source
-                ));
+                if is_partial {
+                    warnings.push(format!(
+                        "partial Bundle Reward Record '{}' references source fact '{}' outside this page",
+                        reward.reward_id, source
+                    ));
+                } else {
+                    errors.push(format!(
+                        "Reward Record '{}' references unknown source fact '{}'",
+                        reward.reward_id, source
+                    ));
+                }
             }
         }
     }
@@ -799,8 +1091,19 @@ fn validate_request(request: &TrajectoryExportRequest) -> Result<(), String> {
     if request.context_id.trim().is_empty() {
         return Err("Trajectory export requires a non-empty context_id".to_string());
     }
-    if request.max_events == 0 || request.max_events > 100_000 {
-        return Err("Trajectory max_events must be between 1 and 100000".to_string());
+    if request.max_events == 0 || request.max_events > MAX_TRAJECTORY_MAX_EVENTS {
+        return Err(format!(
+            "Trajectory max_events must be between 1 and {MAX_TRAJECTORY_MAX_EVENTS}"
+        ));
+    }
+    if request.max_bytes < MIN_TRAJECTORY_MAX_BYTES || request.max_bytes > MAX_TRAJECTORY_MAX_BYTES
+    {
+        return Err(format!(
+            "Trajectory max_bytes must be between {MIN_TRAJECTORY_MAX_BYTES} and {MAX_TRAJECTORY_MAX_BYTES}"
+        ));
+    }
+    if let Some(cursor) = request.cursor.as_deref() {
+        parse_trajectory_cursor(cursor)?;
     }
     if request.profiles.is_empty() {
         return Err("Trajectory export requires at least one conformance profile".to_string());
@@ -814,6 +1117,20 @@ fn validate_request(request: &TrajectoryExportRequest) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn estimated_event_serialized_bytes(
+    event: &Event,
+    projected_payload: Option<&JsonValue>,
+) -> Result<usize, String> {
+    let payload_bytes = match projected_payload {
+        Some(value) => serde_json::to_vec(value)
+            .map_err(|error| error.to_string())?
+            .len(),
+        None => 0,
+    };
+    let metadata_bytes = event.id.len() + event.actor.len() + event.topic.len() + 192;
+    Ok(metadata_bytes.saturating_add(payload_bytes))
 }
 
 fn node_id(event_id: &str) -> String {
@@ -850,7 +1167,7 @@ fn node_kind(event: &Event) -> &'static str {
         ("tool_output", _) => "observation",
         ("infer_request", _) => "evaluation_request",
         ("proposal", _) => "effect_receipt",
-        ("user_message", _) => "input",
+        ("user_message" | "session_message", _) => "input",
         _ => "event",
     }
 }
@@ -1478,20 +1795,385 @@ fn redact_payload(
 ) -> JsonValue {
     let mut value = JsonValue::Object(event.payload.clone());
     redact_value(&mut value, "payload", redacted_fields);
-    if !include_user_content && event.event_type == "user_message" {
-        if let Some(object) = value.as_object_mut() {
-            for field in ["text", "content", "message"] {
-                if object.contains_key(field) {
-                    object.insert(
-                        field.to_string(),
-                        JsonValue::String("[REDACTED]".to_string()),
-                    );
-                    redacted_fields.insert(format!("payload.{field}"));
+    if !include_user_content {
+        redact_user_content(event, &mut value, redacted_fields);
+    }
+    value
+}
+
+fn redact_slot(
+    object: &mut JsonMap<String, JsonValue>,
+    field: &str,
+    path_prefix: &str,
+    redacted_fields: &mut BTreeSet<String>,
+) {
+    if object.get(field).is_some_and(|v| !v.is_null()) {
+        object.insert(
+            field.to_string(),
+            JsonValue::String("[REDACTED]".to_string()),
+        );
+        redacted_fields.insert(format!("{path_prefix}.{field}"));
+    }
+}
+
+fn redact_locator_text(value: &mut JsonValue, path: &str, redacted_fields: &mut BTreeSet<String>) {
+    match value {
+        JsonValue::Object(object) => {
+            for (key, child) in object.iter_mut() {
+                let child_path = format!("{path}.{key}");
+                let lower = key.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "text"
+                        | "title"
+                        | "quote"
+                        | "excerpt"
+                        | "selected_text"
+                        | "selection"
+                        | "prefix"
+                        | "suffix"
+                        | "snippet"
+                        | "content"
+                        | "preview"
+                        | "body"
+                        | "caption"
+                ) && !child.is_null()
+                {
+                    *child = JsonValue::String("[REDACTED]".to_string());
+                    redacted_fields.insert(child_path);
+                } else {
+                    redact_locator_text(child, &child_path, redacted_fields);
                 }
             }
         }
+        JsonValue::Array(items) => {
+            for (index, child) in items.iter_mut().enumerate() {
+                redact_locator_text(child, &format!("{path}[{index}]"), redacted_fields);
+            }
+        }
+        _ => {}
     }
-    value
+}
+
+fn redact_lane_content(
+    lane_value: &mut JsonValue,
+    path: &str,
+    redacted_fields: &mut BTreeSet<String>,
+) {
+    let Some(lane) = lane_value.as_object_mut() else {
+        return;
+    };
+    for field in ["title", "preview", "text", "quote", "excerpt"] {
+        redact_slot(lane, field, path, redacted_fields);
+    }
+    if let Some(source) = lane.get_mut("source").and_then(JsonValue::as_object_mut) {
+        let source_path = format!("{path}.source");
+        for field in [
+            "title",
+            "text",
+            "preview",
+            "quote",
+            "excerpt",
+            "selected_text",
+            "selection",
+        ] {
+            redact_slot(source, field, &source_path, redacted_fields);
+        }
+        if let Some(locator) = source.get_mut("locator") {
+            redact_locator_text(locator, &format!("{source_path}.locator"), redacted_fields);
+        }
+    }
+}
+
+fn redact_session_io_content(
+    io_value: &mut JsonValue,
+    path: &str,
+    redacted_fields: &mut BTreeSet<String>,
+) {
+    let Some(io) = io_value.as_object_mut() else {
+        return;
+    };
+    if let Some(request) = io.get_mut("request").and_then(JsonValue::as_object_mut) {
+        let req_path = format!("{path}.request");
+        redact_slot(request, "client_metadata", &req_path, redacted_fields);
+        if let Some(message) = request
+            .get_mut("message")
+            .and_then(JsonValue::as_object_mut)
+        {
+            let msg_path = format!("{req_path}.message");
+            for field in ["text", "attachments", "references"] {
+                redact_slot(message, field, &msg_path, redacted_fields);
+            }
+            if let Some(content) = message
+                .get_mut("content")
+                .and_then(JsonValue::as_object_mut)
+            {
+                let content_path = format!("{msg_path}.content");
+                for field in [
+                    "text", "value", "inline", "caption", "filename", "title", "preview",
+                ] {
+                    redact_slot(content, field, &content_path, redacted_fields);
+                }
+            }
+        }
+        if let Some(activation) = request
+            .get_mut("activation")
+            .and_then(JsonValue::as_object_mut)
+        {
+            let activation_path = format!("{req_path}.activation");
+            redact_slot(
+                activation,
+                "input_context",
+                &activation_path,
+                redacted_fields,
+            );
+            if let Some(input_destination) = activation.get_mut("input_destination") {
+                redact_input_destination(
+                    input_destination,
+                    &format!("{activation_path}.input_destination"),
+                    redacted_fields,
+                );
+            }
+        }
+        if let Some(lane) = request.get_mut("lane") {
+            redact_lane_content(lane, &format!("{req_path}.lane"), redacted_fields);
+        }
+        if let Some(discussion) = request.get_mut("discussion") {
+            redact_lane_content(
+                discussion,
+                &format!("{req_path}.discussion"),
+                redacted_fields,
+            );
+        }
+    }
+    if let Some(binding) = io.get_mut("binding").and_then(JsonValue::as_object_mut) {
+        if binding
+            .get("resources")
+            .and_then(JsonValue::as_array)
+            .is_some_and(|items| !items.is_empty())
+        {
+            binding.insert(
+                "resources".to_string(),
+                JsonValue::String("[REDACTED]".to_string()),
+            );
+            redacted_fields.insert(format!("{path}.binding.resources"));
+        }
+    }
+}
+
+fn redact_user_input_answers(
+    value: &mut JsonValue,
+    path: &str,
+    redacted_fields: &mut BTreeSet<String>,
+) {
+    match value {
+        JsonValue::Array(items) => {
+            for (index, item) in items.iter_mut().enumerate() {
+                let item_path = format!("{path}[{index}]");
+                match item {
+                    JsonValue::Object(answer) => {
+                        if let Some(text) = answer.get("text") {
+                            let non_empty = match text {
+                                JsonValue::Null => false,
+                                JsonValue::String(s) => !s.is_empty(),
+                                _ => true,
+                            };
+                            if non_empty {
+                                answer.insert(
+                                    "text".to_string(),
+                                    JsonValue::String("[REDACTED]".to_string()),
+                                );
+                                redacted_fields.insert(format!("{item_path}.text"));
+                            }
+                        }
+                        if let Some(selected) = answer.get_mut("selected_option_ids") {
+                            match selected {
+                                JsonValue::Array(ids) if !ids.is_empty() => {
+                                    for id in ids.iter_mut() {
+                                        *id = JsonValue::String("[REDACTED]".to_string());
+                                    }
+                                    redacted_fields
+                                        .insert(format!("{item_path}.selected_option_ids"));
+                                }
+                                JsonValue::Array(_) | JsonValue::Null => {}
+                                other => {
+                                    *other = JsonValue::String("[REDACTED]".to_string());
+                                    redacted_fields
+                                        .insert(format!("{item_path}.selected_option_ids"));
+                                }
+                            }
+                        }
+                        for extra_field in [
+                            "value",
+                            "label",
+                            "labels",
+                            "selected_options",
+                            "option_labels",
+                            "content",
+                            "answer",
+                        ] {
+                            redact_slot(answer, extra_field, &item_path, redacted_fields);
+                        }
+                    }
+                    JsonValue::Null => {}
+                    other => {
+                        *other = JsonValue::String("[REDACTED]".to_string());
+                        redacted_fields.insert(item_path);
+                    }
+                }
+            }
+        }
+        JsonValue::Null => {}
+        other => {
+            *other = JsonValue::String("[REDACTED]".to_string());
+            redacted_fields.insert(path.to_string());
+        }
+    }
+}
+
+fn redact_input_destination(
+    dest_value: &mut JsonValue,
+    path: &str,
+    redacted_fields: &mut BTreeSet<String>,
+) {
+    let Some(dest) = dest_value.as_object_mut() else {
+        return;
+    };
+    if dest.get("kind").and_then(JsonValue::as_str) == Some("user_input")
+        || dest.contains_key("answers")
+    {
+        if let Some(answers) = dest.get_mut("answers") {
+            redact_user_input_answers(answers, &format!("{path}.answers"), redacted_fields);
+        }
+    }
+}
+
+fn redact_user_input_answer_receipt_text(
+    object: &mut JsonMap<String, JsonValue>,
+    path_prefix: &str,
+    redacted_fields: &mut BTreeSet<String>,
+) {
+    let Some(raw) = object.get("text").and_then(JsonValue::as_str) else {
+        redact_slot(object, "text", path_prefix, redacted_fields);
+        return;
+    };
+    let text_path = format!("{path_prefix}.text");
+    if let Ok(mut parsed) = serde_json::from_str::<JsonValue>(raw) {
+        if let Some(receipt_obj) = parsed.as_object_mut() {
+            redact_slot(receipt_obj, "text", &text_path, redacted_fields);
+            if let Some(answers) = receipt_obj.get_mut("answers") {
+                redact_user_input_answers(
+                    answers,
+                    &format!("{text_path}.answers"),
+                    redacted_fields,
+                );
+            }
+            if let Ok(serialized) = serde_json::to_string(&parsed) {
+                object.insert("text".to_string(), JsonValue::String(serialized));
+                return;
+            }
+        }
+    }
+    object.insert(
+        "text".to_string(),
+        JsonValue::String("[REDACTED]".to_string()),
+    );
+    redacted_fields.insert(text_path);
+}
+
+fn redact_embedded_user_content(
+    value: &mut JsonValue,
+    path: &str,
+    redacted_fields: &mut BTreeSet<String>,
+) {
+    match value {
+        JsonValue::Object(object) => {
+            for (key, child) in object.iter_mut() {
+                let child_path = format!("{path}.{key}");
+                let lower = key.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "client_metadata"
+                        | "input_context"
+                        | "user_message"
+                        | "user_input"
+                        | "selected_text"
+                        | "quote"
+                        | "excerpt"
+                ) {
+                    if !child.is_null() {
+                        *child = JsonValue::String("[REDACTED]".to_string());
+                        redacted_fields.insert(child_path);
+                    }
+                    continue;
+                }
+                if lower == "user_input_answers" {
+                    redact_user_input_answers(child, &child_path, redacted_fields);
+                } else if lower == "input_destination" {
+                    redact_input_destination(child, &child_path, redacted_fields);
+                } else if lower == "session_io" {
+                    redact_session_io_content(child, &child_path, redacted_fields);
+                } else if lower == "lane" || lower == "discussion" {
+                    redact_lane_content(child, &child_path, redacted_fields);
+                }
+                redact_embedded_user_content(child, &child_path, redacted_fields);
+            }
+        }
+        JsonValue::Array(items) => {
+            for (index, child) in items.iter_mut().enumerate() {
+                redact_embedded_user_content(child, &format!("{path}[{index}]"), redacted_fields);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn redact_derived_value(
+    value: &mut JsonValue,
+    path: &str,
+    include_user_content: bool,
+    redacted_fields: &mut BTreeSet<String>,
+) {
+    redact_value(value, path, redacted_fields);
+    if !include_user_content {
+        redact_embedded_user_content(value, path, redacted_fields);
+    }
+}
+
+fn redact_user_content(
+    event: &Event,
+    value: &mut JsonValue,
+    redacted_fields: &mut BTreeSet<String>,
+) {
+    if let Some(object) = value.as_object_mut() {
+        let is_user_origin = matches!(
+            event.event_type.as_str(),
+            "user_message" | "session_message"
+        ) || event.topic == "chat/user_message"
+            || event.actor.eq_ignore_ascii_case("user");
+        if is_user_origin {
+            for field in [
+                "text",
+                "content",
+                "message",
+                "prompt",
+                "body",
+                "input",
+                "title",
+                "preview",
+                "summary",
+                "caption",
+                "attachments",
+                "references",
+            ] {
+                redact_slot(object, field, "payload", redacted_fields);
+            }
+        }
+        if crate::user_input::is_answer_receipt(event) {
+            redact_user_input_answer_receipt_text(object, "payload", redacted_fields);
+        }
+    }
+    redact_embedded_user_content(value, "payload", redacted_fields);
 }
 
 fn redact_value(value: &mut JsonValue, path: &str, redacted_fields: &mut BTreeSet<String>) {
@@ -1542,6 +2224,7 @@ fn stable_trajectory_id(
         &request.context_id,
         &request.objective_id,
         &request.activation_id,
+        &request.cursor,
         request.start_time,
         request.end_time,
         events.iter().map(|event| &event.id).collect::<Vec<_>>(),
@@ -1659,15 +2342,11 @@ mod tests {
         let bundle = AgentTrajectoryExporter::export_events(
             TrajectoryExportRequest {
                 context_id: "context-a".to_string(),
-                objective_id: None,
-                activation_id: None,
-                start_time: None,
-                end_time: None,
                 max_events: 100,
                 profiles: vec!["AT-Core".to_string()],
                 include_payloads: true,
                 include_user_content: false,
-                rights: TrajectoryRights::default(),
+                ..TrajectoryExportRequest::default()
             },
             vec![second, first],
         )
@@ -1701,15 +2380,11 @@ mod tests {
         let mut bundle = AgentTrajectoryExporter::export_events(
             TrajectoryExportRequest {
                 context_id: "context-a".to_string(),
-                objective_id: None,
-                activation_id: None,
-                start_time: None,
-                end_time: None,
                 max_events: 100,
                 profiles: vec!["AT-Core".to_string()],
                 include_payloads: true,
                 include_user_content: true,
-                rights: TrajectoryRights::default(),
+                ..TrajectoryExportRequest::default()
             },
             vec![
                 event(
@@ -1755,15 +2430,11 @@ mod tests {
         let mut bundle = AgentTrajectoryExporter::export_events(
             TrajectoryExportRequest {
                 context_id: "context-a".to_string(),
-                objective_id: None,
-                activation_id: None,
-                start_time: None,
-                end_time: None,
                 max_events: 100,
                 profiles: vec!["AT-Core".to_string()],
                 include_payloads: true,
                 include_user_content: true,
-                rights: TrajectoryRights::default(),
+                ..TrajectoryExportRequest::default()
             },
             vec![event(
                 "fact-1",
@@ -1904,10 +2575,6 @@ mod tests {
         let bundle = AgentTrajectoryExporter::export_events(
             TrajectoryExportRequest {
                 context_id: "context-a".to_string(),
-                objective_id: None,
-                activation_id: None,
-                start_time: None,
-                end_time: None,
                 max_events: 100,
                 profiles: vec!["AT-Core".to_string(), "AT-Training".to_string()],
                 include_payloads: true,
@@ -1916,6 +2583,7 @@ mod tests {
                     training: true,
                     ..TrajectoryRights::default()
                 },
+                ..TrajectoryExportRequest::default()
             },
             vec![evidence, decision, observation, verifier, reward],
         )
@@ -1945,5 +2613,582 @@ mod tests {
         assert!(derive_training_episode(&prohibited)
             .unwrap_err()
             .contains("do not permit"));
+    }
+
+    #[test]
+    fn default_redaction_strips_session_io_nested_body_and_lane_source_quotes() {
+        let mut msg = event(
+            "sess-msg-1",
+            1,
+            "session_message",
+            "chat/user_message",
+            serde_json::json!({
+                "context_id": "context-redact",
+                "session_id": "sess-1",
+                "text": "SECRET_TOP_USER_TEXT",
+                "lane": {
+                    "id": "lane-1",
+                    "source": {
+                        "key": "doc:1",
+                        "title": "SECRET_LANE_TITLE",
+                        "text": "SECRET_LANE_SELECTION_BODY",
+                        "locator": {
+                            "kind": "pdf",
+                            "page": 3,
+                            "quote": "SECRET_LOCATOR_QUOTE",
+                            "selected_text": "SECRET_LOCATOR_SELECTED"
+                        }
+                    }
+                },
+                "session_io": {
+                    "request": {
+                        "io_version": "1",
+                        "client_message_id": "lane-1",
+                        "message": {
+                            "format": { "id": "morphz.chat", "version": "1" },
+                            "content": {
+                                "encoding": "json",
+                                "value": { "text": "SECRET_NESTED_IO_VALUE" }
+                            }
+                        },
+                        "client_metadata": { "note": "SECRET_CLIENT_META" },
+                        "activation": {
+                            "input_context": { "excerpt": "SECRET_INPUT_CONTEXT" }
+                        },
+                        "lane": {
+                            "id": "lane-1",
+                            "source": {
+                                "key": "doc:1",
+                                "title": "SECRET_IO_LANE_TITLE",
+                                "text": "SECRET_IO_LANE_TEXT",
+                                "locator": { "kind": "pdf", "excerpt": "SECRET_IO_EXCERPT" }
+                            }
+                        }
+                    }
+                }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        msg.actor = "User".to_string();
+
+        let bundle = AgentTrajectoryExporter::export_events(
+            TrajectoryExportRequest {
+                context_id: "context-redact".to_string(),
+                ..TrajectoryExportRequest::default()
+            },
+            vec![msg],
+        )
+        .unwrap();
+        assert_eq!(bundle.disclosure.user_content, "redacted");
+        assert!(bundle.verify().valid);
+        let serialized = serde_json::to_string(&bundle).unwrap();
+        for forbidden in [
+            "SECRET_TOP_USER_TEXT",
+            "SECRET_LANE_TITLE",
+            "SECRET_LANE_SELECTION_BODY",
+            "SECRET_LOCATOR_QUOTE",
+            "SECRET_LOCATOR_SELECTED",
+            "SECRET_NESTED_IO_VALUE",
+            "SECRET_CLIENT_META",
+            "SECRET_INPUT_CONTEXT",
+            "SECRET_IO_LANE_TITLE",
+            "SECRET_IO_LANE_TEXT",
+            "SECRET_IO_EXCERPT",
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "redacted trajectory export leaked '{forbidden}'"
+            );
+        }
+        assert!(bundle
+            .disclosure
+            .redacted_fields
+            .iter()
+            .any(|field| field == "payload.session_io.request.message.content.value"));
+        assert!(bundle
+            .disclosure
+            .redacted_fields
+            .iter()
+            .any(|field| field == "payload.lane.source.text"));
+    }
+
+    #[test]
+    fn derived_verifier_outcome_reward_and_state_values_are_redacted_with_and_without_payloads() {
+        let state_event = event(
+            "evt-state",
+            1,
+            "context_state",
+            "chat/context_tx_committed",
+            serde_json::json!({
+                "context_id": "context-derived-redact",
+                "before_version": 0,
+                "after_version": 1,
+                "changes": {
+                    "api_key": "sk-state-secret",
+                    "user_message": "STATE_USER_COPY",
+                    "safe_flag": true
+                }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let evidence = event(
+            "evt-ev",
+            2,
+            "evidence",
+            "runtime/yao/evidence",
+            serde_json::json!({
+                "context_id": "context-derived-redact"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let outcome = event(
+            "evt-outcome",
+            3,
+            "outcome",
+            "runtime/yao/outcome",
+            serde_json::json!({
+                "context_id": "context-derived-redact",
+                "arguments": {
+                    "candidate": {
+                        "status": "completed",
+                        "evidence": [{"kind": "event", "id": "evt-ev"}],
+                        "value": {
+                            "authorization": "Bearer outcome-secret",
+                            "quote": "OUTCOME_USER_QUOTE",
+                            "summary": "ok"
+                        }
+                    }
+                }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let mut verifier = verifier_result_event(&CommitVerifierResult {
+            context_id: "context-derived-redact".to_string(),
+            session_id: None,
+            objective_id: None,
+            verifier: "secret-check".to_string(),
+            verifier_version: "1".to_string(),
+            checked_property: "no_leaks".to_string(),
+            evidence_refs: vec!["evt-ev".to_string()],
+            status: "pass".to_string(),
+            output: serde_json::json!({
+                "api_key": "sk-verifier-secret",
+                "nested": {
+                    "access_token": "tok-nested-secret",
+                    "selected_text": "VERIFIER_SELECTED_COPY"
+                },
+                "input_destination": {
+                    "kind": "user_input",
+                    "request_id": "req-verifier-1",
+                    "thread_id": "thread-verifier-1",
+                    "generation": 1,
+                    "answers": [
+                        {
+                            "question_id": "q_verifier",
+                            "selected_option_ids": ["VERIFIER_OPTION_SECRET"],
+                            "text": "VERIFIER_ANSWER_SECRET"
+                        }
+                    ],
+                    "user_message": "VERIFIER_DEST_USER_MESSAGE",
+                    "extra": {
+                        "quote": "VERIFIER_DEST_EXTRA_QUOTE"
+                    }
+                },
+                "passed": 3
+            }),
+            producer: "Verifier-Test".to_string(),
+        })
+        .unwrap();
+        verifier.sequence = Some(4);
+        let mut reward = reward_record_event(&CommitRewardRecord {
+            context_id: "context-derived-redact".to_string(),
+            session_id: None,
+            objective_id: None,
+            policy: "reward-policy".to_string(),
+            policy_version: "1".to_string(),
+            sources: vec![verifier.id.clone()],
+            scope: "context-derived-redact".to_string(),
+            attribution_target: "evt-ev".to_string(),
+            signal_type: "structured".to_string(),
+            value: serde_json::json!({
+                "score": 1.0,
+                "private_key": "pem-reward-secret",
+                "user_input": "REWARD_USER_INPUT"
+            }),
+            aggregation: "identity".to_string(),
+            producer: "Reward-Test".to_string(),
+            timing: "retrospective".to_string(),
+        })
+        .unwrap();
+        reward.sequence = Some(5);
+
+        let all_events = vec![state_event, evidence, outcome, verifier, reward];
+        for include_payloads in [true, false] {
+            let bundle = AgentTrajectoryExporter::export_events(
+                TrajectoryExportRequest {
+                    context_id: "context-derived-redact".to_string(),
+                    profiles: vec!["AT-Core".to_string(), "AT-Evaluation".to_string()],
+                    include_payloads,
+                    include_user_content: false,
+                    ..TrajectoryExportRequest::default()
+                },
+                all_events.clone(),
+            )
+            .unwrap();
+            assert!(bundle.verify().valid);
+            assert_eq!(bundle.verifier_results.len(), 1);
+            assert_eq!(bundle.verifier_results[0].output["api_key"], "[REDACTED]");
+            assert_eq!(
+                bundle.verifier_results[0].output["nested"]["access_token"],
+                "[REDACTED]"
+            );
+            assert_eq!(
+                bundle.verifier_results[0].output["nested"]["selected_text"],
+                "[REDACTED]"
+            );
+            assert_eq!(
+                bundle.verifier_results[0].output["input_destination"]["request_id"],
+                "req-verifier-1"
+            );
+            assert_eq!(
+                bundle.verifier_results[0].output["input_destination"]["answers"][0]["text"],
+                "[REDACTED]"
+            );
+            assert_eq!(
+                bundle.verifier_results[0].output["input_destination"]["answers"][0]
+                    ["selected_option_ids"],
+                serde_json::json!(["[REDACTED]"])
+            );
+            assert_eq!(
+                bundle.verifier_results[0].output["input_destination"]["user_message"],
+                "[REDACTED]"
+            );
+            assert_eq!(
+                bundle.verifier_results[0].output["input_destination"]["extra"]["quote"],
+                "[REDACTED]"
+            );
+            assert_eq!(bundle.verifier_results[0].output["passed"], 3);
+            assert_eq!(bundle.reward_records[0].value["private_key"], "[REDACTED]");
+            assert_eq!(bundle.reward_records[0].value["user_input"], "[REDACTED]");
+            assert_eq!(bundle.reward_records[0].value["score"], 1.0);
+            assert!(bundle
+                .disclosure
+                .redacted_fields
+                .iter()
+                .any(|field| field == "verifier_results.output.api_key"));
+            assert!(bundle
+                .disclosure
+                .redacted_fields
+                .iter()
+                .any(|field| field == "reward_records.value.private_key"));
+            assert!(bundle
+                .disclosure
+                .redacted_fields
+                .iter()
+                .any(|field| field == "states.delta.api_key"));
+            let serialized = serde_json::to_string(&bundle).unwrap();
+            for forbidden in [
+                "sk-state-secret",
+                "STATE_USER_COPY",
+                "Bearer outcome-secret",
+                "OUTCOME_USER_QUOTE",
+                "sk-verifier-secret",
+                "tok-nested-secret",
+                "VERIFIER_SELECTED_COPY",
+                "VERIFIER_OPTION_SECRET",
+                "VERIFIER_ANSWER_SECRET",
+                "VERIFIER_DEST_USER_MESSAGE",
+                "VERIFIER_DEST_EXTRA_QUOTE",
+                "pem-reward-secret",
+                "REWARD_USER_INPUT",
+            ] {
+                assert!(
+                    !serialized.contains(forbidden),
+                    "include_payloads={include_payloads} export leaked '{forbidden}'"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn default_redaction_strips_structured_user_input_answers_and_answer_receipt() {
+        let answers = vec![
+            crate::user_input::UserInputAnswer {
+                question_id: "q_env".to_string(),
+                selected_option_ids: vec!["CHOICE_PROD_SECRET".to_string()],
+                text: "FREE_TEXT_STRUCTURED_ANSWER".to_string(),
+            },
+            crate::user_input::UserInputAnswer {
+                question_id: "q_note".to_string(),
+                selected_option_ids: Vec::new(),
+                text: "SECOND_FREE_TEXT_NOTE".to_string(),
+            },
+        ];
+        let destination = crate::steering::InputDestination::UserInput {
+            request_id: "req-1".to_string(),
+            thread_id: "thread-followup".to_string(),
+            generation: 2,
+            answers: answers.clone(),
+        };
+        let mut answer_event = event(
+            "evt-user-answer",
+            1,
+            "session_message",
+            "chat/user_message",
+            serde_json::json!({
+                "context_id": "context-followup",
+                "session_id": "sess-followup",
+                "reply_to_request_id": "req-1",
+                "text": "FREE_TEXT_PRIMARY_BODY",
+                "user_input_answers": answers,
+                "input_destination": destination,
+                "session_io": {
+                    "request": {
+                        "io_version": "1",
+                        "client_message_id": "cli-followup-1",
+                        "message": {
+                            "format": { "id": "morphz.chat", "version": "1" },
+                            "text": "FREE_TEXT_PRIMARY_BODY",
+                            "content": {
+                                "encoding": "json",
+                                "value": { "text": "FREE_TEXT_SESSION_IO_BODY" }
+                            }
+                        },
+                        "activation": {
+                            "dispatch_mode": "parallel",
+                            "input_destination": destination
+                        }
+                    },
+                    "binding": {
+                        "execution": {},
+                        "resources": []
+                    }
+                }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        answer_event.actor = "User".to_string();
+
+        let mut receipt_event = event(
+            "evt-answer-receipt",
+            2,
+            crate::event::TYPE_TOOL_OUTPUT,
+            "chat/tool_output",
+            serde_json::json!({
+                "context_id": "context-followup",
+                "session_id": "sess-followup",
+                "tool_name": crate::user_input::TOOL_NAME,
+                "tool_status": "success",
+                "answer_event_id": "evt-user-answer",
+                "caused_by": "call-1",
+                "text": serde_json::json!({
+                    "status": "answered",
+                    "request_id": "req-1",
+                    "answer_event_id": "evt-user-answer",
+                    "answers": [
+                        {
+                            "question_id": "q_env",
+                            "selected_option_ids": ["CHOICE_PROD_SECRET"],
+                            "text": "FREE_TEXT_STRUCTURED_ANSWER"
+                        },
+                        {
+                            "question_id": "q_note",
+                            "selected_option_ids": [],
+                            "text": "SECOND_FREE_TEXT_NOTE"
+                        }
+                    ],
+                    "text": "FREE_TEXT_PRIMARY_BODY"
+                })
+                .to_string()
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        receipt_event.actor = "Runtime-UserInput".to_string();
+
+        let bundle = AgentTrajectoryExporter::export_events(
+            TrajectoryExportRequest {
+                context_id: "context-followup".to_string(),
+                include_payloads: true,
+                include_user_content: false,
+                ..TrajectoryExportRequest::default()
+            },
+            vec![answer_event, receipt_event],
+        )
+        .unwrap();
+        assert_eq!(bundle.disclosure.user_content, "redacted");
+        assert!(bundle.verify().valid);
+
+        let serialized = serde_json::to_string(&bundle).unwrap();
+        for forbidden in [
+            "FREE_TEXT_PRIMARY_BODY",
+            "FREE_TEXT_SESSION_IO_BODY",
+            "CHOICE_PROD_SECRET",
+            "FREE_TEXT_STRUCTURED_ANSWER",
+            "SECOND_FREE_TEXT_NOTE",
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "redacted trajectory export leaked follow-up answer '{forbidden}'"
+            );
+        }
+
+        // Question IDs and routing metadata are preserved across all persisted locations.
+        let answer_payload = bundle.nodes[0].payload.as_ref().unwrap();
+        for answers_view in [
+            &answer_payload["user_input_answers"],
+            &answer_payload["input_destination"]["answers"],
+            &answer_payload["session_io"]["request"]["activation"]["input_destination"]["answers"],
+        ] {
+            assert_eq!(answers_view[0]["question_id"], "q_env");
+            assert_eq!(answers_view[0]["text"], "[REDACTED]");
+            assert_eq!(
+                answers_view[0]["selected_option_ids"],
+                serde_json::json!(["[REDACTED]"])
+            );
+            assert_eq!(answers_view[1]["question_id"], "q_note");
+            assert_eq!(answers_view[1]["text"], "[REDACTED]");
+        }
+        for dest_view in [
+            &answer_payload["input_destination"],
+            &answer_payload["session_io"]["request"]["activation"]["input_destination"],
+        ] {
+            assert_eq!(dest_view["kind"], "user_input");
+            assert_eq!(dest_view["request_id"], "req-1");
+            assert_eq!(dest_view["thread_id"], "thread-followup");
+            assert_eq!(dest_view["generation"], 2);
+        }
+        assert!(bundle
+            .disclosure
+            .redacted_fields
+            .iter()
+            .any(|field| field == "payload.input_destination.answers[0].text"));
+        assert!(bundle.disclosure.redacted_fields.iter().any(|field| {
+            field
+                == "payload.session_io.request.activation.input_destination.answers[0].selected_option_ids"
+        }));
+
+        let receipt_text = bundle.nodes[1].payload.as_ref().unwrap()["text"]
+            .as_str()
+            .unwrap();
+        let receipt_json: JsonValue = serde_json::from_str(receipt_text).unwrap();
+        assert_eq!(receipt_json["status"], "answered");
+        assert_eq!(receipt_json["request_id"], "req-1");
+        assert_eq!(receipt_json["text"], "[REDACTED]");
+        assert_eq!(receipt_json["answers"][0]["question_id"], "q_env");
+        assert_eq!(receipt_json["answers"][0]["text"], "[REDACTED]");
+        assert_eq!(
+            receipt_json["answers"][0]["selected_option_ids"],
+            serde_json::json!(["[REDACTED]"])
+        );
+    }
+
+    #[test]
+    fn export_enforces_byte_budget_and_advances_cursor_to_completion() {
+        let events: Vec<Event> = (1..=4)
+            .map(|seq| {
+                event(
+                    &format!("evt-{seq}"),
+                    seq,
+                    "agent_call",
+                    "chat/agent_call",
+                    serde_json::json!({
+                        "context_id": "context-paged",
+                        "detail": "x".repeat(400),
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                )
+            })
+            .collect();
+
+        let budget = 2_600;
+        let page1 = AgentTrajectoryExporter::export_events(
+            TrajectoryExportRequest {
+                context_id: "context-paged".to_string(),
+                max_events: 100,
+                max_bytes: budget,
+                include_payloads: true,
+                ..TrajectoryExportRequest::default()
+            },
+            events.clone(),
+        )
+        .unwrap();
+        let page1_bytes = serde_json::to_vec(&page1).unwrap().len();
+        assert!(
+            page1_bytes <= budget,
+            "actual serialized bundle ({page1_bytes} bytes) must fit within max_bytes ({budget})"
+        );
+        assert_eq!(page1.completeness.status, "partial");
+        assert!(page1.completeness.has_more);
+        assert_eq!(
+            page1.completeness.truncated_by.as_deref(),
+            Some("max_bytes")
+        );
+        assert!(page1.nodes.len() >= 1 && page1.nodes.len() < 4);
+        assert!(page1.verify().valid);
+        let cursor1 = page1
+            .completeness
+            .next_cursor
+            .clone()
+            .expect("partial export must emit next_cursor");
+
+        let mut collected: Vec<String> = page1
+            .nodes
+            .iter()
+            .map(|node| node.source_event_id.clone())
+            .collect();
+        let mut cursor = Some(cursor1);
+        while let Some(next) = cursor {
+            let page = AgentTrajectoryExporter::export_events(
+                TrajectoryExportRequest {
+                    context_id: "context-paged".to_string(),
+                    max_events: 100,
+                    max_bytes: budget,
+                    cursor: Some(next),
+                    include_payloads: true,
+                    ..TrajectoryExportRequest::default()
+                },
+                events.clone(),
+            )
+            .unwrap();
+            let page_bytes = serde_json::to_vec(&page).unwrap().len();
+            assert!(
+                page_bytes <= budget,
+                "continuation page ({page_bytes} bytes) must fit within max_bytes ({budget})"
+            );
+            assert!(page.verify().valid);
+            collected.extend(page.nodes.iter().map(|node| node.source_event_id.clone()));
+            cursor = page.completeness.next_cursor;
+            if !page.completeness.has_more {
+                assert!(cursor.is_none());
+                assert!(page.completeness.truncated_by.is_none());
+            }
+        }
+        assert_eq!(collected, vec!["evt-1", "evt-2", "evt-3", "evt-4"]);
+        // A budget too small to fit even 1 event + complete envelope fails explicitly.
+        assert!(AgentTrajectoryExporter::export_events(
+            TrajectoryExportRequest {
+                context_id: "context-paged".to_string(),
+                max_events: 100,
+                max_bytes: 1_500,
+                include_payloads: true,
+                ..TrajectoryExportRequest::default()
+            },
+            events,
+        )
+        .is_err());
     }
 }

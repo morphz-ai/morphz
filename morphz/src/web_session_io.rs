@@ -145,8 +145,7 @@ pub(super) async fn send(
 #[derive(Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReadQuery {
-    scope: Option<String>,
-    discussion_id: Option<String>,
+    lane: Option<String>,
     after: Option<String>,
     io_version: Option<String>,
     stream_version: Option<String>,
@@ -333,11 +332,10 @@ pub(super) async fn events(
     {
         return sdk_error_response(error);
     }
-    let read_scope = match comment_discussions_http::ReadScope::new(
+    let read_scope = match session_lanes_http::ReadScope::new(
         &session,
         Some(principal.principal_id.clone()),
-        query.scope.as_deref(),
-        query.discussion_id.as_deref(),
+        query.lane.as_deref(),
     ) {
         Ok(scope) => scope,
         Err(error) => return io_error(IoError::new("invalid_content_syntax", error)),
@@ -347,15 +345,10 @@ pub(super) async fn events(
         Ok(false) => {
             return io_error(IoError::new(
                 "forbidden",
-                "Discussion is unavailable in this scope",
+                "Lane is unavailable in this scope",
             ))
         }
-        Err(_) => {
-            return io_error(IoError::new(
-                "unavailable",
-                "Cannot authorize this discussion",
-            ))
-        }
+        Err(_) => return io_error(IoError::new("unavailable", "Cannot authorize this lane")),
     }
     let preferences = match query.preferences() {
         Ok(value) => value,
@@ -417,11 +410,10 @@ pub(super) async fn stream(
     {
         return sdk_error_response(error);
     }
-    let mut read_scope = match comment_discussions_http::ReadScope::new(
+    let mut read_scope = match session_lanes_http::ReadScope::new(
         &session,
         Some(principal.principal_id.clone()),
-        query.scope.as_deref(),
-        query.discussion_id.as_deref(),
+        query.lane.as_deref(),
     ) {
         Ok(scope) => scope,
         Err(error) => return io_error(IoError::new("invalid_content_syntax", error)),
@@ -431,15 +423,10 @@ pub(super) async fn stream(
         Ok(false) => {
             return io_error(IoError::new(
                 "forbidden",
-                "Discussion is unavailable in this scope",
+                "Lane is unavailable in this scope",
             ))
         }
-        Err(_) => {
-            return io_error(IoError::new(
-                "unavailable",
-                "Cannot authorize this discussion",
-            ))
-        }
+        Err(_) => return io_error(IoError::new("unavailable", "Cannot authorize this lane")),
     }
     let preferences = match query.preferences() {
         Ok(value) => value,
@@ -458,7 +445,7 @@ pub(super) async fn stream(
     // Subscribe before the initial snapshot. Durable and process-local Event
     // mirrors race on the same Event ID; the durable copy intentionally lacks
     // process-local projection flags. Neither delivery order may lose activity.
-    let mut activity_changes = state.runtime.subscribe_session_io_discussion_activity();
+    let mut activity_changes = state.runtime.subscribe_session_io_lane_activity();
     if let Err(error) = state
         .sdk
         .authorize_session(&principal.principal_id, &session)
@@ -472,7 +459,7 @@ pub(super) async fn stream(
         let mut activity = read_scope.activity(&state.runtime);
         let mut opened = json!({"type":"stream.opened","subscription":preferences,"cursor":cursor(&session, after)});
         if let Some(activity) = &activity {
-            opened["discussionActivity"] = activity.clone();
+            opened["laneActivity"] = activity.clone();
         }
         if sender
             .send(Ok(SseEvent::default()
@@ -515,10 +502,10 @@ pub(super) async fn stream(
                         if read_scope.authorized(&state).await.is_err() {
                             return;
                         }
-                        let frame = json!({"type":"discussion.activity","discussionActivity":next});
+                        let frame = json!({"type":"lane.activity","laneActivity":next});
                         if sender
                             .send(Ok(SseEvent::default()
-                                .event("discussion.activity")
+                                .event("lane.activity")
                                 .data(frame.to_string())))
                             .await
                             .is_err()

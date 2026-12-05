@@ -189,6 +189,8 @@ async fn exercise_two_physical_targets(store: Arc<dyn RuntimeStore>, root: &std:
         },
         core_config_path: None,
         managed_config_path: None,
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
     });
     // Mount existing authenticated production handlers, not fake Edge ACKs.
     let router = Router::new()

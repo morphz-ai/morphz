@@ -202,8 +202,8 @@ function readerPresentation(args: Record<string, unknown>, state: Workspace) {
   return { title, detail: short(scope.filter(Boolean).join(" · ")) };
 }
 
-/** Read the bounded recent Job window chronologically, without changing which
- * Jobs were retrieved. Updated/completion times do not reorder earlier steps. */
+/** Present the bounded Job window in the Runtime's newest-first page order.
+ * Updates and completion times do not change the order of earlier steps. */
 export function executionJobsInReadingOrder(
   jobs: readonly ExecutionSnapshot["jobs"][number][],
 ): ExecutionSnapshot["jobs"] {
@@ -217,7 +217,7 @@ export function executionJobsInReadingOrder(
         /\.(\d+)(?:Z|[+-]\d{2}:?\d{2})$/i.exec(job.created_at)?.[1] ?? "";
       return {
         job,
-        milliseconds: valid ? milliseconds : Number.POSITIVE_INFINITY,
+        milliseconds: valid ? milliseconds : Number.NEGATIVE_INFINITY,
         nanoseconds: valid
           ? Number(fraction.slice(3).padEnd(6, "0").slice(0, 6))
           : 0,
@@ -225,9 +225,9 @@ export function executionJobsInReadingOrder(
     })
     .sort(
       (a, b) =>
-        a.milliseconds - b.milliseconds ||
-        a.nanoseconds - b.nanoseconds ||
-        a.job.id.localeCompare(b.job.id),
+        b.milliseconds - a.milliseconds ||
+        b.nanoseconds - a.nanoseconds ||
+        b.job.id.localeCompare(a.job.id),
     )
     .map(({ job }) => job);
 }

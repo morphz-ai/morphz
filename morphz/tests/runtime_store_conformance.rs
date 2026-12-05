@@ -1478,9 +1478,14 @@ where
     );
     assert_eq!(archived.sandbox_mode, Some(SandboxMode::DangerFullAccess));
     let principal_sessions = store
-        .list_principal_sessions("o9cq80-lk788_j4zgPcOdjWMblvY@im.wechat", true)
+        .read_runtime_directory_page(morphz::memory::RuntimeDirectoryQuery {
+            principal_id: Some("o9cq80-lk788_j4zgPcOdjWMblvY@im.wechat".into()),
+            include_archived: true,
+            ..Default::default()
+        })
         .await
-        .unwrap();
+        .unwrap()
+        .sessions;
     let projected = principal_sessions
         .iter()
         .find(|session| session.id == race_session.id)

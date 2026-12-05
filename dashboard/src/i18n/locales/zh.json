@@ -377,6 +377,7 @@
     "oauthSetupSaved": "授权完成后，账户即可使用。"
   },
   "credentials": {
+    "notChecked": "未检测",
     "eyebrow": "Operator 安全控制面",
     "heading": "托管凭证",
     "description": "集中管理模型可发现但永远不可读取的凭证别名、作用域和值后端。",

@@ -212,6 +212,59 @@ impl CustomStore for PostgresStore {
             .bind(&key.agent_id).bind(&key.namespace).bind(&key.principal_scope).bind(revision).fetch_optional(&self.pool).await?.map(record).transpose()
     }
 
+    async fn custom_metadata_page(
+        &self,
+        agent: &str,
+        scope: Option<&str>,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<CustomPage, Box<dyn std::error::Error + Send + Sync>> {
+        use crate::memory::product_page::*;
+        validate_key(&CustomKey {
+            agent_id: agent.into(),
+            namespace: "scope".into(),
+            principal_scope: scope.map(str::to_owned),
+        })?;
+        let page = ReadPage::new(
+            serde_json::to_string(&("custom", agent, scope))?,
+            cursor.map(str::to_owned),
+            limit,
+        );
+        let mut query = custom_query!(sqlx::Postgres, agent, scope, &page)?;
+        let entries = query
+            .build()
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .map(|row| -> Result<_, Error> {
+                Ok(CustomSummary {
+                    entry_id: row.try_get("entry_id")?,
+                    key: CustomKey {
+                        agent_id: row.try_get("agent_id")?,
+                        namespace: row.try_get("namespace")?,
+                        principal_scope: row.try_get("principal_scope")?,
+                    },
+                    revision: u64::try_from(row.try_get::<i64, _>("revision")?)?,
+                    schema_tag: row.try_get("schema_tag")?,
+                    content_hash: row.try_get("content_hash")?,
+                    enabled: row.try_get("enabled")?,
+                    created_at: DateTime::parse_from_rfc3339(
+                        &row.try_get::<String, _>("created_at")?,
+                    )?
+                    .with_timezone(&Utc),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let page = page.finish(entries, |row| {
+            (row.key.namespace.clone(), row.entry_id.clone())
+        })?;
+        Ok(CustomPage {
+            entries: page.items,
+            has_more: page.has_more,
+            next_cursor: page.next_cursor,
+        })
+    }
+
     async fn list_custom(
         &self,
         agent_id: &str,

@@ -1,4 +1,4 @@
-//! A bounded, process-local view of observed discussion response activity.
+//! A bounded, process-local view of observed Session Lane response activity.
 //! The event log remains the authority for messages and execution outcomes.
 use crate::event::Event;
 use serde::Serialize;
@@ -17,15 +17,15 @@ pub(crate) struct ResponseActivity {
 
 struct Turn {
     session: String,
-    discussion: String,
+    lane: String,
     principal: String,
     response: ResponseActivity,
 }
 
 #[derive(Default)]
-pub(crate) struct DiscussionActivity(VecDeque<Turn>);
+pub(crate) struct LaneActivity(VecDeque<Turn>);
 
-impl DiscussionActivity {
+impl LaneActivity {
     pub(crate) fn observe(&mut self, event: &Event) -> bool {
         let string = |name| event.payload.get(name).and_then(serde_json::Value::as_str);
         let phase = match event.topic.as_str() {
@@ -67,15 +67,14 @@ impl DiscussionActivity {
             .iter()
             .position(|turn| turn.session == session && turn.response.root_id == root);
         if phase == "waiting" {
-            let discussion = event
+            let lane = event
                 .payload
-                .get("discussion")
+                .get("lane")
+                .or_else(|| event.payload.get("discussion"))
                 .and_then(|value| value["id"].as_str());
-            let (Some(discussion), Some(input_id), Some(principal)) = (
-                discussion,
-                string("client_message_id"),
-                string("principal_id"),
-            ) else {
+            let (Some(lane), Some(input_id), Some(principal)) =
+                (lane, string("client_message_id"), string("principal_id"))
+            else {
                 return false;
             };
             if existing.is_some() || root != event.id || root.len() > 512 || input_id.len() > 512 {
@@ -95,7 +94,7 @@ impl DiscussionActivity {
             }
             self.0.push_back(Turn {
                 session: session.into(),
-                discussion: discussion.into(),
+                lane: lane.into(),
                 principal: principal.into(),
                 response: ResponseActivity {
                     input_id: input_id.into(),
@@ -127,14 +126,14 @@ impl DiscussionActivity {
     pub(crate) fn snapshot(
         &self,
         session: &str,
-        discussion: &str,
+        lane: &str,
         principal: Option<&str>,
     ) -> Vec<ResponseActivity> {
         self.0
             .iter()
             .filter(|turn| {
                 turn.session == session
-                    && turn.discussion == discussion
+                    && turn.lane == lane
                     && principal.is_none_or(|id| turn.principal == id)
             })
             .map(|turn| turn.response.clone())

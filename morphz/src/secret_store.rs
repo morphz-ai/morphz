@@ -15,6 +15,9 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+mod pages;
+pub use pages::{AliasPage, SecretPageError};
+
 const NATIVE_KEYRING_SERVICE: &str = "ai.morphz.runtime.secrets.v1";
 pub const HOST_ENV_FILE_SECRET_BACKEND_ID: &str = "morphz_env_file";
 const MAX_USAGE_AUDIT_BYTES: u64 = 4 * 1024 * 1024;
@@ -176,6 +179,13 @@ pub trait SecretValueBackend: Send + Sync {
     }
     fn recent_usage(&self, _limit: usize) -> Result<Vec<SecretUseAuditRecord>, String> {
         Err("this credential backend does not own audit".into())
+    }
+    fn alias_page(
+        &self,
+        _cursor: Option<&str>,
+        _limit: usize,
+    ) -> Result<AliasPage, SecretPageError> {
+        Err("backend does not support bounded alias discovery".into())
     }
     fn list_aliases(&self) -> Result<Vec<String>, String> {
         Ok(Vec::new())
@@ -378,6 +388,9 @@ impl SecretValueBackend for HostEnvFileSecretBackend {
         Ok(true)
     }
 
+    fn alias_page(&self, cursor: Option<&str>, limit: usize) -> Result<AliasPage, SecretPageError> {
+        self.read_alias_page(cursor, limit)
+    }
     fn list_aliases(&self) -> Result<Vec<String>, String> {
         let _guard = self
             .lock
@@ -592,30 +605,7 @@ impl SecretStore {
             .map(|backend| backend.storage_kind())
     }
 
-    pub fn backend_statuses(&self) -> Vec<SecretBackendStatus> {
-        self.backends
-            .values()
-            .map(|backend| {
-                let backend = Arc::clone(backend);
-                let backend_id = backend.backend_id().to_string();
-                let storage_kind = backend.storage_kind().to_string();
-                let supports_import = backend.supports_import();
-                let status_detail = backend.status_detail();
-                let health = self.run_backend_operation(&backend_id, "health check", move || {
-                    backend.get(&secret_locator("__MORPHZ_BACKEND_HEALTH_CHECK__"))
-                });
-                SecretBackendStatus {
-                    id: backend_id,
-                    storage_kind,
-                    available: health.is_ok(),
-                    writable: health.is_ok(),
-                    supports_import,
-                    detail: health.err().unwrap_or(status_detail),
-                }
-            })
-            .collect()
-    }
-
+    #[cfg(test)]
     pub fn import_candidates(&self) -> Result<Vec<SecretImportCandidate>, String> {
         let managed = self
             .catalog
@@ -1041,17 +1031,7 @@ impl SecretStore {
             .audit_lock
             .lock()
             .map_err(|_| "Secret usage audit lock is poisoned".to_string())?;
-        let contents = match fs::read_to_string(audit_path) {
-            Ok(contents) => contents,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(format!("failed to read Secret usage audit: {error}")),
-        };
-        Ok(contents
-            .lines()
-            .rev()
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .take(limit.clamp(1, 500))
-            .collect())
+        pages::recent_audit_tail(audit_path, limit)
     }
 
     fn backend(&self, value_backend: &str) -> Result<Arc<dyn SecretValueBackend>, String> {
@@ -2272,3 +2252,6 @@ mod tests {
         assert_eq!(backend.get_calls.load(AtomicOrdering::SeqCst), 2);
     }
 }
+
+#[cfg(test)]
+mod pages_tests;

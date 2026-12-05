@@ -655,7 +655,7 @@ test("direct creation prepares only the canonical execution Session, with no acc
       res.end(JSON.stringify(value));
     };
     if (path === "/api/status") return answer({ model: "test-model" });
-    if (path === "/api/runtime/inference" && req.method === "GET")
+    if (path === "/api/admin/inference" && req.method === "GET")
       return answer({ model: "test-model", models: ["test-model"] });
     if (path.includes("/io/messages")) {
       ioCalls++;

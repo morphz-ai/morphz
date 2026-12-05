@@ -54,7 +54,7 @@ use crate::memory::{
 use crate::objective::{ObjectiveEvaluationRegistry, ObjectiveSupervisor};
 use crate::orchestrator::context::{
     attribute_prompt_components, render_context_delta_observation, ContextEngine,
-    ContextObservation, ContextPressure, ContextView, ContextViewManifest,
+    ContextObservation, ContextPressure, ContextView, ContextViewManifest, SelectedInputContext,
 };
 use crate::orchestrator::context_contract::{render_system_contract, render_system_contract_sexpr};
 use crate::permission::{DurableApprovalGrant, PermissionBroker};
@@ -13018,6 +13018,7 @@ impl Orchestrator {
         activation: &ThreadActivationRecord,
         excluded_observation_ids: &HashSet<String>,
         model_alias: Option<&str>,
+        selected_input: Option<&SelectedInputContext>,
     ) -> Result<ContextView, DynError> {
         // Freeze configuration before the first Context compilation/token
         // measurement. All rebuilds, continuations and recovery use this same
@@ -13056,7 +13057,17 @@ impl Orchestrator {
         } else {
             None
         };
-        let mut view = if let Some(binding) = self
+        let mut view = if let Some(scope) = selected_input {
+            self.context_engine
+                .build_context_encoding_for_selected_input(
+                    context_id,
+                    activation,
+                    excluded_observation_ids,
+                    model_alias,
+                    scope,
+                )
+                .await?
+        } else if let Some(binding) = self
             .objective_evaluations
             .get_for_activation(&activation.id)
         {
@@ -13620,6 +13631,7 @@ impl Orchestrator {
                 })
                 .unwrap_or_default(),
         );
+        let mut input_context_source = root_event.clone();
         if thread.executor_kind == "plan_infer" {
             // Infer's declared business decoder, not the root Chat format,
             // owns this child return. Its built-in data/source carrier follows.
@@ -13639,6 +13651,35 @@ impl Orchestrator {
                 .ok_or("infer parent Plan disappeared")?;
             if plan.context_id != activation.context_id || plan.session_id != session_id {
                 return Err("infer caller format has a foreign Plan route".into());
+            }
+            // A Plan-owned infer has its own internal root. Follow its exact
+            // persisted parent Thread to the actual caller input, not the
+            // most recent message in the Session.
+            let mut parent_id = plan.thread_id.clone();
+            for depth in 0..crate::sexpr_eval::MAX_PROGRAM_DEPTH {
+                let parent = session_store
+                    .get_thread(&parent_id)
+                    .await?
+                    .filter(|parent| {
+                        parent.context_id == plan.context_id && parent.session_id == plan.session_id
+                    })
+                    .ok_or("infer input context has a missing or foreign parent Thread")?;
+                if parent.executor_kind != "plan_infer" {
+                    input_context_source = self
+                        .context_engine
+                        .find_event(&plan.context_id, &parent.root_turn_id)
+                        .await?;
+                    break;
+                }
+                if depth + 1 == crate::sexpr_eval::MAX_PROGRAM_DEPTH {
+                    return Err(
+                        "infer input context ancestry exceeds the Plan nesting limit".into(),
+                    );
+                }
+                parent_id = parent
+                    .supervision
+                    .parent_thread_id
+                    .ok_or("infer input context has no owning Thread")?;
             }
             let machine: crate::sexpr_eval::PlanMachine = serde_json::from_value(plan.state_json)?;
             let Some(crate::sexpr_eval::PlanEffect::Infer {
@@ -13686,6 +13727,41 @@ impl Orchestrator {
                 return_binding.format.encoding = "utf8".into();
             }
         }
+        let selected_input = input_context_source
+            .filter(|event| {
+                event
+                    .payload
+                    .get("session_id")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(session_id)
+            })
+            .map(|event| {
+                let frame_selection = event
+                    .payload
+                    .get("session_io")
+                    .and_then(|io| io.pointer("/request/activation/input_context"))
+                    .filter(|value| !value.is_null())
+                    .cloned();
+                let Some(value) = frame_selection else {
+                    return Ok::<_, serde_json::Error>(None);
+                };
+                let scope: crate::session_io::InputContext = serde_json::from_value(value)?;
+                let mut events = vec![event];
+                for attached in [root_event.as_ref(), trigger_event.as_ref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if !events.iter().any(|item| item.id == attached.id) {
+                        events.push(attached.clone());
+                    }
+                }
+                Ok(Some(SelectedInputContext {
+                    frame_ids: scope.frame_ids,
+                    events,
+                }))
+            })
+            .transpose()?
+            .flatten();
         // A recovered/continuing Execution must keep its frozen carrier,
         // including historical native output. Only an actually new return
         // boundary adopts native v3. IDs/eligible observations remain Runtime-owned
@@ -13840,6 +13916,7 @@ impl Orchestrator {
                 activation,
                 &HashSet::new(),
                 Some(&activation_model_alias),
+                selected_input.as_ref(),
             )
             .await?;
         let continuation_started = Instant::now();
@@ -13875,6 +13952,7 @@ impl Orchestrator {
                     activation,
                     &continuation.delivered_output_ids,
                     Some(&activation_model_alias),
+                    selected_input.as_ref(),
                 )
                 .await?;
         }
@@ -14205,6 +14283,7 @@ impl Orchestrator {
                     activation,
                     &HashSet::new(),
                     Some(&activation_model_alias),
+                    selected_input.as_ref(),
                 )
                 .await?;
             recovery_observation_limit = recovery_context.observations.len().max(1);
@@ -15336,6 +15415,7 @@ impl Orchestrator {
                                 activation,
                                 &HashSet::new(),
                                 Some(&activation_model_alias),
+                                selected_input.as_ref(),
                             )
                             .await?;
                         recovery_observation_limit = recovery_context.observations.len().max(1);
@@ -15604,6 +15684,7 @@ impl Orchestrator {
                             activation,
                             &HashSet::new(),
                             Some(&activation_model_alias),
+                            selected_input.as_ref(),
                         )
                         .await?;
                     let recovery_model_alias = error
@@ -21938,6 +22019,13 @@ impl Orchestrator {
             let task_context_view_manifest = options.context_view_manifest.clone().map(Arc::new);
             let task_harness_functions = options.harness_functions.clone();
             let task_harness_types = options.harness_types.clone();
+            let host_delegation_store = if call.func_name == crate::host_tools::READER_HOST_TOOL {
+                self.context_engine
+                    .session_store()
+                    .map(|store| (store, self.orchestrator_config.max_delegation_depth))
+            } else {
+                None
+            };
             let task_harness_entry_source = if phase == "harness-entry" && call.func_name == "eval"
             {
                 serde_json::from_str::<serde_json::Value>(&call.arguments)
@@ -22044,7 +22132,7 @@ impl Orchestrator {
                                                             _ => true,
                                                         };
                                                         let (output, tool_status) = if fence_current {
-                                                            let execution = async {
+                                                            let execution = Box::pin(crate::host_tools::CURRENT_HOST_DELEGATION_STORE.scope(host_delegation_store, async {
                                                                 match tool {
                                                                     Some(tool) => match claimed_execution_job.as_ref() {
                                                                         Some(job) => execution_targets
@@ -22066,7 +22154,7 @@ impl Orchestrator {
                                                                     )
                                                                     .into()),
                                                                 }
-                                                            };
+                                                            }));
                                                             // Physical backends own their deadline/lease semantics.
                                                             // In particular, an offline Edge Target is a durable wait,
                                                             // not a local wall-clock timeout. Logical inline tools keep
@@ -23655,53 +23743,70 @@ impl Orchestrator {
             .context_engine
             .session_store()
             .ok_or("Thread control requires a persistent SessionStore")?;
-        let activations = store
-            .list_thread_activations_by_root(&thread.context_id, &thread.root_turn_id)
-            .await?
-            .into_iter()
-            .filter(|activation| activation.generation == thread.generation)
-            .collect::<Vec<_>>();
         let mut cancelled = 0usize;
-        for activation in activations {
-            self.request_cancel_execution_jobs_for_activation(&activation.id, reason)
+        let mut cursor = None;
+        loop {
+            let page = store
+                .thread_generation_activation_page(
+                    &thread.context_id,
+                    &thread.root_turn_id,
+                    thread.generation,
+                    cursor.as_deref(),
+                    64,
+                )
                 .await?;
-            self.activation_cancellations
-                .request(&activation.id, reason);
+            for activation in page.items {
+                self.request_cancel_execution_jobs_for_activation(&activation.id, reason)
+                    .await?;
+                self.activation_cancellations
+                    .request(&activation.id, reason);
 
-            let mut current = activation;
-            for _ in 0..8 {
-                if current.status.is_terminal() {
-                    break;
-                }
-                match self
-                    .transition_thread_activation(
-                        &current,
-                        ThreadActivationStatus::Cancelled,
-                        None,
-                        None,
-                        current.context_snapshot_version,
-                        &thread.id,
-                        "ThreadControl",
-                    )
-                    .await?
-                {
-                    ThreadActivationMutation::Updated(updated) => {
-                        self.activation_admission.forget(&updated.id);
-                        if let Err(error) = self.cancel_activation_lease(&updated.id).await {
-                            tracing::warn!(event_code = "orchestrator.thread_cancel.activation_lease_cancel_failed", activation_id = %updated.id, %error, "Failed to cancel the Activation lease after cancelling the Thread");
-                        }
-                        cancelled = cancelled.saturating_add(1);
+                let mut current = activation;
+                for _ in 0..8 {
+                    if current.status.is_terminal() {
                         break;
                     }
-                    ThreadActivationMutation::Conflict { current: changed }
-                        if !changed.status.is_terminal() =>
+                    match self
+                        .transition_thread_activation(
+                            &current,
+                            ThreadActivationStatus::Cancelled,
+                            None,
+                            None,
+                            current.context_snapshot_version,
+                            &thread.id,
+                            "ThreadControl",
+                        )
+                        .await?
                     {
-                        current = changed;
+                        ThreadActivationMutation::Updated(updated) => {
+                            self.activation_admission.forget(&updated.id);
+                            if let Err(error) = self.cancel_activation_lease(&updated.id).await {
+                                tracing::warn!(event_code = "orchestrator.thread_cancel.activation_lease_cancel_failed", activation_id = %updated.id, %error, "Failed to cancel the Activation lease after cancelling the Thread");
+                            }
+                            cancelled = cancelled.saturating_add(1);
+                            break;
+                        }
+                        ThreadActivationMutation::Conflict { current: changed }
+                            if !changed.status.is_terminal() =>
+                        {
+                            current = changed;
+                        }
+                        ThreadActivationMutation::Conflict { .. }
+                        | ThreadActivationMutation::NotFound => break,
                     }
-                    ThreadActivationMutation::Conflict { .. }
-                    | ThreadActivationMutation::NotFound => break,
                 }
             }
+            if !page.has_more {
+                break;
+            }
+            let next = page
+                .next_cursor
+                .ok_or("generation Activation page omitted its cursor")?;
+            if cursor.as_ref() == Some(&next) {
+                return Err("generation Activation cursor did not advance".into());
+            }
+            cursor = Some(next);
+            tokio::task::yield_now().await;
         }
         if thread.kind == ThreadKind::DialogueTurn {
             self.release_dialogue_thread(&thread.session_id, &thread.root_turn_id)
@@ -23910,71 +24015,26 @@ impl Orchestrator {
         let Some(manager) = self.execution_jobs.as_ref() else {
             return Ok(0);
         };
-        let jobs = manager
-            .store()
-            .list_execution_jobs(ExecutionJobFilter {
-                activation_id: Some(activation_id.to_string()),
-                include_terminal: false,
-                ..Default::default()
-            })
-            .await?;
         let mut requested = 0usize;
-        for job in jobs {
-            let job_id = job.id.clone();
-            let mut current = job;
-            let mut settled = false;
-            for _ in 0..16 {
-                match manager
-                    .request_cancel(&job_id, current.revision, Some(reason))
-                    .await?
-                {
-                    JobReceipt::Applied { job, .. } | JobReceipt::Existing { job, .. } => {
-                        current = job;
-                    }
-                    JobReceipt::Conflict {
-                        current: changed, ..
-                    } if !changed.status.is_terminal() => {
-                        current = changed;
-                        continue;
-                    }
-                    JobReceipt::Conflict { .. }
-                    | JobReceipt::Rejected { .. }
-                    | JobReceipt::NotFound { .. } => {
-                        // A concurrent executor may have committed the real
-                        // terminal fact before this control request won CAS.
-                        settled = true;
-                        break;
-                    }
-                }
-
-                requested = requested.saturating_add(1);
-                if matches!(
-                    current.status,
-                    ExecutionJobStatus::Queued | ExecutionJobStatus::WaitingApproval
-                ) && current.side_effect_started_at.is_none()
-                {
-                    self.cancel_pending_approval_for_job(&current, reason)
-                        .await?;
-                    let output = unstarted_cancelled_tool_output(&current, reason);
+        let mut cursor = None;
+        loop {
+            let page = manager
+                .store()
+                .activation_job_cancellation_page(activation_id, cursor.as_deref(), 64)
+                .await?;
+            for locator in page.items {
+                let job_id = locator.id;
+                let Some(mut current) = manager.store().get_execution_job(&job_id).await? else {
+                    continue;
+                };
+                let mut settled = false;
+                for _ in 0..16 {
                     match manager
-                        .finish_with_event(
-                            &current.id,
-                            current.revision,
-                            None,
-                            JobOutcome::Cancelled {
-                                result_event_id: Some(output.id.clone()),
-                                result_refs: Vec::new(),
-                                reason: Some(reason.to_string()),
-                                exit_code: None,
-                            },
-                            &output,
-                            false,
-                        )
+                        .request_cancel(&job_id, current.revision, Some(reason))
                         .await?
                     {
-                        JobReceipt::Applied { .. } | JobReceipt::Existing { .. } => {
-                            settled = true;
-                            break;
+                        JobReceipt::Applied { job, .. } | JobReceipt::Existing { job, .. } => {
+                            current = job;
                         }
                         JobReceipt::Conflict {
                             current: changed, ..
@@ -23985,25 +24045,82 @@ impl Orchestrator {
                         JobReceipt::Conflict { .. }
                         | JobReceipt::Rejected { .. }
                         | JobReceipt::NotFound { .. } => {
+                            // A concurrent executor may have committed the real
+                            // terminal fact before this control request won CAS.
                             settled = true;
                             break;
                         }
                     }
+
+                    requested = requested.saturating_add(1);
+                    if matches!(
+                        current.status,
+                        ExecutionJobStatus::Queued | ExecutionJobStatus::WaitingApproval
+                    ) && current.side_effect_started_at.is_none()
+                    {
+                        self.cancel_pending_approval_for_job(&current, reason)
+                            .await?;
+                        let output = unstarted_cancelled_tool_output(&current, reason);
+                        match manager
+                            .finish_with_event(
+                                &current.id,
+                                current.revision,
+                                None,
+                                JobOutcome::Cancelled {
+                                    result_event_id: Some(output.id.clone()),
+                                    result_refs: Vec::new(),
+                                    reason: Some(reason.to_string()),
+                                    exit_code: None,
+                                },
+                                &output,
+                                false,
+                            )
+                            .await?
+                        {
+                            JobReceipt::Applied { .. } | JobReceipt::Existing { .. } => {
+                                settled = true;
+                                break;
+                            }
+                            JobReceipt::Conflict {
+                                current: changed, ..
+                            } if !changed.status.is_terminal() => {
+                                current = changed;
+                                continue;
+                            }
+                            JobReceipt::Conflict { .. }
+                            | JobReceipt::Rejected { .. }
+                            | JobReceipt::NotFound { .. } => {
+                                settled = true;
+                                break;
+                            }
+                        }
+                    }
+                    settled = true;
+                    break;
                 }
-                settled = true;
-                break;
-            }
-            if !settled {
-                return Err(format!(
+                if !settled {
+                    return Err(format!(
                     "Execution Job '{job_id}' failed to persist a cancellation request under repeated revision contention"
                 )
                 .into());
+                }
             }
-        }
-        if let Some(scheduler) = self.background_scheduler.as_ref() {
-            scheduler
-                .cancel_live_tasks_for_activation(activation_id, reason)
-                .await?;
+            if let Some(scheduler) = self.background_scheduler.as_ref() {
+                scheduler
+                    .cancel_live_tasks_for_activation(activation_id, reason)
+                    .await?;
+            }
+            if !page.has_more {
+                break;
+            }
+            let next = page
+                .next_cursor
+                .ok_or("Job cancellation page omitted its cursor")?;
+            if cursor.as_ref() == Some(&next) {
+                return Err("Job cancellation cursor did not advance".into());
+            }
+            cursor = Some(next);
+            tokio::task::yield_now().await;
         }
         Ok(requested)
     }

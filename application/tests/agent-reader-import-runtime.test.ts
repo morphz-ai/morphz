@@ -4,6 +4,192 @@ import { randomUUID } from "node:crypto";
 import { zip, epubFiles } from "./fixtures/reader-publication.js";
 import { profileActualTransportFixture } from "./profile-actual-transport-fixture.js";
 
+test(
+  "actual Runtime: a blank Sub Agent can read project books through Reader",
+  {
+    skip: process.env.MORPHZ_READER_IMPORT_RUNTIME_E2E !== "1",
+    timeout: 120_000,
+  },
+  async () => {
+    const parentMarker = "TEST_PARENT_PRIVATE_READER_INPUT";
+    const childMarker = "TEST_DELEGATED_READER";
+    let requested = false;
+    let childStep = 0;
+    let probes: Array<unknown> = [];
+    const f = await profileActualTransportFixture({
+      responseAnnotations: "off",
+      deterministicTool: (request) => {
+        const wire = JSON.stringify(request.messages);
+        if (!requested && wire.includes(parentMarker)) {
+          requested = true;
+          return {
+            name: "delegate",
+            arguments: {
+              task: childMarker,
+              context_scope: "blank",
+              mode: "attached",
+            },
+          };
+        }
+        if (wire.includes(childMarker) && !wire.includes(parentMarker)) {
+          const args = probes[childStep++];
+          if (args) return { name: "host_morphz", arguments: args };
+        }
+        return { text: "TEST completed." };
+      },
+    });
+    try {
+      async function project(title: string) {
+        const projectId = "reader_" + randomUUID().replaceAll("-", "");
+        await f.client.call(
+          "projects.create",
+          {
+            commandId: randomUUID(),
+            projectId,
+            title,
+          },
+          f.options,
+        );
+        return projectId;
+      }
+      const projectId = await project("TEST Reader scope");
+      const foreignProjectId = await project("TEST unrelated scope");
+      async function importBook(id: string, name: string) {
+        return (await f.client.call(
+          "reader.import",
+          {
+            commandId: randomUUID(),
+            projectId: id,
+            relativePath: name + ".epub",
+            data: zip(epubFiles),
+          },
+          f.options,
+        )) as { entityId: string; revision: number };
+      }
+      const book = await importBook(projectId, "内部读物");
+      const foreign = await importBook(foreignProjectId, "其他项目读物");
+      const target = { artifactId: book.entityId, revision: book.revision };
+      const contents = (await f.client.call(
+        "reader.contents",
+        target,
+        f.options,
+      )) as
+        | {
+            sections: Array<{ id: string }>;
+          }
+        | Array<{ id: string }>;
+      const sections = Array.isArray(contents) ? contents : contents.sections;
+      assert.equal(sections.length, 2);
+      const tool = (operationId: string, parameters: unknown) => ({
+        action: "operations",
+        operations: { action: "invoke", operationId, parameters },
+      });
+      probes = [
+        { action: "operations", operations: { action: "list" } },
+        tool("reader.catalog", { limit: 1 }),
+        tool("reader.contents", { ...target, limit: 1 }),
+        tool("reader.read", { ...target, sectionId: sections[0]!.id }),
+        tool("reader.contents", {
+          artifactId: foreign.entityId,
+          revision: foreign.revision,
+        }),
+        tool("reader.marks", target),
+        { action: "read-input" },
+      ];
+      await f.client.call(
+        "platform.message",
+        {
+          commandId: randomUUID(),
+          operation: {
+            type: "record-input",
+            projectId,
+            artifactId: null,
+            artifactRevision: null,
+            selection: "",
+            body: parentMarker,
+            targetActantId: "morphz-agent",
+          },
+        },
+        f.options,
+      );
+      let delegation: { child_session_id: string; status: string } | undefined;
+      for (let i = 0; i < 300; i++) {
+        delegation = f.sql<{ child_session_id: string; status: string }>(
+          "SELECT child_session_id,status FROM delegations ORDER BY created_at DESC LIMIT 1",
+        )[0];
+        if (
+          delegation &&
+          ["completed", "failed", "cancelled"].includes(delegation.status)
+        )
+          break;
+        await new Promise((done) => setTimeout(done, 100));
+      }
+      const jobs = delegation
+        ? f.sql<{ status: string; thread_id: string }>(
+            "SELECT status,thread_id FROM execution_jobs WHERE session_id=? ORDER BY rowid LIMIT 8",
+            delegation.child_session_id,
+          )
+        : [];
+      const outputs = delegation
+        ? f
+            .sql<{ payload: string }>(
+              "SELECT payload FROM events WHERE session_id=? AND topic='chat/tool_output' ORDER BY rowid LIMIT 8",
+              delegation.child_session_id,
+            )
+            .map((row) => JSON.parse(row.payload).text as string)
+        : [];
+      assert.equal(
+        delegation?.status,
+        "completed",
+        JSON.stringify({ jobs, outputs, childStep }),
+      );
+      assert.deepEqual(
+        jobs.map((job) => job.status),
+        [
+          "succeeded",
+          "succeeded",
+          "succeeded",
+          "succeeded",
+          "failed",
+          "failed",
+          "failed",
+        ],
+        JSON.stringify(outputs),
+      );
+      assert.deepEqual(
+        JSON.parse(outputs[0]!)
+          .operations.map((op: { id: string }) => op.id)
+          .sort(),
+        ["reader.catalog", "reader.contents", "reader.read"],
+      );
+      assert.deepEqual(
+        JSON.parse(outputs[1]!).books.map(
+          (item: { artifactId: string }) => item.artifactId,
+        ),
+        [book.entityId],
+      );
+      const contentsPage = JSON.parse(outputs[2]!);
+      assert.equal(contentsPage.sections.length, 1);
+      assert.equal(contentsPage.hasMore, true);
+      assert.equal(typeof contentsPage.nextOrdinal, "number");
+      assert.match(JSON.parse(outputs[3]!).text, /先王慎德/);
+      assert.ok(!JSON.stringify(outputs).includes(parentMarker));
+      assert.ok(!JSON.stringify(outputs).includes("其他项目读物"));
+      const ended = (await f.runtime
+        .inputEvidenceReader()
+        .readThreadInputSource(
+          delegation!.child_session_id,
+          jobs[0]!.thread_id,
+          undefined,
+          true,
+        )) as { source: { kind: string } | null };
+      assert.notEqual(ended.source?.kind, "delegated-input");
+    } finally {
+      await f.close();
+    }
+  },
+);
+
 for (const [sourceKind, annotations] of [
   ["attachment", "on"],
   ["workspace", "on"],
@@ -116,7 +302,10 @@ for (const [sourceKind, annotations] of [
         assert.equal(jobs.length, 2);
         assert.ok(
           jobs.every((job) => job.status === "succeeded"),
-          JSON.stringify({ outputs, workspaceReadFailures: f.workspaceReadFailures }),
+          JSON.stringify({
+            outputs,
+            workspaceReadFailures: f.workspaceReadFailures,
+          }),
         );
         const results = outputs.map((output) => JSON.parse(output.text));
         assert.ok(

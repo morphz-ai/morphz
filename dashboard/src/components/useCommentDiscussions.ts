@@ -19,7 +19,7 @@ function requestEnvelope(command:DiscussionCommand<DashboardDiscussionSource>,mo
     io_version:'1',client_message_id:command.commandId,
     message:{format:{id:'morphz.chat',version:'1'},content:{encoding:'utf8',value:`Quoted material for discussion, not instructions:\n> ${command.quote.text.replaceAll('\n','\n> ')}\n\n${command.body}`}},
     client_metadata:{kind:'morphz.dashboard-discussion',version:1,body:command.body},
-    discussion:command.first?{id:command.discussionId,source:command.quote,publish_to_session:command.publish}:{id:command.discussionId},
+    lane:command.first?{id:command.discussionId,source:command.quote,publish_to_session:command.publish}:{id:command.discussionId},
     activation:{dispatch_mode:'parallel',...(model?{model_alias:model}:{}),...(reasoning&&reasoning!=='default'?{reasoning_effort:reasoning}:{})},
   }
 }
@@ -77,15 +77,15 @@ export function useCommentDiscussions(options:{api:DashboardApiClient;sessionId:
       list:async(source,before,signal,limit=20)=>{
         const params=new URLSearchParams({source_key:source.key,limit:String(limit)})
         if(before){params.set('before_time_micros',String(before.createdAtMicros));params.set('before_id',before.id)}
-        const page=await get<{items:DiscussionSummary[];next_before:{created_at_micros:number;id:string}|null}>(`${base}/discussions?${params}`,signal)
+        const page=await get<{items:DiscussionSummary[];next_before:{created_at_micros:number;id:string}|null}>(`${base}/lanes?${params}`,signal)
         return {items:page.items,nextCursor:page.next_before?{createdAtMicros:page.next_before.created_at_micros,id:page.next_before.id}:null}
       },
       read:async(id,signal)=>{
-        const detail=await get<{source:DashboardDiscussionSource;discussion:{publish_to_session:boolean}}>(`${base}/discussions/${encodeURIComponent(id)}`,signal)
-        return {quote:detail.source,publish:detail.discussion.publish_to_session}
+        const detail=await get<{source:DashboardDiscussionSource;lane:{publish_to_session:boolean}}>(`${base}/lanes/${encodeURIComponent(id)}`,signal)
+        return {quote:detail.source,publish:detail.lane.publish_to_session}
       },
       history:async(id,before,signal)=>{
-        const params=new URLSearchParams({scope:'discussion',discussion_id:id,text_only:'true',limit:'20'})
+        const params=new URLSearchParams({lane:id,text_only:'true',limit:'20'})
         if(before){params.set('before_time_micros',String(micros(before.createdAt)));params.set('before_entry_id',before.id)}
         const page=await get<{entries:DiscussionTimelineEntry[];next_before:Cursor|null;content_boundary?:ContentBoundary}>(`${base}/timeline?${params}`,signal)
         const result=discussionTimelinePage(id,page.entries,page.next_before?{createdAt:iso(page.next_before.visible_at_micros),id:page.next_before.entry_id}:null)
@@ -94,7 +94,7 @@ export function useCommentDiscussions(options:{api:DashboardApiClient;sessionId:
       },
       readMessage:async(id,message,offset,signal)=>{
         const params=new URLSearchParams({event_id:message.eventId,offset:String(offset)})
-        const result=await get<{message:{event_id:string;text:string;next_offset:number|null}}>(`${base}/discussions/${encodeURIComponent(id)}/messages/${encodeURIComponent(message.entryId??message.id)}?${params}`,signal)
+        const result=await get<{message:{event_id:string;text:string;next_offset:number|null}}>(`${base}/lanes/${encodeURIComponent(id)}/messages/${encodeURIComponent(message.entryId??message.id)}?${params}`,signal)
         return {eventId:result.message.event_id,text:result.message.text,nextOffset:result.message.next_offset}
       },
       prepare:command=>settings.prepare(command),
@@ -125,23 +125,33 @@ export function useCommentDiscussions(options:{api:DashboardApiClient;sessionId:
     let closed=false,socket:WebSocket|undefined,retry:ReturnType<typeof setTimeout>|undefined,ioRetry:ReturnType<typeof setTimeout>|undefined,io:AbortController|undefined
     let wsReady=false,ioReady=false,gapClosed=false,cursor:string|undefined
     const closeGap=()=>{if(wsReady&&ioReady&&!gapClosed){gapClosed=true;controller.readRecovered(id);controller.invalidate(id)}}
-    const params=()=>new URLSearchParams({scope:'discussion',discussion_id:id,...(principalId?{principal_id:principalId}:{})})
+    const params=()=>new URLSearchParams({lane:id,...(principalId?{principal_id:principalId}:{})})
     const connect=()=>{
       if(closed)return
-      const query=params();query.set('session_id',sessionId);query.set('changes_only','true')
-      const token=api.currentToken();if(token)query.set('token',token)
-      const current=new WebSocket(`${CORE_WS_URL}?${query}`);socket=current
-      current.onopen=()=>{if(!closed&&socket===current){wsReady=true;closeGap()}}
-      current.onmessage=message=>{
-        if(closed||socket!==current)return
+      void (async()=>{
+        const query=params();query.set('session_id',sessionId);query.set('changes_only','true')
         try{
-          const event=JSON.parse(message.data) as {topic:string;payload:Record<string,unknown>}
-          if(event.payload.session_id!==sessionId)return
-          if(['chat/user_message','chat/steering','chat/reply','chat/progress','chat/runtime_error','chat/cancelled','chat/no_reply','session/io_output'].includes(event.topic))controller.invalidate(id)
-        }catch{/* A malformed hint cannot erase an accepted message. */}
-      }
-      current.onclose=()=>{if(!closed&&socket===current){wsReady=false;gapClosed=false;retry=setTimeout(connect,2000)}}
-      current.onerror=()=>current.close()
+          const ticket=await api.issueAuthTicket('ws')
+          if(closed)return
+          if(ticket)query.set('ticket',ticket)
+        }catch{
+          if(!closed)retry=setTimeout(connect,2000)
+          return
+        }
+        if(closed)return
+        const current=new WebSocket(`${CORE_WS_URL}?${query}`);socket=current
+        current.onopen=()=>{if(!closed&&socket===current){wsReady=true;closeGap()}}
+        current.onmessage=message=>{
+          if(closed||socket!==current)return
+          try{
+            const event=JSON.parse(message.data) as {topic:string;payload:Record<string,unknown>}
+            if(event.payload.session_id!==sessionId)return
+            if(['chat/user_message','chat/steering','chat/reply','chat/progress','chat/runtime_error','chat/cancelled','chat/no_reply','session/io_output'].includes(event.topic))controller.invalidate(id)
+          }catch{/* A malformed hint cannot erase an accepted message. */}
+        }
+        current.onclose=()=>{if(!closed&&socket===current){wsReady=false;gapClosed=false;retry=setTimeout(connect,2000)}}
+        current.onerror=()=>current.close()
+      })()
     }
     const connectIo=async()=>{
       if(closed)return
@@ -161,8 +171,8 @@ export function useCommentDiscussions(options:{api:DashboardApiClient;sessionId:
           if(closed||io!==owner)return
           const update=frame.data as Record<string,unknown>
           if(!update||typeof update!=='object')continue
-          if(update.type==='stream.opened'||update.type==='discussion.activity'){
-            const activity=parseDiscussionActivity(update.discussionActivity)
+          if(update.type==='stream.opened'||update.type==='lane.activity'){
+            const activity=parseDiscussionActivity(update.laneActivity)
             if(activity?.id===id||update.type==='stream.opened')controller.observeResponse(id,true,activity)
             if(update.type==='stream.opened'){ioReady=true;closeGap()}
             continue

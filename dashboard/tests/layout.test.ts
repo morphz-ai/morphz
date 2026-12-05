@@ -571,7 +571,7 @@ test('execution targets share the tool heading row instead of competing with com
 test('System Prompt and Mind Frames use the shared S-expression reader', () => {
   assert.match(
     appSource,
-    /DASHBOARD_API\.get<SystemPromptInspection>\('\/api\/runtime\/system-prompt'\)/,
+    /DASHBOARD_API\.get<SystemPromptInspection>\('\/api\/admin\/system-prompt'\)/,
     'the Dashboard must read the exact active System Prompt from the Runtime instead of reconstructing it',
   )
   assert.match(

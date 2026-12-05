@@ -84,10 +84,9 @@ async function fixture(team = false, supported = true) {
       res.end(
         JSON.stringify({
           entries: [...records.values()].filter(
-            (record) =>
-              (record.key as { principal_scope?: string }).principal_scope ===
-              scope,
-          ),
+            (record) => (record.key as { principal_scope?: string }).principal_scope === scope,
+          ).slice(0,1).map(record=>{const summary={...record};delete summary.canonical_sexpr;delete summary.canonical_authoring_state;delete summary.created_by;delete summary.canonical_format_version;return summary;}),
+          has_more:false,next_cursor:null,
         }),
       );
       return;
@@ -279,7 +278,7 @@ test("Profile Client 实际 list/get/put 只请求 canonical Custom 路由，不
     );
     const base = `/api/agents/${f.agentId}/custom`;
     assert.ok(
-      customCalls.some((call) => call.method === "GET" && call.path === base),
+      customCalls.some((call) => call.method === "GET" && call.path === base + "?limit=1"),
     );
     for (const subject of ["agent", "human"] as const) {
       const path =
@@ -296,7 +295,7 @@ test("Profile Client 实际 list/get/put 只请求 canonical Custom 路由，不
     }
     assert.ok(
       customCalls.every(
-        (call) => call.path === base || call.path.startsWith(base + "/"),
+        (call) => call.path === base + "?limit=1" || call.path.startsWith(base + "/"),
       ),
     );
     assert.equal(

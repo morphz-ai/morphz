@@ -19,6 +19,89 @@ pub(super) struct Replica {
     pub revision: u64,
     pub sequence: u64,
     tables: Vec<Table>,
+    suspended_triggers: std::sync::Mutex<Vec<String>>,
+}
+
+fn legacy_table_mapping(source_table: &str) -> (&str, Option<&'static [&'static str]>) {
+    match source_table {
+        "session_discussions" => (
+            "session_lanes",
+            Some(&[
+                "session_id",
+                "id",
+                "principal_id",
+                "context_id",
+                "source_event_id",
+                "source_key",
+                "title",
+                "preview",
+                "locator_json",
+                "main_visible",
+                "created_at_micros",
+            ]),
+        ),
+        "session_discussion_roots" => (
+            "session_lane_roots",
+            Some(&[
+                "session_id",
+                "root_turn_id",
+                "lane_id",
+                "principal_id",
+                "context_id",
+                "input_bytes_bound",
+                "main_visible",
+            ]),
+        ),
+        "events" => (
+            "events",
+            Some(&[
+                "id",
+                "timestamp",
+                "actor",
+                "type",
+                "topic",
+                "context_id",
+                "session_id",
+                "thread_id",
+                "activation_id",
+                "root_turn_id",
+                "objective_id",
+                "payload",
+                "main_presentation",
+                "lane_id",
+            ]),
+        ),
+        "session_message_timeline" => (
+            "session_message_timeline",
+            Some(&[
+                "session_id",
+                "entry_id",
+                "source_event_id",
+                "source_sequence",
+                "root_turn_id",
+                "attempt_id",
+                "visible_at_micros",
+                "output_visible_at_micros",
+                "display_kind",
+                "is_final",
+                "metadata_only",
+                "lane_id",
+                "main_visible",
+            ]),
+        ),
+        "session_message_requests" => (
+            "session_message_requests",
+            Some(&[
+                "session_id",
+                "client_message_id",
+                "event_id",
+                "request_fingerprint",
+                "created_at",
+                "lane_id",
+            ]),
+        ),
+        other => (other, None),
+    }
 }
 
 fn ident(value: &str) -> String {
@@ -123,6 +206,7 @@ impl Replica {
             revision: 0,
             sequence: 0,
             tables,
+            suspended_triggers: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -216,6 +300,34 @@ impl Replica {
     /// Called only on a freshly constructed replica, before journal capture.
     /// A failed or cancelled import is discarded in its entirety by the caller.
     pub async fn clear_seed(&self) -> Result<(), StoreError> {
+        // Suspend non-FTS triggers while restoring snapshot rows. Snapshot
+        // tables are exported alphabetically (e.g. `thread_signals` before
+        // `threads`, `schedules` before `threads`, `approval_requests` before
+        // `execution_jobs`), so firing derived-column `AFTER INSERT` triggers
+        // before parent tables are imported would overwrite valid restored
+        // `directory_*` columns with NULL.
+        let triggers: Vec<(String, String)> = sqlx::query_as(
+            "SELECT name, sql FROM sqlite_schema \
+             WHERE type = 'trigger' AND sql IS NOT NULL \
+               AND name NOT LIKE 'recall_documents_%' \
+             ORDER BY name",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        let mut saved = Vec::with_capacity(triggers.len());
+        for (name, sql) in triggers {
+            sqlx::query(&format!("DROP TRIGGER IF EXISTS {}", ident(&name)))
+                .execute(self.pool())
+                .await?;
+            saved.push(sql);
+        }
+        {
+            let mut guard = self
+                .suspended_triggers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *guard = saved;
+        }
         sqlx::query("PRAGMA foreign_keys = OFF")
             .execute(self.pool())
             .await?;
@@ -229,35 +341,231 @@ impl Replica {
 
     pub async fn import(&self, records: &[Change]) -> Result<(), StoreError> {
         for record in records {
-            let table = self
-                .tables
-                .iter()
-                .find(|table| table.name == record.table)
-                .ok_or("remote snapshot contains an unknown table")?;
+            self.import_record_into(&record.table, record, false)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Explicit cross-version snapshot import for legacy pre-Session-Lane
+    /// snapshots (`session_discussions` / `session_discussion_roots` and
+    /// `discussion_id` columns). Columns are mapped explicitly by legacy
+    /// column name into the current Replica column order so column reordering
+    /// can never shift fields. Any unrecognized table or column-count mismatch
+    /// fails cleanly with a schema mismatch error without mutating the remote
+    /// authority.
+    pub async fn import_legacy_discussion_records(
+        &self,
+        records: &[Change],
+        legacy_tombstones: &mut Vec<(String, String)>,
+    ) -> Result<(), StoreError> {
+        for record in records {
+            let (target_table, legacy_columns) = legacy_table_mapping(record.table.as_str());
             let values = record
                 .values
                 .as_ref()
-                .ok_or("remote snapshot contains a tombstone")?;
-            if values.len() != table.columns.len() {
-                return Err("remote snapshot column count mismatch".into());
+                .ok_or("remote RuntimeStore schema mismatch; explicit migration required")?;
+            let mapped_record = if let Some(src_cols) = legacy_columns {
+                let table = self
+                    .tables
+                    .iter()
+                    .find(|table| table.name == target_table)
+                    .ok_or("remote RuntimeStore schema mismatch; explicit migration required")?;
+                if values.len() != src_cols.len() || table.columns.len() != src_cols.len() {
+                    return Err(
+                        "remote RuntimeStore schema mismatch; explicit migration required".into(),
+                    );
+                }
+                let mut reordered = Vec::with_capacity(table.columns.len());
+                for dest_col in &table.columns {
+                    let src_index = src_cols
+                        .iter()
+                        .position(|col| *col == dest_col.as_str())
+                        .ok_or(
+                            "remote RuntimeStore schema mismatch; explicit migration required",
+                        )?;
+                    reordered.push(values[src_index].clone());
+                }
+                Change {
+                    table: target_table.to_string(),
+                    key: record.key.clone(),
+                    values: Some(reordered),
+                }
+            } else {
+                record.clone()
+            };
+            self.import_record_into(target_table, &mapped_record, true)
+                .await
+                .map_err(|_| -> StoreError {
+                    "remote RuntimeStore schema mismatch; explicit migration required".into()
+                })?;
+            if matches!(
+                record.table.as_str(),
+                "session_discussions" | "session_discussion_roots"
+            ) {
+                legacy_tombstones.push((record.table.clone(), record.key.clone()));
             }
-            let columns = table
-                .columns
-                .iter()
-                .map(|name| ident(name))
-                .collect::<Vec<_>>()
-                .join(",");
-            let placeholders = vec!["?"; values.len() + 1].join(",");
-            let statement = format!(
-                "INSERT INTO {} (_rowid_, {columns}) VALUES ({placeholders})",
-                ident(&table.name)
-            );
-            let mut query = sqlx::query(&statement).bind(record.key.parse::<i64>()?);
-            for value in values {
-                query = bind_value(query, value)?;
-            }
-            query.execute(self.pool()).await?;
         }
+        Ok(())
+    }
+
+    /// Exports rows from a single table in bounded keyset batches (`_rowid_ > after_rowid`),
+    /// respecting both row and serialized JSON byte budgets.
+    pub async fn export_table_batch(
+        &self,
+        table_name: &str,
+        after_rowid: i64,
+        max_rows: i64,
+        max_bytes: usize,
+    ) -> Result<(Vec<Change>, Option<i64>), StoreError> {
+        let table = self
+            .tables
+            .iter()
+            .find(|table| table.name == table_name)
+            .ok_or("unknown replica table for bounded export")?;
+        let rows: Vec<(i64, String)> = sqlx::query_as(&format!(
+            "SELECT _rowid_, {} FROM {} WHERE _rowid_ > ? ORDER BY _rowid_ ASC LIMIT ?",
+            values_expression(table, ""),
+            ident(&table.name),
+        ))
+        .bind(after_rowid)
+        .bind(max_rows)
+        .fetch_all(self.pool())
+        .await?;
+        let mut batch = Vec::new();
+        let mut bytes: usize = 0;
+        let mut last_rowid = None;
+        for (rowid, values_json) in rows {
+            let change = Change {
+                table: table.name.clone(),
+                key: rowid.to_string(),
+                values: Some(serde_json::from_str(&values_json)?),
+            };
+            let change_bytes = serde_json::to_vec(&change)?.len() + 2;
+            if change_bytes > super::protocol::MAX_RECORD_BYTES {
+                return Err("remote RuntimeStore migration record exceeds backend capacity".into());
+            }
+            if !batch.is_empty() && bytes.saturating_add(change_bytes) > max_bytes {
+                break;
+            }
+            bytes = bytes.saturating_add(change_bytes);
+            last_rowid = Some(rowid);
+            batch.push(change);
+        }
+        Ok((batch, last_rowid))
+    }
+
+    /// Exports rows from `temp.remote_delta` in bounded keyset batches ordered by
+    /// `(table_name, row_key)`, optionally filtering to only or excluding `schema_migrations`.
+    pub async fn export_delta_batch(
+        &self,
+        after_key: Option<&(String, String)>,
+        only_schema_migrations: bool,
+        max_rows: i64,
+        max_bytes: usize,
+    ) -> Result<(Vec<Change>, Option<(String, String)>), StoreError> {
+        let filter = if only_schema_migrations {
+            "table_name = 'schema_migrations'"
+        } else {
+            "table_name != 'schema_migrations'"
+        };
+        let rows: Vec<(String, String, Option<String>)> = match after_key {
+            None => {
+                sqlx::query_as(&format!(
+                    "SELECT table_name, row_key, row_values FROM temp.remote_delta \
+                     WHERE {filter} \
+                     ORDER BY table_name ASC, row_key ASC LIMIT ?"
+                ))
+                .bind(max_rows)
+                .fetch_all(self.pool())
+                .await?
+            }
+            Some((last_table, last_key)) => {
+                sqlx::query_as(&format!(
+                    "SELECT table_name, row_key, row_values FROM temp.remote_delta \
+                     WHERE {filter} AND (table_name, row_key) > (?, ?) \
+                     ORDER BY table_name ASC, row_key ASC LIMIT ?"
+                ))
+                .bind(last_table)
+                .bind(last_key)
+                .bind(max_rows)
+                .fetch_all(self.pool())
+                .await?
+            }
+        };
+        let mut batch = Vec::new();
+        let mut bytes: usize = 0;
+        let mut last_cursor = None;
+        for (table, key, values_json) in rows {
+            let change = Change {
+                table: table.clone(),
+                key: key.clone(),
+                values: values_json
+                    .map(|text| serde_json::from_str(&text))
+                    .transpose()?,
+            };
+            let change_bytes = serde_json::to_vec(&change)?.len() + 2;
+            if change_bytes > super::protocol::MAX_RECORD_BYTES {
+                return Err("remote RuntimeStore migration record exceeds backend capacity".into());
+            }
+            if !batch.is_empty() && bytes.saturating_add(change_bytes) > max_bytes {
+                break;
+            }
+            bytes = bytes.saturating_add(change_bytes);
+            last_cursor = Some((table, key));
+            batch.push(change);
+        }
+        Ok((batch, last_cursor))
+    }
+
+    pub async fn has_migration(&self, version: &str) -> Result<bool, StoreError> {
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM schema_migrations WHERE version = ?")
+                .bind(version)
+                .fetch_one(self.pool())
+                .await?;
+        Ok(count > 0)
+    }
+
+    async fn import_record_into(
+        &self,
+        target_table: &str,
+        record: &Change,
+        replace_existing: bool,
+    ) -> Result<(), StoreError> {
+        let table = self
+            .tables
+            .iter()
+            .find(|table| table.name == target_table)
+            .ok_or("remote snapshot contains an unknown table")?;
+        let values = record
+            .values
+            .as_ref()
+            .ok_or("remote snapshot contains a tombstone")?;
+        if values.len() != table.columns.len() {
+            return Err("remote snapshot column count mismatch".into());
+        }
+        let columns = table
+            .columns
+            .iter()
+            .map(|name| ident(name))
+            .collect::<Vec<_>>()
+            .join(",");
+        let placeholders = vec!["?"; values.len() + 1].join(",");
+        let verb = if replace_existing {
+            "INSERT OR REPLACE"
+        } else {
+            "INSERT"
+        };
+        let statement = format!(
+            "{verb} INTO {} (_rowid_, {columns}) VALUES ({placeholders})",
+            ident(&table.name)
+        );
+        let mut query = sqlx::query(&statement).bind(record.key.parse::<i64>()?);
+        for value in values {
+            query = bind_value(query, value)?;
+        }
+        query.execute(self.pool()).await?;
         Ok(())
     }
 
@@ -272,6 +580,16 @@ impl Replica {
         sqlx::query("PRAGMA foreign_keys = ON")
             .execute(self.pool())
             .await?;
+        let triggers = {
+            let mut guard = self
+                .suspended_triggers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *guard)
+        };
+        for sql in triggers {
+            sqlx::query(&sql).execute(self.pool()).await?;
+        }
         Ok(())
     }
 }
@@ -334,6 +652,104 @@ mod tests {
         assert_eq!(snapshot, destination.seed().await.unwrap());
         destination.install_journal().await.unwrap();
         assert!(destination.changes().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn import_preserves_derived_directory_columns_across_alphabetical_table_order() {
+        use crate::memory::{
+            NewAgent, NewCognitiveContext, NewSession, SessionDirectoryStore, SessionMountKind,
+        };
+        let source = Replica::create().await.unwrap();
+        source
+            .store
+            .create_agent_bundle(
+                NewAgent {
+                    id: "a1".into(),
+                    title: "Agent".into(),
+                    root_context_id: "c1".into(),
+                },
+                NewCognitiveContext {
+                    id: "c1".into(),
+                    agent_id: "a1".into(),
+                    title: "Context".into(),
+                },
+                NewSession {
+                    id: "s1".into(),
+                    agent_id: "a1".into(),
+                    context_id: "c1".into(),
+                    parent_session_id: None,
+                    title: "Session".into(),
+                    mount_kind: SessionMountKind::NewBlankContext,
+                },
+            )
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO events(id,timestamp,actor,type,topic,payload,session_id,context_id) \
+             VALUES ('e1','2026-12-05T00:00:00Z','User','user_message','chat/user_message','{\"context_id\":\"c1\",\"session_id\":\"s1\"}','s1','c1')",
+        )
+        .execute(source.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO threads(id,kind,agent_id,context_id,session_id,root_turn_id,status,executor_kind,created_at,updated_at) \
+             VALUES ('t1','dialogue_turn','a1','c1','s1','e1','open','self','2026-12-05T00:00:00Z','2026-12-05T00:00:00Z')",
+        )
+        .execute(source.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO thread_signals(id,thread_id,event_id,sequence,kind,status,created_at) \
+             VALUES ('sig1','t1','e1',1,'user_message','pending','2026-12-05T00:00:00Z')",
+        )
+        .execute(source.pool())
+        .await
+        .unwrap();
+        let before: Option<String> =
+            sqlx::query_scalar("SELECT directory_context_id FROM thread_signals WHERE id = 'sig1'")
+                .fetch_one(source.pool())
+                .await
+                .unwrap();
+        assert_eq!(before.as_deref(), Some("c1"));
+
+        let snapshot = source.seed().await.unwrap();
+        let destination = Replica::create().await.unwrap();
+        destination.clear_seed().await.unwrap();
+        destination.import(&snapshot).await.unwrap();
+        destination.finish_import().await.unwrap();
+
+        let restored: Option<String> =
+            sqlx::query_scalar("SELECT directory_context_id FROM thread_signals WHERE id = 'sig1'")
+                .fetch_one(destination.pool())
+                .await
+                .unwrap();
+        assert_eq!(
+            restored.as_deref(),
+            Some("c1"),
+            "snapshot import must not overwrite restored directory_context_id with NULL"
+        );
+
+        // Verify triggers are reinstalled after finish_import().
+        sqlx::query(
+            "INSERT INTO events(id,timestamp,actor,type,topic,payload,session_id,context_id) \
+             VALUES ('e2','2026-12-05T00:00:01Z','User','user_message','chat/user_message','{\"context_id\":\"c1\",\"session_id\":\"s1\"}','s1','c1')",
+        )
+        .execute(destination.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO thread_signals(id,thread_id,event_id,sequence,kind,status,created_at) \
+             VALUES ('sig2','t1','e2',2,'user_message','pending','2026-12-05T00:00:01Z')",
+        )
+        .execute(destination.pool())
+        .await
+        .unwrap();
+        let live: Option<String> =
+            sqlx::query_scalar("SELECT directory_context_id FROM thread_signals WHERE id = 'sig2'")
+                .fetch_one(destination.pool())
+                .await
+                .unwrap();
+        assert_eq!(live.as_deref(), Some("c1"));
     }
 
     #[tokio::test]

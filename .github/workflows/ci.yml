@@ -86,6 +86,8 @@ jobs:
           python3 -B -m unittest discover -s scripts/tests -p 'test_release_*.py' -v
       - name: Verify strict artifact delivery and bounded transport recovery
         run: node --test scripts/tests/ci-artifact-upload.test.mjs
+      - name: Verify Runtime TypeScript SDK contracts
+        run: npm --prefix sdk/typescript test
       - name: Verify deterministic Linux policy and exact installed-test inventory
         run: python3 -B -m unittest discover -s tools/linux-sandbox -p 'test_*.py' -v
       - name: Audit Rust dependency advisories

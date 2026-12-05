@@ -36,6 +36,12 @@ const sourceViewSchema = z.object({
         root_thread_id: z.string().min(1).nullable(),
       }),
       z.object({
+        kind: z.literal("delegated-input"),
+        input_event: eventSchema,
+        origin_session_id: z.string().min(1),
+        origin_context_id: z.string().min(1),
+      }),
+      z.object({
         kind: z.literal("schedule"),
         schedule_id: z.string().min(1),
         source_turn_id: z.string().min(1),
@@ -82,6 +88,7 @@ export type RuntimeInputEvidenceReader = {
     sessionId: string,
     threadId: string,
     runtimePrincipalId?: string,
+    allowDelegatedReader?: boolean,
   ): Promise<unknown>;
   readThread(
     sessionId: string,
@@ -115,9 +122,14 @@ export function runtimeHttpInputEvidenceReader(
   options: { sessionScoped?: boolean } = {},
 ): RuntimeInputEvidenceReader {
   return {
-    readThreadInputSource: (sessionId, threadId, principal) =>
+    readThreadInputSource: (
+      sessionId,
+      threadId,
+      principal,
+      allowDelegatedReader,
+    ) =>
       request(
-        `/api/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/input-source`,
+        `/api/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/input-source${allowDelegatedReader ? "?delegated_source=reader" : ""}`,
         principal,
       ),
     readThread: (sessionId, threadId, contextId, principal) =>
@@ -152,6 +164,7 @@ function field(event: z.infer<typeof eventSchema>, name: string) {
 async function invocationSource(
   route: HostInvocation,
   reader: RuntimeInputEvidenceReader,
+  allowDelegatedReader = false,
 ) {
   if (!route.principal_id) invalid();
   const parsed = sourceViewSchema.safeParse(
@@ -159,6 +172,7 @@ async function invocationSource(
       route.session_id,
       route.thread_id,
       route.principal_id,
+      allowDelegatedReader,
     ),
   );
   if (!parsed.success) invalid();
@@ -172,14 +186,22 @@ async function invocationSource(
     thread.initiating_principal_id !== route.principal_id
   )
     invalid();
-  if (source.kind === "input") {
+  if (source.kind !== "schedule") {
     const event = source.input_event;
+    const delegated = source.kind === "delegated-input";
+    if (
+      delegated &&
+      (!allowDelegatedReader || source.origin_session_id === route.session_id)
+    )
+      invalid();
     if (
       event.actor !== "Session-Client" ||
       event.type !== "session_message" ||
       event.topic !== "chat/user_message" ||
-      field(event, "session_id") !== route.session_id ||
-      field(event, "context_id") !== route.context_id ||
+      field(event, "session_id") !==
+        (delegated ? source.origin_session_id : route.session_id) ||
+      field(event, "context_id") !==
+        (delegated ? source.origin_context_id : route.context_id) ||
       field(event, "principal_id") !== route.principal_id
     )
       invalid();
@@ -285,8 +307,13 @@ export async function resolveRuntimeInvocationEvidence(
     scheduleId: string,
   ) => Promise<TaskRunAdmission>,
   sourceEventForRuntime?: TaskSourceEvidenceReader,
+  allowDelegatedReader = false,
 ) {
-  const { source, runtimePrincipalId } = await invocationSource(route, reader);
+  const { source, runtimePrincipalId } = await invocationSource(
+    route,
+    reader,
+    allowDelegatedReader,
+  );
   if (source.kind === "schedule") {
     if (!admissionForRuntime) invalid();
     return {
@@ -303,6 +330,7 @@ export async function resolveRuntimeInvocationEvidence(
   const clientId = field(observed, "client_message_id");
   if (clientId?.startsWith("task_source_")) {
     if (
+      source.kind !== "input" ||
       !sourceEventForRuntime ||
       source.root_thread_id === null ||
       field(observed, "root_turn_id") !== observed.id
@@ -338,5 +366,7 @@ export async function resolveRuntimeInvocationEvidence(
   return {
     kind: "input" as const,
     ...inputEvidence(route, observed, runtimePrincipalId),
+    delegatedReaderContextId:
+      source.kind === "delegated-input" ? source.origin_context_id : undefined,
   };
 }

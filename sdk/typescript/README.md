@@ -1,5 +1,60 @@
 # Morphz TypeScript SDK
 
+## Demand-driven pages
+
+`listSessions(principal, options)` and `sessionEvents(principal, sessionId, options)`
+return the native page envelope, not an array. `sessionPendingApprovals` also
+accepts page options. This corrects the previous unwrapping contract: callers
+read `page.sessions` / `page.events` / `page.approvals` and retain the Runtime's
+continuation metadata. The old positional `includeArchived` boolean is replaced
+by `options.includeArchived`.
+
+```ts
+const page = await client.listSessions(principal, { limit: 50 });
+// Only after the user asks for another page:
+const next = page.has_more
+  ? await client.listSessions(principal, { cursor: page.next_cursor!, limit: 50 })
+  : undefined;
+
+const latest = await client.sessionEvents(principal, sessionId, {
+  conversationOnly: true, lane: "main", limit: 100,
+});
+// Only after an explicit request for earlier history:
+const earlier = latest.next_before_sequence !== null
+  ? await client.sessionEvents(principal, sessionId, {
+      beforeSequence: latest.next_before_sequence,
+      conversationOnly: true, lane: "main", limit: 100,
+    })
+  : undefined;
+```
+
+Session/approval page limits are 1–200; Event limits are 1–1000. Omitted limits
+use Runtime defaults (50 / 50 / 100 respectively). `afterSequence` and
+`beforeSequence` are mutually exclusive. `lane` accepts `"main"` or a specific
+Session Lane ID; `attemptId` requires `rootTurnId`. A cursor is ordering
+data, never authority: every request keeps the Principal and service credential.
+There is no automatic next-page request, polling, retry or operator fallback.
+Runtime owns filtering, authorization, ordering, keyset seeking and budgets.
+
+The Rust Facade uses the existing `list_sessions_page` API. The unbounded
+`list_sessions` / `list_principal_sessions` chain has been removed rather than
+silently truncating it or making it drain every page.
+
+`listCustomAsOperator(agentId, principalScope?, options?)` (and its explicit ROM
+alias) returns `{ entries, has_more, next_cursor }`. Entries are metadata;
+`getCustomAsOperator(key)` or its exact revision path opens the body and editor
+state. A configuration directory read never silently loads every body. The
+Agent's existing maximum of 32 Custom heads and frozen manifest rules remain.
+
+`listMessageAttachmentStages(principal, sessionId, clientMessageId?, options?)`
+returns `{ stages, has_more, next_cursor }`. Retain the draft filter on every
+continuation. Listing reports metadata and upload offsets without reading or
+hashing uploaded bytes. Exact inspect/upload/send retains recovery and binding
+semantics. Both of these page options use a 1–100 row budget and Runtime-owned
+cursors (up to 8192 characters), with no automatic continuation.
+
+## Structured Context Custom
+
 Custom is a structured, read-only component of the model's Context. The canonical
 types live in the exported `context` type namespace, matching Rust's
 `morphz::context` module. The same names are also available as top-level type
@@ -37,14 +92,15 @@ raises a 409 `MorphzHttpError`. If a response is lost, retry the identical comma
 and ID rather than creating a new command. The SDK never changes endpoints or
 automatically retries a write after a 404.
 
-For older Runtime versions, the deprecated `listAgentRomAsOperator`,
-`getAgentRomAsOperator`, `putAgentRomAsOperator`, and `threadRomAsOperator`
-methods explicitly continue to request `/rom`. Legacy `AgentRom*`,
-`PutAgentRomCommand`, and `ThreadRomManifest` type names remain aliases of the
-canonical types. Updated Runtimes accept both paths through the same handlers,
-authorization, CAS and command-receipt boundary. Persisted keys and command wire
-fields are unchanged; selecting a legacy method is explicit compatibility, not
-automatic fallback.
+The deprecated `listAgentRomAsOperator`, `getAgentRomAsOperator`,
+`putAgentRomAsOperator`, and `threadRomAsOperator` methods forward directly to
+the canonical `/custom` endpoints, while keeping `AgentRom*`, `PutAgentRomCommand`,
+and `ThreadRomManifest` type aliases for source compatibility.
+
+`sessionWebSocketUrl(principal, sessionId)` is asynchronous and exchanges the
+service token via `POST /api/auth/ticket` for a short-lived single-use `?ticket=`
+credential (never placing the service token in the URL). Call it on initial
+connect and again on each reconnect.
 
 `sessionThreadFamily(principal, sessionId, threadId, limit = 64)` performs one
 read-only Session-scoped GET using the same service token and trusted Principal

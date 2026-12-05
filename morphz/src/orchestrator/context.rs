@@ -1480,6 +1480,46 @@ struct ContextEncodingBuildOptions<'a> {
     evaluation_model_alias: Option<&'a str>,
     objective_evaluation_binding: Option<(&'a str, &'a str)>,
     include_encoding: bool,
+    input_context: Option<&'a SelectedInputContext>,
+}
+
+/// Caller-requested model projection resolved from the accepted input and
+/// its Runtime-authored causal route. This does not edit Mind or history.
+pub(crate) struct SelectedInputContext {
+    pub(crate) frame_ids: Vec<String>,
+    pub(crate) events: Vec<Event>,
+}
+
+impl SelectedInputContext {
+    fn select_mind(&self, state: &mut MindState) -> Result<(), DynError> {
+        let allowed = self
+            .frame_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        state
+            .frames
+            .retain(|frame| allowed.contains(frame.id.as_str()));
+        state.relations.retain(|relation| {
+            allowed.contains(relation.subject.as_str())
+                && allowed.contains(relation.object.as_str())
+        });
+        state.retired.retain(|id| allowed.contains(id.as_str()));
+        state.retiring.retain(|id, _| allowed.contains(id.as_str()));
+        state.protected.retain(|id| allowed.contains(id.as_str()));
+        state.checkpoints.clear();
+        state.mutation_clocks = Default::default();
+        if state
+            .frames
+            .iter()
+            .map(|frame| frame.body.len())
+            .sum::<usize>()
+            > 64 * 1024
+        {
+            return Err("Selected input context exceeds the Mind body budget".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -3402,6 +3442,7 @@ impl ContextEngine {
                 evaluation_model_alias: None,
                 objective_evaluation_binding: None,
                 include_encoding: true,
+                input_context: None,
             },
         )
         .await
@@ -3427,6 +3468,7 @@ impl ContextEngine {
                 evaluation_model_alias: None,
                 objective_evaluation_binding: None,
                 include_encoding: false,
+                input_context: None,
             },
         )
         .await
@@ -3463,6 +3505,7 @@ impl ContextEngine {
                 evaluation_model_alias: model_alias,
                 objective_evaluation_binding: None,
                 include_encoding: true,
+                input_context: None,
             },
         )
         .await
@@ -3490,6 +3533,30 @@ impl ContextEngine {
                 evaluation_model_alias: model_alias,
                 objective_evaluation_binding: Some((objective_id, objective_evaluation_id)),
                 include_encoding: true,
+                input_context: None,
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn build_context_encoding_for_selected_input(
+        &self,
+        context_id: &str,
+        activation: &ThreadActivationRecord,
+        excluded_observation_ids: &HashSet<String>,
+        model_alias: Option<&str>,
+        scope: &SelectedInputContext,
+    ) -> Result<ContextView, DynError> {
+        self.build_context_encoding_for_session(
+            context_id,
+            &activation.session_id,
+            excluded_observation_ids,
+            ContextEncodingBuildOptions {
+                activation_record: Some(activation),
+                evaluation_model_alias: model_alias,
+                objective_evaluation_binding: None,
+                include_encoding: true,
+                input_context: Some(scope),
             },
         )
         .await
@@ -3560,7 +3627,9 @@ impl ContextEngine {
             evaluation_model_alias,
             objective_evaluation_binding,
             include_encoding,
+            input_context,
         } = options;
+        let include_working_set = input_context.is_none();
         let mut phase_started = Instant::now();
         let evaluation_started_at = Utc::now();
         let active_window_seconds =
@@ -3579,7 +3648,7 @@ impl ContextEngine {
         // initial publication. The guard is deliberately released before
         // retirement finalization and the rest of Context construction; normal
         // parallel model evaluation remains concurrent.
-        let cold_state_guard = if resident_mind_state.is_none() {
+        let cold_state_guard = if include_working_set && resident_mind_state.is_none() {
             Some(self.lock_context(context_id).await)
         } else {
             None
@@ -3606,8 +3675,8 @@ impl ContextEngine {
         .normalized();
         let model_alias = evaluation_model_alias
             .or_else(|| activation_record.and_then(|activation| activation.model_alias.as_deref()));
-        let mut directory_snapshot = match &self.runtime_snapshot_store {
-            Some(store) => {
+        let mut directory_snapshot = match (&self.runtime_snapshot_store, include_working_set) {
+            (Some(store), true) => {
                 let command_started = Instant::now();
                 let result = store
                     .read_context_runtime_directory_snapshot(&directory_request)
@@ -3620,35 +3689,29 @@ impl ContextEngine {
                 );
                 Some(result?.ok_or_else(|| format!("Context '{context_id}' does not exist"))?)
             }
+            _ => None,
+        };
+        let mut directory_mind_state = match &directory_snapshot {
+            Some(snapshot) => self.resolve_directory_context_state(
+                context_id,
+                snapshot,
+                resident_mind_state.as_ref(),
+            )?,
+            None if !include_working_set => resident_mind_state.take(),
             None => None,
         };
-        let mut directory_mind_state = directory_snapshot
-            .as_ref()
-            .map(|snapshot| {
-                self.resolve_directory_context_state(
-                    context_id,
-                    snapshot,
-                    resident_mind_state.as_ref(),
-                )
-            })
-            .transpose()?
-            .flatten();
-        resident_mind_state = directory_mind_state.clone();
+        if include_working_set {
+            resident_mind_state = directory_mind_state.clone();
+        }
         drop(cold_state_guard);
-        let initial_retirement_state = directory_mind_state.as_ref().map(|state| {
-            (
-                directory_snapshot
-                    .as_ref()
-                    .expect("directory snapshot exists with its Mind")
-                    .cognitive_clock
-                    .clone(),
-                state.clone(),
-            )
-        });
+        let initial_retirement_state = directory_snapshot
+            .as_ref()
+            .zip(directory_mind_state.as_ref())
+            .map(|(snapshot, state)| (snapshot.cognitive_clock.clone(), state.clone()));
         let finalized_retirements = self
             .finalize_due_frame_retirements(context_id, active_session_id, initial_retirement_state)
             .await?;
-        if finalized_retirements {
+        if finalized_retirements && include_working_set {
             if let Some(store) = &self.runtime_snapshot_store {
                 let command_started = Instant::now();
                 let result = store
@@ -3708,13 +3771,21 @@ impl ContextEngine {
                 revision: 0,
             },
         };
-        let legacy_events = if self.session_store.is_none() {
+        let legacy_events = if self.session_store.is_none() && input_context.is_none() {
             Some(self.context_events(context_id).await?)
         } else {
             None
         };
         let registry_sessions = match (&directory_snapshot, &self.session_store) {
             (Some(snapshot), _) => snapshot.sessions.clone(),
+            (None, Some(store)) if !include_working_set => {
+                let current = store
+                    .get_session(active_session_id)
+                    .await?
+                    .filter(|session| session.context_id == context_id)
+                    .ok_or("Selected input Session is missing from its Context")?;
+                vec![current]
+            }
             (None, Some(store)) => store.list_context_sessions(context_id, true).await?,
             (None, None) => {
                 self.context_sessions(context_id, legacy_events.as_deref().unwrap_or_default())
@@ -3723,11 +3794,13 @@ impl ContextEngine {
         };
         let objectives = match (&directory_snapshot, &self.objective_store) {
             (Some(snapshot), _) => snapshot.objectives.clone(),
+            _ if !include_working_set => Vec::new(),
             (None, Some(store)) => store.list_context_objectives(context_id, false).await?,
             (None, None) => Vec::new(),
         };
         let work_assignments = match (&directory_snapshot, &self.work_assignment_store) {
             (Some(snapshot), _) => snapshot.work_assignments.clone(),
+            _ if !include_working_set => Vec::new(),
             (None, Some(store)) => {
                 store
                     .list_context_work_assignments(context_id, None, false, 32)
@@ -3737,11 +3810,13 @@ impl ContextEngine {
         };
         let capability_bindings = match (&directory_snapshot, &self.capability_binding_store) {
             (Some(snapshot), _) => snapshot.capability_bindings.clone(),
+            _ if !include_working_set => Vec::new(),
             (None, Some(store)) => store.list_context_capability_bindings(context_id).await?,
             (None, None) => Vec::new(),
         };
         let active_activations = match (&directory_snapshot, &self.session_store) {
             (Some(snapshot), _) => snapshot.active_activations.clone(),
+            _ if !include_working_set => activation_record.cloned().into_iter().collect(),
             (None, Some(store)) => {
                 store
                     .list_context_thread_activations(context_id, false)
@@ -3780,6 +3855,7 @@ impl ContextEngine {
         }
         let principal_bindings = match (&directory_snapshot, &self.session_store) {
             (Some(snapshot), _) => snapshot.principal_bindings.clone(),
+            _ if !include_working_set => Vec::new(),
             (None, Some(store)) => store.list_context_principal_bindings(context_id).await?,
             (None, None) => Vec::new(),
         };
@@ -3814,7 +3890,7 @@ impl ContextEngine {
             phase_started.elapsed(),
         );
         phase_started = Instant::now();
-        let (state, events, event_sequence_upper_bound, event_visibility_snapshot) =
+        let (mut state, mut events, event_sequence_upper_bound, event_visibility_snapshot) =
             match legacy_events {
                 Some(events) => {
                     let state = self.load_current_mind(context_id, Some(&events)).await?;
@@ -3829,11 +3905,16 @@ impl ContextEngine {
                     if let (Some(projection_store), Some(_)) =
                         (&self.session_projection_store, &self.context_store)
                     {
+                        let (history_sessions, include_context_wide) = if input_context.is_some() {
+                            (&[][..], false)
+                        } else {
+                            (full_session_ids.as_slice(), true)
+                        };
                         let mut snapshot = projection_store
                             .read_context_encoding_state_snapshot(
                                 context_id,
-                                &full_session_ids,
-                                true,
+                                history_sessions,
+                                include_context_wide,
                                 directory_mind_state.as_ref().map(|state| state.version),
                             )
                             .await?;
@@ -3847,8 +3928,8 @@ impl ContextEngine {
                             snapshot = projection_store
                                 .read_context_encoding_state_snapshot(
                                     context_id,
-                                    &full_session_ids,
-                                    true,
+                                    history_sessions,
+                                    include_context_wide,
                                     directory_mind_state.as_ref().map(|state| state.version),
                                 )
                                 .await?;
@@ -3899,9 +3980,12 @@ impl ContextEngine {
                         // replay while active observations come from the optional
                         // Session Projection compatibility path.
                         let state = self.load_current_mind(context_id, None).await?;
-                        let events = self
-                            .context_encoding_events(context_id, &full_session_ids)
-                            .await?;
+                        let events = if input_context.is_some() {
+                            Vec::new()
+                        } else {
+                            self.context_encoding_events(context_id, &full_session_ids)
+                                .await?
+                        };
                         // Lightweight compatibility stores do not expose the
                         // atomic Projection snapshot contract. Fence Recall at a
                         // later Context-wide Event read and never below an Event
@@ -3928,6 +4012,10 @@ impl ContextEngine {
                     }
                 }
             };
+        if let Some(scope) = input_context {
+            scope.select_mind(&mut state)?;
+            events.clone_from(&scope.events);
+        }
         self.record_context_build_phase(
             activation_record,
             context_id,
@@ -3993,7 +4081,7 @@ impl ContextEngine {
                 }),
         };
         let (
-            mut runtime_scheduler_snapshot,
+            runtime_scheduler_snapshot,
             mut runtime_causality_snapshot,
             mut execution_resources_snapshot,
         ) = if let Some(store) = &self.runtime_snapshot_store {
@@ -4002,6 +4090,11 @@ impl ContextEngine {
             // them in `join!` made this already-large async state machine exceed
             // the default test-thread stack even though there was no recursion.
             let scheduler_read = Box::pin(async {
+                // Recent terminal Threads can contain complete results from
+                // unrelated inputs, even when the observation history is empty.
+                if !include_working_set {
+                    return Ok(None);
+                }
                 let command_started = Instant::now();
                 let result = store
                     .read_context_runtime_scheduler_snapshot(
@@ -4017,7 +4110,7 @@ impl ContextEngine {
                     command_started.elapsed(),
                     if result.is_ok() { "ok" } else { "error" },
                 );
-                result
+                result.map(Some)
             });
             let causality_read = Box::pin(async {
                 let Some(current) = activation_record else {
@@ -4041,6 +4134,9 @@ impl ContextEngine {
                 result.map(Some)
             });
             let resources_read = Box::pin(async {
+                if !include_working_set {
+                    return Ok(None);
+                }
                 let command_started = Instant::now();
                 let result = store
                     .read_context_execution_resources_snapshot(
@@ -4056,22 +4152,22 @@ impl ContextEngine {
                     command_started.elapsed(),
                     if result.is_ok() { "ok" } else { "error" },
                 );
-                result
+                result.map(Some)
             });
             let (scheduler, causality, resources) =
                 tokio::join!(scheduler_read, causality_read, resources_read);
-            (Some(scheduler?), causality?, Some(resources?))
+            (scheduler?, causality?, resources?)
         } else {
             (None, None, None)
         };
         let (
-            threads,
+            mut threads,
             thread_groups,
             thread_group_members,
             thread_outcomes,
             schedules,
             thread_signals,
-        ) = match runtime_scheduler_snapshot.take() {
+        ) = match runtime_scheduler_snapshot {
             Some(snapshot) => (
                 snapshot.threads,
                 snapshot.thread_groups,
@@ -4080,6 +4176,7 @@ impl ContextEngine {
                 snapshot.schedules,
                 snapshot.thread_signals,
             ),
+            None if !include_working_set => Default::default(),
             None => match &self.session_store {
                 Some(store) => {
                     let active_threads = store.list_context_threads(context_id, false).await?;
@@ -4284,6 +4381,9 @@ impl ContextEngine {
         } else {
             (Vec::new(), None, None, None, None)
         };
+        if !include_working_set {
+            threads.extend(activation_thread.iter().cloned());
+        }
         let mut activation = activation_record.map(|current| {
             let mut focus = activation_focus(
                 current,
@@ -4347,7 +4447,9 @@ impl ContextEngine {
         );
         phase_started = Instant::now();
         let now = Utc::now();
-        let background_tasks = if let Some(snapshot) = execution_resources_snapshot.as_ref() {
+        let background_tasks = if !include_working_set {
+            Vec::new()
+        } else if let Some(snapshot) = execution_resources_snapshot.as_ref() {
             snapshot
                 .background_jobs
                 .iter()
@@ -4584,6 +4686,7 @@ impl ContextEngine {
         let (mut execution_targets, target_authorizations) =
             match execution_resources_snapshot.take() {
                 Some(snapshot) => (snapshot.execution_targets, snapshot.target_authorizations),
+                None if !include_working_set => Default::default(),
                 None => {
                     let targets = match &self.execution_target_store {
                         Some(store) => {
@@ -10626,12 +10729,12 @@ fn render_inbox_observation(observation: &ContextObservation) -> SExpr {
     if let Some(mode) = observation.dispatch_mode {
         fields.push(pair("dispatch-mode", atom(mode.as_str())));
     }
-    if let Some(discussion) = observation
+    if let Some(lane) = observation
         .session_io
         .as_ref()
-        .and_then(|io| io.request.discussion.as_ref())
+        .and_then(|io| io.request.lane.as_ref())
     {
-        fields.push(pair("discussion-id", atom(&discussion.id)));
+        fields.push(pair("lane-id", atom(&lane.id)));
     }
     if let Some(destination) = &observation.input_destination {
         let mut target = match destination {

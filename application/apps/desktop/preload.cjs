@@ -26,6 +26,20 @@ contextBridge.exposeInMainWorld(
           save: (request) => ipcRenderer.invoke("script-exports:save", request),
         })
       : undefined,
+    writing: process.argv.includes("--morphz-application-bridge")
+      ? Object.freeze({
+          settings: (generation) => ipcRenderer.invoke("writing:settings", generation),
+          request: (generation, kind, input) =>
+            ipcRenderer.invoke("writing:request", generation, kind, input),
+          cancel: (generation, id) =>
+            ipcRenderer.send("writing:cancel", generation, id),
+          onFrame: (callback) => {
+            const receive = (_event, value) => callback(value);
+            ipcRenderer.on("writing:frame", receive);
+            return () => ipcRenderer.removeListener("writing:frame", receive);
+          },
+        })
+      : undefined,
     messageImages: process.argv.includes("--morphz-application-bridge")
       ? Object.freeze({
           copy: (request) => ipcRenderer.invoke("message-images:copy", request),

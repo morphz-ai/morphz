@@ -50,7 +50,7 @@ for (const acceptedByRuntime of [true, false])
       };
       if (url.pathname === "/api/status")
         return send(200, { model: "handoff-fixture" });
-      if (url.pathname === "/api/runtime/inference")
+      if (url.pathname === "/api/admin/inference")
         return send(200, {
           model: "handoff-fixture",
           models: ["handoff-fixture"],

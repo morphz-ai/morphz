@@ -5,6 +5,7 @@ export type DesktopAppearanceState = {
   reducedTransparency: boolean;
   highContrast: boolean;
 };
+import type { WritingFrame, WritingModels, WritingRequest } from "../../writing/public/app.mjs";
 export type BrowserView = {
   pageId: string;
   surface: { partition: string; src: string };
@@ -84,6 +85,12 @@ declare global {
               warning?: "temporary-file-cleanup-failed";
             }
         >;
+      };
+      writing?: {
+        settings(generation: string): Promise<WritingModels>;
+        request(generation: string, kind: "complete" | "review", input: WritingRequest): Promise<void>;
+        cancel(generation: string, id: string): void;
+        onFrame(callback: (frame: WritingFrame) => void): () => void;
       };
       messageImages?: {
         copy(request: {

@@ -466,6 +466,32 @@ export class ReaderService {
     };
   }
 
+  async contentsPage(
+    actor: PlatformActor,
+    contentId: string,
+    revision: number,
+    limit: number,
+    afterOrdinal?: number,
+  ) {
+    const source = await this.source(actor, contentId, revision);
+    const page = await this.reader.listSections({
+      ...source,
+      afterOrdinal,
+      limit: limit + 1,
+    });
+    const rows = page.slice(0, limit);
+    const hasMore = page.length > rows.length;
+    return {
+      sections: rows.map(({ sectionId: id, title, characters }) => ({
+        id,
+        title,
+        characters,
+      })),
+      hasMore,
+      nextOrdinal: hasMore ? rows.at(-1)!.ordinal : null,
+    };
+  }
+
   async contents(actor: PlatformActor, contentId: string, revision: number) {
     const source = await this.source(actor, contentId, revision);
     const result: Array<{ id: string; title: string; characters: number }> = [];

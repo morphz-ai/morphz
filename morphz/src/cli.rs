@@ -61,6 +61,8 @@ const VALUE_OPTIONS: &[&str] = &[
     "after",
     "output",
     "max-events",
+    "max-bytes",
+    "cursor",
     "objective-id",
     "trajectory-profile",
     "enable-experimental",
@@ -997,6 +999,12 @@ fn execution_command(locale: Locale) -> Command {
         ))
         .subcommands([
             Command::new("list")
+                .arg(local_value_arg(
+                    "cursor",
+                    "cursor",
+                    "CURSOR",
+                    locale.text("Continue the preceding page", "继续读取上一页"),
+                ))
                 .about(locale.text("List Execution Jobs", "列出物理执行任务"))
                 .arg(local_value_arg(
                     "context-id",
@@ -1204,6 +1212,18 @@ fn capability_lease_command(locale: Locale) -> Command {
         ))
         .subcommands([
             Command::new("list")
+                .arg(local_value_arg(
+                    "cursor",
+                    "cursor",
+                    "CURSOR",
+                    locale.text("Continue the preceding page", "继续读取上一页"),
+                ))
+                .arg(local_value_arg(
+                    "limit",
+                    "limit",
+                    "N",
+                    locale.text("Page size (1..200)", "每页条数（1..200）"),
+                ))
                 .about(locale.text("List active capability leases", "列出有效的能力租约"))
                 .arg(local_value_arg(
                     "target-id",
@@ -2136,8 +2156,29 @@ fn trajectory_command(locale: Locale) -> Command {
                             "N",
                             locale.text("Maximum exported Events", "最大导出事件数"),
                         )
-                        .default_value("10000"),
+                        .default_value("500"),
                     )
+                    .arg(
+                        local_value_arg(
+                            "max-bytes",
+                            "max-bytes",
+                            "BYTES",
+                            locale.text(
+                                "Maximum serialized JSON response bytes",
+                                "最大序列化 JSON 响应字节数",
+                            ),
+                        )
+                        .default_value("2097152"),
+                    )
+                    .arg(local_value_arg(
+                        "cursor",
+                        "cursor",
+                        "CURSOR",
+                        locale.text(
+                            "Continuation cursor from completeness.next_cursor (seq:<sequence>)",
+                            "来自 completeness.next_cursor 的续读游标（seq:<sequence>）",
+                        ),
+                    ))
                     .arg(
                         local_value_arg(
                             "trajectory-profile",

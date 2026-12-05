@@ -4300,7 +4300,10 @@ impl StreamAccumulator {
             "message_delta" => {
                 match event.pointer("/delta/stop_reason").and_then(Value::as_str) {
                     Some("max_tokens") => {
-                        return Err("Anthropic stream was truncated by max_tokens".into());
+                        return Err(provider_incomplete_response(
+                            ModelProtocol::AnthropicMessages,
+                            "max_tokens",
+                        ));
                     }
                     Some("refusal") => {
                         return Err(provider_safety_refusal(
@@ -5816,7 +5819,10 @@ fn parse_openai_responses_response(value: Value) -> Result<Response, ProviderErr
 fn parse_anthropic_response(value: Value) -> Result<Response, ProviderError> {
     match value.get("stop_reason").and_then(Value::as_str) {
         Some("max_tokens") => {
-            return Err("Anthropic response was truncated by max_tokens".into());
+            return Err(provider_incomplete_response(
+                ModelProtocol::AnthropicMessages,
+                "max_tokens",
+            ));
         }
         Some("refusal") => {
             return Err(provider_safety_refusal(

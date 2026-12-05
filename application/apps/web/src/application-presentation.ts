@@ -4,6 +4,7 @@ import {
   readerApplication,
   objectsApplication,
   scriptStudioApplication,
+  writingApplication,
   type ApplicationCatalogEntry,
 } from "../../../packages/core/src/applications.js";
 import type {
@@ -55,6 +56,7 @@ function isBundledApplication(
     app === terminalApplication ||
     app === readerApplication ||
     app === scriptStudioApplication ||
+    app === writingApplication ||
     app === objectsApplication
   );
 }

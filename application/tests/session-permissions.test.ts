@@ -66,7 +66,7 @@ async function fixture() {
         });
       if (path === "/api/status")
         return reply({ model: "isolated-model", ...defaults });
-      if (path === "/api/runtime/inference")
+      if (path === "/api/admin/inference")
         return reply({ model: "isolated-model", models: ["isolated-model"] });
       if (path === "/api/session-io/capabilities")
         return reply({ enabled: true, client_metadata: true });

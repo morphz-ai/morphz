@@ -54,7 +54,7 @@ test("Runtime 真实 HTTP 协议：丢回执后幂等重试、版本固定、重
     if (path === "/api/status") return send(200, { model: "test-model" });
     if (path === "/api/session-io/capabilities")
       return send(200, { enabled: true, client_metadata: true });
-    if (path === "/api/runtime/inference")
+    if (path === "/api/admin/inference")
       return send(200, {
         model: "test-model",
         models: ["test-model", "other-model"],

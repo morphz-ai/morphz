@@ -1,10 +1,10 @@
 //! Stable Session IO v1 contracts. Transport data, execution authority and
 //! presentation preferences have separate, immutable boundaries.
 pub mod data;
-pub(crate) mod discussion_activity;
 pub mod evaluation;
 pub mod fence;
 pub(crate) mod file_lock;
+pub(crate) mod lane_activity;
 pub mod native;
 pub(crate) mod output;
 pub mod projection;
@@ -282,6 +282,33 @@ pub struct Delivery {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct InputContext {
+    /// Exact active Mind Frame IDs in the Session's Context. Presence selects
+    /// the current input instead of the Session working-set history.
+    pub frame_ids: Vec<String>,
+}
+
+impl InputContext {
+    fn validate(&self) -> IoResult<()> {
+        let unique: std::collections::BTreeSet<_> = self.frame_ids.iter().collect();
+        if self.frame_ids.len() > 12
+            || unique.len() != self.frame_ids.len()
+            || self
+                .frame_ids
+                .iter()
+                .any(|id| id.is_empty() || id.len() > 256 || id.chars().any(char::is_control))
+        {
+            return Err(IoError::new(
+                "invalid_content_syntax",
+                "Input context needs at most 12 distinct, bounded Frame IDs",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Activation {
     /// Optional caller-owned response contract. Omission preserves the old
     /// request bytes and resolves the configured default only at acceptance.
@@ -295,6 +322,8 @@ pub struct Activation {
     pub target_id: Option<String>,
     pub harness: Option<crate::harness::ExactHarnessRef>,
     pub input_destination: Option<crate::steering::InputDestination>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_context: Option<InputContext>,
 }
 impl Default for Activation {
     fn default() -> Self {
@@ -307,6 +336,7 @@ impl Default for Activation {
             target_id: None,
             harness: None,
             input_destination: None,
+            input_context: None,
         }
     }
 }
@@ -317,10 +347,10 @@ pub struct Request {
     pub io_version: String,
     pub client_message_id: String,
     pub message: Message,
-    /// An optional native discussion route. This groups presentation and
+    /// An optional native Session Lane route. This groups presentation and
     /// independent parallel turns; it never grants source or Context access.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub discussion: Option<crate::discussion::DiscussionInput>,
+    pub lane: Option<crate::lane::LaneInput>,
     /// Client-owned presentation data persisted with the accepted input, but
     /// never projected into the model's typed message or execution authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -518,7 +548,7 @@ impl Registry {
     pub fn capabilities(&self) -> Value {
         json!({"experimental":false,"enabled":true,"io_versions":["1"],
             "stream_versions":["1"],"encodings":["json","utf8","resource"],"resources":true,"generic_json":self.allow_generic,
-            "resource_inputs":["staged_attachment","event_attachment"],"typed_paging":true,"directed_input":true,"client_metadata":true,"discussions":true,
+            "resource_inputs":["staged_attachment","event_attachment"],"typed_paging":true,"directed_input":true,"client_metadata":true,"lanes":true,"input_context":true,
             "activation_modes":["evaluate"],"schema_keywords":schema::KEYWORDS,"schema_numeric_constants":"int64-or-uint64-only","limits":self.limits,
             "formats":self.definitions.values().map(|definition| json!({"definition":definition,"schema_hash":definition.schema.as_ref().map(hash),"contract_hash":definition.contract.as_ref().map(hash)})).collect::<Vec<_>>()})
     }
@@ -609,16 +639,15 @@ impl Registry {
         })
     }
     pub fn bind(&self, request: Request, principal: &str) -> IoResult<AcceptedInput> {
-        if let Some(discussion) = request.discussion.as_ref() {
-            discussion
-                .validate(&request.client_message_id)
+        if let Some(lane) = request.lane.as_ref() {
+            lane.validate(&request.client_message_id)
                 .map_err(|message| IoError::new("invalid_content_syntax", message))?;
             if request.activation.dispatch_mode
                 != Some(crate::memory::MessageDispatchMode::Parallel)
             {
                 return Err(IoError::new(
                     "invalid_content_syntax",
-                    "Discussion inputs require explicit parallel dispatch",
+                    "Lane inputs require explicit parallel dispatch",
                 ));
             }
         }
@@ -633,6 +662,18 @@ impl Registry {
                 "unsupported_activation_mode",
                 "Only evaluate is supported",
             ));
+        }
+        if let Some(scope) = &request.activation.input_context {
+            scope.validate()?;
+            if request.activation.dispatch_mode
+                != Some(crate::memory::MessageDispatchMode::Parallel)
+                || request.activation.input_destination.is_some()
+            {
+                return Err(IoError::new(
+                    "unsupported_activation_mode",
+                    "Input context requires a new parallel evaluation",
+                ));
+            }
         }
         if request.activation.input_destination.is_some()
             && (request.activation.model_alias.is_some()

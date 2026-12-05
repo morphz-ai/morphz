@@ -110,6 +110,14 @@ function ApplicationEmblem({ identity }: { identity: ApplicationIdentity }) {
             fill={palette.foreground[1]}
           />
         </>
+      ) : identity === "writing" ? (
+        <>
+          <path d="M20 12h20a4 4 0 0 1 4 4v32a4 4 0 0 1-4 4H20a4 4 0 0 1-4-4V16a4 4 0 0 1 4-4Z" fill={palette.foreground[0]} />
+          <rect x="23" y="21" width="13" height="2.5" rx="1.25" fill={palette.field[1]} />
+          <rect x="23" y="28" width="8" height="2.5" rx="1.25" fill={palette.field[1]} />
+          <rect x="23" y="35" width="5" height="2.5" rx="1.25" fill={palette.field[1]} />
+          <path d="m34 38 16-16 5 5-16 16-7 2 2-7Z" fill={palette.foreground[1]} />
+        </>
       ) : (
         <>
           {/* A screenplay stack: scene heading/action at the left, then the

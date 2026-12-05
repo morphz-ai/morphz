@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="writing-key" content="__CLIENT_KEY__" />
+    <title>中文写作 · Morphz 补全原型</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="identity">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 13h4l3-8 4 14 3-6h4" />
+          </svg>
+          <h1>中文写作</h1>
+          <span class="tag">原型</span>
+        </div>
+        <button id="prepare">连接现有 Agent</button>
+      </header>
+      <div class="toolbar">
+        <span id="binding">独立补全 Session · 真实记忆快照</span>
+        <div class="toolbar-options">
+          <label class="switch" title="用于下一次写作补全">
+            <input id="thinking" type="checkbox" />思考
+          </label>
+          <label class="switch">
+            <input id="auto" type="checkbox" disabled />停笔时补全
+          </label>
+        </div>
+      </div>
+      <section class="paper" aria-label="写作画布">
+        <label for="document" class="sr-only">中文文稿</label>
+        <div class="writing">
+          <div id="preview" aria-hidden="true"></div>
+          <textarea
+            id="document"
+            spellcheck="false"
+            placeholder="从一句话开始写。"
+            autofocus
+          >
+雨停后，巷子里只剩屋檐滴水的声音。她把那封没有署名的信折好，</textarea>
+        </div>
+      </section>
+      <footer>
+        <div class="feedback">
+          <span id="activity" hidden></span
+          ><span id="status" role="status">连接后可在光标处试一次补全</span>
+        </div>
+        <div class="actions">
+          <span id="keys"><kbd>Tab</kbd> 接受 <kbd>Esc</kbd> 忽略</span
+          ><button id="complete" disabled>补全</button
+          ><button id="cancel" hidden>停止本次补全</button>
+        </div>
+      </footer>
+      <details id="measurements">
+        <summary>测量记录</summary>
+        <div id="memory"></div>
+        <dl id="metrics"></dl>
+        <p id="quality">
+          检查口吻、衔接与事实是否合适，再决定是否接受。自动检查不能代替作者判断。
+        </p>
+      </details>
+    </main>
+    <script type="module" src="/app.mjs"></script>
+  </body>
+</html>

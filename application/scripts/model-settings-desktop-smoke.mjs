@@ -158,7 +158,7 @@ const env = {
 delete env.ELECTRON_RUN_AS_NODE;
 try {
   await startRuntime();
-  const before = await runtimeRead("/api/runtime/providers");
+  const before = await runtimeRead("/api/admin/providers");
   app = await _electron.launch({
     args: ["tests/fixtures/production-desktop-entry.cjs"],
     env,
@@ -413,12 +413,12 @@ try {
   const row = dialog
     .locator(".model-account-list li")
     .filter({ hasText: "TEST 桌面 API" });
-  const createdCatalog = await runtimeRead("/api/runtime/providers");
+  const createdCatalog = await runtimeRead("/api/admin/providers");
   const createdAccount = Object.entries(createdCatalog.auth_accounts).find(
     ([, a]) => a.config.label === "TEST 桌面 API",
   );
   assert.ok(createdAccount);
-  const connectionPath = `/api/runtime/providers/accounts/${encodeURIComponent(createdAccount[0])}/connection`;
+  const connectionPath = `/api/admin/providers/accounts/${encodeURIComponent(createdAccount[0])}/connection`;
   const originalConnection = await runtimeRead(connectionPath);
   const providerCallsBeforeEdit = providerRequests.length;
   const editedUrl = providerUrl.replace("/v1", "/edited/v1");
@@ -615,26 +615,26 @@ try {
   );
   assert.equal(app.windows().length, 1);
   assert.deepEqual(errors, []);
-  const saved = await runtimeRead("/api/runtime/providers");
+  const saved = await runtimeRead("/api/admin/providers");
   for (const [id, record] of Object.entries(before.auth_accounts))
     assert.deepEqual(saved.auth_accounts[id], record);
   const account = Object.entries(saved.auth_accounts).find(
     ([, a]) => a.config.label === "TEST 桌面 API",
   );
   assert.ok(account);
-  assert.equal((await runtimeRead("/api/runtime/inference")).model, next.value);
+  assert.equal((await runtimeRead("/api/admin/inference")).model, next.value);
   assert.equal(providerRequests.filter((r) => r.method === "POST").length, 3);
   await app.close();
   app = undefined;
   await stopRuntime();
   await startRuntime();
-  assert.equal((await runtimeRead("/api/runtime/inference")).model, next.value);
-  const persisted = await runtimeRead("/api/runtime/providers");
+  assert.equal((await runtimeRead("/api/admin/inference")).model, next.value);
+  const persisted = await runtimeRead("/api/admin/providers");
   assert.ok(persisted.auth_accounts[account[0]]);
   assert.equal((await runtimeRead(connectionPath)).base_url, editedUrl);
   const refreshedModels = await fetch(
     runtimeUrl +
-      `/api/runtime/providers/accounts/${encodeURIComponent(account[0])}/refresh-models`,
+      `/api/admin/providers/accounts/${encodeURIComponent(account[0])}/refresh-models`,
     {
       method: "POST",
       headers: {

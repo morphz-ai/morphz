@@ -57,7 +57,17 @@ macro_rules! inventory_query {
   for branch in 0..branches {
    if branch>0 || seek>0 {q.push(" UNION ALL ");}
    q.push("SELECT * FROM (SELECT ");
-   if request.kind==Objectives {q.push("id,context_id,SUBSTR(stated_objective,1,240) AS stated_objective,status,updated_at");}else{q.push("*");}
+   if request.kind==Objectives {q.push("id,context_id,SUBSTR(stated_objective,1,240) AS stated_objective,status,updated_at");}
+   else if request.kind==Leases {
+    let pg=stringify!($db).contains("Postgres");
+    q.push("id,revision,principal_id,agent_id,scope,session_id,thread_id,scope_id,target_id,policy_digest,status,issued_by_approval_id,issued_at,expires_at,updated_at,revoked_at,");
+    for column in ["capabilities_json","requested_json","revoke_reason"] {
+     let bytes=if pg {format!("octet_length({column}::text)")} else {format!("length(CAST({column} AS BLOB))")};
+     q.push(format!("CASE WHEN {bytes}<=65536 THEN {column} ELSE NULL END AS {column},"));
+    }
+    let bytes=if pg {"octet_length(capabilities_json::text)>65536 OR octet_length(requested_json::text)>65536 OR octet_length(revoke_reason)>65536"}else{"length(CAST(capabilities_json AS BLOB))>65536 OR length(CAST(requested_json AS BLOB))>65536 OR length(CAST(revoke_reason AS BLOB))>65536"};
+    q.push(format!("CAST(CASE WHEN {bytes} THEN 1 ELSE 0 END AS BIGINT) AS inventory_over_budget"));
+   } else {q.push("*");}
    q.push(" FROM ").push(match request.kind {Targets=>"execution_targets",Nodes=>"execution_nodes",Leases=>"capability_leases",Objectives=>"objectives"}).push(" WHERE ");
    match request.kind {
     Targets if branch==0=>{q.push("owner_principal_id IS NULL");},

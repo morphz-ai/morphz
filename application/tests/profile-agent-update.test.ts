@@ -106,7 +106,7 @@ async function customTransport() {
       const base = `/api/agents/${agentId}/custom`;
       if (url.pathname === base)
         return void response.end(
-          JSON.stringify({ entries: [...records.values()].slice(-1) }),
+          JSON.stringify({ entries: [...records.values()].slice(-1),has_more:false,next_cursor:null }),
         );
       if (url.pathname !== base + "/" + profileCustom.agent.namespace)
         return void response.writeHead(404).end("{}");

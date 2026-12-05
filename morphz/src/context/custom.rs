@@ -65,6 +65,26 @@ pub struct Custom {
     pub created_at: DateTime<Utc>,
 }
 
+/// Directory metadata. Bodies and editor state require the existing exact
+/// head/revision read and never travel with a directory page.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CustomSummary {
+    pub entry_id: String,
+    pub key: CustomKey,
+    pub revision: u64,
+    pub schema_tag: String,
+    pub content_hash: String,
+    pub enabled: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomPage {
+    pub entries: Vec<CustomSummary>,
+    pub has_more: bool,
+    pub next_cursor: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CustomCommandReceipt {
     pub command_id: String,

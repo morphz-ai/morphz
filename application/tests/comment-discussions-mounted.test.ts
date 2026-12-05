@@ -659,7 +659,7 @@ test(
             afterReload.filter(
               (request: any) =>
                 request.method === "discussions.list" ||
-                request.path?.includes("/discussions?"),
+                request.path?.includes("/lanes?"),
             ).length,
             2,
             "one metadata page per visible source; no directory drain",

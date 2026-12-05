@@ -82,9 +82,9 @@ interface RuntimePageProps {
   executionTargets: Array<{ id: string; revision: number; name: string; kind: string; status: string; platform?: string; workspace_root?: string; provider_node_id?: string; capabilities: string[] }>
   executionNodes: Array<{ id: string; revision: number; name: string; status: string; platform?: string; protocol_version: number; capabilities: string[]; last_seen_at?: string }>
   capabilityLeases: CapabilityLeaseSummary[]
-  inventoryCursors: Record<'targets' | 'nodes' | 'leases', string | null>
+  inventoryCursors: Record<'targets' | 'nodes' | 'leases' | 'jobs', string | null>
   inventoryBusy: boolean
-  onLoadMoreInventory: (kind: 'targets' | 'nodes' | 'leases') => void
+  onLoadMoreInventory: (kind: 'targets' | 'nodes' | 'leases' | 'jobs') => void
   executionJobs: Array<{ id: string; revision: number; thread_id: string; target_id: string; tool_name: string; status: string; claimed_by?: string; progress_ref?: string; created_at: string }>
   onRefresh: () => void
   onRefreshOverview: () => void
@@ -317,6 +317,7 @@ export function RuntimePage(props: RuntimePageProps) {
                   {!['succeeded', 'failed', 'cancelled', 'lost'].includes(job.status) && <button type="button" onClick={() => props.onCancelJob(job.id, job.revision)}>{t('runtime.cancel')}</button>}
                 </article>
               })}
+              {props.inventoryCursors.jobs && <button className="history-more" type="button" disabled={props.inventoryBusy} onClick={() => props.onLoadMoreInventory('jobs')}>{t('header.loadMorePrincipals')}</button>}
               {props.executionJobs.length === 0 && <p>{t('runtime.noExecutionJobs')}</p>}
             </div>
           </section>

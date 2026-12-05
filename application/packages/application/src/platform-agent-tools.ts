@@ -39,6 +39,7 @@ import { contentIdForAppObject } from "./content-id.js";
 import type { ReaderService } from "./reader-service.js";
 import type { ReaderOcr } from "./reader-ocr.js";
 import {
+  isReaderReadAction,
   readerImportSchema,
   type ReaderImport,
   type ReaderCommand,
@@ -70,6 +71,7 @@ import {
   readerApplication,
   readerViewStateSchema,
   scriptStudioApplication,
+  writingApplication,
 } from "../../core/src/applications.js";
 import {
   submitScriptCandidate,
@@ -259,6 +261,14 @@ export class PlatformAgentTools {
           readerImport: ReaderImport;
         },
   ) {
+    const delegatedReader = scope.delegatedReaderContextId !== undefined;
+    if (
+      delegatedReader &&
+      (args.action !== "reader" ||
+        !args.reader ||
+        !isReaderReadAction(args.reader.action))
+    )
+      throw new DomainError("forbidden", "本次委派只可读取当前项目的读物。");
     return this.domain.authority.withInvocation(
       route,
       async (actor, source, identity) => {
@@ -267,7 +277,8 @@ export class PlatformAgentTools {
           source.projectId !== scope.projectId ||
           (scope.platformSource !== undefined &&
             scope.platformSource !== source.kind) ||
-          (source.inputId ?? undefined) !== scope.inputId
+          (source.inputId ?? undefined) !== scope.inputId ||
+          source.delegatedReaderContextId !== scope.delegatedReaderContextId
         )
           throw new DomainError("forbidden", "工具来源与当前输入不一致。");
         return this.execute(
@@ -281,6 +292,7 @@ export class PlatformAgentTools {
           args,
         );
       },
+      delegatedReader,
     );
   }
 
@@ -568,6 +580,7 @@ export class PlatformAgentTools {
           terminalApplication,
           readerApplication,
           scriptStudioApplication,
+          writingApplication,
           ...installed.map((entry) => entry.header),
         ];
         const instances = await work.listAppViews(actor);
@@ -852,36 +865,54 @@ export class PlatformAgentTools {
         );
       }
       if (request.action === "catalog") {
-        const books: Array<{
-          artifactId: string;
-          title: string;
-          revision: number;
-          kind: string;
-          source: null;
-        }> = [];
-        let before: { key: string; contentId: string } | undefined;
-        for (;;) {
-          const page = await work.listContent(actor, {
+        if (request.offset && (request.after || scope.delegatedReaderContextId))
+          throw new DomainError(
+            "invalid",
+            "请用上一页的 nextCursor 续读目录。",
+          );
+        const projectBooks = (before: typeof request.after, limit: number) =>
+          work.listContent(actor, {
             projectId,
             appIds: ["morphz.objects", "morphz.reader"],
             kinds: ["document", "publication"],
             availability: "available",
-            limit: 100,
-            ...(before ? { before } : {}),
+            limit,
+            before,
           });
+        type Entry = Awaited<ReturnType<typeof projectBooks>>[number];
+        const isBook = (item: Entry) =>
+          (item.appId === "morphz.objects" && item.kind === "document") ||
+          (item.appId === "morphz.reader" && item.kind === "publication");
+        const book = (item: Entry) => ({
+          artifactId: item.id,
+          title: item.title,
+          revision: Number(item.observedVersionRef),
+          kind: item.kind,
+          source: null,
+        });
+        const cursor = (item: Entry) => ({
+          key: item.updatedAt,
+          contentId: item.id,
+        });
+        if (!request.offset) {
+          const page = await projectBooks(request.after, request.limit + 1);
+          const rows = page.slice(0, request.limit);
+          const hasMore = page.length > rows.length;
+          return {
+            ok: true,
+            hasMore,
+            nextCursor: hasMore ? cursor(rows.at(-1)!) : null,
+            books: rows.filter(isBook).map(book),
+          };
+        }
+
+        // Compatibility for existing direct invocations using an offset.
+        const books: Entry[] = [];
+        let before: typeof request.after;
+        for (;;) {
+          const page = await projectBooks(before, 100);
           for (const item of page) {
-            if (
-              item.availability === "available" &&
-              ((item.appId === "morphz.objects" && item.kind === "document") ||
-                (item.appId === "morphz.reader" && item.kind === "publication"))
-            )
-              books.push({
-                artifactId: item.id,
-                title: item.title,
-                revision: Number(item.observedVersionRef),
-                kind: item.kind,
-                source: null,
-              });
+            if (isBook(item)) books.push(item);
             if (books.length > request.offset + request.limit) break;
           }
           if (
@@ -889,15 +920,14 @@ export class PlatformAgentTools {
             page.length < 100
           )
             break;
-          before = {
-            key: page.at(-1)!.updatedAt,
-            contentId: page.at(-1)!.id,
-          };
+          before = cursor(page.at(-1)!);
         }
         return {
           ok: true,
           hasMore: books.length > request.offset + request.limit,
-          books: books.slice(request.offset, request.offset + request.limit),
+          books: books
+            .slice(request.offset, request.offset + request.limit)
+            .map(book),
         };
       }
       const contentId =
@@ -921,7 +951,13 @@ export class PlatformAgentTools {
           ok: true,
           artifactId: contentId,
           revision,
-          sections: await reader.contents(actor, contentId, revision),
+          ...(await reader.contentsPage(
+            actor,
+            contentId,
+            revision,
+            request.limit,
+            request.afterOrdinal,
+          )),
         };
       if (request.action === "read") {
         const section = await reader.readSlice(

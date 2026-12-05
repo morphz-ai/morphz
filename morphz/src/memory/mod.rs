@@ -1,5 +1,7 @@
 pub mod delegation_page;
+pub mod product_page;
 pub(crate) mod recovery;
+pub mod stage_index;
 pub use recovery::{
     SchedulerRecoveryLocator, SchedulerRecoverySource, TransferProjectionCandidate,
     TransferProjectionSource,
@@ -20,7 +22,7 @@ pub mod job_header;
 pub mod wait_head;
 pub use directory::{RuntimeDirectoryKind, RuntimeDirectoryPage, RuntimeDirectoryQuery};
 mod activation_approval_wait;
-mod discussions;
+mod lanes;
 mod objective_approval_wait;
 mod session_timeline;
 pub mod terminal;
@@ -5879,10 +5881,10 @@ pub(crate) fn message_request_fingerprint(
 
 #[derive(Default, Debug, Clone)]
 pub struct QueryFilter {
-    /// Main human conversation only; discussion-only work is indexed out.
+    /// Main human conversation only; lane-only work is indexed out.
     pub main_conversation_only: bool,
     pub main_presentation_only: bool,
-    pub discussion_id: Option<String>,
+    pub lane_id: Option<String>,
     pub event_id: Option<String>,
     /// Exact Event IDs, usually returned by the asynchronous Recall lexical
     /// projection. Empty means no ID constraint.
@@ -6136,60 +6138,51 @@ pub trait EventStore: Send + Sync {
 /// check each returned input root against their own domain permissions.
 #[async_trait::async_trait]
 pub trait SessionTimelineStore: Send + Sync {
-    async fn discussion_message_chunk(
+    async fn lane_message_chunk(
         &self,
         session_id: &str,
         principal_id: Option<&str>,
-        discussion_id: &str,
+        lane_id: &str,
         entry_id: &str,
         event_id: &str,
         offset: i64,
-    ) -> Result<Option<crate::discussion::MessageChunk>, Box<dyn std::error::Error + Send + Sync>>;
+    ) -> Result<Option<crate::lane::MessageChunk>, Box<dyn std::error::Error + Send + Sync>>;
     async fn session_event_sequence(
         &self,
         session_id: &str,
     ) -> Result<Option<u64>, Box<dyn std::error::Error + Send + Sync>>;
 
-    async fn discussion_root_route(
+    async fn lane_root_route(
         &self,
         session_id: &str,
         root_turn_id: &str,
-    ) -> Result<
-        Option<crate::discussion::DiscussionRootRoute>,
-        Box<dyn std::error::Error + Send + Sync>,
-    >;
+    ) -> Result<Option<crate::lane::LaneRootRoute>, Box<dyn std::error::Error + Send + Sync>>;
 
     async fn query_scoped_session_timeline(
         &self,
         session_id: &str,
         principal_id: Option<&str>,
-        scope: &crate::discussion::TimelineScope,
+        scope: &crate::lane::TimelineScope,
         before: Option<&SessionTimelineCursor>,
         limit: usize,
         text_only: bool,
     ) -> Result<Vec<SessionTimelineItem>, Box<dyn std::error::Error + Send + Sync>>;
 
-    async fn session_discussion(
+    async fn session_lane(
         &self,
         session_id: &str,
         principal_id: Option<&str>,
-        discussion_id: &str,
-    ) -> Result<
-        Option<crate::discussion::DiscussionDescriptor>,
-        Box<dyn std::error::Error + Send + Sync>,
-    >;
+        lane_id: &str,
+    ) -> Result<Option<crate::lane::LaneDescriptor>, Box<dyn std::error::Error + Send + Sync>>;
 
-    async fn session_discussions(
+    async fn session_lanes(
         &self,
         session_id: &str,
         principal_id: Option<&str>,
-        source_key: &str,
-        before: Option<&crate::discussion::DiscussionCursor>,
+        source_key: Option<&str>,
+        before: Option<&crate::lane::LaneCursor>,
         limit: usize,
-    ) -> Result<
-        Vec<crate::discussion::DiscussionDescriptor>,
-        Box<dyn std::error::Error + Send + Sync>,
-    >;
+    ) -> Result<Vec<crate::lane::LaneDescriptor>, Box<dyn std::error::Error + Send + Sync>>;
 
     async fn session_timeline_entry(
         &self,
@@ -6365,6 +6358,16 @@ pub(crate) fn execution_job_result_topic_matches(tool_name: &str, topic: &str) -
 /// token. This keeps process ownership separate from semantic Thread outcome.
 #[async_trait::async_trait]
 pub trait ExecutionJobStore: Send + Sync {
+    async fn activation_job_cancellation_page(
+        &self,
+        _activation: &str,
+        _cursor: Option<&str>,
+        _limit: usize,
+    ) -> Result<product_page::CursorPage<product_page::CancellationLocator>, product_page::Error>
+    {
+        Err("Job cancellation pages are unsupported by this Store".into())
+    }
+
     /// Exact metadata proof for selected Approval candidates outside a display
     /// page. Absence from that page alone is never an orphan diagnostic.
     async fn live_execution_job_routes(
@@ -6413,6 +6416,17 @@ pub trait ExecutionJobStore: Send + Sync {
         &self,
         id: &str,
     ) -> Result<Option<ExecutionJobRecord>, Box<dyn std::error::Error + Send + Sync>>;
+    async fn job_metadata_page(
+        &self,
+        _filter: ExecutionJobFilter,
+        _cursor: Option<&str>,
+        _limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<crate::memory::job_header::JobHeader>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        Err("indexed Job metadata collection is not implemented".into())
+    }
     async fn read_job_header_page(
         &self,
         _filter: ExecutionJobFilter,
@@ -6891,11 +6905,6 @@ pub trait SessionDirectoryStore: Send + Sync {
         &self,
         session_id: &str,
     ) -> Result<Vec<SessionPrincipalBinding>, Box<dyn std::error::Error + Send + Sync>>;
-    async fn list_principal_sessions(
-        &self,
-        principal_id: &str,
-        include_archived: bool,
-    ) -> Result<Vec<SessionRecord>, Box<dyn std::error::Error + Send + Sync>>;
     async fn list_context_principal_bindings(
         &self,
         context_id: &str,
@@ -7066,6 +7075,43 @@ pub trait SessionDirectoryStore: Send + Sync {
 /// its lease-fenced outcome, not product-level Session metadata.
 #[async_trait::async_trait]
 pub trait ActivationStore: Send + Sync {
+    async fn thread_generation_activation_page(
+        &self,
+        _context: &str,
+        _root: &str,
+        _generation: u64,
+        _cursor: Option<&str>,
+        _limit: usize,
+    ) -> Result<product_page::CursorPage<ThreadActivationRecord>, product_page::Error> {
+        Err("generation Activation pages are unsupported by this Store".into())
+    }
+
+    async fn active_attempt_page(
+        &self,
+        _context: &str,
+        _session: &str,
+        _cursor: Option<&str>,
+        _limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<crate::memory::product_page::ActiveAttemptRecord>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        Err("indexed active attempt page is not implemented".into())
+    }
+
+    async fn active_activation_page(
+        &self,
+        _context: &str,
+        _session: Option<&str>,
+        _cursor: Option<&str>,
+        _limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<ThreadActivationRecord>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        Err("indexed activation page is not implemented".into())
+    }
+
     /// Atomically append a Context transaction event and update all affected
     /// Session mount attention rows.
     async fn commit_context_transaction(
@@ -7754,6 +7800,20 @@ pub struct ThreadFamilyRead {
 /// Stable Thread lifecycle and completion-delivery projection.
 #[async_trait::async_trait]
 pub trait ThreadStore: Send + Sync {
+    async fn cancellation_thread_page(
+        &self,
+        _context: &str,
+        _session: &str,
+        _through: &str,
+        _cursor: Option<&str>,
+        _limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<crate::memory::product_page::CancellationLocator>,
+        Box<dyn std::error::Error + Send + Sync>,
+    > {
+        Err("indexed cancellation page is not implemented".into())
+    }
+
     /// Complete native ownership proofs for one selected recovery page. The
     /// predicate intentionally retains pending dependencies across generations,
     /// matching the existing conservative restart cancellation rule.
@@ -9108,6 +9168,8 @@ pub struct StorageMaintenanceReport {
 /// domain history is governed by separate product retention decisions.
 #[async_trait::async_trait]
 pub trait StorageMaintenanceStore: Send + Sync {
+    async fn readiness_probe(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
     async fn prune_transient_storage(
         &self,
         policy: TransientStorageRetention,
@@ -9195,6 +9257,16 @@ pub struct StoragePoolMetricsSnapshot {
 /// Caller-owned, versioned read-only Context Custom; deliberately outside Mind.
 #[async_trait::async_trait]
 pub trait CustomStore: Send + Sync {
+    async fn custom_metadata_page(
+        &self,
+        _agent: &str,
+        _scope: Option<&str>,
+        _cursor: Option<&str>,
+        _limit: usize,
+    ) -> Result<crate::context::CustomPage, Box<dyn std::error::Error + Send + Sync>> {
+        Err("indexed Custom directory is not implemented".into())
+    }
+
     async fn get_custom(
         &self,
         key: &crate::context::CustomKey,
@@ -9285,8 +9357,44 @@ pub trait HarnessRetentionStore: Send + Sync {
 
 mod harness_retention;
 
+#[async_trait::async_trait]
+pub trait AttachmentStageIndexStore: Send + Sync {
+    async fn stage_index_ready(
+        &self,
+        root: &str,
+    ) -> Result<bool, crate::memory::product_page::Error>;
+    async fn complete_stage_index(
+        &self,
+        root: &str,
+    ) -> Result<(), crate::memory::product_page::Error>;
+    async fn upsert_stage_locator(
+        &self,
+        locator: &crate::memory::stage_index::StageLocator,
+    ) -> Result<(), crate::memory::product_page::Error>;
+    async fn delete_stage_locator(
+        &self,
+        root: &str,
+        session: &str,
+        stage: &str,
+    ) -> Result<(), crate::memory::product_page::Error>;
+    async fn stage_locator_page(
+        &self,
+        root: &str,
+        principal: Option<&str>,
+        session: Option<&str>,
+        draft: Option<&str>,
+        expired: bool,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<
+        crate::memory::product_page::CursorPage<crate::memory::stage_index::StageLocator>,
+        crate::memory::product_page::Error,
+    >;
+}
+
 pub trait RuntimeStore:
-    EventStore
+    AttachmentStageIndexStore
+    + EventStore
     + terminal::TerminalStore
     + SessionTimelineStore
     + TimerStore

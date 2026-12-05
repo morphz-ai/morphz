@@ -43,7 +43,7 @@ const server = createServer((request, response) => {
         ? { enabled: false }
         : request.url === "/api/approvals"
           ? { approvals: [] }
-          : request.url === "/api/runtime/inference"
+          : request.url === "/api/admin/inference"
             ? { model: "fixture-model", models: ["fixture-model"] }
             : request.url === "/api/objectives"
               ? { objectives: [] }

@@ -8,6 +8,7 @@ import type { WorkspaceClient } from "../client.js";
 import type { BuiltinApplicationSurface } from "../ApplicationHost.js";
 import { ScriptStudio, type ScriptComposeResult } from "../ScriptStudio.js";
 import { BrowserHost } from "../BrowserHost.js";
+import { WritingWorkspace } from "../features/writing/WritingWorkspace.js";
 import { Terminal } from "../features/terminal/Terminal.js";
 import type { TerminalContext } from "../features/terminal/terminal-context.js";
 import { Reader, type ReadingCompose } from "../Reader.js";
@@ -117,6 +118,8 @@ export function createBuiltinApplicationAdapters({
         onNotice={onNotice}
         onContext={selected ? onTerminalContext : undefined}
       />
+    ) : view === "writing" ? (
+      <WritingWorkspace client={client} projectId={workspaceId} viewId={instance.id} active={activeView} />
     ) : view === "browser" ? (
       <BrowserHost
         client={client}

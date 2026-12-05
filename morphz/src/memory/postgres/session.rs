@@ -326,30 +326,6 @@ impl SessionDirectoryStore for PostgresStore {
         rows.iter().map(binding_from_row).collect()
     }
 
-    async fn list_principal_sessions(
-        &self,
-        principal_id: &str,
-        include_archived: bool,
-    ) -> Result<Vec<SessionRecord>, StoreError> {
-        let rows = sqlx::query(
-            r#"SELECT s.id, s.agent_id, s.context_id, s.parent_session_id, s.title,
-                      s.status, s.model_alias, s.reasoning_effort, s.permission_mode, s.sandbox_mode, s.default_target_id, s.context_sharing,
-                      s.created_at, s.updated_at, s.last_activity_at,
-                      s.attention_state, s.attention_revision, s.attention_reason,
-                      s.attention_changed_at, s.attention_event_id, s.mount_kind
-               FROM sessions s
-               JOIN session_principal_bindings b ON b.session_id = s.id
-               WHERE b.principal_id = $1 AND b.unbound_at IS NULL
-                 AND ($2 OR s.status != 'archived')
-               ORDER BY s.last_activity_at DESC, s.id"#,
-        )
-        .bind(principal_id)
-        .bind(include_archived)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(session_from_row).collect()
-    }
-
     async fn list_context_principal_bindings(
         &self,
         context_id: &str,
@@ -438,6 +414,9 @@ impl SessionDirectoryStore for PostgresStore {
         root_context: NewCognitiveContext,
         initial_session: NewSession,
     ) -> Result<AgentBootstrapRecord, StoreError> {
+        crate::memory::product_page::validate_title(&agent.title)?;
+        crate::memory::product_page::validate_title(&root_context.title)?;
+        crate::memory::product_page::validate_title(&initial_session.title)?;
         if agent.id != root_context.agent_id
             || agent.id != initial_session.agent_id
             || agent.root_context_id != root_context.id
@@ -528,6 +507,7 @@ impl SessionDirectoryStore for PostgresStore {
     }
 
     async fn ensure_agent(&self, agent: NewAgent) -> Result<AgentRecord, StoreError> {
+        crate::memory::product_page::validate_title(&agent.title)?;
         let now = now_text();
         sqlx::query(
             r#"INSERT INTO agents
@@ -574,9 +554,30 @@ impl SessionDirectoryStore for PostgresStore {
         let mut query = crate::memory::inventory::inventory_query!(sqlx::Postgres, &request)?;
         let rows = query.build().fetch_all(&self.pool).await?;
         let limit = request.page_limit();
-        let has_more = rows.len() > limit;
-        let next_cursor = if has_more {
-            rows.get(limit - 1).map(|row| {
+        let mut page = RuntimeInventoryPage::default();
+        for row in rows.iter().take(limit) {
+            if request.kind == Leases && row.try_get::<i64, _>("inventory_over_budget")? != 0 {
+                return Err(format!("Capability Lease '{}' metadata exceeds byte budget; the exact lease and its permissions are preserved",row.try_get::<String,_>("id")?).into());
+            }
+            match request.kind {
+            Targets=>page.targets.push(super::target::target_from_row(row)?), Nodes=>page.nodes.push(super::edge::node_from_row(row)?), Leases=>page.leases.push(super::approval::capability_lease_from_row(row)?),
+            Objectives=>page.objectives.push(serde_json::json!({"id":row.get::<String,_>("id"),"context_id":row.get::<String,_>("context_id"),"stated_objective":row.get::<String,_>("stated_objective"),"status":row.get::<String,_>("status")})),
+        }
+        }
+        let retained = match request.kind {
+            Targets => crate::memory::product_page::bounded_len(&page.targets, limit)?,
+            Nodes => crate::memory::product_page::bounded_len(&page.nodes, limit)?,
+            Leases => crate::memory::product_page::bounded_len(&page.leases, limit)?,
+            Objectives => crate::memory::product_page::bounded_len(&page.objectives, limit)?,
+        };
+        page.targets.truncate(retained);
+        page.nodes.truncate(retained);
+        page.leases.truncate(retained);
+        page.objectives.truncate(retained);
+        page.has_more = rows.len() > retained;
+        page.next_cursor = if page.has_more {
+            retained.checked_sub(1).map(|index| {
+                let row = &rows[index];
                 crate::memory::directory::DirectoryCursor {
                     sort_at: row.get(if request.kind == Leases {
                         "issued_at"
@@ -590,17 +591,6 @@ impl SessionDirectoryStore for PostgresStore {
         } else {
             None
         };
-        let mut page = RuntimeInventoryPage {
-            has_more,
-            next_cursor,
-            ..Default::default()
-        };
-        for row in rows.iter().take(limit) {
-            match request.kind {
-            Targets=>page.targets.push(super::target::target_from_row(row)?), Nodes=>page.nodes.push(super::edge::node_from_row(row)?), Leases=>page.leases.push(super::approval::capability_lease_from_row(row)?),
-            Objectives=>page.objectives.push(serde_json::json!({"id":row.get::<String,_>("id"),"context_id":row.get::<String,_>("context_id"),"stated_objective":row.get::<String,_>("stated_objective"),"status":row.get::<String,_>("status")})),
-        }
-        }
         Ok(page)
     }
 
@@ -615,35 +605,59 @@ impl SessionDirectoryStore for PostgresStore {
         }
         let mut query = crate::memory::directory::directory_query!(sqlx::Postgres, &request, true)?;
         let rows = query.build().fetch_all(&self.pool).await?;
+        for row in rows.iter().take(request.page_limit()) {
+            if row.try_get::<i64, _>("directory_over_budget")? != 0 {
+                return Err(format!("directory metadata exceeds byte budget for '{}'; original record is preserved and available by exact ID",row.try_get::<String,_>("id")?).into());
+            }
+        }
         let mut page = RuntimeDirectoryPage::default();
         match request.kind {
             RuntimeDirectoryKind::Agents => {
                 page.agents = rows
                     .iter()
+                    .take(request.page_limit())
                     .map(agent_from_row)
                     .collect::<Result<Vec<_>, _>>()?
             }
             RuntimeDirectoryKind::Contexts => {
                 page.contexts = rows
                     .iter()
+                    .take(request.page_limit())
                     .map(context_from_row)
                     .collect::<Result<Vec<_>, _>>()?
             }
             RuntimeDirectoryKind::Sessions => {
                 page.sessions = rows
                     .iter()
+                    .take(request.page_limit())
                     .map(session_from_row)
                     .collect::<Result<Vec<_>, _>>()?
             }
         }
-        let cursor = rows.get(request.page_limit() - 1).map(|row| {
-            crate::memory::directory::DirectoryCursor {
-                sort_at: row.get("directory_sort_at"),
-                id: row.get("id"),
+        let retained = match request.kind {
+            RuntimeDirectoryKind::Agents => {
+                crate::memory::product_page::bounded_len(&page.agents, request.page_limit())?
             }
-            .encode()
-        });
-        page.finish(request.kind, request.page_limit(), cursor);
+            RuntimeDirectoryKind::Contexts => {
+                crate::memory::product_page::bounded_len(&page.contexts, request.page_limit())?
+            }
+            RuntimeDirectoryKind::Sessions => {
+                crate::memory::product_page::bounded_len(&page.sessions, request.page_limit())?
+            }
+        };
+        let cursor = retained
+            .checked_sub(1)
+            .and_then(|index| rows.get(index))
+            .map(|row| {
+                crate::memory::directory::DirectoryCursor {
+                    sort_at: row.get("directory_sort_at"),
+                    id: row.get("id"),
+                }
+                .encode()
+            });
+        page.finish(request.kind, retained, cursor.clone());
+        page.has_more = rows.len() > retained;
+        page.next_cursor = if page.has_more { cursor } else { None };
         Ok(page)
     }
 
@@ -668,6 +682,7 @@ impl SessionDirectoryStore for PostgresStore {
         &self,
         context: NewCognitiveContext,
     ) -> Result<CognitiveContextRecord, StoreError> {
+        crate::memory::product_page::validate_title(&context.title)?;
         let now = now_text();
         let row = sqlx::query(&format!(
             "INSERT INTO cognitive_contexts \
@@ -687,6 +702,7 @@ impl SessionDirectoryStore for PostgresStore {
         &self,
         context: NewCognitiveContext,
     ) -> Result<CognitiveContextRecord, StoreError> {
+        crate::memory::product_page::validate_title(&context.title)?;
         let now = now_text();
         sqlx::query(
             r#"INSERT INTO cognitive_contexts
@@ -771,6 +787,9 @@ impl SessionDirectoryStore for PostgresStore {
         id: &str,
         update: ContextUpdate,
     ) -> Result<Option<CognitiveContextRecord>, StoreError> {
+        if let Some(title) = &update.title {
+            crate::memory::product_page::validate_title(title)?;
+        }
         if update.title.is_none() && update.status.is_none() {
             return self.get_context(id).await;
         }
@@ -876,6 +895,7 @@ impl SessionDirectoryStore for PostgresStore {
     }
 
     async fn create_session(&self, session: NewSession) -> Result<SessionRecord, StoreError> {
+        crate::memory::product_page::validate_title(&session.title)?;
         let context = self
             .get_context(&session.context_id)
             .await?
@@ -939,6 +959,7 @@ impl SessionDirectoryStore for PostgresStore {
         principal_id: &str,
         evaluation: crate::memory::InitialSessionEvaluation,
     ) -> Result<SessionRecord, StoreError> {
+        crate::memory::product_page::validate_title(&session.title)?;
         if self.get_principal(principal_id).await?.is_none() {
             return Err(format!("Principal '{principal_id}' 不存在").into());
         }
@@ -1208,6 +1229,9 @@ impl SessionDirectoryStore for PostgresStore {
         id: &str,
         update: SessionUpdate,
     ) -> Result<Option<SessionRecord>, StoreError> {
+        if let Some(title) = &update.title {
+            crate::memory::product_page::validate_title(title)?;
+        }
         if update.title.is_none()
             && update.status.is_none()
             && update.model_alias.is_none()

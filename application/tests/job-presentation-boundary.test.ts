@@ -79,7 +79,26 @@ const snapshotExpected = `export function executionSnapshotJobPresentation(
   return {...presentation, statusLabel: ${fixed.spans.snapshotStatus.raw}};
 }`;
 const templates = parse({
-  Legacy: legacyNames.map((name) => fixed.spans[name].raw).join("\n"),
+  Legacy: legacyNames
+    .map((name) =>
+      name === "executionJobsInReadingOrder"
+        ? fixed.spans[name].raw
+            .replace("Number.POSITIVE_INFINITY", "Number.NEGATIVE_INFINITY")
+            .replace(
+              "a.milliseconds - b.milliseconds",
+              "b.milliseconds - a.milliseconds",
+            )
+            .replace(
+              "a.nanoseconds - b.nanoseconds",
+              "b.nanoseconds - a.nanoseconds",
+            )
+            .replace(
+              "a.job.id.localeCompare(b.job.id)",
+              "b.job.id.localeCompare(a.job.id)",
+            )
+        : fixed.spans[name].raw,
+    )
+    .join("\n"),
   Live: liveExpected,
   Snapshot: snapshotExpected,
   Core: fixed.spans.snapshotLabelTable.raw,

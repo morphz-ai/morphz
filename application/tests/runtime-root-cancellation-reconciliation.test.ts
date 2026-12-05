@@ -73,7 +73,7 @@ async function cancelledRootFixture() {
     };
     if (url.pathname === "/api/status")
       return send(200, { model: "controlled" });
-    if (url.pathname === "/api/runtime/inference")
+    if (url.pathname === "/api/admin/inference")
       return send(200, { model: "controlled", models: [] });
     if (url.pathname === "/api/session-io/capabilities")
       return send(200, { enabled: true, client_metadata: true });

@@ -46,6 +46,7 @@ import {
   browserApplication,
   terminalApplication,
   scriptStudioApplication,
+  writingApplication,
   readerApplication,
 } from "./applications.js";
 
@@ -934,6 +935,11 @@ export function applicationFor(
     version === scriptStudioApplication.version
   )
     return scriptStudioApplication;
+  if (
+    applicationId === writingApplication.id &&
+    version === writingApplication.version
+  )
+    return writingApplication;
   const app = state.applications.find(
     (a) =>
       a.id === applicationId &&

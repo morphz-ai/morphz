@@ -15,7 +15,9 @@ use futures_util::{Stream, StreamExt as _};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt as _;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
+mod stage_catalog;
+pub use stage_catalog::MessageAttachmentStagePage;
 
 use crate::llm::{
     attachment_message, Message, ModelAttachment, ModelInputLimits, MODEL_ATTACHMENT_MESSAGE_NAME,
@@ -188,6 +190,9 @@ pub struct MessageAttachmentStageStore {
     root: PathBuf,
     ttl: Duration,
     locks: Arc<Mutex<HashMap<String, Weak<Mutex<()>>>>>,
+    catalog: Arc<OnceCell<Arc<dyn crate::memory::AttachmentStageIndexStore>>>,
+    catalog_ready: Arc<OnceCell<()>>,
+    root_identity: Arc<OnceCell<String>>,
 }
 
 impl MessageAttachmentStageStore {
@@ -198,6 +203,9 @@ impl MessageAttachmentStageStore {
                 .join("staging"),
             ttl,
             locks: Arc::new(Mutex::new(HashMap::new())),
+            catalog: Arc::new(OnceCell::new()),
+            catalog_ready: Arc::new(OnceCell::new()),
+            root_identity: Arc::new(OnceCell::new()),
         })
     }
 
@@ -206,6 +214,7 @@ impl MessageAttachmentStageStore {
         stage: NewMessageAttachmentStage,
         limits: ModelInputLimits,
     ) -> MessageAttachmentStageResult<MessageAttachmentStage> {
+        self.initialize_index().await?;
         validate_stage_identifier(&stage.stage_id, "attachment stage id")?;
         validate_stage_identifier(&stage.client_message_id, "client_message_id")?;
         if stage.principal_id.trim().is_empty() || stage.session_id.trim().is_empty() {
@@ -251,6 +260,7 @@ impl MessageAttachmentStageStore {
                     && existing.size_bytes == stage.size_bytes
                     && existing.expected_sha256 == expected_sha256
                 {
+                    self.index_record(&existing).await?;
                     return Ok(existing);
                 }
                 return Err(MessageAttachmentStageError::new(
@@ -303,55 +313,6 @@ impl MessageAttachmentStageStore {
             .await?;
         self.reject_expired(&record).await?;
         Ok(record)
-    }
-
-    pub async fn list(
-        &self,
-        principal_id: &str,
-        session_id: &str,
-        client_message_id: Option<&str>,
-    ) -> MessageAttachmentStageResult<Vec<MessageAttachmentStage>> {
-        let session_directory = self.session_directory(session_id);
-        if !tokio::fs::try_exists(&session_directory)
-            .await
-            .map_err(MessageAttachmentStageError::internal)?
-        {
-            return Ok(Vec::new());
-        }
-        let mut entries = tokio::fs::read_dir(session_directory)
-            .await
-            .map_err(MessageAttachmentStageError::internal)?;
-        let mut records = Vec::new();
-        while let Some(entry) = entries
-            .next_entry()
-            .await
-            .map_err(MessageAttachmentStageError::internal)?
-        {
-            let Ok(bytes) = tokio::fs::read(entry.path().join("manifest.json")).await else {
-                continue;
-            };
-            let Ok(index_record) = serde_json::from_slice::<MessageAttachmentStage>(&bytes) else {
-                continue;
-            };
-            let stage_id = index_record.stage_id;
-            let lock = self.stage_lock(session_id, &stage_id).await;
-            let _guard = lock.lock().await;
-            let Ok(record) = self
-                .authorized_record(principal_id, session_id, &stage_id)
-                .await
-            else {
-                continue;
-            };
-            if record.expires_at <= Utc::now()
-                || client_message_id
-                    .is_some_and(|message_id| record.client_message_id != message_id)
-            {
-                continue;
-            }
-            records.push(record);
-        }
-        records.sort_by_key(|record| record.created_at);
-        Ok(records)
     }
 
     pub async fn upload<S, B, E>(
@@ -464,6 +425,11 @@ impl MessageAttachmentStageStore {
         }
         remove_attachment_directory(&self.stage_directory(session_id, stage_id)?)
             .await
+            .map_err(MessageAttachmentStageError::internal)?;
+        self.index()
+            .await?
+            .delete_stage_locator(&self.index_scope().await?, session_id, stage_id)
+            .await
             .map_err(MessageAttachmentStageError::internal)
     }
 
@@ -554,60 +520,6 @@ impl MessageAttachmentStageStore {
         Ok(())
     }
 
-    pub async fn reap_expired(&self) -> MessageAttachmentStageResult<usize> {
-        if !tokio::fs::try_exists(&self.root)
-            .await
-            .map_err(MessageAttachmentStageError::internal)?
-        {
-            return Ok(0);
-        }
-        let mut removed = 0;
-        let mut sessions = tokio::fs::read_dir(&self.root)
-            .await
-            .map_err(MessageAttachmentStageError::internal)?;
-        while let Some(session) = sessions
-            .next_entry()
-            .await
-            .map_err(MessageAttachmentStageError::internal)?
-        {
-            let mut stages = match tokio::fs::read_dir(session.path()).await {
-                Ok(stages) => stages,
-                Err(_) => continue,
-            };
-            while let Some(stage) = stages
-                .next_entry()
-                .await
-                .map_err(MessageAttachmentStageError::internal)?
-            {
-                let manifest = stage.path().join("manifest.json");
-                let Ok(bytes) = tokio::fs::read(&manifest).await else {
-                    continue;
-                };
-                let Ok(record) = serde_json::from_slice::<MessageAttachmentStage>(&bytes) else {
-                    continue;
-                };
-                let lock = self.stage_lock(&record.session_id, &record.stage_id).await;
-                let _guard = lock.lock().await;
-                let Some(current) = self
-                    .read_record(&record.session_id, &record.stage_id)
-                    .await?
-                else {
-                    continue;
-                };
-                if current.expires_at <= Utc::now()
-                    && remove_attachment_directory(
-                        &self.stage_directory(&current.session_id, &current.stage_id)?,
-                    )
-                    .await
-                    .is_ok()
-                {
-                    removed += 1;
-                }
-            }
-        }
-        Ok(removed)
-    }
-
     async fn authorized_record(
         &self,
         principal_id: &str,
@@ -661,14 +573,9 @@ impl MessageAttachmentStageStore {
         stage_id: &str,
     ) -> MessageAttachmentStageResult<Option<MessageAttachmentStage>> {
         let directory = self.stage_directory(session_id, stage_id)?;
-        let path = directory.join("manifest.json");
-        let bytes = match tokio::fs::read(path).await {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(MessageAttachmentStageError::internal(error)),
+        let Some(mut record) = self.manifest_metadata(session_id, stage_id).await? else {
+            return Ok(None);
         };
-        let mut record: MessageAttachmentStage =
-            serde_json::from_slice(&bytes).map_err(MessageAttachmentStageError::internal)?;
         let final_path = directory.join("content");
         let partial_path = directory.join("content.partial");
         if tokio::fs::try_exists(&final_path)
@@ -708,6 +615,8 @@ impl MessageAttachmentStageStore {
         &self,
         record: &MessageAttachmentStage,
     ) -> MessageAttachmentStageResult<()> {
+        self.initialize_index().await?;
+        self.index_record(record).await?;
         let directory = self.stage_directory(&record.session_id, &record.stage_id)?;
         tokio::fs::create_dir_all(&directory)
             .await
@@ -2775,3 +2684,6 @@ mod tests {
         assert!(!tokio::fs::try_exists(orphan_workspace).await.unwrap());
     }
 }
+
+#[cfg(test)]
+mod stage_catalog_tests;

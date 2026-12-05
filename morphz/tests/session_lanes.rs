@@ -1,7 +1,7 @@
 //! Real transactional store coverage. These fixtures do not call a Provider
 //! and are not a claim of original-app or model acceptance.
-use morphz::discussion::{DiscussionInput, DiscussionSource, TimelineScope};
 use morphz::event::Event;
+use morphz::lane::{LaneAnchor, LaneInput, TimelineScope};
 use morphz::memory::{
     postgres::PostgresStore, sqlite::SqliteStore, MessageClaim, MessageDispatchMode, NewAgent,
     NewCognitiveContext, NewPrincipal, NewSession, NewThread, RuntimeStore, SessionMountKind,
@@ -12,30 +12,30 @@ use serde_json::json;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
-const SESSION: &str = "discussion-session";
-const PRINCIPAL: &str = "discussion-human";
-const CONTEXT: &str = "discussion-context";
+const SESSION: &str = "lane-session";
+const PRINCIPAL: &str = "lane-human";
+const CONTEXT: &str = "lane-context";
 static EVENT_CLOCK: AtomicI64 = AtomicI64::new(1_793_750_400_000_000);
 
 async fn setup<S: RuntimeStore>(store: &S) -> Result<(), Error> {
     store
         .create_agent_bundle(
             NewAgent {
-                id: "discussion-agent".into(),
-                title: "Discussion fixture".into(),
+                id: "lane-agent".into(),
+                title: "Lane fixture".into(),
                 root_context_id: CONTEXT.into(),
             },
             NewCognitiveContext {
                 id: CONTEXT.into(),
-                agent_id: "discussion-agent".into(),
-                title: "Discussion fixture".into(),
+                agent_id: "lane-agent".into(),
+                title: "Lane fixture".into(),
             },
             NewSession {
                 id: SESSION.into(),
-                agent_id: "discussion-agent".into(),
+                agent_id: "lane-agent".into(),
                 context_id: CONTEXT.into(),
                 parent_session_id: None,
-                title: "Discussion fixture".into(),
+                title: "Lane fixture".into(),
                 mount_kind: SessionMountKind::NewBlankContext,
             },
         )
@@ -78,12 +78,12 @@ fn event(id: &str, topic: &str, payload: serde_json::Value) -> Event {
     event
 }
 
-fn input(id: &str, command: &str, discussion: Option<DiscussionInput>, principal: &str) -> Event {
+fn input(id: &str, command: &str, lane: Option<LaneInput>, principal: &str) -> Event {
     let request = Request {
         io_version: "1".into(),
         client_message_id: command.into(),
         message: Message::chat(format!("Question {command}")),
-        discussion: discussion.clone(),
+        lane: lane.clone(),
         client_metadata: None,
         activation: Activation {
             dispatch_mode: Some(MessageDispatchMode::Parallel),
@@ -102,17 +102,17 @@ fn input(id: &str, command: &str, discussion: Option<DiscussionInput>, principal
     event
         .payload
         .insert("principal_id".into(), json!(principal));
-    if let Some(discussion) = discussion {
-        event.payload.insert("discussion".into(), json!(discussion));
+    if let Some(lane) = lane {
+        event.payload.insert("lane".into(), json!(lane));
     }
     event
 }
 
-fn start(id: &str, both: bool) -> DiscussionInput {
-    DiscussionInput {
+fn start(id: &str, both: bool) -> LaneInput {
+    LaneInput {
         id: id.into(),
         publish_to_session: Some(both),
-        source: Some(DiscussionSource {
+        source: Some(LaneAnchor {
             key: "source:fixture".into(),
             title: "Original source".into(),
             text: "selected passage".into(),
@@ -125,7 +125,7 @@ async fn assertions<S: RuntimeStore>(store: &S) -> Result<(), Error> {
     setup(store).await?;
     for (id, both) in [("a", false), ("b", false), ("c", true)] {
         let root = format!("root-{id}");
-        let command = format!("discussion-{id}");
+        let command = format!("lane-{id}");
         let question = input(&root, &command, Some(start(&command, both)), PRINCIPAL);
         assert!(matches!(
             store
@@ -135,11 +135,11 @@ async fn assertions<S: RuntimeStore>(store: &S) -> Result<(), Error> {
         ));
         store.append(event(&format!("reply-{id}"),"chat/reply",json!({"root_turn_id":root,"attempt_id":format!("attempt-{id}"),"text":format!("Answer {id}")}))).await?;
     }
-    let a = TimelineScope::Discussion {
-        id: "discussion-a".into(),
+    let a = TimelineScope::Lane {
+        id: "lane-a".into(),
     };
-    let b = TimelineScope::Discussion {
-        id: "discussion-b".into(),
+    let b = TimelineScope::Lane {
+        id: "lane-b".into(),
     };
     let a_page = store
         .query_scoped_session_timeline(SESSION, Some(PRINCIPAL), &a, None, 20, false)
@@ -173,8 +173,8 @@ async fn assertions<S: RuntimeStore>(store: &S) -> Result<(), Error> {
     let continuation = input(
         "root-a-next",
         "next-a",
-        Some(DiscussionInput {
-            id: "discussion-a".into(),
+        Some(LaneInput {
+            id: "lane-a".into(),
             source: None,
             publish_to_session: None,
         }),
@@ -194,8 +194,8 @@ async fn assertions<S: RuntimeStore>(store: &S) -> Result<(), Error> {
     let retry = input(
         "retry-event",
         "next-a",
-        Some(DiscussionInput {
-            id: "discussion-a".into(),
+        Some(LaneInput {
+            id: "lane-a".into(),
             source: None,
             publish_to_session: None,
         }),
@@ -210,8 +210,8 @@ async fn assertions<S: RuntimeStore>(store: &S) -> Result<(), Error> {
     let foreign = input(
         "foreign-next",
         "foreign-command",
-        Some(DiscussionInput {
-            id: "discussion-a".into(),
+        Some(LaneInput {
+            id: "lane-a".into(),
             source: None,
             publish_to_session: None,
         }),
@@ -292,19 +292,29 @@ async fn assertions<S: RuntimeStore>(store: &S) -> Result<(), Error> {
         .await?;
     assert!(!main.iter().any(|item| item.event.id == "child-reply-a"));
     let directory = store
-        .session_discussions(SESSION, Some(PRINCIPAL), "source:fixture", None, 2)
+        .session_lanes(SESSION, Some(PRINCIPAL), Some("source:fixture"), None, 2)
         .await?;
     assert_eq!(directory.len(), 2);
     assert!(directory
         .iter()
         .all(|item| item.preview == "selected passage"));
+    let all_in_session = store
+        .session_lanes(SESSION, Some(PRINCIPAL), None, None, 20)
+        .await?;
+    assert_eq!(all_in_session.len(), 3);
     assert!(store
-        .session_discussions(SESSION, Some("other-human"), "source:fixture", None, 20)
+        .session_lanes(
+            SESSION,
+            Some("other-human"),
+            Some("source:fixture"),
+            None,
+            20
+        )
         .await?
         .is_empty());
     assert_eq!(
         store
-            .session_discussion(SESSION, Some(PRINCIPAL), "discussion-a")
+            .session_lane(SESSION, Some(PRINCIPAL), "lane-a")
             .await?
             .unwrap()
             .source_event_id,
@@ -326,14 +336,14 @@ async fn assertions<S: RuntimeStore>(store: &S) -> Result<(), Error> {
         .await
         .unwrap_err();
     let boundary = error
-        .downcast_ref::<morphz::discussion::PageBudgetBoundary>()
+        .downcast_ref::<morphz::lane::PageBudgetBoundary>()
         .expect("large entry must retain a continuation");
     assert_eq!(boundary.event_id, "large-a");
     let chunk = store
-        .discussion_message_chunk(
+        .lane_message_chunk(
             SESSION,
             Some(PRINCIPAL),
-            "discussion-a",
+            "lane-a",
             &boundary.entry_id,
             &boundary.event_id,
             0,
@@ -344,10 +354,10 @@ async fn assertions<S: RuntimeStore>(store: &S) -> Result<(), Error> {
     assert_eq!(chunk.next_offset, Some(32768));
     assert!(chunk.text.len() <= 128 * 1024);
     assert!(store
-        .discussion_message_chunk(
+        .lane_message_chunk(
             SESSION,
             Some(PRINCIPAL),
-            "discussion-a",
+            "lane-a",
             &boundary.entry_id,
             "obsolete-version",
             0
@@ -355,10 +365,10 @@ async fn assertions<S: RuntimeStore>(store: &S) -> Result<(), Error> {
         .await?
         .is_none());
     assert!(store
-        .discussion_message_chunk(
+        .lane_message_chunk(
             SESSION,
             Some("other-human"),
-            "discussion-a",
+            "lane-a",
             &boundary.entry_id,
             &boundary.event_id,
             0
@@ -384,21 +394,20 @@ async fn assertions<S: RuntimeStore>(store: &S) -> Result<(), Error> {
 }
 
 #[tokio::test]
-async fn sqlite_discussion_receipts_scopes_children_and_keyset_pages() -> Result<(), Error> {
+async fn sqlite_lane_receipts_scopes_children_and_keyset_pages() -> Result<(), Error> {
     let temporary = tempfile::TempDir::new()?;
-    let store =
-        SqliteStore::new(temporary.path().join("discussion.sqlite").to_str().unwrap()).await?;
+    let store = SqliteStore::new(temporary.path().join("lane.sqlite").to_str().unwrap()).await?;
     assertions(&store).await
 }
 
 #[tokio::test]
 #[ignore = "requires a dedicated MORPHZ_TEST_POSTGRES_URL; CI runs this explicitly"]
-async fn postgres_discussion_receipts_scopes_children_and_keyset_pages() -> Result<(), Error> {
+async fn postgres_lane_receipts_scopes_children_and_keyset_pages() -> Result<(), Error> {
     let url = std::env::var("MORPHZ_TEST_POSTGRES_URL")
         .expect("dedicated PostgreSQL test database required");
     let admin = sqlx::PgPool::connect(&url).await?;
     let schema = format!(
-        "morphz_discussions_{}_{}",
+        "morphz_lanes_{}_{}",
         std::process::id(),
         chrono::Utc::now()
             .timestamp_nanos_opt()

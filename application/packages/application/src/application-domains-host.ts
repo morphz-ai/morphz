@@ -1379,17 +1379,24 @@ export async function openApplicationDomainsHost(
           ),
         );
         const authority = agentFor(runtime);
-        runtime.bindPlatformAgentScope((route) =>
-          authority.withInvocation(route, async (_actor, source) => ({
-            projectId: source.projectId,
-            platform: true,
-            platformSource: source.kind,
-            ...(source.inputId ? { inputId: source.inputId } : {}),
-            access: {
-              principalId: "morphz-service",
-              actantId: "morphz-agent",
-            },
-          })),
+        runtime.bindPlatformAgentScope((route, allowDelegatedReader) =>
+          authority.withInvocation(
+            route,
+            async (_actor, source) => ({
+              projectId: source.projectId,
+              platform: true,
+              platformSource: source.kind,
+              ...(source.inputId ? { inputId: source.inputId } : {}),
+              ...(source.delegatedReaderContextId
+                ? { delegatedReaderContextId: source.delegatedReaderContextId }
+                : {}),
+              access: {
+                principalId: "morphz-service",
+                actantId: "morphz-agent",
+              },
+            }),
+            allowDelegatedReader,
+          ),
         );
         const dispatcher = new PlatformTaskRunDispatcher(
           platform,

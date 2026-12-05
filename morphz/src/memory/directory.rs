@@ -204,15 +204,26 @@ macro_rules! directory_query {
         for range in 0..if cursor.is_some() && !request.identity_order {2}else{1} {
         if range>0 {query.push(" UNION ALL ");}
         query.push("SELECT * FROM (");
-        query.push(match request.kind {
+        let columns=match request.kind {
             RuntimeDirectoryKind::Agents=>"SELECT d.id,d.title,d.status,d.root_context_id,d.created_at,d.updated_at,",
             RuntimeDirectoryKind::Contexts=>"SELECT d.id,d.agent_id,d.title,d.status,d.created_at,d.updated_at,d.seed_context_id,d.seed_context_version,d.seed_snapshot_hash,NULL AS seed_projection,d.requested_hard_token_limit,d.token_budget_revision,",
             RuntimeDirectoryKind::Sessions=>"SELECT d.id,d.agent_id,d.context_id,d.parent_session_id,d.title,d.status,d.model_alias,d.reasoning_effort,d.permission_mode,d.sandbox_mode,d.default_target_id,d.context_sharing,d.created_at,d.updated_at,d.last_activity_at,",
-        });
+        };
+        let title_bytes=if $postgres {"octet_length(d.title)"}else{"length(CAST(d.title AS BLOB))"};
+        let title=format!("CASE WHEN {title_bytes}<=800 THEN d.title ELSE NULL END AS title");
+        query.push(columns.replace("d.title",&title));
         if request.kind==RuntimeDirectoryKind::Sessions {
-            query.push(if $postgres {"d.attention_state,d.attention_revision,d.attention_reason,d.attention_changed_at,d.attention_event_id,"}
-                else {"sm.attention_state,sm.attention_revision,sm.attention_reason,sm.attention_changed_at,sm.attention_event_id,"});
+            let columns=if $postgres {"d.attention_state,d.attention_revision,d.attention_reason,d.attention_changed_at,d.attention_event_id,"}
+                else {"sm.attention_state,sm.attention_revision,sm.attention_reason,sm.attention_changed_at,sm.attention_event_id,"};
+            let reason=if $postgres {"d.attention_reason"}else{"sm.attention_reason"};
+            let reason_bytes=if $postgres {format!("octet_length({reason})")}else{format!("length(CAST({reason} AS BLOB))")};
+            query.push(columns.replace(reason,&format!("CASE WHEN {reason_bytes}<=8192 THEN {reason} ELSE NULL END AS attention_reason")));
         }
+        query.push("CAST(CASE WHEN ").push(title_bytes).push(">800");
+        if request.kind==RuntimeDirectoryKind::Sessions {
+            query.push(if $postgres {" OR octet_length(d.attention_reason)>8192"}else{" OR length(CAST(sm.attention_reason AS BLOB))>8192"});
+        }
+        query.push(" THEN 1 ELSE 0 END AS BIGINT) AS directory_over_budget,");
         query.push(if request.identity_order {"d.created_at"}else{sort}).push(" AS directory_sort_at FROM ");
         if principal {
             query.push("session_principal_bindings b");

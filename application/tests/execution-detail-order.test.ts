@@ -20,7 +20,7 @@ function job(id: string, createdAt: string, updatedAt = createdAt) {
   });
 }
 
-test("工具步骤按实际创建时刻升序，后完成或重试的早期步骤不被移到末尾", () => {
+test("最新创建的工具步骤排在最前，后完成或重试的早期步骤不跳到顶部", () => {
   const first = job(
     "TEST-first",
     "2026-10-02T12:00:01Z",
@@ -31,10 +31,10 @@ test("工具步骤按实际创建时刻升序，后完成或重试的早期步�
   const source = [third, first, second];
   assert.deepEqual(
     executionJobsInReadingOrder(source).map(({ id }) => id),
-    [first.id, second.id, third.id],
+    [third.id, second.id, first.id],
   );
   assert.deepEqual(source, [third, first, second]);
-  assert.equal(executionJobsInReadingOrder(source)[0], first);
+  assert.equal(executionJobsInReadingOrder(source)[0], third);
 });
 
 test("时区不同的时间字符串按真实时刻比较，不能靠字符串字典序", () => {
@@ -42,24 +42,24 @@ test("时区不同的时间字符串按真实时刻比较，不能靠字符串�
   const later = job("TEST-later", "2026-10-02T13:00:00Z");
   assert.deepEqual(
     executionJobsInReadingOrder([later, first]).map(({ id }) => id),
-    [first.id, later.id],
+    [later.id, first.id],
   );
 });
 
-test("Runtime纳秒创建时刻不被Date.parse的毫秒精度压成倒序ties", () => {
+test("同一毫秒内也按 Runtime 的纳秒创建时间倒序展示", () => {
   const first = job("TEST-z-first", "2026-10-02T12:00:00.123456001Z");
   const next = job("TEST-a-next", "2026-10-02T20:00:00.123456002+08:00");
   assert.equal(Date.parse(first.created_at), Date.parse(next.created_at));
   assert.deepEqual(
     executionJobsInReadingOrder([next, first]).map(({ id }) => id),
-    [first.id, next.id],
+    [next.id, first.id],
   );
 });
 
 test("完全同刻的并行步骤按不可变Job ID稳定，不因刷新返回数组换序", () => {
   const a = job("TEST-a", "2026-10-02T12:00:00.123456000Z");
   const b = job("TEST-b", "2026-10-02T20:00:00.123456+08:00");
-  const expected = [a.id, b.id];
+  const expected = [b.id, a.id];
   for (const source of [
     [b, a],
     [a, b],
@@ -76,11 +76,11 @@ test("未知创建时间不伪造时刻，留在已知步骤后并保持确定�
   const b = job("TEST-b-unknown", "");
   assert.deepEqual(
     executionJobsInReadingOrder([b, actual, a]).map(({ id }) => id),
-    [actual.id, a.id, b.id],
+    [actual.id, b.id, a.id],
   );
 });
 
-test("Platform读取有界 execution-records 最近窗口，展示层只改成顺序阅读", async () => {
+test("Platform 只读取最近一页，展示最新步骤在前", async () => {
   const recent = Array.from({ length: 103 }, (_, index) =>
     job(
       `TEST-${String(index).padStart(3, "0")}`,
@@ -139,8 +139,8 @@ test("Platform读取有界 execution-records 最近窗口，展示层只改成�
   assert.equal(snapshot.jobs.length, 100);
   assert.equal(snapshot.jobs[0]!.id, "TEST-102");
   const ordered = executionJobsInReadingOrder(snapshot.jobs);
-  assert.equal(ordered[0]!.id, "TEST-003");
-  assert.equal(ordered.at(-1)!.id, "TEST-102");
+  assert.equal(ordered[0]!.id, "TEST-102");
+  assert.equal(ordered.at(-1)!.id, "TEST-003");
   assert.equal(
     ordered.some(({ id }) => id === "TEST-000"),
     false,

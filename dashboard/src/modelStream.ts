@@ -93,7 +93,7 @@ export type ModelStreamAction =
   | { type: 'resolve'; sessionId: string; causalId: string; nowMs: number }
   | { type: 'persisted'; sessionId: string; causalId: string }
   | { type: 'attempt_state'; sessionId: string; item: ModelAttemptStateItem; nowMs: number }
-  | { type: 'snapshot'; sessionId: string; items: ModelAttemptStateItem[]; nowMs: number }
+  | { type: 'snapshot'; sessionId: string; items: ModelAttemptStateItem[]; nowMs: number; complete?: boolean; coveredActivationIds?: string[] }
   | { type: 'reconcile'; sessionId: string; activeActivationIds: string[]; cutoffMs: number }
 
 export interface DurableReasoningSummary {
@@ -427,14 +427,16 @@ export function modelStreamReducer(state: LiveModelState, action: ModelStreamAct
     return attempts === state.attempts ? state : { ...state, attempts }
   }
   if (action.type === 'snapshot') {
+    const covered=new Set(action.coveredActivationIds ?? [])
+    const retained=action.complete === false ? Object.fromEntries(Object.entries(state.attempts).filter(([,attempt])=>!covered.has(attempt.activationId))) : {}
     const attempts = action.items.reduce(
       (next, item) => reduceAttemptState(next, item, action.nowMs),
-      {} as Record<string, LiveModelAttempt>,
+      retained as Record<string, LiveModelAttempt>,
     )
     // A snapshot is the authoritative state at reconnect time. Buffered
     // events from the preceding connection cannot arrive after it, so old
     // cancellation tombstones are no longer needed.
-    return { ...state, attempts, cancelledActivationIds: {} }
+    return { ...state, attempts, cancelledActivationIds: action.complete === false ? state.cancelledActivationIds : {} }
   }
 
   const activeActivationIds = new Set(action.activeActivationIds)

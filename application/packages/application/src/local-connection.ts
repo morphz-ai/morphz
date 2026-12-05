@@ -114,6 +114,11 @@ export class LocalApplicationConnection {
   authenticationCookie() {
     return this.cookie;
   }
+  assertPersonalGeneration(generation: string) {
+    if (this.application.options.identity)
+      throw new DomainError("forbidden", "本机写作会话属于个人工作台。");
+    this.session(generation);
+  }
   call<M extends CognitiveAppViewApplicationMethod>(
     method: M,
     params: CognitiveAppViewApplicationRequest<M>,

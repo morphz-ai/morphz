@@ -164,7 +164,7 @@ async function logicalRootSource() {
     };
     if (request.method !== "GET") return send(405, {});
     if (path === "/api/status") return send(200, { model: "isolated-model" });
-    if (path === "/api/runtime/inference")
+    if (path === "/api/admin/inference")
       return send(200, { model: "isolated-model", models: ["isolated-model"] });
     if (path.endsWith("/events/root-input"))
       return direct === "malformed"

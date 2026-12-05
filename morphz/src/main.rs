@@ -1327,7 +1327,9 @@ async fn dispatch_runtime_command(
             server.start(&app_config.server.bind).await?;
             runtime.start().await?;
             tracing::info!(event_code = "app.server.started", bind = %app_config.server.bind, "Morphz Server started");
-            exit_after_shutdown_signal(shutdown_signal().await)
+            let signal = shutdown_signal().await;
+            server.shutdown(std::time::Duration::from_secs(5)).await;
+            exit_after_shutdown_signal(signal)
         }
         "dashboard" | "setup" => {
             let setup_mode = command == "setup";
@@ -1364,7 +1366,9 @@ async fn dispatch_runtime_command(
             } else {
                 tracing::info!(event_code = "app.dashboard.started", bind = %app_config.server.bind, "Morphz Dashboard started");
             }
-            exit_after_shutdown_signal(shutdown_signal().await)
+            let signal = shutdown_signal().await;
+            server.shutdown(std::time::Duration::from_secs(5)).await;
+            exit_after_shutdown_signal(signal)
         }
         "edge pair" => pair_edge_node(&runtime, &invocation).await,
         "edge run" => run_edge_node(runtime, &app_config, &invocation).await,
@@ -1540,10 +1544,19 @@ async fn export_agent_trajectory(
 ) -> Result<(), AppError> {
     let context_id = option_value(invocation, "context-id")
         .ok_or("morphz trajectory export 缺少 --context-id")?;
-    let max_events = option_value(invocation, "max-events")
-        .unwrap_or("10000")
-        .parse::<usize>()
-        .map_err(|error| format!("--max-events 无效: {error}"))?;
+    let max_events = match option_value(invocation, "max-events") {
+        Some(raw) => raw
+            .parse::<usize>()
+            .map_err(|error| format!("--max-events 无效: {error}"))?,
+        None => morphz::trajectory::DEFAULT_TRAJECTORY_MAX_EVENTS,
+    };
+    let max_bytes = match option_value(invocation, "max-bytes") {
+        Some(raw) => raw
+            .parse::<usize>()
+            .map_err(|error| format!("--max-bytes 无效: {error}"))?,
+        None => morphz::trajectory::DEFAULT_TRAJECTORY_MAX_BYTES,
+    };
+    let cursor = option_value(invocation, "cursor").map(str::to_string);
     let profile = option_value(invocation, "trajectory-profile")
         .unwrap_or("AT-Core")
         .to_string();
@@ -1556,10 +1569,9 @@ async fn export_agent_trajectory(
         .export_agent_trajectory(TrajectoryExportRequest {
             context_id: context_id.to_string(),
             objective_id: option_value(invocation, "objective-id").map(str::to_string),
-            activation_id: None,
-            start_time: None,
-            end_time: None,
             max_events,
+            max_bytes,
+            cursor,
             profiles: vec![profile],
             include_payloads: true,
             include_user_content: switch_enabled(invocation, "include-user-content")?,
@@ -1567,6 +1579,7 @@ async fn export_agent_trajectory(
                 training: allow_training,
                 ..TrajectoryRights::default()
             },
+            ..TrajectoryExportRequest::default()
         })
         .await?;
     let json = serde_json::to_string_pretty(&bundle)?;
@@ -1988,6 +2001,11 @@ async fn list_capability_leases(
             option_value(invocation, "thread-id").map(str::to_string),
             option_value(invocation, "target-id").map(str::to_string),
             true,
+            option_value(invocation, "cursor").map(str::to_owned),
+            option_value(invocation, "limit")
+                .map(str::parse)
+                .transpose()?
+                .unwrap_or(50),
         )
         .await?;
     println!("{}", serde_json::to_string_pretty(&leases)?);
@@ -2032,6 +2050,7 @@ async fn list_execution_jobs(
                 target_id: option_value(invocation, "target-id").map(str::to_string),
                 include_terminal: switch_enabled(invocation, "include-terminal")?,
                 newest_first: true,
+                cursor: option_value(invocation, "cursor").map(str::to_owned),
                 limit: option_value(invocation, "limit")
                     .map(str::parse::<usize>)
                     .transpose()?,
@@ -2041,10 +2060,10 @@ async fn list_execution_jobs(
         .await?;
     if json_output(invocation) {
         println!("{}", serde_json::to_string_pretty(&jobs)?);
-    } else if jobs.is_empty() {
+    } else if jobs.items.is_empty() {
         println!("No Execution Jobs.");
     } else {
-        for job in jobs {
+        for job in &jobs.items {
             println!(
                 "{}\t{}\t{}\t{}\t{}\tr{}",
                 job.id,
@@ -2054,6 +2073,11 @@ async fn list_execution_jobs(
                 job.thread_id,
                 job.revision
             );
+        }
+    }
+    if !json_output(invocation) {
+        if let Some(cursor) = jobs.next_cursor {
+            println!("next_cursor={cursor}");
         }
     }
     Ok(())
@@ -3055,47 +3079,20 @@ async fn show_context(
         .ok_or_else(|| format!("Context '{id}' 不存在"))?;
     if status {
         let version = runtime.mind_version(id).await?;
-        let sessions = runtime.list_context_sessions(id, false).await?;
-        let retired = sessions
-            .iter()
-            .filter(|session| {
-                session.attention_state == morphz::memory::SessionAttentionState::Retired
+        let overview = runtime
+            .runtime_overview(morphz::runtime::RuntimeOverviewQuery {
+                context_id: Some(id.to_owned()),
+                include_archived: true,
+                context_limit: Some(1),
+                sessions_per_context: Some(1),
             })
-            .count();
-        let activations = runtime.active_thread_activations(id).await?;
-        let active_session = sessions.iter().max_by(|left, right| {
-            left.last_activity_at
-                .cmp(&right.last_activity_at)
-                .then_with(|| right.id.cmp(&left.id))
-        });
-        if let Some(active_session) = active_session {
-            let view = runtime.context_encoding(id, &active_session.id).await?;
-            println!(
-                "{}  [{}]  mind_version={}  sessions={} retired={} full={} metadata={} activations={} pressure={}/{}tok  agent={}  {}",
-                record.id,
-                record.status.as_str(),
-                version,
-                sessions.len(),
-                retired,
-                view.session_working_set.full_session_ids.len(),
-                view.session_working_set.metadata_only_session_ids.len(),
-                activations.len(),
-                view.pressure.level,
-                view.pressure.estimated_tokens,
-                record.agent_id,
-                record.title
-            );
-        } else {
-            println!(
-                "{}  [{}]  mind_version={}  sessions=0 retired=0 activations={}  agent={}  {}",
-                record.id,
-                record.status.as_str(),
-                version,
-                activations.len(),
-                record.agent_id,
-                record.title
-            );
-        }
+            .await?;
+        let context = overview
+            .contexts
+            .first()
+            .ok_or("Context status disappeared")?;
+        println!("{}  [{}]  mind_version={}  sessions={} active_sessions={} running_activations={}  agent={}  {}",
+            record.id,record.status.as_str(),version,context.total_session_count,context.active_session_count,context.running_activation_count,record.agent_id,record.title);
     } else {
         println!("{}", serde_json::to_string_pretty(&record)?);
     }
@@ -3888,7 +3885,7 @@ async fn install_harness_remote(invocation: &Invocation) -> Result<(), AppError>
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(30))
         .build()?;
-    let mut request = client.post(base.join("/api/runtime/harnesses")?)
+    let mut request = client.post(base.join("/api/admin/harnesses")?)
         .json(&serde_json::json!({"source":package.loadable_source(),"artifact_hash":package.artifact_hash}));
     let token_name = option_value(invocation, "token-env").unwrap_or("MORPHZ_DASHBOARD_TOKEN");
     if !token_name

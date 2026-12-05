@@ -62,7 +62,7 @@ test("Runtime 断开或拒绝凭据不阻断已授权 Platform，只展示本 Ho
     if (mode === "head" && url.pathname.endsWith("/events"))
       return send(503, { error: "Controlled head unavailable" });
     if (url.pathname === "/api/status") return send(200, { model: "fixture" });
-    if (url.pathname === "/api/runtime/inference")
+    if (url.pathname === "/api/admin/inference")
       return send(200, { model: "fixture", models: [] });
     if (url.pathname === "/api/session-io/capabilities")
       return send(200, { enabled: true, client_metadata: true });

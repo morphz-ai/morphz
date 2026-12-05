@@ -35,7 +35,7 @@ const runtime = createServer((req, res) => {
   }
   res.end(
     JSON.stringify(
-      req.url === "/api/runtime/inference"
+      req.url === "/api/admin/inference"
         ? { model: "", models: [] }
         : { model: "", identity_mode: "default" },
     ),

@@ -59,13 +59,13 @@ test("Runtime reads, connection checks, model settings and Profile use the injec
             agent_id: "agent-fixture",
             principal_id: "human-fixture",
           }
-        : path === "/api/runtime/inference"
+        : path === "/api/admin/inference"
           ? { model: "fixture", models: ["fixture"] }
-          : path === "/api/runtime/response-annotations"
+          : path === "/api/admin/response-annotations"
             ? { mode: "on" }
-            : path === "/api/runtime/providers/oauth/services"
+            : path === "/api/admin/providers/oauth/services"
               ? { services: [] }
-              : path === "/api/runtime/providers"
+              : path === "/api/admin/providers"
                 ? { auth_accounts: {} }
                 : {},
       { status: path.includes("profile") ? 404 : 200 },
@@ -88,8 +88,8 @@ test("Runtime reads, connection checks, model settings and Profile use the injec
     assert.equal(settings.responseAnnotations, "on");
     await runtime.profiles.identity({ principalId: "fixture" });
     assert.ok(calls.filter((path) => path === "/api/status").length >= 2);
-    assert.ok(calls.includes("/api/runtime/providers"));
-    assert.ok(calls.includes("/api/runtime/response-annotations"));
+    assert.ok(calls.includes("/api/admin/providers"));
+    assert.ok(calls.includes("/api/admin/response-annotations"));
   } finally {
     await runtime.stop();
     store.close();

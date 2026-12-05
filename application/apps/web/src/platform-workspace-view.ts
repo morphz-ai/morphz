@@ -13,6 +13,7 @@ import {
   objectsApplication,
   readerApplication,
   scriptStudioApplication,
+  writingApplication,
 } from "../../../packages/core/src/applications.js";
 import {
   conversationRuntimeSchema,
@@ -504,6 +505,7 @@ export async function readPlatformWorkspace(
       terminalApplication,
       readerApplication,
       scriptStudioApplication,
+      writingApplication,
       ...baseCatalog.uiPackages
         .filter((entry) => !entry.cognitive)
         .map((entry) => entry.header),
@@ -933,6 +935,7 @@ export async function readPlatformWorkspace(
         browserApplication,
         readerApplication,
         scriptStudioApplication,
+        writingApplication,
         terminalApplication,
       ].map((manifest) => ({
         ...manifest,

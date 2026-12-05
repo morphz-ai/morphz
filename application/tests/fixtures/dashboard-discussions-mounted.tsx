@@ -29,8 +29,8 @@ const writeActivity = (
   opened = false,
 ) => {
   const frame = {
-    type: opened ? "stream.opened" : "discussion.activity",
-    discussionActivity: activity(id),
+    type: opened ? "stream.opened" : "lane.activity",
+    laneActivity: activity(id),
   };
   controller.enqueue(
     new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`),
@@ -123,13 +123,14 @@ const native = (id: string, e: any) =>
   }));
 const api = {
   currentToken: () => "",
+  issueAuthTicket: async () => null,
   async get(path: string) {
     requests.push({ method: "GET", path });
     const url = new URL(path, location.origin),
-      id = url.pathname.split("/discussions/")[1];
+      id = url.pathname.split("/lanes/")[1];
     if (url.searchParams.get("head_only") === "true")
       return { latest_sequence: 0 };
-    if (url.pathname.endsWith("/discussions"))
+    if (url.pathname.endsWith("/lanes"))
       return {
         items: [...entries]
           .filter(([, e]) => e.quote.key === url.searchParams.get("source_key"))
@@ -145,21 +146,19 @@ const api = {
         next_before: null,
       };
     if (url.pathname.endsWith("/timeline")) {
-      const id = url.searchParams.get("discussion_id")!;
+      const id = url.searchParams.get("lane")!;
       return { entries: native(id, entries.get(id)), next_before: null };
     }
     if (id) {
       const e = entries.get(id);
-      return { source: e.quote, discussion: { publish_to_session: e.publish } };
+      return { source: e.quote, lane: { publish_to_session: e.publish } };
     }
     throw new Error("Unexpected read " + path);
   },
   async response(path: string, options: { signal: AbortSignal }) {
     requests.push({ method: "STREAM", path });
     ioOwners.add(options.signal);
-    const id = new URL(path, location.origin).searchParams.get(
-      "discussion_id",
-    )!;
+    const id = new URL(path, location.origin).searchParams.get("lane")!;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         ioConnections.set(options.signal, { id, controller });
@@ -184,10 +183,10 @@ const api = {
   },
   async command(path: string, method: string, body: any) {
     requests.push({ method, path, body: structuredClone(body) });
-    const id = body.discussion.id;
+    const id = body.lane.id;
     const e = entries.get(id) ?? {
-      quote: body.discussion.source,
-      publish: body.discussion.publish_to_session === true,
+      quote: body.lane.source,
+      publish: body.lane.publish_to_session === true,
       messages: [],
     };
     if (!e.messages.some((m: any) => m.id === body.client_message_id))

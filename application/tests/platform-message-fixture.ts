@@ -62,7 +62,7 @@ export async function platformMessageFixture(
       response.end(JSON.stringify({ model: options.model ?? "" }));
     } else if (
       request.method === "GET" &&
-      request.url === "/api/runtime/inference"
+      request.url === "/api/admin/inference"
     ) {
       response.end(
         JSON.stringify({

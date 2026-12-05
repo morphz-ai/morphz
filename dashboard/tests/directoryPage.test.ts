@@ -13,7 +13,7 @@ test('one picker demand reads one 50-row page, and only an explicit continuation
   const first = await readDirectoryPage<{id:string}>(api, 'sessions', {principalId:'human/one',contextId:'chosen'})
   assert.equal(requests.length,1)
   assert.equal(first.items.length,50)
-  assert.equal(requests[0]!.pathname,'/api/operator/principals/human%2Fone/sessions')
+  assert.equal(requests[0]!.pathname,'/api/admin/principals/human%2Fone/sessions')
   assert.equal(requests[0]!.searchParams.get('context_id'),'chosen')
   const second = await readDirectoryPage<{id:string}>(api,'sessions',{principalId:'human/one',contextId:'chosen'},{cursor:first.nextCursor!})
   assert.equal(requests.length,2)

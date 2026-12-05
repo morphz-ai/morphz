@@ -82,7 +82,7 @@ test('API-key setup is protocol based and does not invent provider brands', () =
   assert.match(protocols, /openai-chat/)
   assert.match(protocols, /anthropic-messages/)
   assert.match(protocols, /gemini-content/)
-  assert.match(providersSource, /'\/api\/runtime\/providers\/discover-models'/)
+  assert.match(providersSource, /'\/api\/admin\/providers\/discover-models'/)
   assert.match(providersSource, /response\.models\.map|discoveredModels\.map/)
   assert.match(providersSource, /buildProviderCatalogSetupPayload/)
   assert.match(providerWorkflowSource, /display_alias: explicitAlias \|\| previousRoute\?\.display_alias/)
@@ -128,8 +128,8 @@ test('account tests report progress and results beside the account that started 
 test('authenticated accounts discover and explicitly enable models outside the login form', () => {
   assert.match(providersSource, /openAccountModels/)
   assert.match(providersSource, /providers\.manageModels/)
-  assert.match(providersSource, /\/api\/runtime\/providers\/accounts\/\$\{encodeURIComponent\(accountId\)\}\/refresh-models/)
-  assert.match(providersSource, /\/api\/runtime\/providers\/accounts\/\$\{encodeURIComponent\(modelEditor\.accountId\)\}\/models/)
+  assert.match(providersSource, /\/api\/admin\/providers\/accounts\/\$\{encodeURIComponent\(accountId\)\}\/refresh-models/)
+  assert.match(providersSource, /\/api\/admin\/providers\/accounts\/\$\{encodeURIComponent\(modelEditor\.accountId\)\}\/models/)
   assert.match(providersSource, /providers\.modelCapacityAdvanced/)
   assert.match(providersSource, /providers\.modelAliasOptional/)
   assert.match(providersSource, /buildEnabledModelSelections/)
@@ -214,7 +214,7 @@ test('global overview exposes and directly persists each Session model policy', 
 })
 
 test('evaluation model policy configures one default and an explicit Agent allowlist', () => {
-  assert.match(providersSource, /\/api\/runtime\/evaluation-model-policy/)
+  assert.match(providersSource, /\/api\/admin\/evaluation-model-policy/)
   assert.match(providersSource, /primary_model: primaryModel/)
   assert.match(providersSource, /allowed_evaluation_models: allowedEvaluationModels/)
   assert.match(providersSource, /model === primaryModel/)
@@ -249,7 +249,7 @@ test('composer permission presets persist the complete Session policy immediatel
 test('automatic review model is selected from configured routes and hot-saved independently', () => {
   assert.match(providersSource, /snapshot\.reviewer === 'auto_review'/)
   assert.match(providersSource, /routes\.map\(\(\[routeId, route\]\)/)
-  assert.match(providersSource, /\/api\/runtime\/permissions\/auto-review-model/)
+  assert.match(providersSource, /\/api\/admin\/permissions\/auto-review-model/)
   assert.match(providersSource, /\{ model: reviewerModel \|\| null \}/)
   assert.match(providersSource, /providers\.autoReviewUseMainModel/)
   assert.match(zhCatalog, /仅用于权限审核；切换后不会改变对话模型/)
@@ -258,7 +258,7 @@ test('automatic review model is selected from configured routes and hot-saved in
 test('provider setup only presents OAuth services whose complete Runtime bootstrap is published', () => {
   assert.match(
     providersSource,
-    /api\.get<OAuthSetupServicesResponse>\('\/api\/runtime\/providers\/oauth\/services'\)/,
+    /api\.get<OAuthSetupServicesResponse>\('\/api\/admin\/providers\/oauth\/services'\)/,
     'the Dashboard must query the authoritative one-click OAuth service catalog',
   )
   assert.match(
@@ -275,7 +275,7 @@ test('ordinary OAuth setup reviews instructions before starting without exposing
   assert.match(providersSource, /const beginPreparedLogin/)
   assert.match(providersSource, /providers\.loginPreparationHint/)
   assert.match(providersSource, /providers\.generateDeviceCode/)
-  assert.match(providersSource, /'\/api\/runtime\/providers\/oauth\/start'/)
+  assert.match(providersSource, /'\/api\/admin\/providers\/oauth\/start'/)
   assert.match(providersSource, /\{ service \}/)
   assert.match(providersSource, /window\.open\('about:blank'/)
   assert.doesNotMatch(
@@ -298,7 +298,7 @@ test('ordinary OAuth setup reviews instructions before starting without exposing
 })
 
 test('remote loopback OAuth submits the browser URL by state and explains both handoff paths', () => {
-  assert.match(providersSource, /'\/api\/runtime\/providers\/oauth\/callback'/)
+  assert.match(providersSource, /'\/api\/admin\/providers\/oauth\/callback'/)
   assert.match(providersSource, /\{ redirect_url: callbackResponse \}/)
   assert.match(providersSource, /providers\.remoteLoginCopy/)
   assert.match(providersSource, /providers\.runtimeBrowserOption/)
