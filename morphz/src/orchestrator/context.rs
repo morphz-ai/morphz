@@ -9113,7 +9113,7 @@ fn render_current_activation(
     if evaluation.principal_first_seen_in_context {
         principal.extend([
             pair("first-seen-in-context", atom("true")),
-            pair("prior-cognition", atom("none")),
+            pair("prior-interaction", atom("none")),
             pair("identity-equivalence", atom("none")),
         ]);
         if let Some(encounter_id) = &evaluation.principal_encounter_id {
@@ -9386,7 +9386,7 @@ fn render_evaluation_directive(
                         atom(evaluation.principal_id.as_deref().unwrap_or("unknown")),
                     ),
                     pair("first-seen-in-context", atom("true")),
-                    pair("prior-cognition", atom("none")),
+                    pair("prior-interaction", atom("none")),
                     pair("identity-equivalence", atom("none")),
                     pair(
                         "encounter",
@@ -18330,7 +18330,8 @@ mod tests {
         let current =
             render_current_activation(&evaluation, &ContextReferences::default()).to_string();
         assert!(current.contains("(first-seen-in-context true)"));
-        assert!(current.contains("(prior-cognition none)"));
+        assert!(current.contains("(prior-interaction none)"));
+        assert!(!current.contains("(prior-cognition none)"));
         assert!(current.contains("(identity-equivalence none)"));
         assert!(current.contains("(encounter principal_encounter_event-new)"));
 
@@ -18340,6 +18341,8 @@ mod tests {
         assert!(directive.contains("(principal-arrival"));
         assert!(directive.contains("(principal principal:new)"));
         assert!(directive.contains("(first-seen-in-context true)"));
+        assert!(directive.contains("(prior-interaction none)"));
+        assert!(!directive.contains("(prior-cognition none)"));
         assert!(directive.contains("distinct authenticated Principal"));
         assert!(directive.contains("without forcing an identity questionnaire"));
     }
