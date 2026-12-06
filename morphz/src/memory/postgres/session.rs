@@ -8,7 +8,7 @@ use crate::memory::{
 };
 use chrono::{DateTime, Utc};
 use sqlx::postgres::PgRow;
-use sqlx::Row;
+use sqlx::{Postgres, QueryBuilder, Row};
 
 const AGENT_COLUMNS: &str = "id, title, status, root_context_id, created_at, updated_at";
 const CONTEXT_COLUMNS: &str = "id, agent_id, title, status, created_at, updated_at, \
@@ -135,6 +135,58 @@ fn binding_from_row(row: &PgRow) -> Result<SessionPrincipalBinding, StoreError> 
             .map(parse_time)
             .transpose()?,
     })
+}
+
+fn build_update_session_query<'a>(
+    id: &'a str,
+    update: SessionUpdate,
+    now: String,
+) -> QueryBuilder<'a, Postgres> {
+    let mut query = QueryBuilder::<Postgres>::new("UPDATE sessions SET ");
+    {
+        let mut separated = query.separated(", ");
+        if let Some(title) = update.title {
+            separated.push("title = ").push_bind_unseparated(title);
+        }
+        if let Some(status) = update.status {
+            separated
+                .push("status = ")
+                .push_bind_unseparated(status.as_str());
+        }
+        if let Some(model_alias) = update.model_alias {
+            separated
+                .push("model_alias = ")
+                .push_bind_unseparated(model_alias);
+        }
+        if let Some(reasoning_effort) = update.reasoning_effort {
+            separated
+                .push("reasoning_effort = ")
+                .push_bind_unseparated(reasoning_effort);
+        }
+        if let Some(permission_mode) = update.permission_mode {
+            separated
+                .push("permission_mode = ")
+                .push_bind_unseparated(permission_mode.map(|mode| mode.as_str()));
+        }
+        if let Some(sandbox_mode) = update.sandbox_mode {
+            separated
+                .push("sandbox_mode = ")
+                .push_bind_unseparated(sandbox_mode.map(|mode| mode.as_str()));
+        }
+        if let Some(default_target_id) = update.default_target_id {
+            separated
+                .push("default_target_id = ")
+                .push_bind_unseparated(default_target_id);
+        }
+        if let Some(context_sharing) = update.context_sharing {
+            separated
+                .push("context_sharing = ")
+                .push_bind_unseparated(context_sharing.as_str());
+        }
+        separated.push("updated_at = ").push_bind_unseparated(now);
+    }
+    query.push(" WHERE id = ").push_bind(id);
+    query
 }
 
 #[async_trait::async_trait]
@@ -1263,34 +1315,13 @@ impl SessionDirectoryStore for PostgresStore {
         {
             return self.get_session(id).await;
         }
-        let Some(existing) = self.get_session(id).await? else {
-            return Ok(None);
-        };
-        let title = update.title.unwrap_or(existing.title);
-        let status = update.status.unwrap_or(existing.status);
-        let model_alias = update.model_alias.unwrap_or(existing.model_alias);
-        let reasoning_effort = update.reasoning_effort.unwrap_or(existing.reasoning_effort);
-        let permission_mode = update.permission_mode.unwrap_or(existing.permission_mode);
-        let sandbox_mode = update.sandbox_mode.unwrap_or(existing.sandbox_mode);
-        let default_target_id = update
-            .default_target_id
-            .unwrap_or(existing.default_target_id);
-        let context_sharing = update.context_sharing.unwrap_or(existing.context_sharing);
-        sqlx::query(
-            "UPDATE sessions SET title = $1, status = $2, model_alias = $3, reasoning_effort = $4, permission_mode = $5, sandbox_mode = $6, default_target_id = $7, context_sharing = $8, updated_at = $9 WHERE id = $10",
-        )
-            .bind(title)
-            .bind(status.as_str())
-            .bind(model_alias)
-            .bind(reasoning_effort)
-            .bind(permission_mode.map(|mode| mode.as_str()))
-            .bind(sandbox_mode.map(|mode| mode.as_str()))
-            .bind(default_target_id)
-            .bind(context_sharing.as_str())
-            .bind(now_text())
-            .bind(id)
+        let result = build_update_session_query(id, update, now_text())
+            .build()
             .execute(&self.pool)
             .await?;
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
         self.get_session(id).await
     }
 
@@ -1349,5 +1380,41 @@ impl SessionDirectoryStore for PostgresStore {
             return Ok(None);
         }
         self.get_session(&update.session_id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Execute;
+
+    #[test]
+    fn build_update_session_query_only_binds_requested_columns() {
+        let mut title_only = build_update_session_query(
+            "sess-1",
+            SessionUpdate {
+                title: Some("New Title".into()),
+                ..Default::default()
+            },
+            "2026-12-06T00:00:00Z".into(),
+        );
+        assert_eq!(
+            title_only.build().sql(),
+            "UPDATE sessions SET title = $1, updated_at = $2 WHERE id = $3"
+        );
+
+        let mut clear_model_and_isolate = build_update_session_query(
+            "sess-2",
+            SessionUpdate {
+                model_alias: Some(None),
+                context_sharing: Some(SessionContextSharing::Isolated),
+                ..Default::default()
+            },
+            "2026-12-06T00:00:00Z".into(),
+        );
+        assert_eq!(
+            clear_model_and_isolate.build().sql(),
+            "UPDATE sessions SET model_alias = $1, context_sharing = $2, updated_at = $3 WHERE id = $4"
+        );
     }
 }

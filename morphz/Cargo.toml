@@ -27,6 +27,10 @@ name = "morphz-runtime-host"
 path = "src/bin/morphz-runtime-host.rs"
 required-features = ["remote-store"]
 
+[[bin]]
+name = "morphz-api-docs"
+path = "src/bin/morphz-api-docs.rs"
+
 [[example]]
 name = "context_db_sqlite_benchmark"
 path = "examples/context_db_sqlite_benchmark.rs"
@@ -43,6 +47,7 @@ axum = { version = "0.7", features = ["ws"] }
 http-body = { version = "1", optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+schemars = { version = "0.8.22", features = ["chrono"] }
 base64 = "0.22"
 # Keep the provider/Edge transport self-contained on every supported platform.
 # Reqwest's default native-tls feature requires pkg-config and OpenSSL headers on

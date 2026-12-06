@@ -380,7 +380,7 @@ fn contains_any(haystack: &str, needles: &[&str]) -> bool {
 /// protocol adapter. `None` is intentionally represented by `Option`: when
 /// unset, Morphz omits the native field and preserves the model's own default.
 /// Providers may still reject levels unsupported by a particular model.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ReasoningEffort {
     #[serde(rename = "none", alias = "off", alias = "disabled")]
@@ -648,7 +648,7 @@ pub struct Response {
 ///
 /// These values are billing and audit facts, not local Prompt estimates presented as exact.
 /// `raw` retains the original Provider usage object so normalization cannot lose new fields.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct ModelUsage {
     /// All input tokens counted by the Provider, including cache hits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -767,7 +767,7 @@ mod tests {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ModelStreamEvent {
     Started,
@@ -813,6 +813,7 @@ pub enum ModelStreamEvent {
     /// The Orchestrator consumes this event internally; unlike a reasoning
     /// summary, it must never be published to presentation clients.
     ProviderContinuation {
+        #[schemars(with = "JsonValue")]
         continuation: ProviderContinuation,
     },
     ToolCallStarted {

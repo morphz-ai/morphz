@@ -82,7 +82,9 @@ pub struct MessageAttachmentRecovery {
     pub invalid_manifests: usize,
 }
 
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageAttachmentStageStatus {
     Uploading,
@@ -90,7 +92,9 @@ pub enum MessageAttachmentStageStatus {
     Consumed,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq, schemars::JsonSchema,
+)]
 pub struct MessageAttachmentStage {
     pub stage_id: String,
     pub principal_id: String,

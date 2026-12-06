@@ -1,7 +1,7 @@
 use super::*;
 use crate::memory::{stage_index::StageLocator, AttachmentStageIndexStore};
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct MessageAttachmentStagePage {
     pub stages: Vec<MessageAttachmentStage>,
     pub has_more: bool,

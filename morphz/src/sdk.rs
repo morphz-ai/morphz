@@ -399,7 +399,7 @@ pub struct MessageAttachmentInput {
 /// A typed reference carried by one user message. The caller supplies only
 /// the stable identity; Runtime resolves and persists authoritative display
 /// metadata after checking the current Principal's visibility boundary.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MessageReferenceInput {
     Session { session_id: String },

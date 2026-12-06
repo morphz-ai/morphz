@@ -195,7 +195,7 @@ pub fn stable_capability_lease_id(approval_id: &str) -> String {
     format!("lease_{:x}", digest.finalize())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema)]
 pub struct CapabilityDelta {
     #[serde(default)]
     pub network: bool,
@@ -324,7 +324,9 @@ fn target_path_is_within(path: &std::path::Path, root: &std::path::Path, os: &st
 /// Causal lifetime requested for one approval. `Once` never creates a
 /// reusable Capability Lease; the other variants map to durable scheduler
 /// identities instead of UI concepts such as a mutable "current task".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalScope {
     Once,
@@ -354,7 +356,7 @@ impl ApprovalScope {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ApprovalAction {
     Shell {

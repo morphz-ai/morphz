@@ -1,0 +1,744 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Morphz Cognitive Runtime · API &amp; SDK Explorer (Code-Generated)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0e14;
+      --panel: #111622;
+      --panel-2: #161d2d;
+      --border: #232d42;
+      --text: #e6ecf8;
+      --muted: #8b9bb8;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --green: #34d399;
+      --amber: #fbbf24;
+      --purple: #a78bfa;
+      --rose: #fb7185;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    header.topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(11, 14, 20, 0.92);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      justify-content: space-between;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: 0.2px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--muted);
+    }
+    .pill.verified { color: var(--green); border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.1); }
+    .pill.operator { color: var(--amber); border-color: rgba(251, 191, 36, 0.35); background: rgba(251, 191, 36, 0.1); }
+    .pill.principal { color: var(--accent); border-color: rgba(56, 189, 248, 0.35); background: var(--accent-soft); }
+    .pill.ws { color: var(--purple); border-color: rgba(167, 139, 250, 0.35); background: rgba(167, 139, 250, 0.12); }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    input.search {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 8px;
+      min-width: 260px;
+      font-size: 13px;
+    }
+    input.search:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+    .scenarios {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 10px 20px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+    }
+    .tab-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 5px 11px;
+      border-radius: 999px;
+      cursor: pointer;
+      font-size: 12px;
+      transition: 0.15s ease;
+    }
+    .tab-btn:hover { color: var(--text); border-color: #3a4a6b; }
+    .tab-btn.active {
+      color: #06121e;
+      background: var(--accent);
+      border-color: var(--accent);
+      font-weight: 700;
+    }
+    .quickstart {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 8px;
+      padding: 10px 20px;
+      border-bottom: 1px solid var(--border);
+      background: #0d121c;
+    }
+    .qs-card {
+      text-align: left;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      cursor: pointer;
+      color: var(--text);
+      transition: 0.15s ease;
+    }
+    .qs-card:hover { border-color: var(--accent); }
+    .qs-card.active { border-color: var(--accent); background: var(--accent-soft); }
+    .qs-card small { display: block; color: var(--accent); font-weight: 700; font-size: 11px; }
+    .qs-card span { display: block; font-weight: 600; font-size: 12px; margin-top: 2px; }
+    .layout {
+      display: grid;
+      grid-template-columns: 360px 1fr;
+      min-height: calc(100vh - 170px);
+    }
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: 1fr; }
+      aside.sidebar { max-height: 360px; border-right: none; border-bottom: 1px solid var(--border); }
+    }
+    aside.sidebar {
+      border-right: 1px solid var(--border);
+      background: var(--panel);
+      overflow-y: auto;
+      max-height: calc(100vh - 150px);
+      padding: 12px;
+    }
+    .tag-group { margin-bottom: 14px; }
+    .tag-title {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--muted);
+      margin: 8px 6px 6px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .ep-item {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 7px 9px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      color: var(--text);
+      margin-bottom: 3px;
+    }
+    .ep-item:hover { background: var(--panel-2); }
+    .ep-item.active { background: var(--accent-soft); border-color: rgba(56, 189, 248, 0.45); }
+    .ep-top { display: flex; align-items: center; gap: 7px; font-family: var(--mono); font-size: 12px; }
+    .ep-path { word-break: break-all; }
+    .ep-sum { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .method {
+      display: inline-block;
+      min-width: 48px;
+      text-align: center;
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 5px;
+      border-radius: 5px;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+    .m-GET { background: rgba(52, 211, 153, 0.16); color: var(--green); }
+    .m-POST { background: rgba(56, 189, 248, 0.18); color: var(--accent); }
+    .m-PATCH { background: rgba(251, 191, 36, 0.18); color: var(--amber); }
+    .m-PUT { background: rgba(167, 139, 250, 0.18); color: var(--purple); }
+    .m-DELETE { background: rgba(251, 113, 133, 0.18); color: var(--rose); }
+    main.detail { padding: 24px 28px 60px; overflow-y: auto; max-width: 1120px; }
+    .detail-head { border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 20px; }
+    .route-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
+    .route-path { font-family: var(--mono); font-size: 19px; font-weight: 700; }
+    .meta-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: center; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 18px;
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 14px;
+      font-weight: 700;
+      color: #dbeafe;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; }
+    code { font-family: var(--mono); font-size: 12px; color: #bae6fd; }
+    pre {
+      margin: 0;
+      padding: 12px 14px;
+      background: #080b10;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.55;
+      color: #dbeafe;
+    }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; }
+    .enum-badge {
+      display: inline-block;
+      background: #1b2436;
+      border: 1px solid #2e3c59;
+      border-radius: 4px;
+      padding: 1px 5px;
+      margin: 1px 4px 1px 0;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #fde68a;
+    }
+    .copy-btn {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .copy-btn:hover { color: var(--text); border-color: var(--accent); }
+    .empty { color: var(--muted); font-size: 13px; }
+    .ws-highlight { border-color: rgba(167, 139, 250, 0.4); background: linear-gradient(180deg, rgba(167, 139, 250, 0.06), var(--panel)); }
+    .schema-note { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Morphz Cognitive Runtime API &amp; SDK Explorer</h1>
+      <span class="pill verified" id="meta-badge">OpenAPI + schemars 自动生成</span>
+    </div>
+    <div class="controls">
+      <input id="search" class="search" type="search" placeholder="搜索路径、事件 topic、handler、SDK 方法..." />
+      <span class="pill" id="route-count"></span>
+    </div>
+  </header>
+
+  <div class="scenarios" id="scenarios"></div>
+  <div class="quickstart" id="quickstart"></div>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="detail" id="detail"></main>
+  </div>
+
+  <script>
+    const OPENAPI_SPEC = /*__MORPHZ_OPENAPI_SPEC__*/{};
+
+    const SCENARIOS = [
+      { id: "core", label: "★ 核心对话闭环" },
+      { id: "ws", label: "WebSocket /ws 实时流" },
+      { id: "sessions", label: "会话与消息" },
+      { id: "io", label: "Session IO & Lanes" },
+      { id: "approvals", label: "审批 / 轮次 / 调度" },
+      { id: "context", label: "Context / Mind / 记忆" },
+      { id: "admin-custom", label: "Admin · Custom" },
+      { id: "admin", label: "Admin · 全部管理面" },
+      { id: "all", label: "全部接口" }
+    ];
+
+    const OPERATIONS = [];
+    for (const [path, pathItem] of Object.entries(OPENAPI_SPEC.paths || {})) {
+      for (const method of ["get", "post", "put", "patch", "delete"]) {
+        const op = pathItem[method];
+        if (!op) continue;
+        OPERATIONS.push({
+          key: `${method.toUpperCase()} ${path}`,
+          method: method.toUpperCase(),
+          path,
+          op,
+          pathParams: pathItem.parameters || []
+        });
+      }
+    }
+
+    const SCHEMAS = (OPENAPI_SPEC.components && OPENAPI_SPEC.components.schemas) || {};
+    const EXAMPLES = OPENAPI_SPEC["x-examples"] || {};
+    const WS_SPEC = OPENAPI_SPEC["x-websocket-protocol"] || {};
+    const QS_STEPS = OPENAPI_SPEC["x-quickstart-steps"] || [];
+
+    let activeScenario = "core";
+    let searchQuery = "";
+    let selectedKey = (OPERATIONS.find(o => o.key === "POST /api/sessions") || OPERATIONS[0] || {}).key;
+
+    function esc(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function resolveRef(schema) {
+      if (!schema || typeof schema !== "object") return schema;
+      if (schema.$ref && typeof schema.$ref === "string") {
+        const prefix = "#/components/schemas/";
+        if (schema.$ref.startsWith(prefix)) {
+          const name = schema.$ref.slice(prefix.length);
+          return { ...SCHEMAS[name], _refName: name };
+        }
+      }
+      return schema;
+    }
+
+    function formatSchemaType(schema) {
+      if (!schema) return "any";
+      if (schema.$ref) return schema.$ref.replace("#/components/schemas/", "");
+      if (Array.isArray(schema.type)) return schema.type.join(" | ");
+      if (schema.oneOf) return schema.oneOf.map(formatSchemaType).join(" | ");
+      if (schema.anyOf) return schema.anyOf.map(formatSchemaType).join(" | ");
+      if (schema.type === "array" && schema.items) return `${formatSchemaType(schema.items)}[]`;
+      if (schema.type) {
+        return schema.nullable ? `${schema.type} | null` : schema.type;
+      }
+      return "object";
+    }
+
+    function flattenSchemaRows(schema, prefix = "", depth = 0, seen = new Set()) {
+      const resolved = resolveRef(schema);
+      if (!resolved || depth > 3) return [];
+      if (resolved._refName && seen.has(resolved._refName)) return [];
+      const nextSeen = new Set(seen);
+      if (resolved._refName) nextSeen.add(resolved._refName);
+
+      const rows = [];
+      const variants = resolved.oneOf || resolved.anyOf;
+      if (Array.isArray(variants) && !resolved.properties) {
+        for (const v of variants) {
+          const rv = resolveRef(v);
+          if (rv && rv.properties) {
+            const tag = rv.properties.type?.enum?.[0] || rv.properties.kind?.enum?.[0] || rv.properties.status?.enum?.[0] || rv._refName || "variant";
+            const req = new Set(rv.required || []);
+            for (const [k, prop] of Object.entries(rv.properties)) {
+              const rp = resolveRef(prop);
+              rows.push({
+                name: prefix ? `${prefix}[${tag}].${k}` : `[${tag}].${k}`,
+                type: formatSchemaType(prop),
+                required: req.has(k),
+                enums: rp?.enum || null,
+                desc: rp?.description || prop?.description || ""
+              });
+            }
+          }
+        }
+        if (rows.length > 0) return rows;
+      }
+
+      const props = resolved.properties || {};
+      const requiredSet = new Set(resolved.required || []);
+      for (const [key, prop] of Object.entries(props)) {
+        const rp = resolveRef(prop);
+        const fullName = prefix ? `${prefix}.${key}` : key;
+        rows.push({
+          name: fullName,
+          type: formatSchemaType(prop),
+          required: requiredSet.has(key),
+          enums: rp?.enum || null,
+          desc: rp?.description || prop?.description || ""
+        });
+        if (rp && rp.properties && Object.keys(rp.properties).length > 0 && depth < 2) {
+          rows.push(...flattenSchemaRows(prop, fullName, depth + 1, nextSeen));
+        } else if (rp && rp.type === "array" && rp.items) {
+          const itemResolved = resolveRef(rp.items);
+          if (itemResolved && itemResolved.properties && depth < 1) {
+            rows.push(...flattenSchemaRows(rp.items, `${fullName}[]`, depth + 1, nextSeen));
+          }
+        }
+      }
+      if (resolved.allOf && Array.isArray(resolved.allOf)) {
+        for (const sub of resolved.allOf) {
+          rows.push(...flattenSchemaRows(sub, prefix, depth, nextSeen));
+        }
+      }
+      return rows;
+    }
+
+    function matchesScenario(item) {
+      const tags = item.op["x-scenarios"] || [];
+      if (activeScenario === "all") return true;
+      if (activeScenario === "core") return tags.includes("core");
+      if (activeScenario === "ws") return item.path === "/ws" || item.path === "/api/auth/ticket" || item.path.includes("stream");
+      if (activeScenario === "admin") return item.path.startsWith("/api/admin") || item.path === "/metrics";
+      if (activeScenario === "admin-custom") return item.path.includes("/custom");
+      return tags.includes(activeScenario);
+    }
+
+    function filteredOperations() {
+      const q = searchQuery.trim().toLowerCase();
+      return OPERATIONS.filter(item => {
+        if (!matchesScenario(item)) return false;
+        if (!q) return true;
+        const hay = [
+          item.key,
+          item.op.summary || "",
+          item.op.description || "",
+          item.op.operationId || "",
+          item.op["x-handler"] || "",
+          item.op["x-sdk-method"] || "",
+          ...(item.op.tags || [])
+        ].join(" ").toLowerCase();
+        return hay.includes(q);
+      });
+    }
+
+    function renderTopMeta() {
+      document.getElementById("meta-badge").textContent =
+        `OpenAPI ${OPENAPI_SPEC.openapi || "3.1.0"} · ${OPERATIONS.length} 挂载路由 · ${Object.keys(SCHEMAS).length} Rust 类型`;
+      document.getElementById("route-count").textContent = `当前筛选 ${filteredOperations().length} / ${OPERATIONS.length}`;
+    }
+
+    function renderScenarios() {
+      const el = document.getElementById("scenarios");
+      el.innerHTML = SCENARIOS.map(s => `
+        <button class="tab-btn ${activeScenario === s.id ? "active" : ""}" data-sc="${esc(s.id)}">
+          ${esc(s.label)}
+        </button>
+      `).join("");
+      el.querySelectorAll("button").forEach(btn => {
+        btn.onclick = () => {
+          activeScenario = btn.dataset.sc;
+          const visible = filteredOperations();
+          if (visible.length > 0 && !visible.some(v => v.key === selectedKey)) {
+            selectedKey = visible[0].key;
+          }
+          renderAll();
+        };
+      });
+    }
+
+    function renderQuickstart() {
+      const el = document.getElementById("quickstart");
+      el.innerHTML = QS_STEPS.map(s => `
+        <button class="qs-card ${selectedKey === s.key ? "active" : ""}" data-key="${esc(s.key)}">
+          <small>${esc(s.step)}</small>
+          <span>${esc(s.title)}</span>
+        </button>
+      `).join("");
+      el.querySelectorAll("button").forEach(btn => {
+        btn.onclick = () => {
+          selectedKey = btn.dataset.key;
+          if (!filteredOperations().some(o => o.key === selectedKey)) {
+            activeScenario = "core";
+          }
+          renderAll();
+        };
+      });
+    }
+
+    function renderSidebar() {
+      const el = document.getElementById("sidebar");
+      const items = filteredOperations();
+      if (items.length === 0) {
+        el.innerHTML = `<div class="empty" style="padding:16px">没有匹配的接口。请清空搜索词或切换场景。</div>`;
+        return;
+      }
+      const groups = new Map();
+      for (const item of items) {
+        const tag = (item.op.tags && item.op.tags[0]) || "Other";
+        if (!groups.has(tag)) groups.set(tag, []);
+        groups.get(tag).push(item);
+      }
+      let html = "";
+      for (const [tag, list] of groups.entries()) {
+        html += `<div class="tag-group"><div class="tag-title"><span>${esc(tag)}</span><span>${list.length}</span></div>`;
+        for (const item of list) {
+          html += `
+            <button class="ep-item ${item.key === selectedKey ? "active" : ""}" data-key="${esc(item.key)}">
+              <div class="ep-top">
+                <span class="method m-${esc(item.method)}">${esc(item.method)}</span>
+                <span class="ep-path">${esc(item.path)}</span>
+              </div>
+              <div class="ep-sum">${esc(item.op.summary || item.op.operationId || "")}</div>
+            </button>
+          `;
+        }
+        html += `</div>`;
+      }
+      el.innerHTML = html;
+      el.querySelectorAll("button.ep-item").forEach(btn => {
+        btn.onclick = () => {
+          selectedKey = btn.dataset.key;
+          renderQuickstart();
+          renderSidebar();
+          renderDetail();
+        };
+      });
+    }
+
+    function renderFieldTable(title, rows, note = "") {
+      if (!rows || rows.length === 0) return "";
+      return `
+        <div class="card">
+          <h2><span>${esc(title)}</span></h2>
+          ${note ? `<div class="schema-note">${esc(note)}</div>` : ""}
+          <table>
+            <thead><tr><th>字段</th><th>类型</th><th>约束 / 枚举</th><th>说明</th></tr></thead>
+            <tbody>
+              ${rows.map(r => `
+                <tr>
+                  <td><code>${esc(r.name)}</code></td>
+                  <td><code>${esc(r.type)}</code></td>
+                  <td>
+                    ${r.required ? `<span class="pill operator">必填</span>` : `<span class="pill">可选</span>`}
+                    ${r.enums ? r.enums.map(e => `<span class="enum-badge">${esc(e)}</span>`).join("") : ""}
+                  </td>
+                  <td>${esc(r.desc || "—")}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function renderWebSocketProtocolPanel() {
+      const types = WS_SPEC.event_types || [];
+      const topics = WS_SPEC.topics || [];
+      const streamKinds = WS_SPEC.model_stream_kinds || [];
+      const frames = WS_SPEC.validated_frames || [];
+      return `
+        <div class="card ws-highlight">
+          <h2><span>WebSocket 实时流真实协议（源自 event.rs + llm.rs + web.rs）</span><span class="pill ws">Event 外层信封</span></h2>
+          <p class="schema-note">${esc(WS_SPEC.summary || "")}</p>
+          <pre>${esc(WS_SPEC.connect_flow || "")}</pre>
+        </div>
+        <div class="card">
+          <h2><span>1. Event.type 顶层分类枚举（crate::event::TYPE_*）</span></h2>
+          <table>
+            <thead><tr><th>type</th><th>持久化</th><th>作用</th></tr></thead>
+            <tbody>
+              ${types.map(t => `
+                <tr>
+                  <td><code>${esc(t.value)}</code></td>
+                  <td>${t.durable ? `<span class="pill verified">落库 (含 sequence)</span>` : `<span class="pill ws">瞬时流 (无 sequence)</span>`}</td>
+                  <td>${esc(t.description)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h2><span>2. payload.topic 细粒度事件路由表（前端按 topic 分发）</span></h2>
+          <table>
+            <thead><tr><th>topic</th><th>外层 type</th><th>说明</th></tr></thead>
+            <tbody>
+              ${topics.map(t => `
+                <tr>
+                  <td><code>${esc(t.topic)}</code></td>
+                  <td><code>${esc(t.event_type)}</code></td>
+                  <td>${esc(t.description)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h2><span>3. runtime/model_stream 内部 stream.kind 枚举（llm::ModelStreamEvent）</span></h2>
+          <table>
+            <thead><tr><th>kind</th><th>说明</th></tr></thead>
+            <tbody>
+              ${streamKinds.map(k => `
+                <tr><td><code>${esc(k.kind)}</code></td><td>${esc(k.description)}</td></tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h2><span>4. Rust 真实序列化推送帧示例（serde_json::to_value(Event)）</span></h2>
+          <div class="grid-2">
+            ${frames.map(f => `
+              <div>
+                <div class="schema-note"><strong>${esc(f.title)}</strong></div>
+                <pre>${esc(JSON.stringify(f.frame, null, 2))}</pre>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderDetail() {
+      const el = document.getElementById("detail");
+      const item = OPERATIONS.find(o => o.key === selectedKey) || OPERATIONS[0];
+      if (!item) {
+        el.innerHTML = `<div class="empty">未找到接口。</div>`;
+        return;
+      }
+      const { method, path, op, pathParams } = item;
+      const ex = EXAMPLES[item.key] || null;
+      const authKind = op["x-auth-scope"] || "GatewayOrOperatorToken";
+      const authPill = authKind === "OperatorToken"
+        ? `<span class="pill operator">仅限 Operator Token</span>`
+        : authKind === "OneTimeTicketOrBearer"
+          ? `<span class="pill ws">?ticket= 一次性票据 或 Bearer</span>`
+          : authKind === "Public"
+            ? `<span class="pill verified">公开探针</span>`
+            : `<span class="pill principal">Gateway + Principal 或 Operator</span>`;
+
+      const reqSchema = op.requestBody?.content?.["application/json"]?.schema || null;
+      const reqResolved = resolveRef(reqSchema);
+      const reqNote = reqResolved?._refName
+        ? `Rust 类型：${reqResolved._refName}${reqResolved.additionalProperties === false ? "（严格模式 deny_unknown_fields）" : ""}`
+        : "";
+      const reqRows = reqSchema ? flattenSchemaRows(reqSchema) : [];
+
+      const paramRows = [];
+      for (const p of [...(pathParams || []), ...(op.parameters || [])]) {
+        const ps = resolveRef(p.schema);
+        paramRows.push({
+          name: `${p.in === "path" ? "Path" : "Query"}: ${p.name}`,
+          type: formatSchemaType(p.schema),
+          required: Boolean(p.required),
+          enums: ps?.enum || null,
+          desc: p.description || ""
+        });
+      }
+
+      const responseKeys = Object.keys(op.responses || {}).filter(k => k !== "4XX" && k !== "5XX");
+      const primaryKey = ["200", "201", "202", "206", "204", "101"].find(k => Boolean(op.responses?.[k])) || responseKeys[0];
+      const resp200 = primaryKey ? op.responses?.[primaryKey] : null;
+      const respSchema = resp200?.content?.["application/json"]?.schema || null;
+      const respResolved = resolveRef(respSchema);
+      const respRows = respSchema ? flattenSchemaRows(respSchema) : [];
+
+      const curlSnippet = method === "GET" && path === "/ws"
+        ? `# 1) 先用 Bearer 头换取 30s 一次性 WS 票据：\nTICKET=$(curl -sS -X POST "http://127.0.0.1:8080/api/auth/ticket" \\\n  -H "Authorization: Bearer $MORPHZ_API_TOKEN" \\\n  -H "x-morphz-principal: user-42" \\\n  -H "Content-Type: application/json" \\\n  -d '{"purpose":"ws"}' | jq -r .ticket)\n# 2) 用 ?ticket= 连接实时流：\nwebsocat "ws://127.0.0.1:8080/ws?ticket=$TICKET&session_id=sess_01&principal_id=user-42"`
+        : `curl -sS -X ${method} "http://127.0.0.1:8080${path.replace(/\{([^}]+)\}/g, "example_$1")}" \\\n  -H "Authorization: Bearer ${authKind === "OperatorToken" ? "$MORPHZ_DASHBOARD_TOKEN" : "$MORPHZ_API_TOKEN"}"${authKind === "GatewayOrOperatorToken" ? ` \\\n  -H "x-morphz-principal: user-42"` : ""}${ex && ex.request ? ` \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(ex.request)}'` : ""}`;
+
+      el.innerHTML = `
+        <div class="detail-head">
+          <div class="route-banner">
+            <span class="method m-${esc(method)}">${esc(method)}</span>
+            <span class="route-path">${esc(path)}</span>
+          </div>
+          <div>${esc(op.summary || "")}</div>
+          ${op.description && op.description !== op.summary ? `<div class="schema-note" style="margin-top:6px">${esc(op.description)}</div>` : ""}
+          <div class="meta-row">
+            ${authPill}
+            ${responseKeys.length ? `<span class="pill">HTTP ${responseKeys.map(k => `<code>${esc(k)}</code>`).join(" / ")}</span>` : ""}
+            <span class="pill">operationId: <code>${esc(op.operationId || "")}</code></span>
+            ${op["x-handler"] ? `<span class="pill">Handler: <code>${esc(op["x-handler"])}</code></span>` : ""}
+            ${op["x-sdk-method"] ? `<span class="pill verified">@morphz/sdk: <code>${esc(op["x-sdk-method"])}</code></span>` : ""}
+          </div>
+        </div>
+
+        ${path === "/ws" ? renderWebSocketProtocolPanel() : ""}
+
+        ${renderFieldTable("Path / Query 参数（从 Rust Query 结构体自动提取）", paramRows)}
+        ${renderFieldTable("Request Body 字段（schemars::JsonSchema 自动派生）", reqRows, reqNote)}
+        ${renderFieldTable("Response JSON 字段（schemars::JsonSchema 自动派生）", respRows, respResolved?._refName ? `Rust 返回类型：${respResolved._refName}` : "")}
+
+        ${ex ? `
+          <div class="card">
+            <h2><span>真实 Rust 类型校验通过的 JSON 示例</span><span class="pill verified">serde 编译/测试验证</span></h2>
+            <div class="grid-2">
+              ${ex.request !== undefined ? `
+                <div>
+                  <div class="schema-note"><strong>Request Body</strong></div>
+                  <pre>${esc(JSON.stringify(ex.request, null, 2))}</pre>
+                </div>
+              ` : ""}
+              ${ex.response !== undefined ? `
+                <div>
+                  <div class="schema-note"><strong>Response Body</strong></div>
+                  <pre>${esc(JSON.stringify(ex.response, null, 2))}</pre>
+                </div>
+              ` : ""}
+            </div>
+          </div>
+        ` : ""}
+
+        <div class="card">
+          <h2><span>调用示例（TypeScript SDK / cURL）</span><button class="copy-btn" id="copy-curl">复制 cURL</button></h2>
+          <div class="grid-2">
+            ${ex && ex.typescript ? `
+              <div>
+                <div class="schema-note"><strong>@morphz/sdk (TypeScript)</strong></div>
+                <pre>${esc(ex.typescript)}</pre>
+              </div>
+            ` : ""}
+            <div>
+              <div class="schema-note"><strong>cURL</strong></div>
+              <pre id="curl-code">${esc(curlSnippet)}</pre>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const copyBtn = document.getElementById("copy-curl");
+      if (copyBtn) {
+        copyBtn.onclick = () => {
+          navigator.clipboard?.writeText(curlSnippet);
+          copyBtn.textContent = "已复制";
+          setTimeout(() => { copyBtn.textContent = "复制 cURL"; }, 1200);
+        };
+      }
+    }
+
+    function renderAll() {
+      renderTopMeta();
+      renderScenarios();
+      renderQuickstart();
+      renderSidebar();
+      renderDetail();
+    }
+
+    document.getElementById("search").addEventListener("input", (e) => {
+      searchQuery = e.target.value || "";
+      if (searchQuery.trim() && activeScenario === "core") {
+        activeScenario = "all";
+      }
+      renderAll();
+    });
+
+    renderAll();
+  </script>
+</body>
+</html>

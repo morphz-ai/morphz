@@ -149,9 +149,19 @@ impl RecentDashboardEventIds {
 const AUTH_TICKET_TTL_SECS: u64 = 30;
 const MAX_ACTIVE_AUTH_TICKETS: usize = 1024;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Deserialize,
+    serde::Serialize,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
-enum AuthTicketPurpose {
+pub(crate) enum AuthTicketPurpose {
     #[default]
     Ws,
     Resource,
@@ -225,10 +235,77 @@ impl AuthTicketStore {
     }
 }
 
-#[derive(Default, serde::Deserialize)]
-struct IssueAuthTicketRequest {
+#[derive(Default, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct IssueAuthTicketRequest {
     #[serde(default)]
-    purpose: AuthTicketPurpose,
+    pub(crate) purpose: AuthTicketPurpose,
+}
+
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct IssueAuthTicketResponse {
+    pub(crate) ticket: String,
+    pub(crate) purpose: AuthTicketPurpose,
+    pub(crate) expires_in_secs: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct EnsureSelfPrincipalResponse {
+    pub(crate) principal_id: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct ApiErrorDetail {
+    pub(crate) code: String,
+    pub(crate) message: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct ApiErrorEnvelope {
+    pub(crate) error: ApiErrorDetail,
+}
+
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct SendMessageResponse {
+    pub(crate) accepted: bool,
+    pub(crate) duplicate: bool,
+    pub(crate) interrupted: bool,
+    pub(crate) dispatch_mode: crate::memory::MessageDispatchMode,
+    pub(crate) event_id: String,
+    pub(crate) client_message_id: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct SessionTimelineResponse {
+    pub(crate) entries: Vec<crate::memory::SessionTimelineItem>,
+    pub(crate) next_before: Option<SessionTimelineCursor>,
+    pub(crate) text_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lane: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct SessionEventsResponse {
+    pub(crate) events: Vec<Event>,
+    pub(crate) next_before_sequence: Option<u64>,
+    pub(crate) latest_sequence: Option<u64>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct SessionTurnThreadView {
+    pub(crate) thread_id: String,
+    pub(crate) session_id: String,
+    pub(crate) root_turn_id: String,
+    pub(crate) revision: u64,
+    pub(crate) kind: crate::memory::ThreadKind,
+    pub(crate) lifecycle: crate::memory::ThreadLifecycle,
+}
+
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct SessionListResponse {
+    #[serde(flatten)]
+    pub(crate) page: crate::memory::RuntimeDirectoryPage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) principal_id: Option<String>,
 }
 
 pub struct Server {
@@ -279,13 +356,13 @@ struct AppState {
     shutting_down: Arc<AtomicBool>,
 }
 
-#[derive(Default, serde::Deserialize)]
-struct AuthQuery {
-    ticket: Option<String>,
-    session_id: Option<String>,
-    principal_id: Option<String>,
+#[derive(Default, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct AuthQuery {
+    pub(crate) ticket: Option<String>,
+    pub(crate) session_id: Option<String>,
+    pub(crate) principal_id: Option<String>,
     #[serde(default)]
-    observe_model_requests: bool,
+    pub(crate) observe_model_requests: bool,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -356,15 +433,15 @@ struct UpdateEvaluationModelPolicyRequest {
     allowed_evaluation_models: Vec<String>,
 }
 
-#[derive(Default, serde::Deserialize)]
-struct SessionListQuery {
+#[derive(Default, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct SessionListQuery {
     #[serde(default)]
-    include_archived: bool,
-    cursor: Option<String>,
-    limit: Option<usize>,
-    context_id: Option<String>,
-    agent_id: Option<String>,
-    ids: Option<String>,
+    pub(crate) include_archived: bool,
+    pub(crate) cursor: Option<String>,
+    pub(crate) limit: Option<usize>,
+    pub(crate) context_id: Option<String>,
+    pub(crate) agent_id: Option<String>,
+    pub(crate) ids: Option<String>,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -386,20 +463,20 @@ struct OperatorPrincipalSessionsQuery {
     ids: Option<String>,
 }
 
-#[derive(Default, serde::Deserialize)]
-struct CreateSessionRequest {
-    id: Option<String>,
-    agent_id: Option<String>,
-    parent_session_id: Option<String>,
-    title: Option<String>,
-    mount: Option<ContextMountRequest>,
-    initial_evaluation: Option<crate::memory::InitialSessionEvaluation>,
-    context_sharing: Option<crate::memory::SessionContextSharing>,
+#[derive(Default, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct CreateSessionRequest {
+    pub(crate) id: Option<String>,
+    pub(crate) agent_id: Option<String>,
+    pub(crate) parent_session_id: Option<String>,
+    pub(crate) title: Option<String>,
+    pub(crate) mount: Option<ContextMountRequest>,
+    pub(crate) initial_evaluation: Option<crate::memory::InitialSessionEvaluation>,
+    pub(crate) context_sharing: Option<crate::memory::SessionContextSharing>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum ContextMountRequest {
+pub(crate) enum ContextMountRequest {
     ExistingContext {
         context_id: String,
     },
@@ -415,27 +492,27 @@ enum ContextMountRequest {
     },
 }
 
-#[derive(serde::Deserialize)]
-struct CreateAgentRequest {
-    id: Option<String>,
-    title: Option<String>,
-    root_context_id: Option<String>,
-    root_context_title: Option<String>,
-    initial_session_id: Option<String>,
-    initial_session_title: Option<String>,
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct CreateAgentRequest {
+    pub(crate) id: Option<String>,
+    pub(crate) title: Option<String>,
+    pub(crate) root_context_id: Option<String>,
+    pub(crate) root_context_title: Option<String>,
+    pub(crate) initial_session_id: Option<String>,
+    pub(crate) initial_session_title: Option<String>,
 }
 
-#[derive(serde::Deserialize)]
-struct CreateContextRequest {
-    id: Option<String>,
-    agent_id: Option<String>,
-    title: Option<String>,
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct CreateContextRequest {
+    pub(crate) id: Option<String>,
+    pub(crate) agent_id: Option<String>,
+    pub(crate) title: Option<String>,
 }
 
-#[derive(serde::Deserialize)]
-struct UpdateContextRequest {
-    title: Option<String>,
-    status: Option<SessionStatus>,
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct UpdateContextRequest {
+    pub(crate) title: Option<String>,
+    pub(crate) status: Option<SessionStatus>,
 }
 
 #[derive(serde::Deserialize)]
@@ -450,18 +527,20 @@ struct UpdateContextCapabilityBindingRequest {
     expected_revision: u64,
 }
 
-#[derive(Default, serde::Deserialize)]
+#[derive(Default, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct UpdateSessionRequest {
-    title: Option<String>,
-    status: Option<SessionStatus>,
-    model_alias: Option<String>,
-    reasoning_effort: Option<String>,
+pub(crate) struct UpdateSessionRequest {
+    pub(crate) title: Option<String>,
+    pub(crate) status: Option<SessionStatus>,
+    pub(crate) model_alias: Option<String>,
+    pub(crate) reasoning_effort: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
-enum SessionPermissionModePatch {
+pub(crate) enum SessionPermissionModePatch {
     Inherit,
     RequestApproval,
     AutoReview,
@@ -469,77 +548,77 @@ enum SessionPermissionModePatch {
     Custom,
 }
 
-#[derive(Default, serde::Deserialize)]
+#[derive(Default, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct UpdateSessionPolicyRequest {
-    permission_mode: Option<SessionPermissionModePatch>,
-    sandbox_mode: Option<crate::permission::SandboxMode>,
+pub(crate) struct UpdateSessionPolicyRequest {
+    pub(crate) permission_mode: Option<SessionPermissionModePatch>,
+    pub(crate) sandbox_mode: Option<crate::permission::SandboxMode>,
     /// `"inherit"` (or empty string) restores Runtime inheritance; a concrete id
     /// becomes the destination for subsequently-created Dialogue Threads only.
-    default_target_id: Option<String>,
-    context_sharing: Option<crate::memory::SessionContextSharing>,
+    pub(crate) default_target_id: Option<String>,
+    pub(crate) context_sharing: Option<crate::memory::SessionContextSharing>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SendMessageRequest {
+pub(crate) struct SendMessageRequest {
     #[serde(default)]
-    response_annotations: Option<crate::response_annotations::Protocol>,
+    pub(crate) response_annotations: Option<crate::response_annotations::Protocol>,
     #[serde(default)]
-    input_destination: Option<crate::steering::InputDestination>,
-    text: String,
-    client_message_id: Option<String>,
+    pub(crate) input_destination: Option<crate::steering::InputDestination>,
+    pub(crate) text: String,
+    pub(crate) client_message_id: Option<String>,
     #[serde(default)]
-    attachments: Vec<IncomingMessageAttachment>,
+    pub(crate) attachments: Vec<IncomingMessageAttachment>,
     #[serde(default)]
-    staged_attachment_ids: Vec<String>,
+    pub(crate) staged_attachment_ids: Vec<String>,
     #[serde(default)]
-    references: Vec<crate::sdk::MessageReferenceInput>,
+    pub(crate) references: Vec<crate::sdk::MessageReferenceInput>,
     #[serde(default)]
-    harness: Option<crate::harness::ExactHarnessRef>,
+    pub(crate) harness: Option<crate::harness::ExactHarnessRef>,
     #[serde(default)]
-    dispatch_mode: Option<crate::memory::MessageDispatchMode>,
+    pub(crate) dispatch_mode: Option<crate::memory::MessageDispatchMode>,
     /// Optional one-shot model route for this message's Evaluation. This does
     /// not change the Session's default model.
     #[serde(default)]
-    model_alias: Option<String>,
+    pub(crate) model_alias: Option<String>,
     /// Optional one-shot reasoning level for this message's Evaluation.
     #[serde(default)]
-    reasoning_effort: Option<String>,
+    pub(crate) reasoning_effort: Option<String>,
     /// Optional one-shot physical destination for this Dialogue Thread.
     #[serde(default)]
-    target_id: Option<String>,
+    pub(crate) target_id: Option<String>,
 }
 
-#[derive(serde::Deserialize)]
-struct IncomingMessageAttachment {
-    name: String,
-    media_type: String,
-    data_base64: String,
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct IncomingMessageAttachment {
+    pub(crate) name: String,
+    pub(crate) media_type: String,
+    pub(crate) data_base64: String,
 }
 
-#[derive(serde::Deserialize)]
-struct CreateMessageAttachmentStageRequest {
-    stage_id: Option<String>,
-    client_message_id: String,
-    name: String,
-    media_type: String,
-    size_bytes: u64,
-    expected_sha256: Option<String>,
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct CreateMessageAttachmentStageRequest {
+    pub(crate) stage_id: Option<String>,
+    pub(crate) client_message_id: String,
+    pub(crate) name: String,
+    pub(crate) media_type: String,
+    pub(crate) size_bytes: u64,
+    pub(crate) expected_sha256: Option<String>,
 }
 
-#[derive(serde::Deserialize)]
-struct MessageAttachmentStagesQuery {
-    cursor: Option<String>,
-    limit: Option<usize>,
-    client_message_id: Option<String>,
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct MessageAttachmentStagesQuery {
+    pub(crate) cursor: Option<String>,
+    pub(crate) limit: Option<usize>,
+    pub(crate) client_message_id: Option<String>,
 }
 
-#[derive(serde::Deserialize)]
-struct RetryDialogueTurnRequest {
-    expected_thread_revision: u64,
-    expected_result_event_id: String,
-    retry_request_id: Option<String>,
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct RetryDialogueTurnRequest {
+    pub(crate) expected_thread_revision: u64,
+    pub(crate) expected_result_event_id: String,
+    pub(crate) retry_request_id: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -737,10 +816,10 @@ struct ControlThreadRequest {
     expected_revision: u64,
     reason: Option<String>,
 }
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct CancelSessionTurnRequest {
-    expected_revision: u64,
+pub(crate) struct CancelSessionTurnRequest {
+    pub(crate) expected_revision: u64,
 }
 
 #[derive(serde::Deserialize)]
@@ -917,30 +996,30 @@ struct ProductPageHttpQuery {
     limit: Option<usize>,
 }
 
-#[derive(Default, serde::Deserialize)]
-struct EventQuery {
+#[derive(Default, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct EventQuery {
     #[serde(default)]
-    head_only: bool,
-    lane: Option<String>,
-    principal_id: Option<String>,
-    after_sequence: Option<u64>,
-    before_sequence: Option<u64>,
-    root_turn_id: Option<String>,
-    attempt_id: Option<String>,
+    pub(crate) head_only: bool,
+    pub(crate) lane: Option<String>,
+    pub(crate) principal_id: Option<String>,
+    pub(crate) after_sequence: Option<u64>,
+    pub(crate) before_sequence: Option<u64>,
+    pub(crate) root_turn_id: Option<String>,
+    pub(crate) attempt_id: Option<String>,
     #[serde(default)]
-    conversation_only: bool,
-    limit: Option<usize>,
+    pub(crate) conversation_only: bool,
+    pub(crate) limit: Option<usize>,
 }
 
-#[derive(Default, serde::Deserialize)]
-struct SessionTimelineHttpQuery {
-    principal_id: Option<String>,
-    before_time_micros: Option<i64>,
-    before_entry_id: Option<String>,
+#[derive(Default, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct SessionTimelineHttpQuery {
+    pub(crate) principal_id: Option<String>,
+    pub(crate) before_time_micros: Option<i64>,
+    pub(crate) before_entry_id: Option<String>,
     #[serde(default)]
-    text_only: bool,
-    limit: Option<usize>,
-    lane: Option<String>,
+    pub(crate) text_only: bool,
+    pub(crate) limit: Option<usize>,
+    pub(crate) lane: Option<String>,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -2238,11 +2317,11 @@ async fn handle_issue_auth_ticket(
         Ok(ticket) => {
             let mut response = (
                 StatusCode::OK,
-                Json(json!({
-                    "ticket": ticket,
-                    "purpose": request.purpose,
-                    "expires_in_secs": AUTH_TICKET_TTL_SECS,
-                })),
+                Json(IssueAuthTicketResponse {
+                    ticket,
+                    purpose: request.purpose,
+                    expires_in_secs: AUTH_TICKET_TTL_SECS,
+                }),
             )
                 .into_response();
             response.headers_mut().insert(
@@ -4591,12 +4670,12 @@ fn error_response(status: StatusCode, message: impl Into<String>) -> axum::respo
     };
     (
         status,
-        Json(json!({
-            "error": {
-                "code": code,
-                "message": public_message,
-            }
-        })),
+        Json(ApiErrorEnvelope {
+            error: ApiErrorDetail {
+                code: code.to_string(),
+                message: public_message,
+            },
+        }),
     )
         .into_response()
 }
@@ -5053,13 +5132,13 @@ async fn handle_list_agents(
     .await
 }
 
-#[derive(Default, Debug, serde::Deserialize)]
-struct CustomQuery {
-    cursor: Option<String>,
-    limit: Option<usize>,
+#[derive(Default, Debug, serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct CustomQuery {
+    pub(crate) cursor: Option<String>,
+    pub(crate) limit: Option<usize>,
     /// Optional immutable authoring revision; absence reads the current head.
-    revision: Option<u64>,
-    principal_scope: Option<String>,
+    pub(crate) revision: Option<u64>,
+    pub(crate) principal_scope: Option<String>,
 }
 
 fn custom_operator_routes() -> Router<Arc<AppState>> {
@@ -5126,7 +5205,10 @@ async fn handle_ensure_self_principal(
         }
     };
     match state.sdk.ensure_authenticated_principal(principal).await {
-        Ok(principal) => Json(json!({"principal_id":principal.id})).into_response(),
+        Ok(principal) => Json(EnsureSelfPrincipalResponse {
+            principal_id: principal.id,
+        })
+        .into_response(),
         Err(error) => sdk_error_response(error),
     }
 }
@@ -9205,14 +9287,14 @@ async fn handle_send_message(
             let trace_id = receipt.event_id.clone();
             let mut response = (
                 status,
-                Json(json!({
-                    "accepted": true,
-                    "duplicate": receipt.duplicate,
-                    "interrupted": receipt.interrupted,
-                    "dispatch_mode": receipt.dispatch_mode,
-                    "event_id": receipt.event_id,
-                    "client_message_id": receipt.client_message_id,
-                })),
+                Json(SendMessageResponse {
+                    accepted: true,
+                    duplicate: receipt.duplicate,
+                    interrupted: receipt.interrupted,
+                    dispatch_mode: receipt.dispatch_mode,
+                    event_id: receipt.event_id,
+                    client_message_id: receipt.client_message_id,
+                }),
             )
                 .into_response();
             if let Ok(value) = HeaderValue::from_str(&trace_id) {
@@ -9580,11 +9662,11 @@ async fn handle_get_session_events(
                 .then(|| events.first().and_then(|event| event.sequence))
                 .flatten();
             let latest_sequence = events.iter().filter_map(|event| event.sequence).max();
-            Json(json!({
-                "events": events,
-                "next_before_sequence": next_before_sequence,
-                "latest_sequence": latest_sequence,
-            }))
+            Json(SessionEventsResponse {
+                events,
+                next_before_sequence,
+                latest_sequence,
+            })
             .into_response()
         }
         Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
@@ -9743,11 +9825,12 @@ async fn handle_get_session_timeline(
                         visible_at_micros: entry.visible_at_micros,
                         entry_id: entry.entry_id.clone(),
                     });
-            let mut response =
-                json!({"entries":entries,"next_before":next_before,"text_only":query.text_only});
-            if let Some(lane) = query.lane {
-                response["lane"] = json!(lane);
-            }
+            let response = SessionTimelineResponse {
+                entries,
+                next_before,
+                text_only: query.text_only,
+                lane: query.lane,
+            };
             Json(response).into_response()
         }
         Err(error) => {
@@ -10318,10 +10401,22 @@ async fn handle_get_session_context_encoding(
     }
 }
 
+impl SessionTurnThreadView {
+    pub(crate) fn from_thread(thread: &crate::memory::ThreadRecord) -> Self {
+        Self {
+            thread_id: thread.id.clone(),
+            session_id: thread.session_id.clone(),
+            root_turn_id: thread.root_turn_id.clone(),
+            revision: thread.revision,
+            kind: thread.kind,
+            lifecycle: thread.lifecycle,
+        }
+    }
+}
+
 fn session_turn_thread_view(thread: &crate::memory::ThreadRecord) -> Value {
-    json!({"thread_id": thread.id, "session_id": thread.session_id,
-        "root_turn_id": thread.root_turn_id, "revision": thread.revision,
-        "kind": thread.kind, "lifecycle": thread.lifecycle})
+    serde_json::to_value(SessionTurnThreadView::from_thread(thread))
+        .expect("SessionTurnThreadView is serializable")
 }
 
 async fn handle_create_session_schedule(
@@ -11034,13 +11129,13 @@ async fn handle_cancel_delegation(
     }
 }
 
-#[derive(serde::Deserialize)]
-struct WebSocketReadQuery {
-    lane: Option<String>,
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct WebSocketReadQuery {
+    pub(crate) lane: Option<String>,
     #[serde(flatten)]
-    auth: AuthQuery,
+    pub(crate) auth: AuthQuery,
     #[serde(default)]
-    changes_only: bool,
+    pub(crate) changes_only: bool,
 }
 
 async fn handle_ws_upgrade(
@@ -23532,6 +23627,89 @@ account = "xai-account"
             .await
             .unwrap();
         assert_eq!(new_turn_cancel.status(), StatusCode::NOT_FOUND);
+
+        server.shutdown(Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_session_title_patch_does_not_overwrite_isolated_policy() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let (_state, runtime) =
+            test_state_at_with_workers(&temp.path().join("concurrent_patch.sqlite"), true).await;
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let addr = format!("127.0.0.1:{port}");
+        let base_url = format!("http://{addr}");
+        let server = Server::new(
+            runtime,
+            ServerDefaults {
+                agent_id: "agent-test".into(),
+                context_id: "context-test".into(),
+            },
+        )
+        .with_identity(ServerIdentityConfig {
+            mode: ServerIdentityMode::TrustedGateway,
+            provider_id: "concurrent-gw".into(),
+            service_token_env: "MORPHZ_CONCURRENT_GW_TEST".into(),
+        });
+        server
+            .start_with_auth_tokens(
+                &addr,
+                Some("dash-secret-token".into()),
+                Some("gw-secret-token".into()),
+            )
+            .await
+            .unwrap();
+        let client = reqwest::Client::new();
+
+        for i in 0..10 {
+            let sid = format!("sess-http-race-{i}");
+            let create_resp = client
+                .post(format!("{base_url}/api/sessions"))
+                .bearer_auth("gw-secret-token")
+                .header("x-morphz-principal", "alice")
+                .json(&json!({"id": sid, "title": format!("Initial-{i}")}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(create_resp.status(), StatusCode::CREATED);
+
+            let patch_policy_req = client
+                .patch(format!("{base_url}/api/sessions/{sid}/policy"))
+                .bearer_auth("gw-secret-token")
+                .header("x-morphz-principal", "alice")
+                .json(&json!({"context_sharing": "isolated"}))
+                .send();
+            let patch_title_req = client
+                .patch(format!("{base_url}/api/sessions/{sid}"))
+                .bearer_auth("gw-secret-token")
+                .header("x-morphz-principal", "alice")
+                .json(&json!({"title": "Renamed concurrently"}))
+                .send();
+            let (policy_resp, title_resp) = tokio::join!(patch_policy_req, patch_title_req);
+            assert_eq!(policy_resp.unwrap().status(), StatusCode::OK);
+            assert_eq!(title_resp.unwrap().status(), StatusCode::OK);
+
+            let get_resp = client
+                .get(format!("{base_url}/api/sessions/{sid}"))
+                .bearer_auth("gw-secret-token")
+                .header("x-morphz-principal", "alice")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(get_resp.status(), StatusCode::OK);
+            let session_json: serde_json::Value = get_resp.json().await.unwrap();
+            assert_eq!(
+                session_json["title"], "Renamed concurrently",
+                "title must reflect concurrent PATCH /api/sessions/{sid}"
+            );
+            assert_eq!(
+                session_json["context_sharing"], "isolated",
+                "concurrent title update must not overwrite isolated policy on {sid}"
+            );
+        }
 
         server.shutdown(Duration::from_secs(1)).await;
     }

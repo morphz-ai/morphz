@@ -533,14 +533,16 @@ pub fn canonicalize_recall_document(mut document: RecallDocument) -> RecallDocum
     document
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
     Active,
     Archived,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(
+    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionAttentionState {
     #[default]
@@ -557,7 +559,7 @@ impl SessionAttentionState {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct AgentRecord {
     pub id: String,
     pub title: String,
@@ -581,7 +583,7 @@ pub struct AgentBootstrapRecord {
     pub initial_session: SessionRecord,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct CognitiveContextRecord {
     pub id: String,
     pub agent_id: String,
@@ -1401,7 +1403,7 @@ impl SessionStatus {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct SessionRecord {
     pub id: String,
     pub agent_id: String,
@@ -1459,7 +1461,9 @@ pub struct SessionRecord {
     pub attention_event_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionContextSharing {
     #[default]
@@ -1478,7 +1482,7 @@ impl SessionContextSharing {
 
 /// Runtime-authoritative identity. A Principal is stable across Sessions and
 /// is never inferred from message text or an LLM-generated Frame.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct PrincipalRecord {
     pub id: String,
     pub provider_id: String,
@@ -1540,7 +1544,7 @@ pub struct ContextSessionCount {
     pub last_activity_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionMountKind {
     ExistingContext,
@@ -1573,7 +1577,9 @@ pub struct NewSession {
 /// Initial Session defaults, committed with its first Principal binding.
 /// These are not per-Thread overrides or an instruction to update an existing
 /// Session when a creation receipt is retried.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq, schemars::JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct InitialSessionEvaluation {
     pub model_alias: Option<String>,
@@ -2090,7 +2096,7 @@ pub enum DeliveryFlushCommit {
 /// The configured default is resolved at ingress. Persisted Events therefore
 /// always carry one of these explicit modes and remain replayable even if the
 /// process configuration changes later.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageDispatchMode {
     /// Replace a still-thinking DialogueTurn, including one suspended at a
@@ -4383,7 +4389,7 @@ pub fn thread_terminal_barrier_event(
 
 /// Durable authorization state for one exact Execution Job capability request.
 /// Pending human approval has no Runtime timeout and survives process restart.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalStatus {
     PendingAuto,
@@ -4704,7 +4710,7 @@ pub struct ActivationSignalRecord {
 /// attempts and tool wakeups produced while completing the same root turn.
 /// Attempts are replaceable execution records; this is the stable scheduling
 /// and delivery identity.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadKind {
     DialogueTurn,
@@ -4926,7 +4932,7 @@ impl ThreadSupervision {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadLifecycle {
     Open,

@@ -45,7 +45,7 @@ pub struct RequestUserInput {
     pub questions: Vec<UserInputQuestion>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UserInputAnswer {
     pub question_id: String,

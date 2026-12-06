@@ -10754,6 +10754,58 @@ impl SqliteStore {
     }
 }
 
+fn build_update_session_query<'a>(
+    id: &'a str,
+    update: SessionUpdate,
+    now: String,
+) -> QueryBuilder<'a, Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new("UPDATE sessions SET ");
+    {
+        let mut separated = query.separated(", ");
+        if let Some(title) = update.title {
+            separated.push("title = ").push_bind_unseparated(title);
+        }
+        if let Some(status) = update.status {
+            separated
+                .push("status = ")
+                .push_bind_unseparated(status.as_str());
+        }
+        if let Some(model_alias) = update.model_alias {
+            separated
+                .push("model_alias = ")
+                .push_bind_unseparated(model_alias);
+        }
+        if let Some(reasoning_effort) = update.reasoning_effort {
+            separated
+                .push("reasoning_effort = ")
+                .push_bind_unseparated(reasoning_effort);
+        }
+        if let Some(permission_mode) = update.permission_mode {
+            separated
+                .push("permission_mode = ")
+                .push_bind_unseparated(permission_mode.map(|mode| mode.as_str()));
+        }
+        if let Some(sandbox_mode) = update.sandbox_mode {
+            separated
+                .push("sandbox_mode = ")
+                .push_bind_unseparated(sandbox_mode.map(|mode| mode.as_str()));
+        }
+        if let Some(default_target_id) = update.default_target_id {
+            separated
+                .push("default_target_id = ")
+                .push_bind_unseparated(default_target_id);
+        }
+        if let Some(context_sharing) = update.context_sharing {
+            separated
+                .push("context_sharing = ")
+                .push_bind_unseparated(context_sharing.as_str());
+        }
+        separated.push("updated_at = ").push_bind_unseparated(now);
+    }
+    query.push(" WHERE id = ").push_bind(id);
+    query
+}
+
 #[async_trait::async_trait]
 impl SessionDirectoryStore for SqliteStore {
     async fn ensure_principal(
@@ -11941,36 +11993,14 @@ impl SessionDirectoryStore for SqliteStore {
         {
             return self.get_session(id).await;
         }
-        let existing = match self.get_session(id).await? {
-            Some(existing) => existing,
-            None => return Ok(None),
-        };
-        let title = update.title.unwrap_or(existing.title);
-        let status = update.status.unwrap_or(existing.status);
-        let model_alias = update.model_alias.unwrap_or(existing.model_alias);
-        let reasoning_effort = update.reasoning_effort.unwrap_or(existing.reasoning_effort);
-        let permission_mode = update.permission_mode.unwrap_or(existing.permission_mode);
-        let sandbox_mode = update.sandbox_mode.unwrap_or(existing.sandbox_mode);
-        let default_target_id = update
-            .default_target_id
-            .unwrap_or(existing.default_target_id);
-        let context_sharing = update.context_sharing.unwrap_or(existing.context_sharing);
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-        sqlx::query(
-            "UPDATE sessions SET title = ?, status = ?, model_alias = ?, reasoning_effort = ?, permission_mode = ?, sandbox_mode = ?, default_target_id = ?, context_sharing = ?, updated_at = ? WHERE id = ?",
-        )
-            .bind(title)
-            .bind(status.as_str())
-            .bind(model_alias)
-            .bind(reasoning_effort)
-            .bind(permission_mode.map(|mode| mode.as_str()))
-            .bind(sandbox_mode.map(|mode| mode.as_str()))
-            .bind(default_target_id)
-            .bind(context_sharing.as_str())
-            .bind(now)
-            .bind(id)
+        let result = build_update_session_query(id, update, now)
+            .build()
             .execute(&self.pool)
             .await?;
+        if result.rows_affected() == 0 {
+            return Ok(None);
+        }
         self.get_session(id).await
     }
 
@@ -47491,6 +47521,209 @@ mod tests {
                 .unwrap(),
             readable_page
         );
+    }
+
+    #[tokio::test]
+    async fn update_session_only_writes_requested_columns_and_preserves_concurrent_isolation() {
+        use sqlx::Execute;
+        use std::sync::Arc;
+
+        let mut query = build_update_session_query(
+            "sess-sql-check",
+            SessionUpdate {
+                title: Some("Renamed".into()),
+                ..Default::default()
+            },
+            "2026-12-06T00:00:00Z".into(),
+        );
+        let sql = query.build().sql().to_string();
+        assert_eq!(
+            sql,
+            "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?"
+        );
+        for omitted in [
+            "context_sharing",
+            "status",
+            "model_alias",
+            "reasoning_effort",
+            "permission_mode",
+            "sandbox_mode",
+            "default_target_id",
+        ] {
+            assert!(
+                !sql.contains(omitted),
+                "title-only update must not touch `{omitted}`: {sql}"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("partial_session_update.sqlite");
+        let store = Arc::new(SqliteStore::new(db_path.to_str().unwrap()).await.unwrap());
+        store
+            .create_agent(NewAgent {
+                id: "agent-partial".into(),
+                title: "Agent".into(),
+                root_context_id: "ctx-partial".into(),
+            })
+            .await
+            .unwrap();
+        store
+            .create_context(NewCognitiveContext {
+                id: "ctx-partial".into(),
+                agent_id: "agent-partial".into(),
+                title: "Context".into(),
+            })
+            .await
+            .unwrap();
+
+        // Missing session returns Ok(None) rather than creating or failing.
+        assert!(store
+            .update_session(
+                "missing-session",
+                SessionUpdate {
+                    title: Some("Nope".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .is_none());
+
+        // Trigger fails if a title-only update attempts to write `context_sharing`.
+        store
+            .ensure_principal(crate::memory::NewPrincipal {
+                id: "p-partial".into(),
+                provider_id: "test".into(),
+                assurance: "verified".into(),
+                display_name: None,
+            })
+            .await
+            .unwrap();
+        store
+            .create_session_for_principal_with_options(
+                NewSession {
+                    id: "sess-isolated-trigger".into(),
+                    agent_id: "agent-partial".into(),
+                    context_id: "ctx-partial".into(),
+                    parent_session_id: None,
+                    title: "Initial".into(),
+                    mount_kind: SessionMountKind::NewBlankContext,
+                },
+                "p-partial",
+                crate::memory::InitialSessionOptions {
+                    evaluation: crate::memory::InitialSessionEvaluation {
+                        model_alias: Some("model-a".into()),
+                        reasoning_effort: None,
+                    },
+                    context_sharing: SessionContextSharing::Isolated,
+                },
+            )
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER forbid_context_sharing_rewrite
+             BEFORE UPDATE OF context_sharing ON sessions
+             WHEN NEW.id = 'sess-isolated-trigger'
+             BEGIN
+                 SELECT RAISE(ABORT, 'unexpected context_sharing write');
+             END;",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+
+        let renamed = store
+            .update_session(
+                "sess-isolated-trigger",
+                SessionUpdate {
+                    title: Some("Renamed Title".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .expect("session exists");
+        assert_eq!(renamed.title, "Renamed Title");
+        assert_eq!(renamed.context_sharing, SessionContextSharing::Isolated);
+        assert_eq!(renamed.model_alias.as_deref(), Some("model-a"));
+
+        // Nullable clear `Some(None)` clears `model_alias` while preserving `title` and `context_sharing`.
+        let cleared = store
+            .update_session(
+                "sess-isolated-trigger",
+                SessionUpdate {
+                    model_alias: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .expect("session exists");
+        assert_eq!(cleared.title, "Renamed Title");
+        assert_eq!(cleared.model_alias, None);
+        assert_eq!(cleared.context_sharing, SessionContextSharing::Isolated);
+
+        // Concurrent title updates and isolation updates across 20 sessions must never overwrite each other.
+        for i in 0..20 {
+            let sid = format!("sess-race-{i}");
+            store
+                .create_session(NewSession {
+                    id: sid,
+                    agent_id: "agent-partial".into(),
+                    context_id: "ctx-partial".into(),
+                    parent_session_id: None,
+                    title: format!("Initial-{i}"),
+                    mount_kind: SessionMountKind::ExistingContext,
+                })
+                .await
+                .unwrap();
+            let s_iso = Arc::clone(&store);
+            let s_title = Arc::clone(&store);
+            let sid_iso = format!("sess-race-{i}");
+            let sid_title = format!("sess-race-{i}");
+            let expected_title = format!("Concurrent-{i}");
+            let (res_iso, res_title) = tokio::join!(
+                async move {
+                    s_iso
+                        .update_session(
+                            &sid_iso,
+                            SessionUpdate {
+                                context_sharing: Some(SessionContextSharing::Isolated),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                },
+                async move {
+                    s_title
+                        .update_session(
+                            &sid_title,
+                            SessionUpdate {
+                                title: Some(expected_title),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                }
+            );
+            assert!(res_iso.unwrap().is_some());
+            assert!(res_title.unwrap().is_some());
+            let final_session = store
+                .get_session(&format!("sess-race-{i}"))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                final_session.title,
+                format!("Concurrent-{i}"),
+                "concurrent isolation update must preserve title for sess-race-{i}"
+            );
+            assert_eq!(
+                final_session.context_sharing,
+                SessionContextSharing::Isolated,
+                "concurrent title update must not revert isolated context_sharing for sess-race-{i}"
+            );
+        }
     }
 }
 

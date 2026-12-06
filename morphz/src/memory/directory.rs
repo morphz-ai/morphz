@@ -124,7 +124,7 @@ impl RuntimeDirectoryQuery {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RuntimeDirectoryPage {
     pub agents: Vec<AgentRecord>,
     pub contexts: Vec<CognitiveContextRecord>,

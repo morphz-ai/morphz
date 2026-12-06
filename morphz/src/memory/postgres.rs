@@ -11283,6 +11283,110 @@ mod tests {
             .unwrap();
         admin.close().await;
     }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated PostgreSQL test database"]
+    async fn update_session_concurrent_title_and_isolation_postgres() {
+        use super::PostgresStore;
+        use crate::memory::{
+            NewAgent, NewCognitiveContext, NewSession, SessionContextSharing,
+            SessionDirectoryStore, SessionMountKind, SessionUpdate,
+        };
+        use std::sync::Arc;
+
+        let url = std::env::var("MORPHZ_TEST_POSTGRES_URL").expect("dedicated PostgreSQL required");
+        let schema = format!(
+            "morphz_session_patch_{}_{}",
+            std::process::id(),
+            chrono::Utc::now()
+                .timestamp_nanos_opt()
+                .unwrap()
+                .unsigned_abs()
+        );
+        let admin = sqlx::PgPool::connect(&url).await.unwrap();
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let sep = if url.contains('?') { '&' } else { '?' };
+        let scoped = format!("{url}{sep}options=-csearch_path%3D{schema}%2Cpublic");
+        let store = Arc::new(PostgresStore::new(&scoped, 4).await.unwrap());
+        store
+            .create_agent(NewAgent {
+                id: "pg-partial-agent".into(),
+                title: "Agent".into(),
+                root_context_id: "pg-partial-ctx".into(),
+            })
+            .await
+            .unwrap();
+        store
+            .create_context(NewCognitiveContext {
+                id: "pg-partial-ctx".into(),
+                agent_id: "pg-partial-agent".into(),
+                title: "Context".into(),
+            })
+            .await
+            .unwrap();
+
+        for i in 0..10 {
+            let sid = format!("pg-sess-race-{i}");
+            store
+                .create_session(NewSession {
+                    id: sid.clone(),
+                    agent_id: "pg-partial-agent".into(),
+                    context_id: "pg-partial-ctx".into(),
+                    parent_session_id: None,
+                    title: format!("Initial-{i}"),
+                    mount_kind: SessionMountKind::ExistingContext,
+                })
+                .await
+                .unwrap();
+            let s_iso = Arc::clone(&store);
+            let s_title = Arc::clone(&store);
+            let sid_iso = sid.clone();
+            let sid_title = sid.clone();
+            let expected_title = format!("Concurrent-{i}");
+            let (res_iso, res_title) = tokio::join!(
+                async move {
+                    s_iso
+                        .update_session(
+                            &sid_iso,
+                            SessionUpdate {
+                                context_sharing: Some(SessionContextSharing::Isolated),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                },
+                async move {
+                    s_title
+                        .update_session(
+                            &sid_title,
+                            SessionUpdate {
+                                title: Some(expected_title),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                }
+            );
+            assert!(res_iso.unwrap().is_some());
+            assert!(res_title.unwrap().is_some());
+            let final_session = store.get_session(&sid).await.unwrap().unwrap();
+            assert_eq!(final_session.title, format!("Concurrent-{i}"));
+            assert_eq!(
+                final_session.context_sharing,
+                SessionContextSharing::Isolated
+            );
+        }
+
+        store.pool.close().await;
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
+    }
 }
 
 #[cfg(test)]

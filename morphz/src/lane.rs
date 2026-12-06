@@ -38,7 +38,7 @@ pub struct MessageChunk {
     pub next_offset: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LaneAnchor {
     pub key: String,
@@ -75,7 +75,7 @@ impl LaneAnchor {
 
 /// The first command ID is the lane identity. Subsequent commands name
 /// that accepted input; they cannot replace its anchor or publication choice.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LaneInput {
     pub id: String,

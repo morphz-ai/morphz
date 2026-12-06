@@ -48,7 +48,7 @@ pub const TYPE_RUNTIME_WAKE: &str = "runtime_wake";
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 // An Event is an immutable occurrence in episodic memory.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct Event {
     pub id: String,
     /// Stable, monotonically increasing physical insertion order in the Event Store. It is absent

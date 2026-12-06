@@ -16,7 +16,7 @@ pub(crate) fn conflict(message: &str) -> Box<dyn std::error::Error + Send + Sync
     ))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InputDestination {
     Thread {

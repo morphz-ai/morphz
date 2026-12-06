@@ -317,7 +317,9 @@ fn persisted_work_calls(bundle: &PersistedAnnotations, event: &Event) -> Vec<Too
 /// Disabled means no metadata protocol, not a historical response variant.
 pub const CONTRACT: &str = crate::session_io::response::CONTRACT;
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
     #[default]

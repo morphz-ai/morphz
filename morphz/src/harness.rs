@@ -27,7 +27,7 @@ pub struct HarnessDescriptor {
 /// Public, transport-safe reference to one exact installed Harness package.
 /// The Runtime deliberately does not resolve floating versions such as
 /// `latest`, because a durable Evaluation must remain reproducible.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ExactHarnessRef {
     pub id: String,
     pub version: String,

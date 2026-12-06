@@ -27,7 +27,7 @@ impl std::fmt::Display for SessionApprovalError {
 }
 impl std::error::Error for SessionApprovalError {}
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionApprovalChoice {
     AllowOnce,
@@ -50,14 +50,14 @@ impl SessionApprovalChoice {
 }
 
 /// The client chooses only a lifetime, never paths, identity, or a Permission Profile.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionApprovalCommand {
     pub expected_revision: u64,
     pub decision: SessionApprovalChoice,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionApprovalView {
     pub id: String,
     pub revision: u64,
@@ -75,7 +75,7 @@ pub struct SessionApprovalView {
     pub decided_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionApprovalPage {
     pub approvals: Vec<SessionApprovalView>,
     /// Compatibility field; `next_cursor` allows older requests without deciding the head.

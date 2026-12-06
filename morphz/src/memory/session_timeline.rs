@@ -9,13 +9,13 @@ use crate::event::Event;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct SessionTimelineCursor {
     pub visible_at_micros: i64,
     pub entry_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct SessionTimelineItem {
     /// A scoped SQL byte window stopped before the requested row budget.
     #[serde(default, skip_serializing_if = "is_false")]
