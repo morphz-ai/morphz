@@ -13645,13 +13645,13 @@ impl Orchestrator {
                     activation.id
                 )
             })?;
-        let activation_model_alias = bound_activation.model_alias.ok_or_else(|| {
+        let activation_model_alias = bound_activation.model_alias.clone().ok_or_else(|| {
             format!(
                 "Thread Activation '{}' failed to persist its model binding",
                 activation.id
             )
         })?;
-        let activation_reasoning_effort = bound_activation.reasoning_effort.ok_or_else(|| {
+        let activation_reasoning_effort = bound_activation.reasoning_effort.clone().ok_or_else(|| {
             format!(
                 "Thread Activation '{}' failed to persist its reasoning policy",
                 activation.id
@@ -13976,7 +13976,7 @@ impl Orchestrator {
         let mut context = self
             .build_activation_context(
                 &context_id,
-                activation,
+                &bound_activation,
                 &HashSet::new(),
                 Some(&activation_model_alias),
                 selected_input.as_ref(),
@@ -14012,7 +14012,7 @@ impl Orchestrator {
             context = self
                 .build_activation_context(
                     &context_id,
-                    activation,
+                    &bound_activation,
                     &continuation.delivered_output_ids,
                     Some(&activation_model_alias),
                     selected_input.as_ref(),
@@ -14343,7 +14343,7 @@ impl Orchestrator {
             let mut recovery_context = self
                 .build_activation_context(
                     &context_id,
-                    activation,
+                    &bound_activation,
                     &HashSet::new(),
                     Some(&activation_model_alias),
                     selected_input.as_ref(),
@@ -15482,7 +15482,7 @@ impl Orchestrator {
                         let mut recovery_context = self
                             .build_activation_context(
                                 &context_id,
-                                activation,
+                                &bound_activation,
                                 &HashSet::new(),
                                 Some(&activation_model_alias),
                                 selected_input.as_ref(),
@@ -15751,7 +15751,7 @@ impl Orchestrator {
                     let mut recovery_context = self
                         .build_activation_context(
                             &context_id,
-                            activation,
+                            &bound_activation,
                             &HashSet::new(),
                             Some(&activation_model_alias),
                             selected_input.as_ref(),

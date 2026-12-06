@@ -4393,6 +4393,12 @@ impl ContextEngine {
                 activation_root_event.as_ref(),
                 activation_trigger_event.as_ref(),
             );
+            if let Some(bound_model) = evaluation_model_alias
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+            {
+                focus.model_alias = Some(bound_model.to_string());
+            }
             if !self.principal_first_seen_cues {
                 focus.principal_first_seen_in_context = false;
                 focus.principal_encounter_id = None;
@@ -10304,6 +10310,14 @@ fn render_context(input: ContextRenderInput<'_>) -> String {
                     "principals",
                     entry.principal_ids.iter().map(atom).collect(),
                 ));
+                if let Some(model_alias) = session
+                    .model_alias
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|model| !model.is_empty())
+                {
+                    fields.push(pair("model", atom(model_alias)));
+                }
                 if let Some(parent) = &session.parent_session_id {
                     fields.push(pair("parent-session", atom(parent)));
                 }
@@ -10557,34 +10571,53 @@ fn render_context(input: ContextRenderInput<'_>) -> String {
     if let Some(capabilities) = render_cognitive_capabilities(capability_bindings) {
         context.push(capabilities);
     }
+    let active_session_route = sessions
+        .iter()
+        .find(|entry| entry.session.id == active_session_id)
+        .and_then(|entry| entry.session.model_alias.as_deref())
+        .map(str::trim)
+        .filter(|model| !model.is_empty());
+    let active_route = activation
+        .and_then(|evaluation| evaluation.model_alias.as_deref())
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .or(active_session_route)
+        .or_else(|| {
+            (!evaluation_model_policy.primary.is_empty())
+                .then_some(evaluation_model_policy.primary.as_str())
+        });
+    let mut model_selection_fields = vec![
+        pair(
+            "default",
+            atom(if evaluation_model_policy.primary.is_empty() {
+                "unknown"
+            } else {
+                &evaluation_model_policy.primary
+            }),
+        ),
+        list(
+            "agent-allowed",
+            evaluation_model_policy
+                .agent_allowed
+                .iter()
+                .map(atom)
+                .collect(),
+        ),
+    ];
+    if let Some(session_route) = active_session_route {
+        model_selection_fields.push(pair("session-route", atom(session_route)));
+    }
+    if let Some(route) = active_route {
+        model_selection_fields.push(pair("active-route", atom(route)));
+    }
+    model_selection_fields.push(pair(
+        "contract",
+        atom("active-route is the Runtime-frozen model route executing this Evaluation (inherited from session-route or explicit Task binding, else default); ordinary and scheduled Evaluations inherit the Session route then the Runtime primary route; infer without model uses the Runtime primary route; infer and schedule_tx may explicitly select only agent-allowed routes; Runtime rejects unauthorized routes without cross-model fallback"),
+    ));
     context.push(list(
             "evaluation-environment",
             vec![
-                list(
-                    "model-selection",
-                    vec![
-                        pair(
-                            "default",
-                            atom(if evaluation_model_policy.primary.is_empty() {
-                                "unknown"
-                            } else {
-                                &evaluation_model_policy.primary
-                            }),
-                        ),
-                        list(
-                            "agent-allowed",
-                            evaluation_model_policy
-                                .agent_allowed
-                                .iter()
-                                .map(atom)
-                                .collect(),
-                        ),
-                        pair(
-                            "contract",
-                            atom("ordinary and scheduled Evaluations inherit the Session route then the Runtime primary route; infer without model uses the Runtime primary route; infer and schedule_tx may explicitly select only agent-allowed routes; Runtime rejects unauthorized routes without cross-model fallback"),
-                        ),
-                    ],
-                ),
+                list("model-selection", model_selection_fields),
                 list(
                 "local-time",
                 vec![
@@ -18115,6 +18148,348 @@ mod tests {
             "mutable Observation projection metadata must not rewrite the append-mostly Inbox prefix",
         );
         assert_ne!(rendered, state_changed);
+    }
+
+    #[test]
+    fn render_context_exposes_session_and_active_model_route_distinct_from_runtime_default() {
+        let now = Utc::now();
+        let mut session = working_set_session("s1", now);
+        session.model_alias = Some("deepseek-flash".to_string());
+        let projected_sessions = vec![ProjectedSession {
+            session,
+            projection: SessionProjection::Full,
+            principal_ids: vec!["user-1".to_string()],
+            active_activation_ids: Vec::new(),
+            active_objective_ids: Vec::new(),
+        }];
+        let working_set = SessionWorkingSetView {
+            active_window_secs: 86_400,
+            max_sessions: 8,
+            current_session_ids: vec!["s1".to_string()],
+            full_session_ids: Vec::new(),
+            metadata_only_session_ids: Vec::new(),
+            excluded: SessionWorkingSetExclusions::default(),
+            selection: "test".to_string(),
+        };
+        let evaluation = ActivationFocus {
+            activation_id: "work-model-route".to_string(),
+            thread_id: Some("thread-1".into()),
+            session_id: "s1".to_string(),
+            principal_id: Some("user-1".to_string()),
+            principal_first_seen_in_context: false,
+            principal_encounter_id: None,
+            root_turn_id: "user:1".to_string(),
+            root_event_id: "user:1".to_string(),
+            root_input_format: None,
+            thread_kind: "dialogue_turn".to_string(),
+            root_kind: "chat/user_message".to_string(),
+            root_preview: "check model".to_string(),
+            trigger_event_id: "user:1".to_string(),
+            trigger_kind: "chat/user_message".to_string(),
+            trigger_preview: "check model".to_string(),
+            trigger_fallback_preview: None,
+            signal_batch: Vec::new(),
+            objective_id: None,
+            objective_evaluation_id: None,
+            supervisor_kind: "runtime".to_string(),
+            supervisor_id: None,
+            model_alias: Some("deepseek-flash".to_string()),
+        };
+        let policy = EvaluationModelPolicy {
+            primary: "gpt-6.2-sol".to_string(),
+            agent_allowed: vec!["gpt-6.2-sol".to_string()],
+        };
+        let pressure = ContextPressure {
+            level: "normal".to_string(),
+            estimated_tokens: 10,
+            token_source: default_context_token_source(),
+            token_accuracy: default_context_token_accuracy(),
+            token_scope: default_context_token_scope(),
+            token_model: Some("deepseek-flash".to_string()),
+            soft_limit: 100,
+            hard_limit: 200,
+            maintenance_reserve: 20,
+            active_frames: 0,
+            active_observations: 0,
+        };
+        let budget = TurnBudget {
+            attempt: 1,
+            checkpoint_interval: 90,
+            next_checkpoint_at: 90,
+            attempts_until_checkpoint: 89,
+            checkpoint_due: false,
+            context_transactions_used: 0,
+            context_transactions_limit: 6,
+            context_tx_available: true,
+            phase: "work".to_string(),
+        };
+        let wake = WakeSignal {
+            cause: "user-message".to_string(),
+            event_id: Some("user:1".to_string()),
+            tool_name: None,
+            visible_in_inbox: true,
+        };
+        let clock = ContextCognitiveClock {
+            context_id: "context-test".to_string(),
+            tick: 1,
+            last_signal_batch_id: None,
+            revision: 1,
+        };
+        let rendered = render_context(ContextRenderInput {
+            local_clock: crate::local_time::LocalTimeSnapshot::capture(),
+            custom: None,
+            context_id: "context-test",
+            active_session_id: "s1",
+            active_principal_id: Some("user-1"),
+            parent_session_id: None,
+            sessions: &projected_sessions,
+            session_working_set: &working_set,
+            active_activations: &[],
+            threads: &[],
+            thread_groups: &[],
+            thread_group_members: &[],
+            thread_outcomes: &[],
+            thread_signals: &[],
+            schedules: &[],
+            activation: Some(&evaluation),
+            concurrent_activations: &[],
+            background_tasks: &[],
+            objectives: &[],
+            work_assignments: &[],
+            execution_targets: &[],
+            execution_target_access: &[],
+            evaluation_model_policy: &policy,
+            capability_bindings: &[],
+            cognitive_clock: &clock,
+            frame_retirement_cooling_ticks: 8,
+            state: &MindState::default(),
+            observations: &[],
+            pressure: &pressure,
+            turn_budget: &budget,
+            wake: &wake,
+            references: &ContextReferences::default(),
+        });
+        let parsed = parse(&rendered).unwrap();
+        assert_eq!(
+            parsed.get_path(&["evaluation-environment", "model-selection", "default"]),
+            Some(&SExpr::Atom("gpt-6.2-sol".to_string()))
+        );
+        assert_eq!(
+            parsed.get_path(&["evaluation-environment", "model-selection", "session-route"]),
+            Some(&SExpr::Atom("deepseek-flash".to_string()))
+        );
+        assert_eq!(
+            parsed.get_path(&["evaluation-environment", "model-selection", "active-route"]),
+            Some(&SExpr::Atom("deepseek-flash".to_string()))
+        );
+        assert_eq!(
+            parsed.get_path(&["kernel", "current-activation", "model"]),
+            Some(&SExpr::Atom("deepseek-flash".to_string()))
+        );
+        assert_eq!(
+            parsed.get_path(&["evaluation-environment", "model-selection", "agent-allowed"]),
+            Some(&SExpr::Atom("gpt-6.2-sol".to_string()))
+        );
+        assert!(rendered.contains("(model deepseek-flash)"));
+
+        // Inheriting Session (no model_alias) omits session-route and resolves active-route to Runtime primary.
+        let inherited_sessions = vec![ProjectedSession {
+            session: working_set_session("s1", now),
+            projection: SessionProjection::Full,
+            principal_ids: vec!["user-1".to_string()],
+            active_activation_ids: Vec::new(),
+            active_objective_ids: Vec::new(),
+        }];
+        let mut inherited_eval = evaluation.clone();
+        inherited_eval.model_alias = None;
+        let inherited_rendered = render_context(ContextRenderInput {
+            local_clock: crate::local_time::LocalTimeSnapshot::capture(),
+            custom: None,
+            context_id: "context-test",
+            active_session_id: "s1",
+            active_principal_id: Some("user-1"),
+            parent_session_id: None,
+            sessions: &inherited_sessions,
+            session_working_set: &working_set,
+            active_activations: &[],
+            threads: &[],
+            thread_groups: &[],
+            thread_group_members: &[],
+            thread_outcomes: &[],
+            thread_signals: &[],
+            schedules: &[],
+            activation: Some(&inherited_eval),
+            concurrent_activations: &[],
+            background_tasks: &[],
+            objectives: &[],
+            work_assignments: &[],
+            execution_targets: &[],
+            execution_target_access: &[],
+            evaluation_model_policy: &policy,
+            capability_bindings: &[],
+            cognitive_clock: &clock,
+            frame_retirement_cooling_ticks: 8,
+            state: &MindState::default(),
+            observations: &[],
+            pressure: &pressure,
+            turn_budget: &budget,
+            wake: &wake,
+            references: &ContextReferences::default(),
+        });
+        let inherited_parsed = parse(&inherited_rendered).unwrap();
+        assert_eq!(
+            inherited_parsed.get_path(&["evaluation-environment", "model-selection", "session-route"]),
+            None
+        );
+        assert_eq!(
+            inherited_parsed.get_path(&["evaluation-environment", "model-selection", "active-route"]),
+            Some(&SExpr::Atom("gpt-6.2-sol".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn build_context_encoding_for_activation_with_model_projects_bound_model_when_activation_record_is_unbound() {
+        let tmp = TempDir::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp.path().join("model-route-encoding.db").to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        store
+            .create_agent_bundle(
+                NewAgent {
+                    id: "route-agent".to_string(),
+                    title: "Route Agent".to_string(),
+                    root_context_id: "route-context".to_string(),
+                },
+                NewCognitiveContext {
+                    id: "route-context".to_string(),
+                    agent_id: "route-agent".to_string(),
+                    title: "Route Context".to_string(),
+                },
+                NewSession {
+                    id: "route-session".to_string(),
+                    agent_id: "route-agent".to_string(),
+                    context_id: "route-context".to_string(),
+                    parent_session_id: None,
+                    title: "Main".to_string(),
+                    mount_kind: SessionMountKind::NewBlankContext,
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .update_session(
+                "route-session",
+                crate::memory::SessionUpdate {
+                    model_alias: Some(Some("deepseek-flash".to_string())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .append(Event::new(
+                "event:route-1".to_string(),
+                "User".to_string(),
+                TYPE_USER_MESSAGE.to_string(),
+                "chat/user_message".to_string(),
+                serde_json::json!({
+                    "context_id": "route-context",
+                    "session_id": "route-session",
+                    "text": "which model?"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ))
+            .await
+            .unwrap();
+        let event = store
+            .query(QueryFilter {
+                event_id: Some("event:route-1".to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        store
+            .ensure_thread(NewThread {
+                response_annotations: crate::response_annotations::Protocol::Off,
+                model_alias: None,
+                reasoning_effort: None,
+                id: "thread:route-1".to_string(),
+                agent_id: "route-agent".to_string(),
+                context_id: "route-context".to_string(),
+                session_id: "route-session".to_string(),
+                initiating_principal_id: None,
+                root_turn_id: "event:route-1".to_string(),
+                kind: ThreadKind::DialogueTurn,
+                executor_kind: "self".to_string(),
+                executor_id: None,
+                target_id: None,
+                supervision: crate::memory::ThreadSupervision::legacy(),
+            })
+            .await
+            .unwrap();
+        let activation = store
+            .ensure_thread_activation(NewThreadActivation {
+                id: "activation:route-1".to_string(),
+                agent_id: "route-agent".to_string(),
+                context_id: "route-context".to_string(),
+                session_id: "route-session".to_string(),
+                initiating_principal_id: None,
+                trigger_event_id: "event:route-1".to_string(),
+                trigger_sequence: event.sequence.unwrap(),
+                trigger_kind: "chat/user_message".to_string(),
+                parent_activation_id: None,
+                root_turn_id: "event:route-1".to_string(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(activation.model_alias, None);
+
+        let engine = ContextEngine::new(
+            Arc::clone(&store) as Arc<dyn EventStore>,
+            OrchestratorConfig::default(),
+        )
+        .with_session_store(Arc::clone(&store) as Arc<dyn SessionStore>)
+        .with_evaluation_model_policy("gpt-6.2-sol", Vec::<String>::new());
+
+        let view = engine
+            .build_context_encoding_for_activation_with_model(
+                "route-context",
+                &activation,
+                &HashSet::new(),
+                Some("deepseek-flash"),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            view.activation
+                .as_ref()
+                .and_then(|focus| focus.model_alias.as_deref()),
+            Some("deepseek-flash")
+        );
+        let parsed = parse(&view.sexpr).unwrap();
+        assert_eq!(
+            parsed.get_path(&["kernel", "current-activation", "model"]),
+            Some(&SExpr::Atom("deepseek-flash".to_string()))
+        );
+        assert_eq!(
+            parsed.get_path(&["evaluation-environment", "model-selection", "default"]),
+            Some(&SExpr::Atom("gpt-6.2-sol".to_string()))
+        );
+        assert_eq!(
+            parsed.get_path(&["evaluation-environment", "model-selection", "session-route"]),
+            Some(&SExpr::Atom("deepseek-flash".to_string()))
+        );
+        assert_eq!(
+            parsed.get_path(&["evaluation-environment", "model-selection", "active-route"]),
+            Some(&SExpr::Atom("deepseek-flash".to_string()))
+        );
     }
 
     #[test]
