@@ -1291,6 +1291,17 @@ export function createAppServer(
           );
           return;
         }
+        if (url.pathname === "/api/executions/approval") {
+          json(
+            res,
+            200,
+            await business.executionApproval({
+              scope: executionScope(url),
+              approvalId: url.searchParams.get("approvalId"),
+            }),
+          );
+          return;
+        }
         if (url.pathname === "/api/executions/result") {
           json(
             res,

@@ -6,6 +6,7 @@ import { RunningActivityIcon } from "../../RunningActivityIcon.js";
 import { Tooltip } from "../../ui/Tooltip.js";
 import { ExecutionRequestDetails } from "./ExecutionDataView.js";
 import { ExecutionCommandPreview } from "./ExecutionCommandPreview.js";
+import { Button } from "../../components/ui/index.js";
 
 /** Display only. The inspection controller/caller owns scope, authorization,
  * requests and receipts. Only explicit disclosure opens physical arguments. */
@@ -88,7 +89,8 @@ export function ExecutionJobCard({
         </small>
         <div className="execution-step-actions">
           <Tooltip label="技术详情">
-            <button
+            <Button
+              unstyled
               type="button"
               aria-label="技术详情"
               aria-expanded={technical}
@@ -100,11 +102,12 @@ export function ExecutionJobCard({
               }}
             >
               <Code2 size={16} aria-hidden="true" />
-            </button>
+            </Button>
           </Tooltip>
           {job.result_event_id && (
             <Tooltip label="查看结果">
-              <button
+              <Button
+                unstyled
                 type="button"
                 aria-label="查看结果"
                 aria-expanded={resultVisible}
@@ -121,12 +124,13 @@ export function ExecutionJobCard({
                 }}
               >
                 <Eye size={16} aria-hidden="true" />
-              </button>
+              </Button>
             </Tooltip>
           )}
           {stoppable && !readOnly && (
             <Tooltip label="停止此项执行">
-              <button
+              <Button
+                unstyled
                 type="button"
                 className="execution-step-stop"
                 aria-label="停止此项执行"
@@ -134,7 +138,7 @@ export function ExecutionJobCard({
                 onClick={onStop}
               >
                 <Square size={12} fill="currentColor" aria-hidden="true" />
-              </button>
+              </Button>
             </Tooltip>
           )}
         </div>

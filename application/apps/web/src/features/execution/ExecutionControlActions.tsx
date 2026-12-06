@@ -92,7 +92,8 @@ export function ExecutionControlActions({
     <span className="execution-control-actions">
       {knownControl && (
         <Tooltip label={paused ? "继续此执行" : "暂停此执行"}>
-          <button
+          <Button
+            unstyled
             type="button"
             className="icon-button"
             aria-label={paused ? "继续此执行" : "暂停此执行"}
@@ -109,7 +110,7 @@ export function ExecutionControlActions({
             }
           >
             {paused ? <Play /> : <Pause />}
-          </button>
+          </Button>
         </Tooltip>
       )}
       <Tooltip
@@ -125,7 +126,8 @@ export function ExecutionControlActions({
                   : stopLabel
         }
       >
-        <button
+        <Button
+          unstyled
           type="button"
           className={`${compact ? "icon-button " : ""}execution-stop-thread`}
           aria-label={delegated ? "停止子智能体" : stopLabel}
@@ -143,7 +145,7 @@ export function ExecutionControlActions({
         >
           <Square aria-hidden="true" />
           {!compact && <span>{stopLabel}</span>}
-        </button>
+        </Button>
       </Tooltip>
       {(stopping || stopRequested) && (
         <span className="sr-only" role="status">

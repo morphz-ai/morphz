@@ -5,7 +5,7 @@ import { cn } from "../../lib/utils.js";
 export const buttonVariants = cva(
   [
     "inline-flex items-center justify-center gap-1.5 whitespace-nowrap font-medium",
-    "rounded-control text-sm leading-none transition-colors duration-100",
+    "rounded-control text-sm leading-none transition-[background-color,border-color,color,box-shadow,scale] duration-150 active:scale-[0.985] motion-reduce:active:scale-none",
     "focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2",
     "disabled:pointer-events-none disabled:opacity-45",
     "[@media(pointer:coarse)]:min-h-[44px]",
@@ -40,6 +40,9 @@ export const buttonVariants = cva(
           "h-6 w-6 p-0 shrink-0 gap-0 rounded-[6px] [@media(pointer:coarse)]:h-[44px] [@media(pointer:coarse)]:w-[44px]",
       },
     },
+    compoundVariants: [
+      { variant: "link", size: "default", class: "h-auto p-0" },
+    ],
     defaultVariants: {
       variant: "ghost",
       size: "default",
@@ -48,12 +51,16 @@ export const buttonVariants = cva(
 );
 
 export type ButtonProps = ComponentPropsWithRef<"button"> &
-  VariantProps<typeof buttonVariants>;
+  VariantProps<typeof buttonVariants> & {
+    /** Opt out of default CVA utility classes when `@layer components` governs geometry. */
+    unstyled?: boolean;
+  };
 
 export function Button({
   className,
   variant,
   size,
+  unstyled = false,
   type = "button",
   ...props
 }: ButtonProps) {
@@ -61,9 +68,9 @@ export function Button({
     <button
       type={type}
       data-slot="button"
-      data-variant={variant ?? "ghost"}
-      data-size={size ?? "default"}
-      className={cn(buttonVariants({ variant, size }), className)}
+      data-variant={unstyled ? "unstyled" : (variant ?? "ghost")}
+      data-size={unstyled ? "none" : (size ?? "default")}
+      className={unstyled ? className : cn(buttonVariants({ variant, size }), className)}
       {...props}
     />
   );

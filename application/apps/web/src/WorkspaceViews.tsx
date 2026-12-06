@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { spaceKind, type Workspace } from "../../../packages/core/src/model.js";
 import type { PlatformContentCount } from "./platform-client.js";
-import { Button, EmptyState, Select } from "./components/ui/index.js";
+import { Button, Card, EmptyState, Input, Select } from "./components/ui/index.js";
 const dateLabel = (value: string) =>
   new Date(value).toLocaleDateString("zh-CN", {
     month: "short",
@@ -127,7 +127,8 @@ export function ProjectDirectory({
             </div>
             <label className="search-field">
               <Search />
-              <input
+              <Input
+                unstyled
                 ref={searchInput}
                 aria-label="搜索项目"
                 value={query}
@@ -182,12 +183,14 @@ export function ProjectDirectory({
           const latest = updated(p.id);
           const todo = metrics.get(p.id)!.pendingTasks;
           return (
-            <article
+            <Card
+              interactive
               key={p.id}
-              className="project-card relative flex flex-col rounded-card border border-border bg-card text-card-foreground shadow-small transition-colors duration-100 hover:bg-hover hover:border-border-strong"
+              className="project-card relative flex flex-col"
             >
               <ProjectMenu project={p} onAction={onManage} />
-              <button
+              <Button
+                unstyled
                 className="project-card-open flex flex-col gap-2 w-full p-3.5 text-left rounded-card bg-transparent border-0"
                 aria-label={`打开项目：${p.title}`}
                 onClick={() => onOpen(p.id)}
@@ -207,8 +210,8 @@ export function ProjectDirectory({
                   <Clock3 className="w-3.5 h-3.5" />
                   {"最近活动 " + dateLabel(latest)}
                 </span>
-              </button>
-            </article>
+              </Button>
+            </Card>
           );
         })}
       </div>

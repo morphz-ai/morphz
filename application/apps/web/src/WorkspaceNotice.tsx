@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { RotateCw, X } from "lucide-react";
+import { Button } from "./components/ui/index.js";
 
 /** A read failure belongs only to its still-selected authorized conversation. */
 export function ConversationHistoryNotice({
@@ -77,24 +78,24 @@ export function WorkspaceNotice({
         {message}
       </span>
       {onRetry && (
-        <button
-          type="button"
+        <Button
+          unstyled
           className="icon-button"
           aria-label="重试读取对话历史"
           onClick={onRetry}
         >
           <RotateCw />
-        </button>
+        </Button>
       )}
       {onDismiss && (
-        <button
-          type="button"
+        <Button
+          unstyled
           className="icon-button"
           aria-label="关闭提示"
           onClick={onDismiss}
         >
           <X />
-        </button>
+        </Button>
       )}
     </div>
   );

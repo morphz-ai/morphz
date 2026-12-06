@@ -10,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  Textarea,
 } from "../../components/ui/index.js";
 
 export function CreateDialog({
@@ -111,7 +112,8 @@ export function CreateDialog({
         <div>
           <label className="field">
             标题
-            <input
+            <Input
+              unstyled
               autoFocus
               aria-label="新对象标题"
               maxLength={180}
@@ -139,7 +141,8 @@ export function CreateDialog({
       {kind === "document" && (
         <label className="field">
           正文 · Markdown
-          <textarea
+          <Textarea
+            unstyled
             aria-label="新文档正文"
             value={markdown}
             onChange={(e) => setMarkdown(e.target.value)}

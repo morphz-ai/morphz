@@ -17,11 +17,13 @@ import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
 import { AppearanceChoices } from "./AppearanceControls.js";
 import type { InterfacePreferences } from "./interface-preferences.js";
 import {
+  Button,
   Dialog,
   DialogClose,
   DialogHeader,
   DialogTitle,
   Select,
+  Separator,
 } from "./components/ui/index.js";
 
 export type SettingsSection =
@@ -140,7 +142,8 @@ export function SettingsDialog({
           }}
         >
           {sections.map(({ id, label, icon: Icon }) => (
-            <button
+            <Button
+              unstyled
               key={id}
               aria-current={active === id ? "page" : undefined}
               disabled={busy}
@@ -148,7 +151,7 @@ export function SettingsDialog({
             >
               <Icon size={16} />
               {label}
-            </button>
+            </Button>
           ))}
         </nav>
         <div className="settings-content" ref={content}>
@@ -188,6 +191,7 @@ export function SettingsDialog({
                 <h2>外观</h2>
               </header>
               <AppearanceChoices prefs={prefs} onPreference={onPreference} />
+              <Separator className="my-3" />
               <label className="settings-row">
                 <span>
                   阅读字号<small>消息与文档正文，不改变 PDF 或网页。</small>
@@ -270,6 +274,24 @@ export function SettingsDialog({
                   <dt>显示／隐藏输入框</dt>
                   <dd>
                     <kbd>{modifier} J</kbd>
+                  </dd>
+                </div>
+                <div>
+                  <dt>对话内查找</dt>
+                  <dd>
+                    <kbd>{modifier} F</kbd>
+                  </dd>
+                </div>
+                <div>
+                  <dt>显示／隐藏侧边栏</dt>
+                  <dd>
+                    <kbd>{modifier} B</kbd>
+                  </dd>
+                </div>
+                <div>
+                  <dt>打开设置</dt>
+                  <dd>
+                    <kbd>{modifier} ,</kbd>
                   </dd>
                 </div>
                 <div>

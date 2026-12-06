@@ -160,6 +160,23 @@ export const executionAttentionSchema = z.object({
 });
 export type ExecutionAttention = z.infer<typeof executionAttentionSchema>;
 export type ExecutionSnapshot = z.infer<typeof executionSnapshotSchema>;
+export const executionApprovalStatusSchema = z.discriminatedUnion("status", [
+  z
+    .object({
+      status: z.literal("pending"),
+      approval: approvalSchema.extend({ fingerprint: z.string() }),
+    })
+    .strict(),
+  z
+    .object({
+      status: z.literal("resolved"),
+      approval: z.null(),
+    })
+    .strict(),
+]);
+export type ExecutionApprovalStatus = z.infer<
+  typeof executionApprovalStatusSchema
+>;
 export const executionControlSchema = z
   .object({
     scope: executionReadScopeSchema,

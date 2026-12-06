@@ -12,6 +12,13 @@ import {
   interactiveSummary,
   type InteractiveContent,
 } from "../../../packages/core/src/interactive.js";
+import {
+  Button,
+  Checkbox,
+  Input,
+  Select,
+  Textarea,
+} from "./components/ui/index.js";
 
 export function InteractiveArtifact({
   value,
@@ -77,14 +84,15 @@ export function InteractiveArtifact({
         </span>
       );
     return column.type === "boolean" ? (
-      <input
-        type="checkbox"
+      <Checkbox
+        unstyled
         aria-label={`${column.title} ${row.id}`}
         checked={cell === true}
         onChange={(e) => changeCell(row.id, column.id, e.target.checked)}
       />
     ) : (
-      <input
+      <Input
+        unstyled
         aria-label={`${column.title} ${row.id}`}
         type={column.type === "number" ? "number" : "text"}
         required={column.required}
@@ -128,7 +136,8 @@ export function InteractiveArtifact({
       <div className="interactive-toolbar">
         <div className="filter-tabs" role="group" aria-label="表格视图">
           {(["table", "form", "report"] as const).map((mode) => (
-            <button
+            <Button
+              unstyled
               key={mode}
               aria-pressed={layout === mode}
               onClick={() => {
@@ -144,22 +153,23 @@ export function InteractiveArtifact({
                 <ChartNoAxesColumn />
               )}
               {{ table: "表格", form: "记录", report: "统计" }[mode]}
-            </button>
+            </Button>
           ))}
         </div>
         {layout === "table" && (
           <label className="interactive-search-field">
             <Search size={14} />
-            <input
+            <Input
+              unstyled
               aria-label="筛选记录"
               placeholder="筛选记录"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
             {query && (
-              <button aria-label="清除记录筛选" onClick={() => setQuery("")}>
+              <Button unstyled aria-label="清除记录筛选" onClick={() => setQuery("")}>
                 <X size={14} />
-              </button>
+              </Button>
             )}
           </label>
         )}
@@ -170,21 +180,24 @@ export function InteractiveArtifact({
           条记录
         </span>
         {onChange && (
-          <button
+          <Button
+            variant="outline"
+            size="sm"
             className="outline-button"
             disabled={value.rows.length >= 1000}
             onClick={addRow}
           >
             <Plus />
             添加记录
-          </button>
+          </Button>
         )}
       </div>
       {onChange ? (
         <details className="interactive-description">
           <summary>说明{value.description ? " · 已填写" : " · 可选"}</summary>
           <label className="field">
-            <textarea
+            <Textarea
+              unstyled
               aria-label="说明"
               rows={2}
               value={value.description}
@@ -202,7 +215,8 @@ export function InteractiveArtifact({
           <summary>字段设置</summary>
           {value.columns.map((column) => (
             <div className="interactive-field" key={column.id}>
-              <input
+              <Input
+                unstyled
                 aria-label={`字段名称 ${column.id}`}
                 value={column.title}
                 onChange={(e) =>
@@ -218,8 +232,8 @@ export function InteractiveArtifact({
                 {{ text: "文本", number: "数字", boolean: "勾选" }[column.type]}
               </span>
               <label>
-                <input
-                  type="checkbox"
+                <Checkbox
+                  unstyled
                   checked={column.required}
                   onChange={(e) =>
                     onChange({
@@ -234,7 +248,8 @@ export function InteractiveArtifact({
                 />
                 必填
               </label>
-              <button
+              <Button
+                unstyled
                 aria-label={`删除字段 ${column.title}`}
                 disabled={value.columns.length === 1}
                 onClick={() =>
@@ -253,12 +268,13 @@ export function InteractiveArtifact({
                 }
               >
                 <Trash2 />
-              </button>
+              </Button>
             </div>
           ))}
           <div className="inline">
             {(["text", "number", "boolean"] as const).map((type) => (
-              <button
+              <Button
+                unstyled
                 key={type}
                 disabled={value.columns.length >= 24}
                 onClick={() =>
@@ -282,7 +298,7 @@ export function InteractiveArtifact({
               >
                 <Plus />
                 添加{{ text: "文本", number: "数字", boolean: "勾选" }[type]}
-              </button>
+              </Button>
             ))}
           </div>
         </details>
@@ -304,7 +320,8 @@ export function InteractiveArtifact({
                           : "none"
                       }
                     >
-                      <button
+                      <Button
+                        unstyled
                         onClick={() =>
                           setSort({
                             column: c.id,
@@ -315,7 +332,7 @@ export function InteractiveArtifact({
                         {c.title}
                         {c.required ? " *" : ""}
                         {sort?.column === c.id ? (sort.desc ? " ↓" : " ↑") : ""}
-                      </button>
+                      </Button>
                     </th>
                   ))}
                   {onChange && <th>操作</th>}
@@ -329,7 +346,8 @@ export function InteractiveArtifact({
                     ))}
                     {onChange && (
                       <td>
-                        <button
+                        <Button
+                          unstyled
                           aria-label={`删除记录 ${row.id}`}
                           onClick={() =>
                             onChange({
@@ -339,7 +357,7 @@ export function InteractiveArtifact({
                           }
                         >
                           <Trash2 />
-                        </button>
+                        </Button>
                       </td>
                     )}
                   </tr>
@@ -354,7 +372,9 @@ export function InteractiveArtifact({
                     ? "暂无记录"
                     : "暂无记录。"}
                 {query.trim() && (
-                  <button onClick={() => setQuery("")}>清除筛选</button>
+                  <Button unstyled onClick={() => setQuery("")}>
+                    清除筛选
+                  </Button>
                 )}
               </p>
             )}
@@ -366,7 +386,8 @@ export function InteractiveArtifact({
           {!!value.rows.length && (
             <label className="field">
               记录
-              <select
+              <Select
+                unstyled
                 aria-label="选择记录"
                 value={selected?.id ?? ""}
                 onChange={(e) => setRowId(e.target.value)}
@@ -376,7 +397,7 @@ export function InteractiveArtifact({
                     {String(r.cells[value.columns[0]!.id] ?? `记录 ${i + 1}`)}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
           )}
           {selected ? (

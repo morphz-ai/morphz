@@ -19,9 +19,12 @@ export {
   CardFooter,
 } from "./card.js";
 export { Badge, badgeVariants, type BadgeProps } from "./badge.js";
+export { Checkbox } from "./checkbox.js";
 export { Input } from "./input.js";
 export { Textarea } from "./textarea.js";
 export { Select } from "./select.js";
+export { Radio } from "./radio.js";
+export { Slider } from "./slider.js";
 export { Switch } from "./switch.js";
 export { Tabs, TabsList, TabsTrigger, TabsContent } from "./tabs.js";
 export { PopoverSurface } from "./popover.js";

@@ -197,3 +197,60 @@ test("reusable approval needs the exact scoped receipt, not accepted alone", asy
     /回执/,
   );
 });
+
+test("single-approval point read uses /api/admin/approvals/:id, maps 404 to resolved, enforces ownership and preserves errors", async () => {
+  const current = approval();
+  const calls: string[] = [];
+  let mode: "pending" | "resolved" | "error" | "foreign-session" | "foreign-thread" = "pending";
+  const controls = new ExecutionControls(
+    async (path) => {
+      calls.push(path);
+      if (mode === "resolved") throw Object.assign(new Error("404"), { status: 404 });
+      if (mode === "error") throw Object.assign(new Error("500"), { status: 500 });
+      if (mode === "foreign-session") {
+        return {
+          ...current,
+          request: { ...current.request, session_id: "other-session" },
+        };
+      }
+      if (mode === "foreign-thread") {
+        return {
+          ...current,
+          request: { ...current.request, thread_id: "other-thread" },
+        };
+      }
+      return current;
+    },
+    () => binding,
+  );
+
+  const pending = await controls.approval(scope, "a");
+  assert.equal(pending.status, "pending");
+  assert.equal(pending.approval.fingerprint, approvalFingerprint(current));
+  assert.deepEqual(calls, ["/api/admin/approvals/a"]);
+
+  mode = "resolved";
+  const resolved = await controls.approval(scope, "a");
+  assert.deepEqual(resolved, { status: "resolved", approval: null });
+
+  mode = "foreign-session";
+  await assert.rejects(controls.approval(scope, "a"), /审批不属于选中的执行/);
+
+  mode = "foreign-thread";
+  await assert.rejects(controls.approval(scope, "a"), /审批不属于选中的执行/);
+
+  const parentControls = new ExecutionControls(
+    async () => ({
+      ...current,
+      request: { ...current.request, thread_id: "other-thread" },
+    }),
+    () => ({ ...binding, additionalRoot: async () => true }),
+  );
+  await assert.rejects(
+    parentControls.approval(scope, "a"),
+    /审批目标与选中的执行不一致/,
+  );
+
+  mode = "error";
+  await assert.rejects(controls.approval(scope, "a"), /500/);
+});

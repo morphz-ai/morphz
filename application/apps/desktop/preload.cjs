@@ -83,6 +83,11 @@ contextBridge.exposeInMainWorld(
         ipcRenderer.on("browser:input", receive);
         return () => ipcRenderer.removeListener("browser:input", receive);
       },
+      onShortcut: (callback) => {
+        const receive = (_event, payload) => callback(payload);
+        ipcRenderer.on("browser:shortcut", receive);
+        return () => ipcRenderer.removeListener("browser:shortcut", receive);
+      },
       onSelection: (callback) => {
         const receive = (_event, selection) => callback(selection);
         ipcRenderer.on("browser:selection", receive);

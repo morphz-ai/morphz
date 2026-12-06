@@ -42,7 +42,7 @@
   --motion-feedback: 110ms;
   --motion-surface: 180ms;
   --motion-reveal: 220ms;
-  --motion-ease: cubic-bezier(0.2, 0.75, 0.25, 1);
+  --motion-ease: cubic-bezier(0.16, 1, 0.3, 1);
   --motion-exit: cubic-bezier(0.4, 0, 1, 1);
 
   --ui-space-1: 4px;
@@ -139,21 +139,21 @@
   --studio-elevation-small: 0 1px 2px
     light-dark(rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.24));
   --studio-elevation-canvas:
-    0 2px 14px light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.35)),
+    0 2px 16px light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.38)),
     0 0 0 1px
-      light-dark(rgba(24, 24, 27, 0.07), rgba(255, 255, 255, 0.07));
+      light-dark(rgba(24, 24, 27, 0.07), rgba(255, 255, 255, 0.08));
   --studio-elevation-floating:
-    0 10px 28px light-dark(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.42)),
-    0 1px 3px light-dark(rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.24));
+    0 12px 32px -4px light-dark(rgba(15, 23, 42, 0.1), rgba(0, 0, 0, 0.48)),
+    0 2px 6px light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.28));
   --studio-elevation-popover:
-    0 10px 30px light-dark(rgba(0, 0, 0, 0.11), rgba(0, 0, 0, 0.44)),
-    0 1px 4px light-dark(rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.28));
+    0 12px 32px -4px light-dark(rgba(15, 23, 42, 0.12), rgba(0, 0, 0, 0.5)),
+    0 2px 6px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.3));
   --studio-elevation-modal:
-    0 24px 64px light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.62)),
-    0 2px 8px light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.34));
-  --studio-top-highlight: light-dark(
-    none,
-    inset 0 1px 0 rgba(255, 255, 255, 0.05)
+    0 28px 72px -12px light-dark(rgba(15, 23, 42, 0.2), rgba(0, 0, 0, 0.68)),
+    0 4px 12px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.36));
+  --studio-top-highlight: inset 0 1px 0 light-dark(
+    rgba(255, 255, 255, 0.72),
+    rgba(255, 255, 255, 0.06)
   );
 
   --studio-success-ink: light-dark(#187d3d, #70d48c);
@@ -285,24 +285,24 @@
   --inspector-fill: var(--studio-shell);
   --inspector-edge: var(--sidebar-edge);
   --nav-hover: var(--studio-hover);
-  --nav-selected: color-mix(in srgb, var(--studio-accent) 12%, var(--studio-shell));
+  --nav-selected: color-mix(in oklab, var(--studio-accent) 12%, var(--studio-shell));
   --nav-selected-outline: none;
   --markdown-link-color: color-mix(
-    in srgb,
+    in oklab,
     var(--studio-accent-strong) 86%,
     var(--studio-ink)
   );
   --human-message-fill: light-dark(
     hsl(from var(--studio-accent) h 90% 88%),
-    color-mix(in srgb, var(--studio-accent) 25%, var(--studio-canvas))
+    color-mix(in oklab, var(--studio-accent) 25%, var(--studio-canvas))
   );
   --human-message-hover: color-mix(
-    in srgb,
+    in oklab,
     var(--studio-accent-strong) 12%,
     var(--human-message-fill)
   );
   --human-message-pressed: color-mix(
-    in srgb,
+    in oklab,
     var(--studio-accent-strong) 16%,
     var(--human-message-fill)
   );
@@ -315,7 +315,7 @@
 .app[data-accent="mono"] {
   --human-message-fill: light-dark(
     #f0f0f0,
-    color-mix(in srgb, var(--studio-accent) 25%, var(--studio-canvas))
+    color-mix(in oklab, var(--studio-accent) 25%, var(--studio-canvas))
   );
   --brand-mark-fill: var(--studio-accent);
 }
@@ -324,7 +324,7 @@
    Accessibility, Transparency & Native Electron Preferences
    ========================================================================= */
 :root[data-window-active="false"] .app {
-  --nav-selected: color-mix(in srgb, var(--studio-accent) 8%, var(--studio-shell));
+  --nav-selected: color-mix(in oklab, var(--studio-accent) 8%, var(--studio-shell));
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -410,6 +410,9 @@
     transition: none !important;
     scroll-behavior: auto !important;
   }
+  .app [data-slot="button"]:active {
+    scale: none;
+  }
 }
 
 :root[data-app-motion="reduce"] .app *,
@@ -419,6 +422,10 @@
   animation: none !important;
   transition: none !important;
   scroll-behavior: auto !important;
+}
+
+:root[data-app-motion="reduce"] .app [data-slot="button"]:active {
+  scale: none;
 }
 
 /* Screenshot selection needs instantaneous final state */

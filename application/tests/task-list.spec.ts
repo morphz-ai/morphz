@@ -938,3 +938,65 @@ test("就地安排与撤销、项目/负责人不复制事项；看板拖动和�
     page.locator(".task-cancelled-group .task-due[data-overdue=true]"),
   ).toHaveCount(0);
 });
+
+test("看板方向键移列正常保持焦点；保存期间聚焦搜索框不被回执抢走焦点", async ({
+  page,
+}) => {
+  const { prefix, mine } = await seed(page);
+  await page.getByRole("button", { name: "看板视图", exact: true }).click();
+  const plannedCol = page.locator('[data-task-state="planned"]');
+  const activeCol = page.locator('[data-task-state="active"]');
+  const plannedHandle = plannedCol.locator(
+    `[data-task-id="${mine}"] .task-drag-handle`,
+  );
+  await expect(plannedHandle).toBeVisible();
+  await plannedHandle.focus();
+  await plannedHandle.press("ArrowRight");
+  const activeHandle = activeCol.locator(
+    `[data-task-id="${mine}"] .task-drag-handle`,
+  );
+  await expect(activeHandle).toBeVisible();
+  await expect(activeHandle).toBeFocused();
+
+  let holdReorder = true;
+  let notifyReorderSeen!: () => void;
+  const reorderSeen = new Promise<void>((resolve) => {
+    notifyReorderSeen = resolve;
+  });
+  let releaseReorder!: () => void;
+  const reorderReleased = new Promise<void>((resolve) => {
+    releaseReorder = resolve;
+  });
+  await page.route("**/api/platform/tasks/reorder-selection", async (route) => {
+    if (!holdReorder) {
+      await route.continue();
+      return;
+    }
+    holdReorder = false;
+    notifyReorderSeen();
+    await reorderReleased;
+    await route.continue();
+  });
+
+  await activeHandle.focus();
+  await activeHandle.press("ArrowLeft");
+  await reorderSeen;
+
+  const search = page.getByLabel("搜索事项").filter({ visible: true });
+  await search.click();
+  const editedQuery = `${prefix} `;
+  await search.fill(editedQuery);
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue(editedQuery);
+
+  releaseReorder();
+  await expect(plannedCol.locator(`[data-task-id="${mine}"]`)).toBeVisible();
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue(editedQuery);
+});

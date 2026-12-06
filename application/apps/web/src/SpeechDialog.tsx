@@ -22,10 +22,15 @@ import {
 import {
   Button,
   Dialog,
+  DialogBody,
   DialogClose,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Select,
+  Slider,
+  Textarea,
 } from "./components/ui/index.js";
 import {
   scopedStorage,
@@ -53,6 +58,7 @@ export function SpeechDialog({
   onTranscript,
   controls,
   onRecording,
+  onNotice,
   transcriptLimit = 30000,
 }: {
   inlineTarget?: HTMLElement;
@@ -60,6 +66,7 @@ export function SpeechDialog({
   transcriptLimit?: number;
   controls?: Ref<{ toggle(): void; interrupt(): void }>;
   onRecording?: (recording: boolean) => void;
+  onNotice?: (message: string) => void;
   client: WorkspaceClient;
   scope: SpeechScope;
   title: string;
@@ -85,12 +92,21 @@ export function SpeechDialog({
       label: string;
     } | null>(null),
     [consentOpen, setConsentOpen] = useState(false),
+    [consentInfoOnly, setConsentInfoOnly] = useState(false),
+    [speechStatus, setSpeechStatus] = useState<Awaited<
+      ReturnType<WorkspaceClient["speechStatus"]>
+    > | null>(null),
+    [statusFailed, setStatusFailed] = useState(false),
+    [statusAttempt, setStatusAttempt] = useState(0),
+    [confirmDiscard, setConfirmDiscard] = useState(false),
     [level, setLevel] = useState(0),
     [saving, setSaving] = useState(false);
   const [storage] = useState(() => scopedStorage());
   const consentKey = (provider: string) => `dictation-consent:v1:${provider}`;
   const queue = useRef<SpeechQueue | null>(null);
   const live = useRef<LiveDictation | null>(null);
+  const voiceDialogRef = useRef<HTMLDialogElement>(null);
+  const focusBeforeDiscard = useRef<HTMLElement | null>(null);
   function makeQueue() {
     return new SpeechQueue({
       transcribe: (wav, signal) => client.transcribe(scope, wav, signal),
@@ -171,12 +187,35 @@ export function SpeechDialog({
   useEffect(() => {
     alive.current = true;
     queue.current = makeQueue();
-
+    const hidden = () => {
+      if (document.hidden && (capture.current || live.current?.active)) {
+        if (inlineTarget) {
+          cancel();
+          setPhase("idle");
+          setNotice("窗口已隐藏，听写已停止；已识别文字保留。");
+        } else {
+          setNotice("窗口已隐藏，麦克风已停止；正在收尾已采集的语音。");
+          void finish();
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      alive.current = false;
+      cancel();
+      onRecording?.(false);
+      document.removeEventListener("visibilitychange", hidden);
+    };
+  }, []);
+  useEffect(() => {
     const controller = new AbortController();
+    setStatusFailed(false);
+    if (statusAttempt > 0) setError("");
     void client
       .speechStatus(controller.signal)
       .then((s) => {
         if (controller.signal.aborted) return;
+        setSpeechStatus(s);
         setConfigured(
           s.configured &&
             !!s.provider &&
@@ -193,7 +232,7 @@ export function SpeechDialog({
             s.providerLabel || (s.provider === "doubao" ? "豆包" : s.provider),
         };
         setService(next);
-        if (inlineTarget) {
+        if (inlineTarget && !capture.current && !live.current?.active) {
           // Only a previously approved, named service may start immediately.
           // This record is local to the current center and principal.
           if (storage.readLocal(consentKey(next.provider), false)) void start();
@@ -201,34 +240,21 @@ export function SpeechDialog({
         }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setError("无法读取语音配置，请重试。");
-      });
-    const hidden = () => {
-      if (document.hidden && (capture.current || live.current?.active)) {
-        if (inlineTarget) {
-          cancel();
-          setPhase("idle");
-          setNotice("窗口已隐藏，听写已停止；已识别文字保留。");
-        } else {
-          setNotice("窗口已隐藏，麦克风已停止；正在收尾已采集的语音。");
-          void finish();
+        if (!controller.signal.aborted) {
+          setStatusFailed(true);
+          setError("无法读取语音配置，请重试。");
         }
-      }
-    };
-    document.addEventListener("visibilitychange", hidden);
+      });
     return () => {
-      alive.current = false;
       controller.abort();
-      cancel();
-      onRecording?.(false);
-      document.removeEventListener("visibilitychange", hidden);
     };
-  }, []);
+  }, [statusAttempt]);
   function requestStart() {
     if (!service || !configured || busy) return;
-    if (inlineTarget && !storage.readLocal(consentKey(service.provider), false))
+    if (inlineTarget && !storage.readLocal(consentKey(service.provider), false)) {
+      setConsentInfoOnly(false);
       setConsentOpen(true);
-    else void start();
+    } else void start();
   }
   async function start() {
     if (!alive.current || document.hidden || capture.current) return;
@@ -344,7 +370,8 @@ export function SpeechDialog({
         size="sm"
         onClose={() => {
           setConsentOpen(false);
-          onClose();
+          if (consentInfoOnly) setConsentInfoOnly(false);
+          else onClose();
         }}
       >
         <DialogHeader>
@@ -356,32 +383,36 @@ export function SpeechDialog({
         </p>
         <DialogFooter>
           <Button
-            variant="secondary"
+            variant={consentInfoOnly ? "primary" : "secondary"}
             onClick={() => {
               setConsentOpen(false);
-              onClose();
+              if (consentInfoOnly) setConsentInfoOnly(false);
+              else onClose();
             }}
           >
-            暂不启用
+            {consentInfoOnly ? "关闭" : "暂不启用"}
           </Button>
-          <Button
-            variant="primary"
-            className="primary"
-            disabled={!service}
-            onClick={() => {
-              if (!service) return;
-              try {
-                storage.writeLocal(consentKey(service.provider), true);
-              } catch {
-                setError("无法保存语音授权，尚未开启麦克风。");
-                return;
-              }
-              setConsentOpen(false);
-              void start();
-            }}
-          >
-            允许并开始听写
-          </Button>
+          {!consentInfoOnly && (
+            <Button
+              variant="primary"
+              className="primary"
+              disabled={!service}
+              onClick={() => {
+                if (!service) return;
+                try {
+                  storage.writeLocal(consentKey(service.provider), true);
+                } catch {
+                  setError("无法保存语音授权，尚未开启麦克风。");
+                  return;
+                }
+                setConsentOpen(false);
+                setConsentInfoOnly(false);
+                void start();
+              }}
+            >
+              允许并开始听写
+            </Button>
+          )}
         </DialogFooter>
         {service && storage.readLocal(consentKey(service.provider), false) && (
           <Button
@@ -395,6 +426,7 @@ export function SpeechDialog({
                 return;
               }
               setConsentOpen(false);
+              setConsentInfoOnly(false);
               onClose();
             }}
           >
@@ -438,40 +470,45 @@ export function SpeechDialog({
             />
           )}
           {phase === "recording" ? (
-            <button onClick={() => void finish()}>
+            <Button unstyled onClick={() => void finish()}>
               <Square />
               停止听写
-            </button>
+            </Button>
           ) : (
-            <button
+            <Button
+              unstyled
               disabled={busy || configured !== true}
               onClick={requestStart}
             >
               开始听写
-            </button>
+            </Button>
           )}
-          <button
+          <Button
+            unstyled
             aria-label="语音服务与授权"
             title={`语音服务：${service?.label ?? "未配置"} · 管理授权`}
             disabled={busy || !service}
             onClick={() => {
               setError("");
+              setConsentInfoOnly(true);
               setConsentOpen(true);
             }}
           >
             <Info />
-          </button>
+          </Button>
           {error && pending > 0 && !active && (
-            <button
+            <Button
+              unstyled
               onClick={() => {
                 setError("");
                 queue.current!.retry();
               }}
             >
               重试识别
-            </button>
+            </Button>
           )}
-          <button
+          <Button
+            unstyled
             aria-label="关闭听写"
             title="停止采集；已识别文字保留，未识别语音丢弃"
             onClick={() => {
@@ -480,9 +517,18 @@ export function SpeechDialog({
             }}
           >
             <X />
-          </button>
+          </Button>
         </div>
         {error && <p role="alert">{error}</p>}
+        {statusFailed && !busy && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setStatusAttempt((n) => n + 1)}
+          >
+            重试读取配置
+          </Button>
+        )}
         {notice && <p role="status">{notice}</p>}
         {configured === false && !error && (
           <p role="status">尚未配置语音服务。</p>
@@ -490,33 +536,79 @@ export function SpeechDialog({
       </section>,
       inlineTarget,
     );
+  function openConfirmDiscard() {
+    focusBeforeDiscard.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    setConfirmDiscard(true);
+  }
+  function closeConfirmDiscard() {
+    setConfirmDiscard(false);
+    requestAnimationFrame(() => {
+      const dialog = voiceDialogRef.current;
+      if (!dialog?.open) return;
+      const prev = focusBeforeDiscard.current;
+      if (prev && dialog.contains(prev)) {
+        prev.focus({ preventScroll: true });
+      } else {
+        dialog
+          .querySelector<HTMLElement>(
+            "textarea, button:not(:disabled), [tabindex]:not([tabindex='-1'])",
+          )
+          ?.focus({ preventScroll: true });
+      }
+    });
+  }
+  function requestClose() {
+    if (saving) return;
+    if (text.trim()) {
+      openConfirmDiscard();
+      return;
+    }
+    cancel();
+    onClose();
+  }
   return (
-    <Dialog
-      className="voice-dialog"
-      aria-label="录音转文字"
-      size="lg"
-      onClose={() => {
-        cancel();
-        onClose();
-      }}
-    >
-      <DialogHeader className="items-center">
-        <div className="flex items-baseline gap-2 min-w-0">
-          <DialogTitle>录音转文字</DialogTitle>
-          <small className="text-muted-foreground truncate">
-            {title}
-            {scope.revision ? " · v" + scope.revision : ""}
-          </small>
-        </div>
-        <DialogClose
-          aria-label="关闭录音转文字"
-          onClick={() => {
-            cancel();
-            onClose();
-          }}
+    <>
+      <Dialog
+        ref={voiceDialogRef}
+        className="voice-dialog"
+        aria-label="录音转文字"
+        size="lg"
+        busy={saving}
+        onCancel={(event) => {
+          if (saving || text.trim()) {
+            event.preventDefault();
+            if (!saving) openConfirmDiscard();
+          }
+        }}
+        onClose={() => {
+          cancel();
+          onClose();
+        }}
+      >
+        <DialogHeader className="items-center">
+          <div className="flex items-baseline gap-2 min-w-0">
+            <DialogTitle>录音转文字</DialogTitle>
+            <small className="text-muted-foreground truncate">
+              {title}
+              {scope.revision ? " · v" + scope.revision : ""}
+            </small>
+          </div>
+          <DialogClose
+            aria-label="关闭录音转文字"
+            disabled={saving}
+            onClick={requestClose}
+          />
+        </DialogHeader>
+        <SpeechServiceDetails
+          client={client}
+          mode="dictate"
+          useProvided
+          providedStatus={speechStatus}
+          providedFailed={statusFailed}
         />
-      </DialogHeader>
-      <SpeechServiceDetails client={client} mode="dictate" />
       {configured === false && <p role="status">尚未配置语音服务。</p>}
       <div className="voice-recorder" data-recording={phase === "recording"}>
         <Mic />
@@ -540,31 +632,34 @@ export function SpeechDialog({
       </div>
       <div className="inline">
         {phase === "recording" ? (
-          <button onClick={() => void finish()}>
+          <Button unstyled onClick={() => void finish()}>
             <Square />
             结束录音
-          </button>
+          </Button>
         ) : (
-          <button
+          <Button
+            unstyled
             disabled={busy || configured !== true}
             onClick={() => void start()}
           >
             <Mic />
             {seconds ? "继续输入" : "开始录音"}
-          </button>
+          </Button>
         )}
         {error && pending > 0 && !active && (
-          <button
+          <Button
+            unstyled
             onClick={() => {
               setError("");
               queue.current!.retry();
             }}
           >
             重试识别
-          </button>
+          </Button>
         )}
         {pending > 0 && !active && (
-          <button
+          <Button
+            unstyled
             onClick={() => {
               queue.current!.cancel();
               queue.current = makeQueue();
@@ -575,13 +670,14 @@ export function SpeechDialog({
             }}
           >
             放弃待识别语音
-          </button>
+          </Button>
         )}
         {pending > 0 && <small role="status">待识别 {pending} 段</small>}
       </div>
       <label className="field">
         确认文字
-        <textarea
+        <Textarea
+          unstyled
           aria-label="语音识别文字"
           placeholder="转写文字"
           rows={7}
@@ -600,18 +696,25 @@ export function SpeechDialog({
           {error}
         </p>
       )}
+      {statusFailed && !busy && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="self-start"
+          onClick={() => setStatusAttempt((n) => n + 1)}
+        >
+          重试读取配置
+        </Button>
+      )}
       <footer>
         {!!text.trim() && <small>关闭将丢弃未保存的转写</small>}
-        <button
-          onClick={() => {
-            cancel();
-            onClose();
-          }}
-        >
+        <Button unstyled disabled={saving} onClick={requestClose}>
           取消
-        </button>
-        <button
+        </Button>
+        <Button
+          unstyled
           disabled={busy || !text.trim()}
+          aria-busy={saving}
           onClick={async () => {
             setSaving(true);
             setError("");
@@ -622,18 +725,29 @@ export function SpeechDialog({
                 title: title.slice(0, 160) + " · 语音记录",
                 content: { kind: "document", markdown: text },
               });
+              if (!alive.current) return;
+              onNotice?.("已保存为语音记录文档");
               cancel();
               onClose();
             } catch (e) {
-              setError(e instanceof Error ? e.message : "保存失败。");
+              if (alive.current)
+                setError(e instanceof Error ? e.message : "保存失败。");
             } finally {
-              setSaving(false);
+              if (alive.current) setSaving(false);
             }
           }}
         >
-          保存为文档
-        </button>
-        <button
+          {saving ? (
+            <>
+              <LoaderCircle className="spin" size={14} aria-hidden="true" />
+              保存中…
+            </>
+          ) : (
+            "保存为文档"
+          )}
+        </Button>
+        <Button
+          unstyled
           className="primary"
           disabled={busy || !text.trim()}
           onClick={() => {
@@ -645,9 +759,50 @@ export function SpeechDialog({
           }}
         >
           放入输入框
-        </button>
+        </Button>
       </footer>
     </Dialog>
+      {confirmDiscard && (
+        <Dialog
+          open
+          size="sm"
+          aria-labelledby="speech-discard-title"
+          onClose={closeConfirmDiscard}
+        >
+          <DialogHeader>
+            <DialogTitle id="speech-discard-title">
+              放弃尚未保存的转写文字？
+            </DialogTitle>
+            <DialogClose onClick={closeConfirmDiscard} />
+          </DialogHeader>
+          <DialogBody>
+            <DialogDescription>
+              当前语音转写文字尚未放入输入框或保存为文档，关闭后将被清空。
+            </DialogDescription>
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={closeConfirmDiscard}
+            >
+              继续编辑
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => {
+                setConfirmDiscard(false);
+                cancel();
+                onClose();
+              }}
+            >
+              放弃并关闭
+            </Button>
+          </DialogFooter>
+        </Dialog>
+      )}
+    </>
   );
 }
 
@@ -758,7 +913,8 @@ export function ReadAloudDialog({
   return (
     <section className="read-aloud-player" aria-label="朗读对象">
       <div className="reading-transport">
-        <button
+        <Button
+          unstyled
           className="reading-play"
           aria-label={active ? "暂停朗读" : playLabel}
           title={active ? "暂停朗读" : playLabel}
@@ -774,7 +930,7 @@ export function ReadAloudDialog({
           ) : (
             <Play />
           )}
-        </button>
+        </Button>
         <div className="reading-timeline">
           <div className="reading-status-line">
             <span role="status">
@@ -800,14 +956,14 @@ export function ReadAloudDialog({
               {single && ` / ${state.duration ? time(state.duration) : "—:—"}`}
             </span>
           </div>
-          <input
+          <Slider
+            unstyled
             aria-label="朗读进度"
             aria-valuetext={
               single
                 ? `${time(state.seconds)} / ${state.duration ? time(state.duration) : "尚未加载"}`
                 : `第 ${state.index + 1} / ${chunks.length} 段，本段 ${time(state.seconds)}`
             }
-            type="range"
             min={0}
             max={progressMax}
             step={single ? 0.05 : 0.001}
@@ -828,7 +984,8 @@ export function ReadAloudDialog({
             }}
           />
         </div>
-        <select
+        <Select
+          unstyled
           className="reading-rate"
           aria-label="朗读语速"
           title="朗读语速"
@@ -841,8 +998,9 @@ export function ReadAloudDialog({
               {rate}×
             </option>
           ))}
-        </select>
-        <button
+        </Select>
+        <Button
+          unstyled
           className="reading-details-toggle"
           aria-label="朗读内容与章节"
           aria-expanded={detailsOpen}
@@ -850,14 +1008,15 @@ export function ReadAloudDialog({
           onClick={() => setDetailsOpen(!detailsOpen)}
         >
           <ListMusic />
-        </button>
-        <button
+        </Button>
+        <Button
+          unstyled
           aria-label="关闭朗读"
           title="停止朗读并关闭，保留位置"
           onClick={onClose}
         >
           <X />
-        </button>
+        </Button>
       </div>
       {detailsOpen && (
         <div className="reading-details">
@@ -874,7 +1033,8 @@ export function ReadAloudDialog({
             state.phase === "paused") && (
             <div className="reading-navigation">
               {chapters.length > 0 && (
-                <select
+                <Select
+                  unstyled
                   aria-label="朗读章节"
                   value=""
                   disabled={!ready}
@@ -888,34 +1048,37 @@ export function ReadAloudDialog({
                       {c.title}
                     </option>
                   ))}
-                </select>
+                </Select>
               )}
               {!single && (
                 <>
-                  <button
+                  <Button
+                    unstyled
                     aria-label="上一段"
                     disabled={!ready || state.index === 0}
                     onClick={() => seek(state.index - 1)}
                   >
                     <ChevronLeft />
-                  </button>
-                  <button
+                  </Button>
+                  <Button
+                    unstyled
                     aria-label="下一段"
                     disabled={!ready || state.index + 1 >= chunks.length}
                     onClick={() => seek(state.index + 1)}
                   >
                     <ChevronRight />
-                  </button>
+                  </Button>
                 </>
               )}
               {(active || state.phase === "paused") && (
-                <button
+                <Button
+                  unstyled
                   disabled={!ready}
                   onClick={() => player.current?.stop()}
                 >
                   <Square />
                   停止朗读
-                </button>
+                </Button>
               )}
             </div>
           )}

@@ -18,6 +18,7 @@ import {
   applicationCall,
   applicationIdentity,
 } from "./application-transport.js";
+import { Button } from "./components/ui/index.js";
 
 type Scope = { projectId: string; conversationId: string };
 type PermissionMode = SessionPermissionsUpdate["permissionMode"];
@@ -383,12 +384,13 @@ export function ComposerSessionPermissions({
       {current?.error && (
         <div className="composer-permission-error" role="alert">
           <span>{current.error}</span>
-          <button
+          <Button
+            unstyled
             disabled={!scope || disabled || current.saving}
             onClick={() => setRefresh((value) => value + 1)}
           >
             重新读取
-          </button>
+          </Button>
         </div>
       )}
       {confirmFull && (
@@ -406,19 +408,21 @@ export function ComposerSessionPermissions({
             包括进行中工作的后续操作；不改变系统或项目权限。
           </p>
           <div className="composer-permission-actions">
-            <button
+            <Button
+              unstyled
               ref={cancel}
               disabled={current?.saving}
               onClick={cancelFullAccess}
             >
               取消
-            </button>
-            <button
+            </Button>
+            <Button
+              unstyled
               disabled={unavailable}
               onClick={() => void update("full_access", true)}
             >
               确认完全访问
-            </button>
+            </Button>
           </div>
         </div>
       )}

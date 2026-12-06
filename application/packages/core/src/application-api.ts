@@ -231,6 +231,7 @@ export const applicationMethods = [
   "terminal.open",
   "execution.result",
   "execution.request",
+  "execution.approval",
   "execution.control",
   "objective.read",
   "objective.control",

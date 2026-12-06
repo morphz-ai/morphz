@@ -175,15 +175,13 @@
     border-radius: var(--radius-card);
     background: var(--studio-surface-raised);
     box-shadow: none;
-    transition:
-      border-color var(--motion-feedback) ease,
-      box-shadow var(--motion-feedback) ease;
+    transition: border-color var(--motion-feedback) ease;
   }
 
   .composer:focus-within {
     border-color: color-mix(
-      in srgb,
-      var(--studio-accent) 42%,
+      in oklab,
+      var(--studio-accent) 48%,
       var(--studio-border-strong)
     );
   }
@@ -263,12 +261,17 @@
     background: var(--studio-surface-popover);
     color: var(--studio-ink);
     font-size: 12.5px;
-    box-shadow: var(--studio-elevation-floating);
+    box-shadow: var(--studio-elevation-floating), var(--studio-top-highlight);
     backdrop-filter: var(--studio-popup-blur);
+    transition:
+      background-color var(--motion-surface) var(--motion-ease),
+      border-color var(--motion-surface) var(--motion-ease),
+      box-shadow var(--motion-surface) var(--motion-ease);
   }
 
   .composer-reopen:hover {
     background: var(--studio-surface-raised);
+    border-color: var(--studio-border-strong);
   }
 
   .composer-reopen:is([data-state="running"], [data-state="processing"])
@@ -355,7 +358,7 @@
     border-radius: var(--radius-pill);
     border: 1px solid var(--studio-border);
     background: var(--studio-surface-popover);
-    box-shadow: var(--studio-elevation-floating);
+    box-shadow: var(--studio-elevation-floating), var(--studio-top-highlight);
     backdrop-filter: var(--studio-popup-blur);
   }
 

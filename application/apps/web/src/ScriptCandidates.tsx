@@ -13,6 +13,7 @@ import type { ScriptDirectoryItem } from "../../../packages/core/src/script-edit
 import type { ScriptEditorProduction } from "./script-editor-reader.js";
 import type { WorkspaceClient } from "./client.js";
 import { useScriptEditorRead } from "./useScriptEditorRead.js";
+import { Button } from "./components/ui/index.js";
 
 const statusLabels = {
   pending: "待决定",
@@ -183,7 +184,8 @@ export function ScriptCandidates({
           {candidates.map((entry) => {
             const number = entry.ordinal;
             return (
-              <button
+              <Button
+                unstyled
                 key={entry.id}
                 type="button"
                 disabled={busy}
@@ -202,7 +204,7 @@ export function ScriptCandidates({
                 {number === page.value?.total && (
                   <small className="script-candidate-latest">最新</small>
                 )}
-              </button>
+              </Button>
             );
           })}
         </nav>
@@ -237,7 +239,8 @@ export function ScriptCandidates({
           <div className="script-edit-actions">
             {c.status === "pending" ? (
               <>
-                <button
+                <Button
+                  unstyled
                   className="secondary-action"
                   type="button"
                   disabled={!canWrite || busy || !detail.fresh || !page.fresh}
@@ -245,8 +248,9 @@ export function ScriptCandidates({
                 >
                   <X />
                   {decision === "reject" ? "拒绝中…" : "拒绝候选"}
-                </button>
-                <button
+                </Button>
+                <Button
+                  unstyled
                   className="primary"
                   type="button"
                   disabled={!!blocked || busy}
@@ -255,17 +259,18 @@ export function ScriptCandidates({
                 >
                   <Check />
                   {decision === "accept" ? "采纳中…" : "采纳为新版本"}
-                </button>
+                </Button>
               </>
             ) : (
-              <button
+              <Button
+                unstyled
                 className="secondary-action"
                 type="button"
                 onClick={onShowBody}
               >
                 <CheckCheck />
                 查看正文
-              </button>
+              </Button>
             )}
           </div>
         </header>

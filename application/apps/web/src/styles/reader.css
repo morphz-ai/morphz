@@ -232,9 +232,18 @@
   margin: 8px 0 0;
 }
 .reader-empty {
-  padding: 48px 20px;
+  max-width: 440px;
+  margin: 40px auto;
+  padding: 40px 28px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--studio-border);
+  background: var(--studio-surface);
+  box-shadow: var(--studio-elevation-small);
   text-align: center;
   color: var(--muted);
+}
+.reader-empty > button {
+  margin-top: 12px;
 }
 .reader-empty > svg {
   width: 38px;
@@ -557,6 +566,21 @@
 .reader-scan-notice {
   margin: 20px 28px;
   color: var(--muted);
+}
+.reader-loading-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--ink);
+}
+.reader-loading-error > p {
+  margin: 0;
+}
+.reader-loading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .reader-settings {
   display: flex;

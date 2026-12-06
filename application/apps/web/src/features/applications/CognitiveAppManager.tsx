@@ -24,10 +24,12 @@ import {
   prepareCognitiveConnection,
 } from "../../data/cognitive-connection-retry.js";
 import {
+  Button,
   Dialog,
   DialogClose,
   DialogHeader,
   DialogTitle,
+  Input,
 } from "../../components/ui/index.js";
 
 type Metadata = CognitiveAppCatalogDto["versions"][number];
@@ -762,15 +764,17 @@ export function CognitiveAppManager({
             className="cognitive-app-manager-modes"
             aria-label="应用管理分类"
           >
-            <button
+            <Button
+              unstyled
               type="button"
               aria-pressed={mode === "registered"}
               disabled={writing}
               onClick={() => switchMode("registered")}
             >
               已接入
-            </button>
-            <button
+            </Button>
+            <Button
+              unstyled
               type="button"
               aria-pressed={mode === "add"}
               disabled={writing}
@@ -778,7 +782,7 @@ export function CognitiveAppManager({
             >
               <Plus />
               添加应用
-            </button>
+            </Button>
           </nav>
           {notice && (
             <p
@@ -824,7 +828,8 @@ export function CognitiveAppManager({
                   重试会提交完整原请求；如果原请求尚未提交，仍可能创建连接。
                 </p>
                 <div className="cognitive-app-manager-action-row">
-                  <button
+                  <Button
+                    unstyled
                     type="button"
                     className="secondary-action"
                     disabled={Boolean(busy) || !description}
@@ -833,15 +838,16 @@ export function CognitiveAppManager({
                     }
                   >
                     按原请求重试
-                  </button>
-                  <button
+                  </Button>
+                  <Button
+                    unstyled
                     type="button"
                     className="secondary-action"
                     disabled={Boolean(busy)}
                     onClick={() => setForgetConfirmation(true)}
                   >
                     不再重试
-                  </button>
+                  </Button>
                 </div>
                 {forgetConfirmation && (
                   <div
@@ -853,22 +859,24 @@ export function CognitiveAppManager({
                       原请求可能已经提交。放弃本机重试记录不会撤销旧连接；再次创建可能产生第二条连接。
                     </p>
                     <div className="cognitive-app-manager-action-row">
-                      <button
+                      <Button
+                        unstyled
                         type="button"
                         className="secondary-action"
                         disabled={Boolean(busy)}
                         onClick={() => void forgetConnection()}
                       >
                         确认放弃本机重试
-                      </button>
-                      <button
+                      </Button>
+                      <Button
+                        unstyled
                         type="button"
                         className="secondary-action"
                         disabled={Boolean(busy)}
                         onClick={() => setForgetConfirmation(false)}
                       >
                         保留原记录
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 )}
@@ -884,7 +892,8 @@ export function CognitiveAppManager({
                     <ul>
                       {catalog.versions.map((entry) => (
                         <li key={keyOf(entry)}>
-                          <button
+                          <Button
+                            unstyled
                             type="button"
                             aria-pressed={selectedKey === keyOf(entry)}
                             disabled={writing}
@@ -905,7 +914,7 @@ export function CognitiveAppManager({
                               )}
                             </span>
                             <ChevronRight />
-                          </button>
+                          </Button>
                         </li>
                       ))}
                     </ul>
@@ -943,7 +952,8 @@ export function CognitiveAppManager({
                             <h4>数据访问权限</h4>
                             <div className="cognitive-app-manager-action-row">
                               <p>{accessLabel(selected)}</p>
-                              <button
+                              <Button
+                                unstyled
                                 type="button"
                                 className="secondary-action"
                                 disabled={
@@ -966,7 +976,7 @@ export function CognitiveAppManager({
                                 {selected.grant?.state === "active"
                                   ? "关闭数据访问"
                                   : "允许数据访问"}
-                              </button>
+                              </Button>
                             </div>
                             <p className="cognitive-app-manager-hint">
                               仅允许在本人获权范围内使用这些能力；不改变任务批准方式。
@@ -1005,7 +1015,8 @@ export function CognitiveAppManager({
                                   </dl>
                                   <div className="cognitive-app-manager-action-row">
                                     <p>{connectionLabel[connection.state]}</p>
-                                    <button
+                                    <Button
+                                      unstyled
                                       type="button"
                                       className="secondary-action"
                                       disabled={
@@ -1039,7 +1050,7 @@ export function CognitiveAppManager({
                                       {connection.state === "active"
                                         ? "停用连接"
                                         : "启用连接"}
-                                    </button>
+                                    </Button>
                                   </div>
                                 </article>
                               ))}
@@ -1076,7 +1087,8 @@ export function CognitiveAppManager({
                               >
                                 <label>
                                   服务标识
-                                  <input
+                                  <Input
+                                    unstyled
                                     value={serviceId}
                                     required
                                     maxLength={200}
@@ -1093,7 +1105,8 @@ export function CognitiveAppManager({
                                 </label>
                                 <label>
                                   数据保存方标识
-                                  <input
+                                  <Input
+                                    unstyled
                                     value={dataAuthorityId}
                                     required
                                     maxLength={200}
@@ -1112,7 +1125,8 @@ export function CognitiveAppManager({
                                   使用服务提供方给出的公开标识；连接地址与凭据须由宿主预先配置。
                                 </p>
                                 <div className="cognitive-app-manager-action-row">
-                                  <button
+                                  <Button
+                                    unstyled
                                     className="secondary-action"
                                     type="submit"
                                     disabled={
@@ -1125,8 +1139,9 @@ export function CognitiveAppManager({
                                     }
                                   >
                                     建立连接
-                                  </button>
-                                  <button
+                                  </Button>
+                                  <Button
+                                    unstyled
                                     type="button"
                                     className="secondary-action"
                                     disabled={
@@ -1137,7 +1152,7 @@ export function CognitiveAppManager({
                                     onClick={() => void findConnection()}
                                   >
                                     查看原重试记录
-                                  </button>
+                                  </Button>
                                 </div>
                               </form>
                             </details>
@@ -1164,22 +1179,24 @@ export function CognitiveAppManager({
                 aria-label="添加应用"
               >
                 <div className="cognitive-app-manager-add-modes">
-                  <button
+                  <Button
+                    unstyled
                     type="button"
                     aria-pressed={addMode === "files"}
                     disabled={writing}
                     onClick={() => switchAddMode("files")}
                   >
                     从文件安装
-                  </button>
-                  <button
+                  </Button>
+                  <Button
+                    unstyled
                     type="button"
                     aria-pressed={addMode === "register"}
                     disabled={writing}
                     onClick={() => switchAddMode("register")}
                   >
                     登记已安装应用
-                  </button>
+                  </Button>
                 </div>
                 <form
                   key={addMode}
@@ -1249,7 +1266,8 @@ export function CognitiveAppManager({
                     <>
                       <label>
                         应用标识
-                        <input
+                        <Input
+                          unstyled
                           value={registration.appId}
                           required
                           maxLength={81}
@@ -1266,7 +1284,8 @@ export function CognitiveAppManager({
                       </label>
                       <label>
                         版本
-                        <input
+                        <Input
+                          unstyled
                           value={registration.version}
                           required
                           maxLength={100}
@@ -1284,7 +1303,8 @@ export function CognitiveAppManager({
                       </label>
                       <label>
                         定义 SHA-256
-                        <input
+                        <Input
+                          unstyled
                           value={registration.definitionHash}
                           required
                           minLength={64}
@@ -1307,7 +1327,8 @@ export function CognitiveAppManager({
                     </>
                   )}
                   <div className="cognitive-app-manager-add-actions">
-                    <button
+                    <Button
+                      unstyled
                       type="submit"
                       className="primary"
                       disabled={!canInstall}
@@ -1319,7 +1340,7 @@ export function CognitiveAppManager({
                           : addMode === "register"
                             ? "登记应用"
                             : "安装应用"}
-                    </button>
+                    </Button>
                   </div>
                 </form>
               </section>

@@ -2,8 +2,8 @@
 
 @layer components {
   .terminal-app {
-    /* Inherit host macOS Studio canvas surface; ANSI colors retain Catppuccin contrast. */
-    --terminal-paper: var(--studio-canvas);
+    /* Inherit light studio canvas and dedicated dark terminal surface. */
+    --terminal-paper: light-dark(var(--studio-canvas), #19191b);
     --terminal-ink: var(--studio-ink);
     --terminal-muted: var(--studio-muted);
     --terminal-line: var(--studio-border);
@@ -44,7 +44,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    min-height: 34px;
+    min-height: 31px;
     padding: 0 8px 0 6px;
     border-bottom: 1px solid var(--terminal-line);
     background: var(--studio-surface);
@@ -67,7 +67,7 @@
     border: 0;
     border-radius: 0;
     border-bottom: 2px solid transparent;
-    min-height: 32px;
+    min-height: 30px;
     padding: 0 10px;
     max-width: 200px;
     background: transparent;

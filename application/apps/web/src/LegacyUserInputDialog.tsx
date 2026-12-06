@@ -1,5 +1,6 @@
 import { useId, useRef } from "react";
 import { MessageSquarePlus, Send, X, LoaderCircle } from "lucide-react";
+import { Button, Textarea } from "./components/ui/index.js";
 
 /** Legacy waits did not save a question body. Say so instead of constructing
  * a question from progress or guessing which task the person meant. */
@@ -64,14 +65,15 @@ export function LegacyUserInputDialog({
           <span className="user-input-composer-target" title={title}>
             {title}
           </span>
-          <button
+          <Button
+            unstyled
             type="button"
             className="icon-button"
             aria-label="关闭，稍后回复"
             onClick={onClose}
           >
             <X size={18} />
-          </button>
+          </Button>
         </header>
         <div className="user-input-composer-body" ref={body}>
           <p>
@@ -86,7 +88,8 @@ export function LegacyUserInputDialog({
               <label className="user-input-text-label" htmlFor={inputId}>
                 你的回复
               </label>
-              <textarea
+              <Textarea
+                unstyled
                 id={inputId}
                 rows={3}
                 maxLength={8000}
@@ -101,7 +104,8 @@ export function LegacyUserInputDialog({
           <div className="user-input-feedback" aria-live="polite">
             {error && <p role="alert">{error}</p>}
           </div>
-          <button
+          <Button
+            unstyled
             type="submit"
             className="primary"
             disabled={
@@ -114,7 +118,7 @@ export function LegacyUserInputDialog({
               <Send size={15} />
             )}
             {busy ? "发送中" : frozen ? "核对投递" : "发送"}
-          </button>
+          </Button>
         </footer>
       </form>
     </section>

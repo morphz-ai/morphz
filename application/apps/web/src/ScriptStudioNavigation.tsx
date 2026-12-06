@@ -14,6 +14,7 @@ import type { ScriptDirectoryItem } from "../../../packages/core/src/script-edit
 import { scopedStorage } from "./client.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { scriptStatusLabels as statuses } from "../../../packages/core/src/script-studio-presentation.js";
+import { Button } from "./components/ui/index.js";
 
 export const scriptCreateLabels: Record<ScriptItem["kind"], string> = {
   outline: "新建全剧大纲",
@@ -148,7 +149,8 @@ export function ScriptStudioNavigation({
   const toggle = (key: string) =>
     setCollapsed((previous) => ({ ...previous, [key]: !previous[key] }));
   const add = (kind: ScriptItem["kind"], parentId?: string) => (
-    <button
+    <Button
+      unstyled
       type="button"
       className="icon-button script-nav-add"
       aria-label={scriptCreateLabels[kind]}
@@ -157,12 +159,13 @@ export function ScriptStudioNavigation({
       onClick={() => onCreate(kind, parentId)}
     >
       <Plus />
-    </button>
+    </Button>
   );
   const row = (item: ScriptDirectoryItem, mixed = false) => {
     const title = item.title;
     return (
-      <button
+      <Button
+        unstyled
         type="button"
         className="script-tree-row"
         aria-current={item.id === itemId ? "true" : undefined}
@@ -177,7 +180,7 @@ export function ScriptStudioNavigation({
             {item.status !== "draft" ? statuses[item.status] : null}
           </small>
         )}
-      </button>
+      </Button>
     );
   };
   const group = (
@@ -195,7 +198,8 @@ export function ScriptStudioNavigation({
           (!!selected && selectedGroup === key) || undefined
         }
       >
-        <button
+        <Button
+          unstyled
           type="button"
           className="script-nav-disclosure"
           aria-label={label}
@@ -207,7 +211,7 @@ export function ScriptStudioNavigation({
           {icon}
           <span>{label}</span>
           <small aria-hidden="true">{count || ""}</small>
-        </button>
+        </Button>
         {actions}
       </div>
       <div
@@ -296,7 +300,8 @@ export function ScriptStudioNavigation({
             }))}
           />
         </div>
-        <button
+        <Button
+          unstyled
           type="button"
           className="script-tree-row script-overview-link"
           aria-current={!selected ? "true" : undefined}
@@ -304,7 +309,7 @@ export function ScriptStudioNavigation({
         >
           <LayoutDashboard />
           <span>概览</span>
-        </button>
+        </Button>
         {group(
           "outlines",
           "全剧大纲",
@@ -339,7 +344,8 @@ export function ScriptStudioNavigation({
                       undefined
                     }
                   >
-                    <button
+                    <Button
+                      unstyled
                       type="button"
                       className="icon-button script-episode-toggle"
                       aria-label="分场目录"
@@ -349,7 +355,7 @@ export function ScriptStudioNavigation({
                       onClick={() => toggle(episode.id)}
                     >
                       <ChevronRight className="script-chevron" />
-                    </button>
+                    </Button>
                     {row(episode)}
                     {add("scene", episode.id)}
                   </div>

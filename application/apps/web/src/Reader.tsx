@@ -10,6 +10,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { copyText } from "./clipboard-text.js";
 import { createPortal } from "react-dom";
 import {
   ArrowLeft,
@@ -18,6 +19,7 @@ import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Highlighter,
   List,
   MessageCircle,
@@ -63,6 +65,9 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Input,
+  Select,
+  Slider,
   Textarea,
 } from "./components/ui/index.js";
 import {
@@ -124,6 +129,7 @@ export function Reader(props: ReaderProps) {
     (version) => version.revision === (props.revision ?? artifact.revision),
   );
   const [openError, setOpenError] = useState("");
+  const [openRetry, setOpenRetry] = useState(0);
   useEffect(() => {
     if (!props.active || !artifactId || versionAvailable) return;
     let current = true;
@@ -146,7 +152,7 @@ export function Reader(props: ReaderProps) {
     return () => {
       current = false;
     };
-  }, [artifactId, props.revision, props.active, versionAvailable]);
+  }, [artifactId, props.revision, props.active, versionAvailable, openRetry]);
   const directory = useContentDirectory(
     client,
     {
@@ -173,9 +179,27 @@ export function Reader(props: ReaderProps) {
     return () => input?.removeEventListener("cancel", cancel);
   }, [artifactId]);
   if (artifactId && !versionAvailable)
-    return (
-      <p className="reader-loading" role={openError ? "alert" : "status"}>
-        {openError || "正在打开读物…"}
+    return openError ? (
+      <div className="reader-loading reader-loading-error" role="alert">
+        <p>{openError}</p>
+        <div className="reader-loading-actions">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setOpenRetry((n) => n + 1)}
+          >
+            重试
+          </Button>
+          {props.onLibrary && (
+            <Button variant="ghost" size="sm" onClick={props.onLibrary}>
+              返回书库
+            </Button>
+          )}
+        </div>
+      </div>
+    ) : (
+      <p className="reader-loading" role="status">
+        正在打开读物…
       </p>
     );
   if (artifact && readable(artifact.content))
@@ -195,7 +219,8 @@ export function Reader(props: ReaderProps) {
         </h2>
         <label className="reader-library-search">
           <Search />
-          <input
+          <Input
+            unstyled
             type="search"
             aria-label="查找读物"
             placeholder="按书名查找"
@@ -206,7 +231,9 @@ export function Reader(props: ReaderProps) {
         <span className="reader-library-count">
           {directory.count ?? books.length} 份读物
         </span>
-        <button
+        <Button
+          variant="primary"
+          size="sm"
           className="primary"
           aria-label={importing ? "正在导入读物" : "导入读物"}
           disabled={importing}
@@ -217,11 +244,14 @@ export function Reader(props: ReaderProps) {
         >
           <Plus />
           {importing ? "正在导入…" : "导入"}
-        </button>
+        </Button>
       </header>
       {directory.error && (
         <p className="reader-empty" role="alert">
-          {directory.error} <button onClick={directory.retry}>重试</button>
+          {directory.error}{" "}
+          <Button unstyled onClick={directory.retry}>
+            重试
+          </Button>
         </p>
       )}
       {!books.length &&
@@ -232,12 +262,31 @@ export function Reader(props: ReaderProps) {
             <BookOpen />
             <h3>暂无读物</h3>
             <p>EPUB · PDF · Markdown · Word · TXT · HTML · RTF</p>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={importing}
+              onClick={() => {
+                onNativeDialog?.(true);
+                file.current?.click();
+              }}
+            >
+              <Plus />
+              {importing ? "正在导入…" : "导入读物"}
+            </Button>
           </div>
         )}
       {!books.length &&
         !directory.busy &&
         !directory.error &&
-        !!query.trim() && <p className="reader-empty">没有找到相关读物。</p>}
+        !!query.trim() && (
+          <div className="reader-empty">
+            <p>没有找到相关读物。</p>
+            <Button variant="outline" size="sm" onClick={() => setQuery("")}>
+              清空搜索
+            </Button>
+          </div>
+        )}
       <ul className="reader-books">
         {books.map((a) => {
           const label =
@@ -261,7 +310,8 @@ export function Reader(props: ReaderProps) {
                     : "Markdown";
           return (
             <li key={a.id}>
-              <button
+              <Button
+                unstyled
                 onClick={() => onOpen(a.id)}
                 aria-label={`阅读：${a.title}`}
               >
@@ -287,20 +337,21 @@ export function Reader(props: ReaderProps) {
                   )}
                 </span>
                 <ArrowUpRight />
-              </button>
+              </Button>
             </li>
           );
         })}
       </ul>
       {directory.nextCursor && (
-        <button
-          type="button"
+        <Button
+          variant="outline"
+          size="sm"
           className="outline-button content-load-more"
           disabled={directory.busy}
           onClick={() => void directory.loadMore()}
         >
           继续加载
-        </button>
+        </Button>
       )}
       <details className="reader-privacy">
         <summary>文件与阅读数据</summary>
@@ -1483,13 +1534,15 @@ function ReadingBook({
           <span>{feedback}</span>
           {removed && (
             <>
-              <button
+              <Button
+                unstyled
                 disabled={busy}
                 onClick={() => void changeMark(removed, "mark-restore")}
               >
                 撤销
-              </button>
-              <button
+              </Button>
+              <Button
+                unstyled
                 className="icon-button"
                 aria-label="关闭标注提示"
                 onClick={() => {
@@ -1498,7 +1551,7 @@ function ReadingBook({
                 }}
               >
                 <X />
-              </button>
+              </Button>
             </>
           )}
         </div>
@@ -1519,16 +1572,18 @@ function ReadingBook({
       </style>
       <header className="reader-toolbar">
         {onLibrary && (
-          <button
+          <Button
+            unstyled
             className="icon-button"
             title="全部读物"
             aria-label="全部读物"
             onClick={onLibrary}
           >
             <ArrowLeft />
-          </button>
+          </Button>
         )}
-        <button
+        <Button
+          unstyled
           className="icon-button"
           title="目录"
           aria-label="目录"
@@ -1536,14 +1591,15 @@ function ReadingBook({
           onClick={() => setPanel(panel === "contents" ? null : "contents")}
         >
           <List />
-        </button>
+        </Button>
         <h2 title={version.title}>{version.title}</h2>
         <span className="reader-page-count">
           {index >= 0
             ? `${paginated ? "章节 " : ""}${index + 1} / ${sections.length}`
             : ""}
         </span>
-        <button
+        <Button
+          unstyled
           className="icon-button"
           title="书签与批注"
           aria-label="书签与批注"
@@ -1551,8 +1607,9 @@ function ReadingBook({
           onClick={() => setPanel(panel === "marks" ? null : "marks")}
         >
           <StickyNote />
-        </button>
-        <button
+        </Button>
+        <Button
+          unstyled
           className="icon-button"
           title="阅读设置"
           aria-label="阅读设置"
@@ -1560,7 +1617,7 @@ function ReadingBook({
           onClick={() => setPanel(panel === "settings" ? null : "settings")}
         >
           <Settings2 />
-        </button>
+        </Button>
       </header>
       {version.content.kind === "publication" &&
         ["doc", "rtf"].includes(version.content.format) && (
@@ -1589,18 +1646,20 @@ function ReadingBook({
                     ? "书签与批注"
                     : "阅读设置"}
               </strong>
-              <button
+              <Button
+                unstyled
                 className="icon-button"
                 aria-label="关闭阅读侧栏"
                 onClick={() => setPanel(null)}
               >
                 <X />
-              </button>
+              </Button>
             </div>
             {panel === "contents" && (
               <nav>
                 {sections.map((s) => (
-                  <button
+                  <Button
+                    unstyled
                     key={s.id}
                     aria-current={
                       s.id === readingBaseSection(sectionId)
@@ -1610,13 +1669,14 @@ function ReadingBook({
                     onClick={() => changeSection(s.id)}
                   >
                     {s.title}
-                  </button>
+                  </Button>
                 ))}
               </nav>
             )}
             {panel === "marks" && (
               <div className="reader-mark-list">
-                <button
+                <Button
+                  unstyled
                   className="reader-secondary"
                   disabled={!section || busy}
                   onClick={() => {
@@ -1644,19 +1704,22 @@ function ReadingBook({
                 >
                   <Bookmark />
                   保存当前位置
-                </button>
+                </Button>
                 {!marks.length && !marksLoading && !marksError && (
                   <p>暂无书签或标注</p>
                 )}
                 {marksError && (
                   <p role="alert">
                     {marksError}{" "}
-                    <button onClick={refreshMarks}>重试读取</button>
+                    <Button unstyled onClick={refreshMarks}>
+                      重试读取
+                    </Button>
                   </p>
                 )}
                 {marks.map((m) => (
                   <div key={m.id} className="reader-mark">
-                    <button
+                    <Button
+                      unstyled
                       onClick={() =>
                         m.artifactRevision === version.revision
                           ? changeSection(m.location.sectionId, m.location)
@@ -1689,10 +1752,11 @@ function ReadingBook({
                       </small>
                       <blockquote>{m.quote || "从这里继续"}</blockquote>
                       {m.note && <p>{m.note}</p>}
-                    </button>
+                    </Button>
                     <div className="reader-mark-tools">
                       {m.kind !== "bookmark" && (
-                        <button
+                        <Button
+                          unstyled
                           className="icon-button"
                           disabled={busy}
                           title="编辑批注"
@@ -1700,9 +1764,10 @@ function ReadingBook({
                           onClick={() => setEditing(m)}
                         >
                           <Pencil />
-                        </button>
+                        </Button>
                       )}
-                      <button
+                      <Button
+                        unstyled
                         className="icon-button"
                         disabled={busy}
                         title="移除标注"
@@ -1710,7 +1775,7 @@ function ReadingBook({
                         onClick={() => void changeMark(m, "mark-remove")}
                       >
                         <Trash2 />
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 ))}
@@ -1723,9 +1788,9 @@ function ReadingBook({
                   <>
                     <label>
                       字号 <span>{preferences.fontSize}</span>
-                      <input
+                      <Slider
+                        unstyled
                         aria-label="阅读字号"
-                        type="range"
                         min="14"
                         max="32"
                         value={preferences.fontSize}
@@ -1739,7 +1804,8 @@ function ReadingBook({
                     </label>
                     <label>
                       字体
-                      <select
+                      <Select
+                        unstyled
                         aria-label="阅读字体"
                         value={preferences.font}
                         onChange={(e) =>
@@ -1751,13 +1817,14 @@ function ReadingBook({
                       >
                         <option value="serif">书刊衬线</option>
                         <option value="sans">简洁无衬线</option>
-                      </select>
+                      </Select>
                     </label>
                   </>
                 )}
                 <label>
                   {isPdf && !section?.ocr ? "背景" : "主题"}
-                  <select
+                  <Select
+                    unstyled
                     aria-label="阅读主题"
                     value={preferences.theme}
                     onChange={(e) =>
@@ -1770,7 +1837,7 @@ function ReadingBook({
                     <option value="system">跟随应用</option>
                     <option value="paper">暖纸</option>
                     <option value="night">夜读</option>
-                  </select>
+                  </Select>
                 </label>
               </div>
             )}
@@ -1882,7 +1949,9 @@ function ReadingBook({
             {error ? (
               <div className="reader-empty" role="alert">
                 <p>{error}</p>
-                <button onClick={() => setRetry((n) => n + 1)}>重试读取</button>
+                <Button variant="secondary" size="sm" onClick={() => setRetry((n) => n + 1)}>
+                  重试读取
+                </Button>
               </div>
             ) : !section ? (
               <p className="reader-loading" role="status">
@@ -2012,21 +2081,23 @@ function ReadingBook({
                 )}
                 {!paginated && (
                   <footer className="reader-navigation">
-                    <button
+                    <Button
+                      unstyled
                       disabled={index <= 0}
                       onClick={() => changeSection(sections[index - 1]!.id)}
                     >
                       <ChevronLeft />
                       上一{isPdf ? "页" : "章"}
-                    </button>
+                    </Button>
                     <span>{section.title}</span>
-                    <button
+                    <Button
+                      unstyled
                       disabled={index < 0 || index >= sections.length - 1}
                       onClick={() => changeSection(sections[index + 1]!.id)}
                     >
                       下一{isPdf ? "页" : "章"}
                       <ChevronRight />
-                    </button>
+                    </Button>
                   </footer>
                 )}
               </>
@@ -2034,7 +2105,8 @@ function ReadingBook({
           </div>
           {paginated && section && !error && (
             <>
-              <button
+              <Button
+                unstyled
                 className="icon-button reader-page-turn reader-page-previous"
                 aria-label="上一页"
                 title="上一页 · ← / Page Up / Shift+空格"
@@ -2043,8 +2115,9 @@ function ReadingBook({
                 onClick={() => turnPage(-1)}
               >
                 <ChevronLeft />
-              </button>
-              <button
+              </Button>
+              <Button
+                unstyled
                 className="icon-button reader-page-turn reader-page-next"
                 aria-label="下一页"
                 title="下一页 · → / Page Down / 空格"
@@ -2055,7 +2128,7 @@ function ReadingBook({
                 onClick={() => turnPage(1)}
               >
                 <ChevronRight />
-              </button>
+              </Button>
               <div
                 className="reader-page-position"
                 aria-live="polite"
@@ -2098,7 +2171,8 @@ function ReadingBook({
                         ["pink", "粉色"],
                       ] as const
                     ).map(([color, label]) => (
-                      <button
+                      <Button
+                        unstyled
                         key={color}
                         aria-label={label}
                         title={label}
@@ -2110,25 +2184,27 @@ function ReadingBook({
                         }
                       >
                         <span />
-                      </button>
+                      </Button>
                     ))}
                   </span>
                   {(mark.kind === "note" || mark.note) && (
-                    <button disabled={busy} onClick={() => setEditing(mark)}>
+                    <Button unstyled disabled={busy} onClick={() => setEditing(mark)}>
                       <Pencil />
                       编辑批注
-                    </button>
+                    </Button>
                   )}
                   {mark.kind === "highlight" && mark.note && (
-                    <button
+                    <Button
+                      unstyled
                       disabled={busy}
                       onClick={() => void changeMark(mark, "mark-update", "")}
                     >
                       <X />
                       删除批注
-                    </button>
+                    </Button>
                   )}
-                  <button
+                  <Button
+                    unstyled
                     disabled={busy}
                     onClick={() => void changeMark(mark, "mark-remove")}
                   >
@@ -2138,13 +2214,14 @@ function ReadingBook({
                       : mark.note
                         ? "删除高亮及批注"
                         : "取消高亮"}
-                  </button>
+                  </Button>
                 </div>
               </div>
             ))}
             <div className="reader-selection-row">
               {!selectedMarks.some((m) => m.kind === "highlight") && (
-                <button
+                <Button
+                  unstyled
                   disabled={busy}
                   title="高亮"
                   aria-label="高亮选文"
@@ -2158,10 +2235,11 @@ function ReadingBook({
                 >
                   <Highlighter />
                   高亮
-                </button>
+                </Button>
               )}
               {!selectedMarks.some((m) => m.kind === "note" || m.note) && (
-                <button
+                <Button
+                  unstyled
                   disabled={busy}
                   title="添加批注"
                   aria-label="批注选文"
@@ -2172,30 +2250,52 @@ function ReadingBook({
                 >
                   <StickyNote />
                   批注
-                </button>
+                </Button>
               )}
-              <button
+              <Button
+                unstyled
                 title="解释选文"
                 onClick={() =>
                   ask("简短解释这段原文，优先解答字词、主语和指代。")
                 }
               >
                 解释这段
-              </button>
-              <button
+              </Button>
+              <Button
+                unstyled
                 onClick={() => ask("解释选文中的关键字词和句法，简短说明。")}
               >
                 字词
-              </button>
-              <button
+              </Button>
+              <Button
+                unstyled
                 onClick={() => ask("这段涉及哪些人物和背景？区分原文与推测。")}
               >
                 背景
-              </button>
-              <button onClick={() => ask("")}>
+              </Button>
+              <Button unstyled onClick={() => ask("")}>
                 <MessageCircle />
                 评论
-              </button>
+              </Button>
+              {section && (
+                <Button
+                  unstyled
+                  title="复制选中原文"
+                  onClick={() => {
+                    const snippet = section.text.slice(
+                      selected.start,
+                      selected.end,
+                    );
+                    void copyText(snippet)
+                      .then(() => onNotice("已复制选中原文"))
+                      .catch(() => onNotice("无法复制到剪贴板"));
+                    setSelectionMenuOpen(false);
+                  }}
+                >
+                  <Copy />
+                  复制
+                </Button>
+              )}
             </div>
           </ReadingSelection>,
           document.body,

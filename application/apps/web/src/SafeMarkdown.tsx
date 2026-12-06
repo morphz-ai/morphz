@@ -10,6 +10,7 @@ import {
 import Markdown from "react-markdown";
 import { MarkdownTable } from "./MarkdownTable.js";
 import { MarkdownTextBlock } from "./MarkdownTextBlock.js";
+import { Button } from "./components/ui/index.js";
 import { markdownRemarkPlugins } from "./markdown-parsing.js";
 import { preserveMarkdownLineBreaks } from "./markdown-line-breaks.js";
 import { omitRepeatedDocumentTitle } from "./document-presentation.js";
@@ -169,8 +170,8 @@ function Link({
   if (target || path || relative)
     return (
       <>
-        <button
-          type="button"
+        <Button
+          unstyled
           className={`inline-object-link${path || relative ? " markdown-file-link" : ""}`}
           aria-busy={busy || undefined}
           disabled={busy}
@@ -238,7 +239,7 @@ function Link({
           }}
         >
           {children}
-        </button>
+        </Button>
         {error && (
           <small className="markdown-link-error" role="alert">
             {error}
@@ -327,9 +328,9 @@ function Picture({
       </Link>
     );
   return id ? (
-    <button className="inline-object-link" onClick={() => onOpen(id!)}>
+    <Button unstyled className="inline-object-link" onClick={() => onOpen(id!)}>
       查看图片：{alt}
-    </button>
+    </Button>
   ) : (
     <span className="muted">{alt}（图片不可用）</span>
   );

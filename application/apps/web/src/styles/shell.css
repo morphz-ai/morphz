@@ -20,6 +20,11 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .app:not(:has(> .sidebar)) {
+    --workspace-offset: 0px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .app.sidebar-hidden .sidebar {
     display: none;
   }
@@ -401,6 +406,24 @@
     grid-template-columns: minmax(0, 1fr) var(--inspector-width);
   }
 
+  .app .workspace:has(> .topbar):not(:has(> .workspace-canvas)) {
+    grid-template-rows: var(--inspector-toolbar-height) minmax(0, 1fr);
+  }
+
+  .app .workspace > .topbar {
+    position: relative;
+    grid-column: 1;
+    grid-row: 1;
+    display: flex;
+    align-items: center;
+    height: var(--inspector-toolbar-height);
+    gap: 8px;
+    padding-inline: 14px;
+    background: var(--studio-canvas);
+    user-select: none;
+    min-width: 0;
+  }
+
   /* Elevated Inset Canvas container wrapping Topbar + Body */
   .app .workspace > .workspace-canvas {
     position: relative;
@@ -465,6 +488,7 @@
   }
 
   .app .workspace:not([data-inspector-mode="docked"]) .workspace-canvas > .topbar,
+  .app .workspace:not([data-inspector-mode="docked"]) > .topbar,
   .app .workspace:not([data-inspector-mode="docked"]) .browser-toolbar {
     margin-right: calc(var(--inspector-controls-space) - 8px);
     padding-right: 0;
@@ -722,6 +746,16 @@
     background: var(--studio-canvas);
   }
 
+  .app .workspace > .workspace-body {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--studio-canvas);
+  }
+
   .workspace-body > .primary-panel {
     position: relative;
     display: flex;
@@ -939,6 +973,7 @@
     }
     .app .workspace-inspector-controls > button,
     .app .sidebar-visibility-toggle,
+    .app .subject-tabs > button,
     .app .icon-button {
       min-height: 44px;
       min-width: 44px;

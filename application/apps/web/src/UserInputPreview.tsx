@@ -1,6 +1,7 @@
 import { MessageSquarePlus } from "lucide-react";
 import type { ActivityThread } from "./execution-activity.js";
 import { observeSupplementAttention } from "./supplement-attention.js";
+import { Button } from "./components/ui/index.js";
 
 export function UserInputPreview({
   thread,
@@ -20,7 +21,8 @@ export function UserInputPreview({
       role="group"
       aria-label="待答问题"
     >
-      <button
+      <Button
+        unstyled
         ref={observeSupplementAttention}
         className="icon-button user-input-reply needs-input"
         type="button"
@@ -31,7 +33,7 @@ export function UserInputPreview({
         onClick={() => onReply(thread)}
       >
         <MessageSquarePlus size={16} aria-hidden="true" />
-      </button>
+      </Button>
     </div>
   );
 }

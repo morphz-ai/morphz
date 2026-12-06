@@ -11,7 +11,7 @@ import {
 } from "../../../packages/core/src/text-popover-layout.js";
 import { createPortal } from "react-dom";
 import { MessageCircle, Highlighter, Volume2 } from "lucide-react";
-import { PopoverSurface } from "./components/ui/index.js";
+import { Button, PopoverSurface } from "./components/ui/index.js";
 import { useTextQuotes } from "./TextQuotes.js";
 import { captureTextQuote, type QuoteSelection } from "./text-quote-dom.js";
 
@@ -80,7 +80,8 @@ export function SelectionActions({
         onPointerDown={(e) => e.preventDefault()}
       >
         {quotes?.discuss && (
-          <button
+          <Button
+            unstyled
             aria-label="讨论选中文字"
             onClick={() => {
               quotes.discuss?.(selection.quote);
@@ -89,7 +90,7 @@ export function SelectionActions({
           >
             <MessageCircle aria-hidden="true" />
             讨论
-          </button>
+          </Button>
         )}
         {(
           [
@@ -98,7 +99,8 @@ export function SelectionActions({
             ["read", "朗读", "朗读", Volume2],
           ] as const
         ).map(([action, label, name, Icon]) => (
-          <button
+          <Button
+            unstyled
             key={action}
             aria-label={name}
             title={name}
@@ -110,7 +112,7 @@ export function SelectionActions({
           >
             <Icon aria-hidden="true" />
             {label}
-          </button>
+          </Button>
         ))}
       </PopoverSurface>,
       document.body,

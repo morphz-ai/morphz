@@ -22,6 +22,14 @@ import { HumanAvatar } from "./HumanAvatar.js";
 import type { ProfileController } from "./useProfile.js";
 import { PersistentDetails } from "./PersistentDetails.js";
 import { RequestError } from "./application-transport.js";
+import {
+  Button,
+  Checkbox,
+  Input,
+  Radio,
+  Slider,
+  Textarea,
+} from "./components/ui/index.js";
 
 const traits = [
   {
@@ -475,8 +483,8 @@ export function ProfileEditor({
       }
     >
       <span className="profile-visually-hidden">{usageLabel}</span>
-      <input
-        type="checkbox"
+      <Checkbox
+        unstyled
         aria-label={usageLabel}
         checked={subject === "agent" ? enabled : configured && enabled}
         disabled={!editable || (subject === "human" && !configured)}
@@ -500,12 +508,13 @@ export function ProfileEditor({
         )}
         <div className="personality-read-error" role="status">
           {profile.error || "当前资料访问已被撤回。"}
-          <button
+          <Button
+            unstyled
             disabled={profile.loading}
             onClick={() => void profile.refresh().catch(() => {})}
           >
             重试
-          </button>
+          </Button>
         </div>
       </section>
     );
@@ -545,7 +554,8 @@ export function ProfileEditor({
               size={64}
             />
           )}
-          <button
+          <Button
+            unstyled
             className="personality-camera"
             type="button"
             aria-label={
@@ -558,7 +568,7 @@ export function ProfileEditor({
             onClick={() => fileInput.current?.click()}
           >
             <Camera size={16} />
-          </button>
+          </Button>
           <input
             hidden
             type="file"
@@ -568,7 +578,8 @@ export function ProfileEditor({
           />
         </div>
         <div className="personality-name">
-          <button
+          <Button
+            unstyled
             id={`${id}-name-edit`}
             className="personality-name-display"
             type="button"
@@ -579,9 +590,10 @@ export function ProfileEditor({
             onClick={() => openText("name")}
           >
             <span>{displayName}</span>
-          </button>
+          </Button>
           <div className="personality-inline-editor" hidden={!editingName}>
-            <input
+            <Input
+              unstyled
               id={`${id}-name`}
               aria-label={subject === "agent" ? "智能体的名字" : "你的名字"}
               data-configured={data.name !== null}
@@ -599,20 +611,22 @@ export function ProfileEditor({
             />
           </div>
           {avatar?.media && (
-            <button
+            <Button
+              unstyled
               className="personality-text-action"
               disabled={!editable || busy}
               onClick={() => void clearAvatar()}
             >
               移除头像
-            </button>
+            </Button>
           )}
         </div>
         {agent && usageToggle}
       </div>
       {human && (
         <div className="personality-field">
-          <button
+          <Button
+            unstyled
             id={`${id}-preferredAddress-edit`}
             className="personality-detail-display"
             type="button"
@@ -623,13 +637,14 @@ export function ProfileEditor({
           >
             <span>称呼</span>
             <span>{confirmedAddress || "未设置"}</span>
-          </button>
+          </Button>
           <div
             className="personality-inline-editor personality-address-editor"
             hidden={!editingAddress}
           >
             <label htmlFor={`${id}-preferredAddress`}>称呼</label>
-            <input
+            <Input
+              unstyled
               id={`${id}-preferredAddress`}
               aria-label="Agent 对你的称呼"
               data-configured={human.preferredAddress !== null}
@@ -695,8 +710,8 @@ export function ProfileEditor({
                         <span className="profile-visually-hidden">
                           {level === null ? "不设置" : "已设置"}
                         </span>
-                        <input
-                          type="checkbox"
+                        <Checkbox
+                          unstyled
                           aria-label={`设置${trait.label}`}
                           checked={level !== null}
                           disabled={!editable}
@@ -719,8 +734,8 @@ export function ProfileEditor({
                     </span>
                     {level !== null && (
                       <>
-                        <input
-                          type="range"
+                        <Slider
+                          unstyled
                           id={`${id}-${trait.key}`}
                           aria-label={`${trait.label}程度`}
                           aria-valuetext={`${level}，${trait.values[level]}`}
@@ -764,8 +779,8 @@ export function ProfileEditor({
               <legend>讲话风格</legend>
               <div>
                 <label>
-                  <input
-                    type="radio"
+                  <Radio
+                    unstyled
                     name={`${id}-style`}
                     checked={agent.speechStyle === null}
                     onChange={() =>
@@ -776,8 +791,8 @@ export function ProfileEditor({
                 </label>
                 {styles.map((style) => (
                   <label key={style.value}>
-                    <input
-                      type="radio"
+                    <Radio
+                      unstyled
                       name={`${id}-style`}
                       value={style.value}
                       checked={agent.speechStyle === style.value}
@@ -808,9 +823,9 @@ export function ProfileEditor({
                 htmlFor={`${id}-customStyle-use`}
               >
                 <span>自定义风格</span>
-                <input
+                <Checkbox
+                  unstyled
                   id={`${id}-customStyle-use`}
-                  type="checkbox"
                   aria-label="设置自定义风格"
                   aria-controls={`${id}-customStyle`}
                   checked={profileCustomStyleEnabled(agent)}
@@ -818,7 +833,8 @@ export function ProfileEditor({
                   onChange={(e) => selectCustomStyle(e.target.checked)}
                 />
               </label>
-              <textarea
+              <Textarea
+                unstyled
                 id={`${id}-customStyle`}
                 aria-label="自定义讲话风格"
                 data-configured={agent.customStyle !== null}
@@ -843,12 +859,13 @@ export function ProfileEditor({
           {profile.loading
             ? "读取资料…"
             : profile.error || profile.media.error || "智能体连接后可编辑"}
-          <button
+          <Button
+            unstyled
             disabled={busy || profile.loading}
             onClick={() => void profile.refresh().catch(() => {})}
           >
             重试
-          </button>
+          </Button>
         </div>
       )}
       <span
@@ -869,37 +886,40 @@ export function ProfileEditor({
           {error}
           {conflict && (
             <span className="personality-conflict-actions">
-              <button
+              <Button
+                unstyled
                 disabled={busy}
                 onClick={() => void resolveConflict(false)}
               >
                 使用最新
-              </button>
-              <button
+              </Button>
+              <Button
+                unstyled
                 disabled={busy}
                 onClick={() => void resolveConflict(true)}
               >
                 保留修改
-              </button>
+              </Button>
             </span>
           )}
           {!conflict && avatarPending.current && (
-            <button disabled={busy} onClick={() => void upload()}>
+            <Button unstyled disabled={busy} onClick={() => void upload()}>
               重试上传
-            </button>
+            </Button>
           )}
           {!conflict && clearPending.current && (
-            <button disabled={busy} onClick={() => void clearAvatar()}>
+            <Button unstyled disabled={busy} onClick={() => void clearAvatar()}>
               重试移除
-            </button>
+            </Button>
           )}
           {!conflict && auto.error && (
-            <button
+            <Button
+              unstyled
               disabled={busy}
               onClick={() => void profile.retry(subject).catch(() => {})}
             >
               重试保存
-            </button>
+            </Button>
           )}
         </div>
       )}

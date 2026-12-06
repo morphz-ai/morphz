@@ -7,6 +7,7 @@ import { ComposerOptions } from "./ComposerOptions.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { composerSettingsSummary } from "./composer-settings-summary.js";
 import { ComposerSessionPermissions } from "./ComposerSessionPermissions.js";
+import { Button } from "./components/ui/index.js";
 
 export type ComposerExecutionSettingsProps = {
   model?: string;
@@ -188,13 +189,13 @@ export function ComposerExecutionSettings({
             {!continuation && evaluation?.error && (
               <div className="composer-permission-error" role="alert">
                 <span>{evaluation.error}</span>
-                <button
-                  type="button"
+                <Button
+                  unstyled
                   disabled={evaluation.loading || disabled}
                   onClick={() => void evaluation.reconcile().catch(() => {})}
                 >
                   重新读取
-                </button>
+                </Button>
               </div>
             )}
           </section>

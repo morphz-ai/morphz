@@ -28,6 +28,7 @@ import {
   terminalConnectionNotice,
   terminalSessionDescription,
 } from "./terminal-presentation.js";
+import { Button, TabsList, TabsTrigger } from "../../components/ui/index.js";
 
 function readFailure(cause: unknown, fallback: string) {
   if (cause instanceof ApplicationRequestError && cause.status >= 500)
@@ -472,15 +473,21 @@ export function Terminal({
   return (
     <section className="terminal-app" aria-label="Terminal 认知应用">
       <header className="terminal-toolbar">
-        <div className="terminal-tabs" role="tablist" aria-label="终端会话">
-          {records.map((stored) => {
-            const record =
-              stored.id === selection && view ? view.terminal : stored;
-            return (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={selection === record.id}
+        <TabsList unstyled className="terminal-tabs" aria-label="终端会话">
+          {(() => {
+            const hasSelected = records.some((r) => r.id === selection);
+            return records.map((stored, index) => {
+              const record =
+                stored.id === selection && view ? view.terminal : stored;
+              return (
+                <TabsTrigger
+                  unstyled
+                  active={selection === record.id}
+                  tabIndex={
+                    selection === record.id || (!hasSelected && index === 0)
+                      ? 0
+                      : -1
+                  }
                 title={terminalSessionDescription(
                   record,
                   client.online && !error,
@@ -497,10 +504,11 @@ export function Terminal({
                   className={`terminal-status-dot terminal-status-${client.online && !error ? record.status : "unknown"}`}
                 />
                 <span>{record.title}</span>
-              </button>
-            );
-          })}
-        </div>
+              </TabsTrigger>
+              );
+            });
+          })()}
+        </TabsList>
         {terminal?.sandbox_status === "disabled" && (
           <span
             className="terminal-access"
@@ -513,8 +521,8 @@ export function Terminal({
           </span>
         )}
         {view?.screen?.previous_available && (
-          <button
-            type="button"
+          <Button
+            unstyled
             className="icon-button"
             aria-label="此前输出"
             title="此前输出"
@@ -525,22 +533,22 @@ export function Terminal({
             }
           >
             <ChevronUp size={15} />
-          </button>
+          </Button>
         )}
         {scrollback > 0 && (
-          <button
-            type="button"
+          <Button
+            unstyled
             className="icon-button terminal-latest"
             aria-label="最新屏幕"
             title="返回最新屏幕，恢复键盘输入"
             onClick={() => setScrollback(0)}
           >
             <CornerDownLeft size={15} />
-          </button>
+          </Button>
         )}
         {view?.screen && (
-          <button
-            type="button"
+          <Button
+            unstyled
             className="icon-button terminal-copy"
             onClick={() => void copy()}
             aria-label={
@@ -559,10 +567,10 @@ export function Terminal({
             }
           >
             {copyState === "copied" ? <Check size={15} /> : <Copy size={15} />}
-          </button>
+          </Button>
         )}
-        <button
-          type="button"
+        <Button
+          unstyled
           className="icon-button terminal-new"
           aria-label={
             opening ? "正在新建终端" : createError ? "核对新建终端" : "新终端"
@@ -579,10 +587,10 @@ export function Terminal({
           onClick={() => void openTerminal()}
         >
           <Plus size={16} />
-        </button>
+        </Button>
         {(error || !client.online || view?.checkpoint) && (
-          <button
-            type="button"
+          <Button
+            unstyled
             className="icon-button terminal-refresh"
             aria-label="刷新终端"
             title="重新核对终端，不执行命令"
@@ -592,7 +600,7 @@ export function Terminal({
             }}
           >
             <RefreshCw size={15} />
-          </button>
+          </Button>
         )}
       </header>
       {createError && (
@@ -610,8 +618,8 @@ export function Terminal({
         <div className="terminal-notice terminal-input-error" role="status">
           <span>{inputFailure}</span>
           {keyboard.current?.pending() && (
-            <button
-              type="button"
+            <Button
+              unstyled
               onClick={() => {
                 void copyText(keyboard.current?.pending() ?? "").then(
                   () => setPendingCopy("copied"),
@@ -624,7 +632,7 @@ export function Terminal({
                 : pendingCopy === "failed"
                   ? "复制失败，重试"
                   : "复制未确认输入"}
-            </button>
+            </Button>
           )}
         </div>
       )}
@@ -655,14 +663,14 @@ export function Terminal({
       )}
       {catalog?.scope === identity && catalog.hasMore && (
         <div className="terminal-notice">
-          <button
-            type="button"
+          <Button
+            unstyled
             data-size="sm"
             disabled={loadingMore || !catalog.nextCursor}
             onClick={() => void loadMoreCatalog()}
           >
             {loadingMore ? "正在载入…" : "载入更多终端"}
-          </button>
+          </Button>
         </div>
       )}
     </section>

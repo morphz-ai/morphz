@@ -186,6 +186,7 @@ import {
   executionControlSchema,
   executionSnapshotSchema,
   isExecutionThreadControl,
+  type ExecutionApprovalStatus,
   type ExecutionControl,
   type ExecutionScope,
   type ExecutionReadScope,
@@ -2951,9 +2952,45 @@ export class RuntimeBridge {
   );
   private state: z.infer<typeof storedSchema>;
   private dirtyDeliveries = new Map<string, StoredDelivery>();
+  private deliveriesByInputId = new Map<
+    string,
+    { delivery: StoredDelivery; index: number }
+  >();
+  private deliveriesIndexedArray: StoredDelivery[] | null = null;
+  private deliveriesIndexedLength = 0;
   private inputAdmissionListeners = new Map<string, Set<() => void>>();
   // Ephemeral: approvals must be refreshed after restart, never restored as live.
   private attention: ExecutionAttention = { available: false, approvals: [] };
+  private attentionReconcileVersion = 0;
+  private attentionApprovalReadSeq = 0;
+  private attentionReconciliationEvictedVersion = 0;
+  private attentionSoftPruneDeferred = false;
+  private attentionReconciliations = new Map<
+    string,
+    {
+      endpointKey: string;
+      version: number;
+      startedSeq: number;
+      approval: ExecutionSnapshot["approvals"][number] | null;
+    }
+  >();
+  private activeAttentionRefreshes = new Map<
+    symbol,
+    { startedVersion: number; endpointKey: string }
+  >();
+  private attentionApprovalReadsInFlight = new Map<
+    string,
+    Set<{
+      seq: number;
+      endpointKey: string;
+      resolvedEvicted: boolean;
+      invalidated: boolean;
+    }>
+  >();
+  private attentionListObservedSeq = new Map<
+    string,
+    { endpointKey: string; startedSeq: number }
+  >();
   private attentionNextCursor: string | null = null;
   private attentionPageScope = "";
   private attentionRefresh: Promise<void> | null = null;
@@ -3238,9 +3275,11 @@ export class RuntimeBridge {
         "Runtime 连接与已保存的对话不匹配，请勿覆盖已有连接配置。",
       );
     this.state.connected = false;
-    for (const delivery of this.state.deliveries) {
+    for (let index = 0; index < this.state.deliveries.length; index++) {
+      const delivery = this.state.deliveries[index]!;
       if (this.dirtyDeliveries.has(delivery.inputId))
         throw new Error(`Runtime 投递标识重复：${delivery.inputId}`);
+      this.deliveriesByInputId.set(delivery.inputId, { delivery, index });
       // Validate/recover every retained row once, including parsed defaults.
       // Subsequent commits contain only mutations explicitly marked below.
       this.markDeliveryDirty(delivery);
@@ -3257,6 +3296,8 @@ export class RuntimeBridge {
       )
         delivery.state = "queued";
     }
+    this.deliveriesIndexedArray = this.state.deliveries;
+    this.deliveriesIndexedLength = this.state.deliveries.length;
     if (persistOnConstruction) this.save();
   }
   private markDeliveryDirty(delivery: StoredDelivery) {
@@ -5050,6 +5091,211 @@ export class RuntimeBridge {
       },
     };
   }
+  async platformExecutionApproval(
+    scope: ExecutionScope,
+    approvalId: string,
+    access: AccessContext,
+    active?: () => void,
+  ): Promise<ExecutionApprovalStatus> {
+    if (!this.authorizePlatformRead)
+      throw new DomainError("invalid", "Platform 对话读取尚未接入。");
+    if (!scope.inputId && !scope.threadId)
+      throw new DomainError(
+        "invalid",
+        "核对单条审批需要指定具体的输入或线程。",
+      );
+    const conversation = {
+      projectId: scope.projectId,
+      conversationId: scope.conversationId ?? scope.projectId,
+    };
+    const authorizeDeliveries = async () => {
+      active?.();
+      if (
+        this.teamIdentity &&
+        access.principalId !== "morphz-service" &&
+        !this.identity!.allows(access)
+      )
+        throw new DomainError("forbidden", "Runtime 调用身份已撤销。");
+      const authorize = this.authorizePlatformRead;
+      if (!authorize)
+        throw new DomainError("invalid", "Platform 对话读取尚未接入。");
+      const grant = await authorize(conversation, access);
+      const thread = scope.threadId
+        ? this.state.threadBindings[scope.threadId]
+        : undefined;
+      if (scope.threadId && !thread)
+        throw new DomainError("forbidden", "执行不属于当前工作对话。");
+      const targetInputId = scope.inputId ?? thread?.inputId ?? null;
+      if (!targetInputId)
+        throw new DomainError("forbidden", "执行不属于当前工作对话。");
+      const delivery = this.findDeliveryByInputId(targetInputId);
+      const source = delivery?.platformSource;
+      if (
+        !delivery ||
+        !source ||
+        !this.platformSourceReadable(source, conversation, access, grant) ||
+        (scope.inputId && source.projectId !== scope.projectId) ||
+        (scope.artifactId && source.artifactId !== scope.artifactId) ||
+        (thread &&
+          (thread.sessionId !== delivery.sessionId ||
+            thread.inputId !== delivery.inputId ||
+            thread.projectId !== source.projectId ||
+            thread.conversationId !== source.conversationId))
+      )
+        throw new DomainError("forbidden", "执行不属于当前工作对话。");
+      return delivery.rootId ? [delivery] : [];
+    };
+    const read = this.beginApprovalRead(approvalId);
+    try {
+      const initialEndpointKey = read.endpointKey;
+      const deliveries = await authorizeDeliveries();
+      const grouped = new Map<
+        string,
+        { sessionId: string; contextId: string; roots: Set<string> }
+      >();
+      for (const delivery of deliveries) {
+        const session = this.state.sessions[delivery.sessionId];
+        if (!session?.platform)
+          throw new DomainError("conflict", "执行会话已变化，请刷新后查看。");
+        const contextId = this.contextId(session.projectId);
+        const key = `${delivery.sessionId}\u0000${contextId}`;
+        const entry = grouped.get(key) ?? {
+          sessionId: delivery.sessionId,
+          contextId,
+          roots: new Set<string>(),
+        };
+        entry.roots.add(delivery.rootId!);
+        grouped.set(key, entry);
+      }
+      const recheck = async () => {
+        if (this.attentionEndpointKey() !== initialEndpointKey)
+          throw new DomainError("forbidden", "审批读取范围已变化。");
+        const current = await authorizeDeliveries();
+        const keys = new Set(
+          current.map(
+            (delivery) => `${delivery.sessionId}\u0000${delivery.rootId}`,
+          ),
+        );
+        if (
+          deliveries.some(
+            (delivery) =>
+              !keys.has(`${delivery.sessionId}\u0000${delivery.rootId}`),
+          )
+        )
+          throw new DomainError("forbidden", "当前对话的读取权限已变化。");
+      };
+      let raw: unknown;
+      try {
+        raw = await this.request(
+          `/api/admin/approvals/${encodeURIComponent(approvalId)}`,
+          "GET",
+          undefined,
+          access,
+          undefined,
+          "json",
+          true,
+        );
+      } catch (error) {
+        if (error instanceof UpstreamError) {
+          if (error.status === 404) {
+            await recheck();
+            this.reconcileCachedApproval(
+              approvalId,
+              null,
+              read.seq,
+              initialEndpointKey,
+            );
+            return { status: "resolved", approval: null };
+          }
+          throw new DomainError(
+            error.status === 409 ? "conflict" : "invalid",
+            error.status === 409
+              ? "审批状态已变化，请稍后重试。"
+              : "未能核对审批状态，请稍后重试。",
+          );
+        }
+        throw error;
+      }
+      const exact = approvalSchema.parse(raw);
+      const req = exact.request;
+      if (req.approval_id !== approvalId)
+        throw new DomainError("forbidden", "审批不属于选中的执行。");
+      const entry = grouped.get(`${req.session_id}\u0000${req.context_id}`);
+      if (!entry) throw new DomainError("forbidden", "审批不属于当前工作对话。");
+      if (scope.threadId && req.thread_id !== scope.threadId)
+        throw new DomainError("forbidden", "审批不属于选中的执行。");
+      if (!(req.root_turn_id && entry.roots.has(req.root_turn_id))) {
+        const targetThreadId = scope.threadId ?? req.thread_id;
+        if (!targetThreadId)
+          throw new DomainError("forbidden", "审批不属于选中的执行。");
+        let records;
+        try {
+          records = await readExecutionRecords(
+            (path, method, body) => {
+              if ((method && method !== "GET") || body !== undefined)
+                throw new DomainError("forbidden", "此执行入口仅允许读取记录。");
+              return this.request(
+                path,
+                "GET",
+                undefined,
+                access,
+                undefined,
+                "json",
+                true,
+              );
+            },
+            {
+              sessionId: entry.sessionId,
+              contextId: entry.contextId,
+              threadId: targetThreadId,
+              ...(entry.roots.size <= 32 ? { rootIds: [...entry.roots] } : {}),
+              includeDescendants: false,
+              metadataOnly: true,
+            },
+          );
+        } catch (error) {
+          if (error instanceof UpstreamError)
+            throw new DomainError(
+              error.status === 403 || error.status === 404
+                ? "forbidden"
+                : "invalid",
+              error.status === 403 || error.status === 404
+                ? "审批不属于选中的执行。"
+                : "未能核对审批状态，请稍后重试。",
+            );
+          throw error;
+        }
+        const selected = records.threads[0];
+        if (
+          !selected ||
+          selected.id !== targetThreadId ||
+          (req.root_turn_id && selected.root_turn_id !== req.root_turn_id) ||
+          !records.source_root_id ||
+          !entry.roots.has(records.source_root_id)
+        )
+          throw new DomainError("forbidden", "审批不属于选中的执行。");
+      }
+      await recheck();
+      if (read.isResolvedEvicted()) {
+        this.removeFromCachedAttention(approvalId);
+        return { status: "resolved", approval: null };
+      }
+      if (read.isInvalidated()) {
+        throw new DomainError("conflict", "审批状态已变化，请稍后重试。");
+      }
+      const verified = { ...exact, fingerprint: approvalFingerprint(exact) };
+      const reconciled = this.reconcileCachedApproval(
+        approvalId,
+        verified,
+        read.seq,
+        initialEndpointKey,
+      );
+      if (reconciled === null) return { status: "resolved", approval: null };
+      return { status: "pending", approval: reconciled };
+    } finally {
+      read.finish();
+    }
+  }
   async toolScope(
     route: HostInvocation,
     allowDelegatedReader = false,
@@ -5637,6 +5883,46 @@ export class RuntimeBridge {
           (state === "running" &&
             !!this.state.sessions[sessionId]?.turnControl)),
     };
+  }
+
+  private findDeliveryByInputId(inputId: string): StoredDelivery | undefined {
+    const list = this.state.deliveries;
+    const hit = this.deliveriesByInputId.get(inputId);
+    if (
+      hit &&
+      list[hit.index] === hit.delivery &&
+      hit.delivery.inputId === inputId
+    ) {
+      return hit.delivery;
+    }
+    if (
+      this.deliveriesIndexedArray !== list ||
+      this.deliveriesIndexedLength > list.length ||
+      hit !== undefined
+    ) {
+      this.deliveriesByInputId.clear();
+      for (let index = 0; index < list.length; index++) {
+        const delivery = list[index]!;
+        this.deliveriesByInputId.set(delivery.inputId, { delivery, index });
+      }
+      this.deliveriesIndexedArray = list;
+      this.deliveriesIndexedLength = list.length;
+    } else if (this.deliveriesIndexedLength < list.length) {
+      for (let index = this.deliveriesIndexedLength; index < list.length; index++) {
+        const delivery = list[index]!;
+        this.deliveriesByInputId.set(delivery.inputId, { delivery, index });
+      }
+      this.deliveriesIndexedLength = list.length;
+    }
+    const refreshed = this.deliveriesByInputId.get(inputId);
+    if (
+      refreshed &&
+      list[refreshed.index] === refreshed.delivery &&
+      refreshed.delivery.inputId === inputId
+    ) {
+      return refreshed.delivery;
+    }
+    return undefined;
   }
 
   private platformReadDeliveries(
@@ -9328,6 +9614,250 @@ export class RuntimeBridge {
     // distinct bounds. Never silently redefine openWorkComplete's existing
     // domain; clients use the explicit delegation availability/bounds above.
   }
+  private attentionEndpointKey() {
+    return JSON.stringify([this.config.url, this.config.namespace]);
+  }
+  beginApprovalRead(approvalId: string): {
+    seq: number;
+    endpointKey: string;
+    isResolvedEvicted: () => boolean;
+    isInvalidated: () => boolean;
+    finish: () => void;
+  } {
+    const seq = ++this.attentionApprovalReadSeq;
+    const endpointKey = this.attentionEndpointKey();
+    const token = {
+      seq,
+      endpointKey,
+      resolvedEvicted: false,
+      invalidated: false,
+    };
+    let inFlight = this.attentionApprovalReadsInFlight.get(approvalId);
+    if (!inFlight) {
+      inFlight = new Set();
+      this.attentionApprovalReadsInFlight.set(approvalId, inFlight);
+    }
+    inFlight.add(token);
+    let finished = false;
+    return {
+      seq,
+      endpointKey,
+      isResolvedEvicted: () => token.resolvedEvicted,
+      isInvalidated: () => token.invalidated,
+      finish: () => {
+        if (finished) return;
+        finished = true;
+        const set = this.attentionApprovalReadsInFlight.get(approvalId);
+        if (set) {
+          set.delete(token);
+          if (set.size === 0) {
+            this.attentionApprovalReadsInFlight.delete(approvalId);
+          }
+        }
+        if (
+          this.attentionReconciliations.size > 500 &&
+          !this.attentionApprovalReadsInFlight.has(approvalId)
+        ) {
+          const rec = this.attentionReconciliations.get(approvalId);
+          if (rec && !this.isReconciliationPinned(approvalId, rec)) {
+            this.attentionReconciliations.delete(approvalId);
+          }
+        }
+        if (this.attentionReconciliations.size <= 500) {
+          this.attentionSoftPruneDeferred = false;
+        }
+      },
+    };
+  }
+  removeFromCachedAttention(approvalId: string) {
+    if (
+      this.attention.approvals.some(
+        (entry) => entry.approval.request.approval_id === approvalId,
+      )
+    ) {
+      this.attention = {
+        ...this.attention,
+        approvals: this.attention.approvals.filter(
+          (entry) => entry.approval.request.approval_id !== approvalId,
+        ),
+      };
+    }
+  }
+  private isReconciliationPinned(
+    approvalId: string,
+    rec: { endpointKey: string; version: number },
+  ): boolean {
+    if ((this.attentionApprovalReadsInFlight.get(approvalId)?.size ?? 0) > 0)
+      return true;
+    for (const active of this.activeAttentionRefreshes.values()) {
+      if (
+        active.endpointKey === rec.endpointKey &&
+        rec.version > active.startedVersion
+      )
+        return true;
+    }
+    return false;
+  }
+  private hasOtherActiveRefreshNeeding(
+    currentToken: symbol,
+    rec: { endpointKey: string; version: number },
+  ): boolean {
+    for (const [token, active] of this.activeAttentionRefreshes.entries()) {
+      if (
+        token !== currentToken &&
+        active.endpointKey === rec.endpointKey &&
+        rec.version > active.startedVersion
+      )
+        return true;
+    }
+    return false;
+  }
+  private pruneAttentionReconciliations() {
+    if (this.attentionReconciliations.size <= 500) {
+      this.attentionSoftPruneDeferred = false;
+      return;
+    }
+    if (!this.attentionSoftPruneDeferred) {
+      for (const [id, rec] of this.attentionReconciliations.entries()) {
+        if (this.attentionReconciliations.size <= 500) break;
+        if (!this.isReconciliationPinned(id, rec)) {
+          this.attentionReconciliations.delete(id);
+        }
+      }
+      if (this.attentionReconciliations.size <= 500) {
+        this.attentionSoftPruneDeferred = false;
+        return;
+      }
+      this.attentionSoftPruneDeferred = true;
+    }
+    const hardCap = 10_000;
+    if (this.attentionReconciliations.size <= hardCap) return;
+    const hardTarget = 9_500;
+    const pendingUnwatched: Array<[string, { endpointKey: string; version: number; startedSeq: number; approval: ExecutionSnapshot["approvals"][number] | null }]> = [];
+    const resolvedUnwatched: typeof pendingUnwatched = [];
+    const pendingWatched: typeof pendingUnwatched = [];
+    const resolvedWatched: typeof pendingUnwatched = [];
+    for (const entry of this.attentionReconciliations.entries()) {
+      const [id, rec] = entry;
+      const hasInFlightReads =
+        (this.attentionApprovalReadsInFlight.get(id)?.size ?? 0) > 0;
+      if (rec.approval !== null) {
+        if (!hasInFlightReads) pendingUnwatched.push(entry);
+        else pendingWatched.push(entry);
+      } else {
+        if (!hasInFlightReads) resolvedUnwatched.push(entry);
+        else resolvedWatched.push(entry);
+      }
+    }
+    for (const bucket of [
+      pendingUnwatched,
+      resolvedUnwatched,
+      pendingWatched,
+      resolvedWatched,
+    ]) {
+      for (const [id, rec] of bucket) {
+        if (this.attentionReconciliations.size <= hardTarget) break;
+        this.attentionReconciliations.delete(id);
+        const inFlightReads = this.attentionApprovalReadsInFlight.get(id);
+        if (inFlightReads) {
+          for (const activeRead of inFlightReads) {
+            if (activeRead.endpointKey !== rec.endpointKey) continue;
+            if (rec.approval === null) {
+              activeRead.resolvedEvicted = true;
+            } else if (activeRead.seq < rec.startedSeq) {
+              activeRead.invalidated = true;
+            }
+          }
+        }
+        for (const active of this.activeAttentionRefreshes.values()) {
+          if (
+            active.endpointKey === rec.endpointKey &&
+            rec.version > active.startedVersion
+          ) {
+            this.attentionReconciliationEvictedVersion = Math.max(
+              this.attentionReconciliationEvictedVersion,
+              rec.version,
+            );
+            break;
+          }
+        }
+      }
+      if (this.attentionReconciliations.size <= hardTarget) break;
+    }
+  }
+  reconcileCachedApproval(
+    approvalId: string,
+    approval: ExecutionSnapshot["approvals"][number] | null,
+    startedSeq?: number,
+    endpointKey = this.attentionEndpointKey(),
+  ): ExecutionSnapshot["approvals"][number] | null {
+    const seq = startedSeq ?? ++this.attentionApprovalReadSeq;
+    const existing = this.attentionReconciliations.get(approvalId);
+    const sameEndpoint = existing && existing.endpointKey === endpointKey;
+    if (approval !== null && sameEndpoint && existing.approval === null) {
+      if (
+        this.attention.approvals.some(
+          (entry) => entry.approval.request.approval_id === approvalId,
+        )
+      ) {
+        this.attention = {
+          ...this.attention,
+          approvals: this.attention.approvals.filter(
+            (entry) => entry.approval.request.approval_id !== approvalId,
+          ),
+        };
+      }
+      return null;
+    }
+    if (
+      approval !== null &&
+      sameEndpoint &&
+      existing.approval !== null &&
+      seq < existing.startedSeq
+    ) {
+      return existing.approval;
+    }
+    const listObserved = this.attentionListObservedSeq.get(approvalId);
+    if (
+      approval !== null &&
+      listObserved &&
+      listObserved.endpointKey === endpointKey &&
+      seq < listObserved.startedSeq
+    ) {
+      const currentEntry = this.attention.approvals.find(
+        (entry) => entry.approval.request.approval_id === approvalId,
+      );
+      if (currentEntry) return currentEntry.approval;
+      if (endpointKey === this.attentionEndpointKey() && this.attention.available)
+        return approval;
+    }
+    const nextStartedSeq = sameEndpoint ? Math.max(seq, existing.startedSeq) : seq;
+    const version = ++this.attentionReconcileVersion;
+    this.attentionReconciliations.delete(approvalId);
+    this.attentionReconciliations.set(approvalId, {
+      endpointKey,
+      version,
+      startedSeq: nextStartedSeq,
+      approval,
+    });
+    this.pruneAttentionReconciliations();
+    const index = this.attention.approvals.findIndex(
+      (entry) => entry.approval.request.approval_id === approvalId,
+    );
+    if (index === -1) return approval;
+    const approvals =
+      approval === null
+        ? this.attention.approvals.filter(
+            (entry) => entry.approval.request.approval_id !== approvalId,
+          )
+        : this.attention.approvals.map((entry) =>
+            entry.approval.request.approval_id === approvalId
+              ? { ...entry, approval }
+              : entry,
+          );
+    this.attention = { ...this.attention, approvals };
+    return approval;
+  }
   async loadMorePlatformApprovals() {
     await this.as(
       this.teamIdentity
@@ -9360,6 +9890,7 @@ export class RuntimeBridge {
     return this.attentionRefresh;
   }
   private async refreshAttentionNow(loadMore: boolean) {
+    const refreshToken = Symbol("attention-refresh");
     try {
       const readKey = () =>
         JSON.stringify([
@@ -9374,6 +9905,13 @@ export class RuntimeBridge {
           ]),
         ]);
       const initialKey = readKey();
+      const startedReconcileVersion = this.attentionReconcileVersion;
+      const listReadSeq = ++this.attentionApprovalReadSeq;
+      const initialEndpointKey = this.attentionEndpointKey();
+      this.activeAttentionRefreshes.set(refreshToken, {
+        startedVersion: startedReconcileVersion,
+        endpointKey: initialEndpointKey,
+      });
       if (
         loadMore &&
         (!this.attentionNextCursor || this.attentionPageScope !== initialKey)
@@ -9495,12 +10033,43 @@ export class RuntimeBridge {
       }
       if (readKey() !== initialKey)
         throw new DomainError("forbidden", "审批读取范围已变化。");
+      if (this.attentionReconciliationEvictedVersion > startedReconcileVersion) {
+        this.attention = { ...this.attention, available: false };
+        this.attentionHeadRequested = true;
+        return;
+      }
       const retained = loadMore ? this.attention.approvals : [];
       const merged = new Map(
         retained.map((entry) => [entry.approval.request.approval_id, entry]),
       );
-      for (const entry of approvals)
-        merged.set(entry.approval.request.approval_id, entry);
+      if (!loadMore) this.attentionListObservedSeq.clear();
+      for (const entry of approvals) {
+        const approvalId = entry.approval.request.approval_id;
+        merged.set(approvalId, entry);
+        this.attentionListObservedSeq.set(approvalId, {
+          endpointKey: initialEndpointKey,
+          startedSeq: listReadSeq,
+        });
+      }
+      for (const [approvalId, rec] of this.attentionReconciliations) {
+        if (
+          rec.endpointKey !== initialEndpointKey ||
+          rec.version <= startedReconcileVersion
+        )
+          continue;
+        const existing = merged.get(approvalId);
+        if (!existing) continue;
+        if (rec.approval === null) {
+          merged.delete(approvalId);
+          this.attentionListObservedSeq.delete(approvalId);
+        } else {
+          merged.set(approvalId, { ...existing, approval: rec.approval });
+          this.attentionListObservedSeq.set(approvalId, {
+            endpointKey: initialEndpointKey,
+            startedSeq: Math.max(listReadSeq, rec.startedSeq),
+          });
+        }
+      }
       this.attention = {
         available: complete,
         approvals: [...merged.values()],
@@ -9508,8 +10077,26 @@ export class RuntimeBridge {
       };
       this.attentionNextCursor = data.next_cursor;
       this.attentionPageScope = initialKey;
+      for (const [approvalId, rec] of this.attentionReconciliations) {
+        if (
+          (this.attentionApprovalReadsInFlight.get(approvalId)?.size ?? 0) >
+            0 ||
+          this.hasOtherActiveRefreshNeeding(refreshToken, rec)
+        ) {
+          continue;
+        }
+        if (
+          rec.endpointKey !== initialEndpointKey ||
+          rec.version <= startedReconcileVersion
+        )
+          this.attentionReconciliations.delete(approvalId);
+      }
     } catch {
       this.attention = { ...this.attention, available: false };
+    } finally {
+      this.activeAttentionRefreshes.delete(refreshToken);
+      this.attentionSoftPruneDeferred = false;
+      this.pruneAttentionReconciliations();
     }
   }
   private objectSessionId(
@@ -10278,7 +10865,7 @@ export class RuntimeBridge {
         route.sharedDefault,
       );
     this.state.sessions[sessionId]!.platform = true;
-    this.state.deliveries.push({
+    const created: StoredDelivery = {
       inputId: input.id,
       sessionId,
       rootId: null,
@@ -10298,8 +10885,21 @@ export class RuntimeBridge {
       ...(resourceUploads.length ? { resourceUploads } : {}),
       platformSource,
       platformHeld: !!newConversation,
+    };
+    const deliveryIndex = this.state.deliveries.push(created) - 1;
+    if (this.deliveriesIndexedArray !== this.state.deliveries) {
+      this.deliveriesByInputId.clear();
+      this.deliveriesIndexedArray = this.state.deliveries;
+      this.deliveriesIndexedLength = 0;
+    }
+    this.deliveriesByInputId.set(created.inputId, {
+      delivery: created,
+      index: deliveryIndex,
     });
-    this.save(this.state.deliveries.at(-1)!);
+    if (this.deliveriesIndexedLength === deliveryIndex) {
+      this.deliveriesIndexedLength = deliveryIndex + 1;
+    }
+    this.save(created);
     if (!newConversation) void this.reconcile();
     return input.id;
   }

@@ -1,6 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import type { ActivityStatus } from "./execution-activity.js";
 import { ExecutionStatusIcon } from "./ExecutionStatusIcon.js";
+import { Button } from "./components/ui/index.js";
 
 /** Message navigation, not a Thread-success glyph. Authority and exact input
  * identity remain with the caller; this component only presents the link. */
@@ -14,8 +15,8 @@ export function MessageActivityLink({
   onOpen: () => void;
 }>) {
   return (
-    <button
-      type="button"
+    <Button
+      unstyled
       className={live ? "message-activity-access" : "message-activity-record"}
       data-status={status.kind}
       aria-label={`查看执行活动：${status.label}`}
@@ -33,6 +34,6 @@ export function MessageActivityLink({
           )}
         </span>
       )}
-    </button>
+    </Button>
   );
 }

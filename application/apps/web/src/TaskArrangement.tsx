@@ -9,6 +9,7 @@ import {
   taskPresentation,
 } from "../../../packages/core/src/task-runtime.js";
 import { ComposerOptions } from "./ComposerOptions.js";
+import { Button, Input, Select } from "./components/ui/index.js";
 
 type Changes = Extract<Operation, { type: "arrange-task" }>["changes"];
 
@@ -29,7 +30,8 @@ export function TaskStatusSelect({
       className="task-property task-human-state"
       title={`修改状态：${artifact.title}`}
     >
-      <select
+      <Select
+        unstyled
         aria-label="事项状态"
         value={artifact.content.execution}
         disabled={busy || !client.online}
@@ -44,7 +46,7 @@ export function TaskStatusSelect({
         <option value="waiting">等待</option>
         <option value="completed">已完成</option>
         <option value="cancelled">已取消</option>
-      </select>
+      </Select>
     </label>
   );
 }
@@ -119,20 +121,22 @@ export function useTaskArrangement(client: WorkspaceClient) {
       {undo && (
         <div className="task-completion-feedback" role="status">
           <span>已修改：{undo.title}</span>
-          <button
+          <Button
+            unstyled
             disabled={busy || !client.online}
             onClick={() => void revert()}
             title="撤销本次安排；不会自动启动执行或撤回已有结果"
           >
             撤销
-          </button>
-          <button
+          </Button>
+          <Button
+            unstyled
             className="icon-button"
             aria-label="关闭修改提示"
             onClick={() => setUndo(null)}
           >
             <X />
-          </button>
+          </Button>
         </div>
       )}
     </>
@@ -192,7 +196,8 @@ export function TaskProperties({
         title={running ? "先停止执行，再修改项目" : "项目"}
       >
         <Folder />
-        <select
+        <Select
+          unstyled
           aria-label="项目"
           disabled={locked || running}
           value={a.projectId}
@@ -203,7 +208,7 @@ export function TaskProperties({
               {p.kind === "inbox" ? "无项目" : p.title}
             </option>
           ))}
-        </select>
+        </Select>
       </label>
       <label
         className="task-property"
@@ -212,7 +217,8 @@ export function TaskProperties({
         }
       >
         <UserRound />
-        <select
+        <Select
+          unstyled
           aria-label="负责人"
           disabled={locked || running}
           value={task.assigneeId}
@@ -223,7 +229,7 @@ export function TaskProperties({
               {p.id === client.boot!.actantId ? "我" : p.name}
             </option>
           ))}
-        </select>
+        </Select>
       </label>
       <div
         className="task-property task-date-property"
@@ -254,7 +260,8 @@ export function TaskProperties({
             <div className="task-date-panel">
               <div className="task-date-shortcuts" aria-label="快捷日期">
                 {[0, 1].map((offset) => (
-                  <button
+                  <Button
+                    unstyled
                     key={offset}
                     disabled={locked}
                     onClick={() => {
@@ -265,12 +272,13 @@ export function TaskProperties({
                     }}
                   >
                     {offset === 0 ? "今天" : "明天"}
-                  </button>
+                  </Button>
                 ))}
               </div>
               <label>
                 截止日期
-                <input
+                <Input
+                  unstyled
                   aria-label="截止日期"
                   type="date"
                   value={task.dueDate ?? ""}
@@ -282,12 +290,13 @@ export function TaskProperties({
                   }}
                 />
               </label>
-              <button
+              <Button
+                unstyled
                 disabled={locked || !task.dueDate}
                 onClick={() => change({ dueDate: null })}
               >
                 清除日期
-              </button>
+              </Button>
             </div>
           }
         />

@@ -1,6 +1,7 @@
 import { useId, useMemo, useState } from "react";
 import type { ExecutionSnapshot } from "../../../../../packages/core/src/execution.js";
 import { executionCommand } from "./execution-command.js";
+import { Button } from "../../components/ui/index.js";
 
 /** Local disclosure only; never executes, rereads, or rewrites the command. */
 export function ExecutionCommandPreview({
@@ -26,14 +27,15 @@ export function ExecutionCommandPreview({
         </code>
       </pre>
       {command.expandable && (
-        <button
+        <Button
+          unstyled
           type="button"
           aria-expanded={expanded}
           aria-controls={id}
           onClick={() => setExpanded(!expanded)}
         >
           {expanded ? "收起命令" : "展开命令"}
-        </button>
+        </Button>
       )}
       {expanded && command.truncated && (
         <small>命令较长，当前显示前 12,000 个字符；完整参数见技术详情。</small>

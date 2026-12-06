@@ -11,6 +11,7 @@ import {
 } from "../../application-presentation.js";
 import { ApplicationImage } from "../../ApplicationIcon.js";
 import {
+  Button,
   Dialog,
   DialogClose,
   DialogHeader,
@@ -84,7 +85,8 @@ export function CognitiveApplicationChoices({
                   sameCognitiveAppApplicationTarget(current, target);
                 return (
                   <li key={connection.connectionId}>
-                    <button
+                    <Button
+                      unstyled
                       type="button"
                       aria-label={`${purpose === "view" ? "打开" : "使用"}${entry.metadata.title} ${entry.metadata.version}，数据连接 ${connection.connectionId}`}
                       aria-pressed={selected}
@@ -114,7 +116,7 @@ export function CognitiveApplicationChoices({
                         </small>
                       </span>
                       {selected && <Check aria-hidden="true" />}
-                    </button>
+                    </Button>
                   </li>
                 );
               })}

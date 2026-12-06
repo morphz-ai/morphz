@@ -6,6 +6,7 @@ import {
   executionReferenceField,
   type ExecutionJSON,
 } from "./execution-json.js";
+import { Button } from "../../components/ui/index.js";
 
 function LazyDetails({
   label,
@@ -195,16 +196,22 @@ export function ExecutionDataView({
           role="group"
           aria-label={`${label}视图`}
         >
-          <button
+          <Button
+            unstyled
             type="button"
             aria-pressed={!raw}
             onClick={() => setRaw(false)}
           >
             {label}
-          </button>
-          <button type="button" aria-pressed={raw} onClick={() => setRaw(true)}>
+          </Button>
+          <Button
+            unstyled
+            type="button"
+            aria-pressed={raw}
+            onClick={() => setRaw(true)}
+          >
             Raw
-          </button>
+          </Button>
         </div>
       ) : (
         <small className="execution-data-format">原始文本</small>

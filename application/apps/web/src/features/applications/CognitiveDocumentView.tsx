@@ -5,6 +5,7 @@ import {
   createCognitiveDocumentConsumer,
   type CognitiveDocumentPresentation,
 } from "../../host/cognitive-document-consumer.js";
+import { Button } from "../../components/ui/index.js";
 
 export interface CognitiveDocumentViewProps {
   source: CognitiveAppViewUi | null;
@@ -174,20 +175,22 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
           </p>
           {(!showDocument || failedCurrent) && (
             <div className="empty-state-actions">
-              <button
+              <Button
+                unstyled
                 type="button"
                 className="secondary-action"
                 onClick={props.onRetry}
               >
                 重试
-              </button>
-              <button
+              </Button>
+              <Button
+                unstyled
                 type="button"
                 className="secondary-action"
                 onClick={props.onClose}
               >
                 返回
-              </button>
+              </Button>
             </div>
           )}
         </div>

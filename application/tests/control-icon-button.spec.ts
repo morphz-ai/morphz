@@ -436,7 +436,10 @@ scenario(
     await expect(page.locator(trigger + " > svg")).toHaveClass(
       /lucide-more-horizontal/,
     );
-    assert.equal(await page.locator(trigger).getAttribute("type"), null);
+    assert.equal(
+      await page.locator(trigger).evaluate((el) => (el as HTMLButtonElement).type),
+      "button",
+    );
     await page.locator(trigger).focus();
     await page.locator(trigger).press("Enter");
     const menu = page.getByRole("group", { name: "交流选项", exact: true });

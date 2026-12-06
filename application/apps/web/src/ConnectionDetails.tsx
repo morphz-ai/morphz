@@ -5,10 +5,12 @@ import type { WorkspaceClient } from "./client.js";
 import { RequestError } from "./client.js";
 import type { ConnectionDetails as Details } from "../../../packages/core/src/connection.js";
 import {
+  Button,
   Dialog,
   DialogClose,
   DialogHeader,
   DialogTitle,
+  Input,
 } from "./components/ui/index.js";
 export function ConnectionDetails({
   client,
@@ -222,7 +224,8 @@ export function ConnectionSettings({
       <DialogHeader className="items-center">
         <DialogTitle>{embedded ? "智能体连接" : "连接详情"}</DialogTitle>
         <div className="dialog-actions flex items-center gap-1.5">
-          <button
+          <Button
+            unstyled
             ref={checkButton}
             className="secondary-action"
             disabled={busy}
@@ -230,7 +233,7 @@ export function ConnectionSettings({
           >
             <RefreshCw size={14} />
             {busy ? "检查中…" : !client.online ? "重新连接" : "检查连接"}
-          </button>
+          </Button>
           {!embedded && (
             <DialogClose
               ref={closeButton}
@@ -304,7 +307,8 @@ export function ConnectionSettings({
         >
           <label>
             运行服务地址
-            <input
+            <Input
+              unstyled
               ref={addressInput}
               type="url"
               value={endpoint}
@@ -316,7 +320,8 @@ export function ConnectionSettings({
           </label>
           <label>
             连接凭据
-            <input
+            <Input
+              unstyled
               ref={credentialInput}
               type="password"
               value={token}
@@ -330,7 +335,8 @@ export function ConnectionSettings({
             使用本机运行服务提供的连接凭据，不是模型 API Key。
           </small>
           <div className="dialog-actions">
-            <button
+            <Button
+              unstyled
               type="button"
               className="secondary-action"
               disabled={busy}
@@ -340,21 +346,24 @@ export function ConnectionSettings({
               }}
             >
               取消设置
-            </button>
-            <button
+            </Button>
+            <Button
+              unstyled
+              type="submit"
               className="primary"
               disabled={
                 busy || !client.online || !endpoint.trim() || !token.trim()
               }
             >
               {busy ? "验证中…" : "验证并连接"}
-            </button>
+            </Button>
           </div>
         </form>
       ) : (
         <div className="connection-actions">
           {client.online && details?.configurable && (
-            <button
+            <Button
+              unstyled
               ref={setupButton}
               className="secondary-action"
               disabled={busy}
@@ -362,12 +371,13 @@ export function ConnectionSettings({
             >
               <Settings2 size={14} />
               {setupLabel}
-            </button>
+            </Button>
           )}
           {client.online &&
             details?.state === "connected" &&
             details.modelSettingsAvailable && (
-              <button
+              <Button
+                unstyled
                 className="secondary-action"
                 disabled={busy}
                 title="管理账号和默认模型"
@@ -375,7 +385,7 @@ export function ConnectionSettings({
               >
                 <Settings2 size={14} />
                 设置模型
-              </button>
+              </Button>
             )}
         </div>
       )}

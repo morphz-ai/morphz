@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, CircleAlert } from "lucide-react";
 import { copyText } from "./clipboard-text.js";
 import { Tooltip } from "./ui/Tooltip.js";
+import { Button } from "./components/ui/index.js";
 
 export function MarkdownTextBlock({
   children,
@@ -43,8 +44,8 @@ export function MarkdownTextBlock({
     <div className="markdown-code-block" data-copyable={copyable || undefined}>
       {copyable && (
         <Tooltip label={label}>
-          <button
-            type="button"
+          <Button
+            unstyled
             className="markdown-code-copy"
             aria-label={label}
             aria-live="polite"
@@ -75,7 +76,7 @@ export function MarkdownTextBlock({
             ) : (
               <Copy size={16} />
             )}
-          </button>
+          </Button>
         </Tooltip>
       )}
       <pre ref={content}>{children}</pre>

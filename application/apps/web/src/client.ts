@@ -75,6 +75,10 @@ import {
   type ApplicationViewWrite,
 } from "./data/application-view-delivery.js";
 import { createExecutionInteractions } from "./data/execution-interactions.js";
+import {
+  createApprovalReconciliationState,
+  createExecutionApprovalReader,
+} from "./data/execution-approval.js";
 import { createTerminalInteractions } from "./data/terminal-interactions.js";
 import {
   readPlatformWorkspace,
@@ -766,6 +770,7 @@ export function useWorkspace() {
   const applicationViewWrites = useRef(new Map<string, ApplicationViewWrite>());
   const taskRuntimeReads = useRef(new Map<string, number>());
   const taskRuntimeReadGeneration = useRef(0);
+  const approvalReconciliations = useRef(createApprovalReconciliationState());
   const [, updateApprovalSubmissions] = useState(0);
   const [boot, setBoot] = useState<Boot | null>(null),
     [contentCatalog, setContentCatalog] = useState<
@@ -980,6 +985,14 @@ export function useWorkspace() {
     pending: applicationViewWrites.current,
     execute: operationDelivery.execute,
   });
+  const executionApprovalReader = createExecutionApprovalReader({
+    current,
+    protectedReadGeneration,
+    snapshotText,
+    setBoot,
+    reconciliations: approvalReconciliations,
+    call: applicationCall,
+  });
   const [activityPage, setActivityPage] = useState<
     { hasMore: boolean; nextCursor: string | null; retry?: boolean } | undefined
   >(undefined);
@@ -1018,6 +1031,7 @@ export function useWorkspace() {
     approvalPageRequested.current = false;
     const version = epoch.current;
     const accessGeneration = protectedReadGeneration.current;
+    const startedApprovalReconcileVersion = executionApprovalReader.version();
     const controller = new AbortController();
     navigationReadController.current = controller;
     return (async () => {
@@ -1220,6 +1234,26 @@ export function useWorkspace() {
               localInputDelivery.sendingInputIds(source.boot),
             )
           : localInputDelivery.confirmAndProject(workspace, source);
+        const nextRuntime =
+          navigation.historyVersion === undefined
+            ? runtime
+            : {
+                ...finalNavigation.runtime,
+                ...(historyUnavailable ? { error: runtime.error } : {}),
+                messages: runtime.messages,
+                deliveries: runtime.deliveries,
+              };
+        const reconciledRuntime = nextRuntime.attention
+          ? {
+              ...nextRuntime,
+              attention: executionApprovalReader.applyToAttention(
+                nextRuntime.attention,
+                startedApprovalReconcileVersion,
+                source.boot.csrfToken,
+                accessGeneration,
+              ),
+            }
+          : nextRuntime;
         const snapshot = {
           ...source.boot,
           workspace: savedProjection.workspace,
@@ -1227,15 +1261,7 @@ export function useWorkspace() {
           // Activity/connection can change without changing history. Adopt the
           // final authorized observation only after the history CAS, retaining
           // this same-version selected page's messages and delivery receipts.
-          runtime:
-            navigation.historyVersion === undefined
-              ? runtime
-              : {
-                  ...finalNavigation.runtime,
-                  ...(historyUnavailable ? { error: runtime.error } : {}),
-                  messages: runtime.messages,
-                  deliveries: runtime.deliveries,
-                },
+          runtime: reconciledRuntime,
           localSavedInputIds: savedProjection.localInputIds,
           localInputSubmissions: savedProjection.submissions,
           activityByProject: navigation.activityByProject,
@@ -1362,6 +1388,11 @@ export function useWorkspace() {
               );
             publishHistoryScope(resolvedScope);
             setBoot(value);
+            executionApprovalReader.pruneCommitted(
+              startedApprovalReconcileVersion,
+              value.csrfToken,
+              accessGeneration,
+            );
           }
         } else {
           navigationCacheKey.current = historyUnavailable ? "" : navigationKey;
@@ -1935,6 +1966,7 @@ export function useWorkspace() {
     cancelInput: executionInteractions.cancelInput,
     search,
     executionSnapshot: executionInteractions.executionSnapshot,
+    executionApproval: executionApprovalReader.executionApproval,
     terminalCatalog: terminalInteractions.terminalCatalog,
     terminalRead: terminalInteractions.terminalRead,
     terminalCommand: terminalInteractions.terminalCommand,

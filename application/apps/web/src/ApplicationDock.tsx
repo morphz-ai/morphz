@@ -17,6 +17,7 @@ import {
   type CognitiveApplicationEntry,
 } from "./application-presentation.js";
 import { useApplicationDockInteraction } from "./use-application-dock.js";
+import { Button } from "./components/ui/index.js";
 
 export function ApplicationDock({
   applications,
@@ -123,7 +124,8 @@ export function ApplicationDock({
           }
         >
           {fixed.map((app) => (
-            <button
+            <Button
+              unstyled
               className="application-dock-shortcut"
               key={presentationKey(app)}
               aria-label={
@@ -172,7 +174,7 @@ export function ApplicationDock({
                   }
                 />
               )}
-            </button>
+            </Button>
           ))}
         </div>
         <ComposerOptions
@@ -210,7 +212,8 @@ export function ApplicationDock({
                       className="application-dock-entry"
                       role="listitem"
                     >
-                      <button
+                      <Button
+                        unstyled
                         className="application-dock-launch"
                         aria-label={
                           app.kind === "cognitive"
@@ -264,8 +267,9 @@ export function ApplicationDock({
                             ? ` ${presentationVersion(app)}`
                             : ""}
                         </span>
-                      </button>
-                      <button
+                      </Button>
+                      <Button
+                        unstyled
                         className="icon-button application-dock-pin"
                         aria-label={`${selected ? "从 Dock 移除" : "固定到 Dock"}：${presentationTitle(app)}`}
                         title={selected ? "从 Dock 移除" : "固定到 Dock"}
@@ -279,12 +283,13 @@ export function ApplicationDock({
                         }
                       >
                         {selected ? <PinOff /> : <Pin />}
-                      </button>
+                      </Button>
                     </div>
                   );
                 })}
               </div>
-              <button
+              <Button
+                unstyled
                 className="application-dock-manage"
                 onClick={() => {
                   close();
@@ -292,7 +297,7 @@ export function ApplicationDock({
                 }}
               >
                 在工作台管理应用
-              </button>
+              </Button>
             </>
           )}
         />

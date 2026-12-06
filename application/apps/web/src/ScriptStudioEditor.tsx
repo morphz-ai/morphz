@@ -4,9 +4,11 @@ import {
   Archive,
   History,
   ListChecks,
+  LoaderCircle,
   MessageSquareText,
   Save,
   Sparkles,
+  X,
 } from "lucide-react";
 import { ComposerOptions, type ComposerOption } from "./ComposerOptions.js";
 import type { ScriptLocation } from "../../../packages/core/src/script-delivery.js";
@@ -42,6 +44,15 @@ import { scriptFocusReturn } from "./script-studio-focus.js";
 import { ScriptCandidates } from "./ScriptCandidates.js";
 import { StudioDialog } from "./features/script/StudioDialog.js";
 import type { ScriptRun, ScriptComposeResult } from "./ScriptStudio.js";
+import {
+  Button,
+  Checkbox,
+  Input,
+  Select,
+  TabsList,
+  TabsTrigger,
+  Textarea,
+} from "./components/ui/index.js";
 
 type DraftState = { baseRevision: number; draft: ScriptDraft };
 type GenerationDraft = {
@@ -361,7 +372,7 @@ function ScriptItemEditorView({
     }
   }
   async function save() {
-    if (!editable || saving.current) return;
+    if (!editable || !dirty || saving.current) return;
     const pinnedEditEpoch = editEpoch.current;
     const restoreFocus = captureFocusReturn();
     saving.current = true;
@@ -472,17 +483,18 @@ function ScriptItemEditorView({
   };
   const controls = (
     <>
-      <div className="script-tabs" role="tablist" aria-label="剧本文稿视图">
+      <TabsList unstyled className="script-tabs" aria-label="剧本文稿视图">
         {(
           [
             ["edit", "正文"],
             ["history", `版本 · v${item.revision}`],
           ] as const
         ).map(([key, label]) => (
-          <button
+          <TabsTrigger
+            unstyled
             key={key}
             type="button"
-            role="tab"
+            active={pane === key}
             id={`${tabId}-${key}`}
             aria-controls={`${tabId}-${key}-panel`}
             aria-selected={pane === key}
@@ -519,10 +531,11 @@ function ScriptItemEditorView({
           >
             {key === "history" && <History aria-hidden="true" />}
             {label}
-          </button>
+          </TabsTrigger>
         ))}
-      </div>
-      <button
+      </TabsList>
+      <Button
+        unstyled
         type="button"
         className="script-guide"
         aria-label={item.hasText ? "指导修改" : "生成正文"}
@@ -532,20 +545,31 @@ function ScriptItemEditorView({
       >
         <Sparkles />
         <span>{item.hasText ? "指导修改" : "生成正文"}</span>
-      </button>
+      </Button>
       {pane === "edit" && (
-        <button
+        <Button
+          unstyled
           type="button"
           className={`icon-button script-save${dirty ? " primary" : ""}`}
           aria-label="保存文稿"
-          title="保存文稿"
+          title={
+            savePending
+              ? "正在保存…"
+              : dirty
+                ? "保存文稿 · ⌘S / Ctrl+S"
+                : "无未保存修改"
+          }
           disabled={!editable || !dirty || restoring || savePending}
           aria-busy={savePending}
           onClick={() => void action(save)}
         >
-          <Save />
+          {savePending ? (
+            <LoaderCircle className="spin" aria-hidden="true" />
+          ) : (
+            <Save />
+          )}
           <span className="visually-hidden">保存文稿</span>
-        </button>
+        </Button>
       )}
       <ComposerOptions
         label="文稿选项"
@@ -618,7 +642,8 @@ function ScriptItemEditorView({
       {error && (
         <div className="script-error script-editor-error" role="alert">
           <span>{error}</span>
-          <button
+          <Button
+            unstyled
             type="button"
             aria-label="关闭错误提示"
             onClick={(event) => {
@@ -630,7 +655,7 @@ function ScriptItemEditorView({
             }}
           >
             关闭
-          </button>
+          </Button>
         </div>
       )}
       {(baseRead.error ||
@@ -648,11 +673,26 @@ function ScriptItemEditorView({
             dependencyRead.error}
         </p>
       )}
+      {notice && (
+        <div className="script-save-notice">
+          <span>{notice}</span>
+          <Button
+            unstyled
+            type="button"
+            className="icon-button"
+            aria-label="关闭状态提示"
+            onClick={() => setNotice("")}
+          >
+            <X size={14} aria-hidden="true" />
+          </Button>
+        </div>
+      )}
       {stale && dirty && (
         <p role="alert" className="script-warning">
           中心已有 v{item.revision}；此草稿仍基于 v{local.baseRevision}
           。保存将进行版本核对，不会覆盖新稿。请在历史中对照，复制需要的改动后再载入最新稿。
-          <button
+          <Button
+            unstyled
             type="button"
             onClick={() => {
               editEpoch.current += 1;
@@ -666,7 +706,7 @@ function ScriptItemEditorView({
             }}
           >
             保留旧草稿并载入最新稿
-          </button>
+          </Button>
         </p>
       )}
       {item.status === "locked" && (
@@ -680,8 +720,21 @@ function ScriptItemEditorView({
           aria-labelledby={`${tabId}-edit`}
           className="script-edit-fields"
           role="tabpanel"
+          onKeyDown={(e) => {
+            if (
+              (e.metaKey || e.ctrlKey) &&
+              e.key.toLowerCase() === "s" &&
+              !e.altKey &&
+              !e.nativeEvent.isComposing
+            ) {
+              e.preventDefault();
+              if (editable && dirty && !restoring && !savePending)
+                void action(save);
+            }
+          }}
         >
-          <input
+          <Input
+            unstyled
             aria-label="文稿标题"
             data-script-focus-anchor={!!toolbarTarget || undefined}
             value={draft.title}
@@ -689,7 +742,8 @@ function ScriptItemEditorView({
             maxLength={180}
             onChange={(e) => update({ title: e.target.value })}
           />
-          <textarea
+          <Textarea
+            unstyled
             className="script-text"
             aria-label="剧本正文"
             value={draft.text}
@@ -702,12 +756,6 @@ function ScriptItemEditorView({
                 t.value.slice(t.selectionStart, t.selectionEnd).slice(0, 10000),
               );
             }}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "s") {
-                e.preventDefault();
-                void action(save);
-              }
-            }}
           />
           <details
             ref={metadata}
@@ -718,7 +766,8 @@ function ScriptItemEditorView({
             <div className="script-form-grid">
               <label>
                 目录次序
-                <input
+                <Input
+                  unstyled
                   type="number"
                   min={0}
                   max={10000}
@@ -729,7 +778,8 @@ function ScriptItemEditorView({
               </label>
               <label>
                 依据
-                <select
+                <Select
+                  unstyled
                   value={draft.basis}
                   disabled={!editable}
                   onChange={(e) =>
@@ -739,12 +789,13 @@ function ScriptItemEditorView({
                   <option value="original">原创</option>
                   <option value="source">原作事实</option>
                   <option value="adaptation">改编设定</option>
-                </select>
+                </Select>
               </label>
               {item.kind === "scene" && (
                 <label>
                   所属分集
-                  <select
+                  <Select
+                    unstyled
                     aria-label="所属分集"
                     value={draft.parentId ?? ""}
                     disabled={!editable}
@@ -766,7 +817,7 @@ function ScriptItemEditorView({
                           {i.title}
                         </option>
                       ))}
-                  </select>
+                  </Select>
                 </label>
               )}
             </div>
@@ -782,7 +833,8 @@ function ScriptItemEditorView({
             ).map(([key, label, max]) => (
               <label key={key}>
                 {label}
-                <textarea
+                <Textarea
+                  unstyled
                   rows={2}
                   value={draft[key]}
                   disabled={!editable}
@@ -797,8 +849,8 @@ function ScriptItemEditorView({
                 .filter((i) => i.kind === "character")
                 .map((i) => (
                   <label key={i.id} className="script-checkbox">
-                    <input
-                      type="checkbox"
+                    <Checkbox
+                      unstyled
                       checked={draft.characters.includes(i.id)}
                       disabled={!editable}
                       onChange={(e) =>
@@ -828,8 +880,8 @@ function ScriptItemEditorView({
                   return (
                     <div key={i.id} className="script-dependency">
                       <label className="script-checkbox">
-                        <input
-                          type="checkbox"
+                        <Checkbox
+                          unstyled
                           checked={!!ref}
                           disabled={!editable || required}
                           onChange={(e) =>
@@ -845,7 +897,8 @@ function ScriptItemEditorView({
                         {i.title}
                       </label>
                       {ref && (
-                        <select
+                        <Select
+                          unstyled
                           data-dependency-id={i.id}
                           aria-label={`${i.title}依赖版本`}
                           disabled={!editable}
@@ -870,7 +923,7 @@ function ScriptItemEditorView({
                               {v.revision === i.revision ? " 当前" : " 历史"}
                             </option>
                           ))}
-                        </select>
+                        </Select>
                       )}
                     </div>
                   );
@@ -890,7 +943,8 @@ function ScriptItemEditorView({
                     · v{s.revision}
                   </small>
                   <blockquote>{s.quote || "整份版本引用"}</blockquote>
-                  <button
+                  <Button
+                    unstyled
                     type="button"
                     disabled={!editable}
                     onClick={() =>
@@ -900,16 +954,17 @@ function ScriptItemEditorView({
                     }
                   >
                     移除此引用
-                  </button>
+                  </Button>
                 </div>
               ))}
-              <button
+              <Button
+                unstyled
                 type="button"
                 disabled={!editable || draft.sources.length >= 100}
                 onClick={() => setSourceOpen(true)}
               >
                 引用项目原文
-              </button>
+              </Button>
               <small>
                 外部原作请通过宿主附件或已授权目录处理；这里仅选择本项目已持久化的确切内容版本。
               </small>
@@ -966,7 +1021,8 @@ function ScriptItemEditorView({
               </p>
             </div>
             {item.status === "draft" && (
-              <button
+              <Button
+                unstyled
                 type="button"
                 disabled={
                   !editable || dirty || stale || item.status !== "draft"
@@ -978,11 +1034,12 @@ function ScriptItemEditorView({
                 }
               >
                 提交审阅
-              </button>
+              </Button>
             )}
             {reviewer && item.status === "in-review" && (
               <>
-                <button
+                <Button
+                  unstyled
                   type="button"
                   disabled={!canWrite || dirty || item.status !== "in-review"}
                   onClick={() =>
@@ -994,8 +1051,9 @@ function ScriptItemEditorView({
                   }
                 >
                   批准此版本
-                </button>
-                <button
+                </Button>
+                <Button
+                  unstyled
                   type="button"
                   disabled={!canWrite || dirty || item.status !== "in-review"}
                   onClick={() =>
@@ -1007,11 +1065,12 @@ function ScriptItemEditorView({
                   }
                 >
                   退回修改
-                </button>
+                </Button>
               </>
             )}
             {reviewer && item.status === "approved" && (
-              <button
+              <Button
+                unstyled
                 type="button"
                 disabled={!canWrite || dirty || item.status !== "approved"}
                 onClick={() =>
@@ -1019,10 +1078,11 @@ function ScriptItemEditorView({
                 }
               >
                 锁稿
-              </button>
+              </Button>
             )}
             {reviewer && item.status === "locked" && (
-              <button
+              <Button
+                unstyled
                 type="button"
                 disabled={!canWrite}
                 onClick={() =>
@@ -1034,7 +1094,7 @@ function ScriptItemEditorView({
                 }
               >
                 说明原因并解锁
-              </button>
+              </Button>
             )}
           </section>
           <ReviewForm
@@ -1075,7 +1135,8 @@ function ScriptItemEditorView({
         >
           <label>
             查看版本
-            <select
+            <Select
+              unstyled
               value={historyRevision}
               onChange={(e) => setHistoryRevision(Number(e.target.value))}
             >
@@ -1085,10 +1146,11 @@ function ScriptItemEditorView({
                   {scriptAuthorName(v.author, boot.workspace.actants)}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           <pre>{previewRead.value?.draft.text}</pre>
-          <button
+          <Button
+            unstyled
             type="button"
             className="secondary-action"
             disabled={
@@ -1101,7 +1163,7 @@ function ScriptItemEditorView({
             onClick={() => void action(restoreVersion)}
           >
             将此历史稿恢复为新版本
-          </button>
+          </Button>
           <details>
             <summary>本窗口的未提交草稿</summary>
             {(historyRead.value?.versions ?? [])
@@ -1113,7 +1175,8 @@ function ScriptItemEditorView({
               )
               .map((v) => (
                 <p key={v.revision}>
-                  <button
+                  <Button
+                    unstyled
                     type="button"
                     className="secondary-action"
                     disabled={dirty || restoring}
@@ -1132,7 +1195,7 @@ function ScriptItemEditorView({
                     }}
                   >
                     恢复基于 v{v.revision} 的本机草稿
-                  </button>
+                  </Button>
                 </p>
               ))}
           </details>
@@ -1179,13 +1242,16 @@ function ScriptItemEditorView({
             .map((issue, n) => (
               <div key={n} className="script-issue">
                 <p>{issue.message}</p>
-                <button
+                <Button
+                  unstyled
                   type="button"
                   className="secondary-action"
                   onClick={() => {
                     if (issue.code === "unresolved-review") {
                       flushSync(() => setPane("reviews"));
-                      document.getElementById(`${tabId}-reviews`)?.focus();
+                      document
+                        .getElementById(`${tabId}-reviews-panel`)
+                        ?.focus();
                     } else {
                       flushSync(() => setPane("edit"));
                       if (metadata.current) metadata.current.open = true;
@@ -1215,7 +1281,7 @@ function ScriptItemEditorView({
                     : editable
                       ? "查看并更新引用"
                       : "查看引用"}
-                </button>
+                </Button>
               </div>
             ))}
           {reviewRead.value && !issues.some((i) => i.itemId === item.id) && (
@@ -1368,7 +1434,8 @@ function NoteDialog({
         {blocked && <p role="alert">{blocked}</p>}
         <label>
           说明
-          <textarea
+          <Textarea
+            unstyled
             aria-label="决定说明"
             value={note}
             onChange={(e) => setNote(e.target.value)}
@@ -1379,16 +1446,22 @@ function NoteDialog({
         </label>
         {error && <p role="alert">{error}</p>}
         <footer>
-          <button
+          <Button
+            unstyled
             className="primary"
             type="submit"
             disabled={busy || !!blocked || (required && !note.trim())}
           >
             确认
-          </button>
-          <button className="secondary-action" type="button" onClick={onClose}>
+          </Button>
+          <Button
+            unstyled
+            className="secondary-action"
+            type="button"
+            onClick={onClose}
+          >
             取消
-          </button>
+          </Button>
         </footer>
       </form>
     </StudioDialog>
@@ -1435,7 +1508,8 @@ function ReviewForm({
     >
       <label>
         引用原文（v{item.revision}）
-        <textarea
+        <Textarea
+          unstyled
           aria-label="审阅引用"
           rows={2}
           value={quote}
@@ -1446,7 +1520,8 @@ function ReviewForm({
       </label>
       <label>
         审阅意见
-        <textarea
+        <Textarea
+          unstyled
           aria-label="审阅意见"
           rows={2}
           value={body}
@@ -1457,7 +1532,8 @@ function ReviewForm({
         />
       </label>
       <div className="script-edit-actions">
-        <select
+        <Select
+          unstyled
           aria-label="意见级别"
           value={severity}
           disabled={disabled}
@@ -1468,10 +1544,10 @@ function ReviewForm({
           <option value="note">建议</option>
           <option value="warning">警告</option>
           <option value="blocking">阻断</option>
-        </select>
-        <button type="submit" disabled={disabled || !body.trim()}>
+        </Select>
+        <Button unstyled type="submit" disabled={disabled || !body.trim()}>
           添加意见
-        </button>
+        </Button>
       </div>
       {error && <p role="alert">{error}</p>}
     </form>
@@ -1524,14 +1600,15 @@ function ReviewRow({
       {review.resolvedAt ? (
         <p>处理：{review.resolution}</p>
       ) : (
-        <button
+        <Button
+          unstyled
           type="button"
           className="secondary-action"
           disabled={disabled}
           onClick={() => setResolving(true)}
         >
           记录解决方式
-        </button>
+        </Button>
       )}
       {resolving && (
         <NoteDialog
@@ -1639,7 +1716,8 @@ function GenerationDialog({
         </p>
         <label>
           本次要求
-          <textarea
+          <Textarea
+            unstyled
             aria-label="本次要求"
             rows={3}
             maxLength={5000}
@@ -1656,8 +1734,8 @@ function GenerationDialog({
             .filter((i) => i.id !== target.id)
             .map((i) => (
               <label key={i.id} className="script-checkbox">
-                <input
-                  type="checkbox"
+                <Checkbox
+                  unstyled
                   checked={selected.includes(i.id)}
                   onChange={(e) =>
                     onChange({
@@ -1675,7 +1753,8 @@ function GenerationDialog({
         <div className="script-form-grid">
           <label>
             可提交字符上限
-            <input
+            <Input
+              unstyled
               type="number"
               min={100}
               max={50000}
@@ -1692,12 +1771,17 @@ function GenerationDialog({
         </p>
         {error && <p role="alert">{error}</p>}
         <footer>
-          <button className="primary" type="submit">
+          <Button unstyled className="primary" type="submit">
             准备到输入框
-          </button>
-          <button className="secondary-action" type="button" onClick={onClose}>
+          </Button>
+          <Button
+            unstyled
+            className="secondary-action"
+            type="button"
+            onClick={onClose}
+          >
             取消
-          </button>
+          </Button>
         </footer>
       </form>
     </StudioDialog>
@@ -1778,7 +1862,8 @@ function SourceDialog({
           onSubmit({ artifactId, revision, quote });
         }}
       >
-        <input
+        <Input
+          unstyled
           type="search"
           aria-label="查找项目原文"
           placeholder="按标题查找项目原文"
@@ -1787,7 +1872,8 @@ function SourceDialog({
         />
         <label>
           原作对象
-          <select
+          <Select
+            unstyled
             value={artifactId}
             required
             onChange={(e) => {
@@ -1818,29 +1904,31 @@ function SourceDialog({
                 {a.title}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         {directory.error && (
           <p role="alert">
             {directory.error}{" "}
-            <button type="button" onClick={directory.retry}>
+            <Button unstyled type="button" onClick={directory.retry}>
               重试
-            </button>
+            </Button>
           </p>
         )}
         {directory.nextCursor && (
-          <button
+          <Button
+            unstyled
             type="button"
             disabled={directory.busy}
             onClick={() => void directory.loadMore()}
           >
             {directory.busy ? "正在加载…" : "继续加载"}
-          </button>
+          </Button>
         )}
         {selected && (
           <label>
             原作版本
-            <select
+            <Select
+              unstyled
               value={revision}
               onChange={(e) => {
                 setRevision(Number(e.target.value));
@@ -1869,7 +1957,7 @@ function SourceDialog({
                   v{availableRevision}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
         )}
         {version && (
@@ -1879,7 +1967,8 @@ function SourceDialog({
         )}
         <label>
           准确引文（留空引用整份版本）
-          <textarea
+          <Textarea
+            unstyled
             rows={3}
             maxLength={10000}
             value={quote}
@@ -1888,12 +1977,17 @@ function SourceDialog({
         </label>
         {error && <p role="alert">{error}</p>}
         <footer>
-          <button className="primary" type="submit" disabled={!version}>
+          <Button unstyled className="primary" type="submit" disabled={!version}>
             添加引用
-          </button>
-          <button className="secondary-action" type="button" onClick={onClose}>
+          </Button>
+          <Button
+            unstyled
+            className="secondary-action"
+            type="button"
+            onClick={onClose}
+          >
             取消
-          </button>
+          </Button>
         </footer>
       </form>
     </StudioDialog>

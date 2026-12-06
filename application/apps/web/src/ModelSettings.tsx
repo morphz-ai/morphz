@@ -20,6 +20,13 @@ import {
   type ModelLogin,
   type ApiConnectionSettings,
 } from "../../../packages/core/src/model-settings.js";
+import {
+  Button,
+  Checkbox,
+  Input,
+  Select,
+  Switch,
+} from "./components/ui/index.js";
 
 export function ModelSettings({
   onChanged,
@@ -313,7 +320,8 @@ export function ModelSettings({
       <header>
         <div className="model-settings-heading">
           {!login && (view !== "main" || onBack) && (
-            <button
+            <Button
+              unstyled
               className="icon-button"
               disabled={exitLocked}
               aria-label={view === "main" ? "返回连接详情" : "返回模型设置"}
@@ -331,7 +339,7 @@ export function ModelSettings({
               }}
             >
               <ArrowLeft size={16} />
-            </button>
+            </Button>
           )}
           <h2>
             {login
@@ -350,7 +358,8 @@ export function ModelSettings({
           </h2>
         </div>
         {!embedded && (
-          <button
+          <Button
+            unstyled
             ref={closeButton}
             className="icon-button"
             aria-label="关闭模型设置"
@@ -358,7 +367,7 @@ export function ModelSettings({
             onClick={onClose}
           >
             <X />
-          </button>
+          </Button>
         )}
       </header>
       <div className="model-settings" ref={body} tabIndex={-1} aria-busy={busy}>
@@ -370,12 +379,13 @@ export function ModelSettings({
           </p>
         )}
         {!snapshot && !busy && (
-          <button
+          <Button
+            unstyled
             className="secondary-action"
             onClick={() => void run(load, true, false)}
           >
             重新加载
-          </button>
+          </Button>
         )}
         {snapshot && view === "main" && (
           <>
@@ -388,7 +398,8 @@ export function ModelSettings({
             >
               <label>
                 默认模型
-                <select
+                <Select
+                  unstyled
                   aria-label="默认模型"
                   value={model}
                   disabled={busy || !snapshot.catalog.options.length}
@@ -404,14 +415,16 @@ export function ModelSettings({
                       {modelLabel(m)}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
-              <button
+              <Button
+                unstyled
+                type="submit"
                 className="primary"
                 disabled={busy || !model || model === snapshot.catalog.current}
               >
                 设为默认
-              </button>
+              </Button>
               <small className="muted">
                 新消息默认使用此模型，也可在输入框中单独选择。
               </small>
@@ -423,10 +436,7 @@ export function ModelSettings({
                   为执行补充简短说明；未提供时显示原记录。仅影响新请求。
                 </small>
               </span>
-              <input
-                className="settings-switch"
-                type="checkbox"
-                role="switch"
+              <Switch
                 aria-label="响应注解"
                 aria-describedby="response-annotations-help"
                 checked={snapshot.responseAnnotations === "on"}
@@ -461,7 +471,8 @@ export function ModelSettings({
             <section aria-label="已连接账号">
               <div className="model-settings-section-heading">
                 <h3>已连接账号</h3>
-                <button
+                <Button
+                  unstyled
                   ref={refreshButton}
                   className="icon-button"
                   disabled={busy}
@@ -470,7 +481,7 @@ export function ModelSettings({
                   title="刷新模型设置"
                 >
                   <RefreshCw size={16} />
-                </button>
+                </Button>
               </div>
               {!snapshot.accounts.length && (
                 <p className="muted">
@@ -497,7 +508,8 @@ export function ModelSettings({
                     </div>
                     <div className="model-account-actions">
                       {a.kind === "api" && (
-                        <button
+                        <Button
+                          unstyled
                           type="button"
                           className="icon-button"
                           aria-label={`编辑连接：${a.label}`}
@@ -511,9 +523,10 @@ export function ModelSettings({
                           }}
                         >
                           <Pencil size={16} />
-                        </button>
+                        </Button>
                       )}
-                      <button
+                      <Button
+                        unstyled
                         type="button"
                         className="icon-button"
                         aria-label={`选择模型：${a.label}`}
@@ -526,8 +539,9 @@ export function ModelSettings({
                         }}
                       >
                         <SlidersHorizontal size={16} />
-                      </button>
-                      <button
+                      </Button>
+                      <Button
+                        unstyled
                         type="button"
                         className="icon-button"
                         aria-label={`删除账号：${a.label}`}
@@ -549,13 +563,14 @@ export function ModelSettings({
                         }}
                       >
                         <Trash2 size={16} />
-                      </button>
+                      </Button>
                     </div>
                   </li>
                 ))}
               </ul>
             </section>
-            <button
+            <Button
+              unstyled
               className="secondary-action model-add-account"
               disabled={busy}
               onClick={() => {
@@ -567,7 +582,7 @@ export function ModelSettings({
             >
               <Plus size={14} />
               添加账号
-            </button>
+            </Button>
           </>
         )}
         {view === "delete" && removal && (
@@ -584,20 +599,22 @@ export function ModelSettings({
               删除后需要重新连接才能再次使用。
             </p>
             <div className="dialog-actions">
-              <button
+              <Button
+                unstyled
                 ref={deleteCancel}
                 disabled={busy}
                 onClick={cancelRemoval}
               >
                 取消
-              </button>
-              <button
+              </Button>
+              <Button
+                unstyled
                 className="primary danger"
                 disabled={busy}
                 onClick={() => void removeAccount()}
               >
                 {busy ? "正在删除…" : "删除账号"}
-              </button>
+              </Button>
             </div>
           </section>
         )}
@@ -608,7 +625,8 @@ export function ModelSettings({
               role="group"
               aria-label="账号连接方式"
             >
-              <button
+              <Button
+                unstyled
                 aria-pressed={mode === "oauth"}
                 disabled={busy}
                 onClick={() => {
@@ -618,8 +636,9 @@ export function ModelSettings({
                 }}
               >
                 账号登录
-              </button>
-              <button
+              </Button>
+              <Button
+                unstyled
                 aria-pressed={mode === "api"}
                 disabled={busy}
                 onClick={() => {
@@ -628,7 +647,7 @@ export function ModelSettings({
                 }}
               >
                 API Key
-              </button>
+              </Button>
             </div>
             {mode === "oauth" ? (
               <>
@@ -636,13 +655,14 @@ export function ModelSettings({
                 {snapshot.servicesUnavailable && (
                   <p role="alert">
                     暂时无法读取登录方式。
-                    <button
+                    <Button
+                      unstyled
                       className="secondary-action"
                       disabled={busy}
                       onClick={() => void run(load)}
                     >
                       重试
-                    </button>
+                    </Button>
                   </p>
                 )}
                 {!snapshot.servicesUnavailable && !snapshot.services.length && (
@@ -656,7 +676,8 @@ export function ModelSettings({
                   aria-label="可连接的账号"
                 >
                   {snapshot.services.map((s) => (
-                    <button
+                    <Button
+                      unstyled
                       key={s.id}
                       className="secondary-action model-service-button"
                       aria-label={`登录并连接 ${s.label}${s.experimental ? "（实验性）" : ""}`}
@@ -693,7 +714,7 @@ export function ModelSettings({
                           : "登录并连接"}
                         <ArrowUpRight size={14} aria-hidden="true" />
                       </span>
-                    </button>
+                    </Button>
                   ))}
                 </div>
               </>
@@ -719,7 +740,8 @@ export function ModelSettings({
               >
                 <label>
                   名称
-                  <input
+                  <Input
+                    unstyled
                     value={api.label}
                     required
                     maxLength={100}
@@ -730,7 +752,8 @@ export function ModelSettings({
                 </label>
                 <label>
                   API 协议
-                  <select
+                  <Select
+                    unstyled
                     aria-label="API 协议"
                     value={api.protocol}
                     disabled={busy}
@@ -748,11 +771,12 @@ export function ModelSettings({
                       Anthropic Messages
                     </option>
                     <option value="gemini-content">Gemini</option>
-                  </select>
+                  </Select>
                 </label>
                 <label>
                   API 地址
-                  <input
+                  <Input
+                    unstyled
                     type="url"
                     value={api.baseUrl}
                     required
@@ -766,7 +790,8 @@ export function ModelSettings({
                 </label>
                 <label>
                   API Key
-                  <input
+                  <Input
+                    unstyled
                     type="password"
                     value={api.apiKey}
                     required
@@ -781,7 +806,8 @@ export function ModelSettings({
                 </label>
                 <label>
                   模型
-                  <input
+                  <Input
+                    unstyled
                     value={api.model}
                     required
                     list="model-settings-discovered"
@@ -799,7 +825,8 @@ export function ModelSettings({
                   凭据由运行服务保存，不会放进对话。保存配置不会发起模型推理。
                 </small>
                 <div className="dialog-actions">
-                  <button
+                  <Button
+                    unstyled
                     type="button"
                     className="secondary-action"
                     disabled={busy || !api.baseUrl.trim() || !api.apiKey.trim()}
@@ -826,8 +853,10 @@ export function ModelSettings({
                     }
                   >
                     读取模型
-                  </button>
-                  <button
+                  </Button>
+                  <Button
+                    unstyled
+                    type="submit"
                     className="primary"
                     disabled={
                       busy ||
@@ -838,7 +867,7 @@ export function ModelSettings({
                     }
                   >
                     {busy ? "处理中…" : "保存连接"}
-                  </button>
+                  </Button>
                 </div>
               </form>
             )}
@@ -873,13 +902,14 @@ export function ModelSettings({
               <p className="muted">
                 {busy ? "正在读取连接…" : "暂时无法读取连接设置。"}
               </p>
-              <button
+              <Button
+                unstyled
                 className="secondary-action"
                 disabled={busy}
                 onClick={() => void readConnection(account.id)}
               >
                 重新载入连接
-              </button>
+              </Button>
             </>
           ))}
         {login && (
@@ -893,14 +923,16 @@ export function ModelSettings({
               </p>
             )}
             <div className="dialog-actions">
-              <button
+              <Button
+                unstyled
                 className="secondary-action"
                 disabled={busy}
                 onClick={() => void openAuthorization(login)}
               >
                 前往授权
-              </button>
-              <button
+              </Button>
+              <Button
+                unstyled
                 className="secondary-action"
                 disabled={busy}
                 onClick={() => {
@@ -917,9 +949,10 @@ export function ModelSettings({
                 }}
               >
                 取消登录
-              </button>
+              </Button>
               {!polling && (
-                <button
+                <Button
+                  unstyled
                   className="secondary-action"
                   disabled={busy}
                   onClick={() => {
@@ -928,7 +961,7 @@ export function ModelSettings({
                   }}
                 >
                   继续检查
-                </button>
+                </Button>
               )}
             </div>
             {login.manualResponse && (
@@ -955,7 +988,8 @@ export function ModelSettings({
                 >
                   <label>
                     授权结果
-                    <input
+                    <Input
+                      unstyled
                       type="password"
                       autoComplete="off"
                       value={callback}
@@ -964,12 +998,14 @@ export function ModelSettings({
                       onChange={(e) => setCallback(e.target.value)}
                     />
                   </label>
-                  <button
+                  <Button
+                    unstyled
+                    type="submit"
                     className="primary"
                     disabled={busy || !callback.trim()}
                   >
                     完成授权
-                  </button>
+                  </Button>
                 </form>
               </details>
             )}
@@ -979,7 +1015,8 @@ export function ModelSettings({
           <section aria-label="账号模型">
             <div className="model-settings-section-heading">
               <h3 title={account.label}>{account.label}</h3>
-              <button
+              <Button
+                unstyled
                 className="secondary-action"
                 disabled={busy}
                 onClick={() =>
@@ -997,7 +1034,7 @@ export function ModelSettings({
               >
                 <RefreshCw size={14} />
                 读取并测试
-              </button>
+              </Button>
             </div>
             <p className="muted">选择可供对话和事项使用的模型。</p>
             <small className="muted">
@@ -1009,8 +1046,8 @@ export function ModelSettings({
             <div className="model-enabled-list">
               {account.models.map((m) => (
                 <label key={m.id}>
-                  <input
-                    type="checkbox"
+                  <Checkbox
+                    unstyled
                     disabled={busy}
                     checked={selected.includes(m.id)}
                     onChange={(e) =>
@@ -1026,7 +1063,8 @@ export function ModelSettings({
               ))}
             </div>
             <div className="dialog-actions">
-              <button
+              <Button
+                unstyled
                 className="primary"
                 disabled={busy || !selected.length}
                 onClick={() =>
@@ -1048,7 +1086,7 @@ export function ModelSettings({
                 }
               >
                 保存模型
-              </button>
+              </Button>
             </div>
           </section>
         )}

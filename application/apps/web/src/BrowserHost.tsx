@@ -15,6 +15,7 @@ import { registerNativeBrowserLayout } from "./native-browser-layout.js";
 import type { WorkspaceClient } from "./client.js";
 import { BrowserBookmarks } from "./BrowserBookmarks.js";
 import { useTextQuotes } from "./TextQuotes.js";
+import { Button, Input } from "./components/ui/index.js";
 
 export function BrowserHost({
   client,
@@ -45,6 +46,11 @@ export function BrowserHost({
   latestQuotes.current = quotes;
   const revealed = useRef<string | null>(null);
   const slot = useRef<HTMLDivElement>(null);
+  const urlInput = useRef<HTMLInputElement>(null);
+  const urlDirty = useRef(false);
+  const urlEditRevision = useRef(0);
+  const navSeq = useRef(0);
+  const latestPageUrl = useRef<string | null>(null);
   const [page, setPage] = useState<BrowserView | null>(null),
     [url, setURL] = useState(
       initialURL ||
@@ -58,6 +64,19 @@ export function BrowserHost({
   latestOnPage.current = onPage;
   const latestOnInput = useRef(onInput);
   latestOnInput.current = onInput;
+  const latestControl = useRef<
+    | ((
+        action:
+          | "grant"
+          | "takeover"
+          | "back"
+          | "forward"
+          | "reload"
+          | "approve"
+          | "reject",
+      ) => Promise<void>)
+    | null
+  >(null);
   useEffect(
     () =>
       desktop?.onSelection?.((selected) => {
@@ -127,6 +146,27 @@ export function BrowserHost({
       }),
     [desktop],
   );
+  useEffect(
+    () =>
+      desktop?.onShortcut?.((payload) => {
+        if (
+          !activeViewRef.current ||
+          !urlInput.current?.checkVisibility() ||
+          document.querySelector("dialog[open]")
+        )
+          return;
+        if (payload.pageId && payload.pageId !== active.current) return;
+        if (payload.action === "focus-address") {
+          urlInput.current.focus();
+          urlInput.current.select();
+          return;
+        }
+        if (payload.action === "reload" && active.current) {
+          void latestControl.current?.("reload");
+        }
+      }),
+    [desktop],
+  );
   useEffect(() => {
     latestOnPage.current?.(activeView ? page : null);
   }, [
@@ -146,6 +186,7 @@ export function BrowserHost({
       recovering = false;
     const clearPage = () => {
       active.current = null;
+      latestPageUrl.current = null;
       // A host close consumes the saved-address intent. Only a new explicit
       // open (or a fresh component after reload) may claim another guest.
       openedFromIntent.current = true;
@@ -177,8 +218,10 @@ export function BrowserHost({
         sequence: frame.sequence,
         revision: stateCursor.current.revision + 1,
       };
-      if (frame.value) setPage(frame.value);
-      else clearPage();
+      if (frame.value) {
+        latestPageUrl.current = frame.value.url;
+        setPage(frame.value);
+      } else clearPage();
     });
     const recover = async () => {
       if (disposed || recovering || document.hidden) return;
@@ -195,8 +238,10 @@ export function BrowserHost({
           !id
         )
           return;
-        if (next?.pageId === id) setPage(next);
-        else clearPage();
+        if (next?.pageId === id) {
+          latestPageUrl.current = next.url;
+          setPage(next);
+        } else clearPage();
       } catch {
         /* Preserve the last page; host events carry actual failures. */
       } finally {
@@ -218,8 +263,43 @@ export function BrowserHost({
     };
   }, [desktop, projectId, artifact?.id, activeView]);
   useEffect(() => {
-    if (page?.url) setURL(page.url);
+    if (page?.url && !urlDirty.current) {
+      setURL(page.url);
+    }
   }, [page?.url]);
+  useEffect(() => {
+    if (!activeView) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        !urlInput.current?.checkVisibility() ||
+        document.querySelector("dialog[open]")
+      )
+        return;
+      const mod = event.metaKey || event.ctrlKey;
+      if (!mod || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "l" && !event.shiftKey) {
+        event.preventDefault();
+        urlInput.current?.focus();
+        urlInput.current?.select();
+        return;
+      }
+      if (key === "r" && !event.shiftKey && page) {
+        const target = event.target as HTMLElement | null;
+        if (
+          target?.closest("input, textarea, select") ||
+          target?.isContentEditable
+        )
+          return;
+        event.preventDefault();
+        void control("reload");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeView, page?.pageId]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -299,6 +379,9 @@ export function BrowserHost({
   async function start(address?: string) {
     if (!desktop || pending.current) return;
     pending.current = true;
+    const seq = ++navSeq.current;
+    const submittedRevision = urlEditRevision.current;
+    const stateRevision = stateCursor.current.revision;
     setOpening(true);
     try {
       setError("");
@@ -315,8 +398,21 @@ export function BrowserHost({
         return;
       }
       active.current = p.pageId;
-      setPage(p);
-      setURL(p.url);
+      if (
+        seq === navSeq.current &&
+        stateCursor.current.revision === stateRevision
+      ) {
+        latestPageUrl.current = p.url;
+        setPage(p);
+      }
+      if (urlEditRevision.current === submittedRevision) {
+        urlDirty.current = false;
+        setURL(
+          stateCursor.current.revision === stateRevision
+            ? p.url
+            : (latestPageUrl.current ?? p.url),
+        );
+      }
     } catch (e) {
       if (mounted.current)
         setError(e instanceof Error ? e.message : "打开失败。");
@@ -357,18 +453,22 @@ export function BrowserHost({
         mounted.current &&
         active.current === id &&
         stateCursor.current.revision === revision
-      )
+      ) {
+        latestPageUrl.current = next.url;
         setPage(next);
+      }
     } catch (e) {
       if (mounted.current && active.current === id)
         setError(e instanceof Error ? e.message : "操作失败。");
     }
   }
+  latestControl.current = control;
   return (
     <section className="browser-host">
       <div className="browser-toolbar">
         {onReturn && (
-          <button
+          <Button
+            unstyled
             className="application-return"
             aria-label="返回工作空间"
             title="返回工作空间，保留浏览位置"
@@ -376,26 +476,33 @@ export function BrowserHost({
           >
             <ArrowLeft />
             <span>{returnLabel}</span>
-          </button>
+          </Button>
         )}
         <div className="browser-navigation" role="group" aria-label="网页导航">
-          <button
+          <Button
+            unstyled
             aria-label="网页后退"
             disabled={!page?.canGoBack}
             onClick={() => void control("back")}
           >
             <ChevronLeft />
-          </button>
-          <button
+          </Button>
+          <Button
+            unstyled
             aria-label="网页前进"
             disabled={!page?.canGoForward}
             onClick={() => void control("forward")}
           >
             <ChevronRight />
-          </button>
-          <button
+          </Button>
+          <Button
+            unstyled
             aria-label="重新载入网页"
-            title={opening || page?.loading ? "正在加载网页" : "重新载入网页"}
+            title={
+              opening || page?.loading
+                ? "正在加载网页"
+                : "重新载入网页 · ⌘R / Ctrl+R"
+            }
             disabled={!page}
             onClick={() => void control("reload")}
           >
@@ -410,7 +517,7 @@ export function BrowserHost({
             ) : (
               <RotateCw />
             )}
-          </button>
+          </Button>
         </div>
         <form
           onSubmit={async (e) => {
@@ -418,22 +525,68 @@ export function BrowserHost({
             if (!desktop || opening) return;
             try {
               setError("");
-              if (page)
-                setPage(
-                  await desktop.navigate(page.pageId, normalizeAddress(url)),
+              if (page) {
+                const seq = ++navSeq.current;
+                const submittedRevision = urlEditRevision.current;
+                const stateRevision = stateCursor.current.revision;
+                const next = await desktop.navigate(
+                  page.pageId,
+                  normalizeAddress(url),
                 );
-              else await start(url);
+                if (!mounted.current) return;
+                if (
+                  seq === navSeq.current &&
+                  stateCursor.current.revision === stateRevision
+                ) {
+                  latestPageUrl.current = next.url;
+                  setPage(next);
+                }
+                if (urlEditRevision.current === submittedRevision) {
+                  urlDirty.current = false;
+                  setURL(
+                    stateCursor.current.revision === stateRevision
+                      ? next.url
+                      : (latestPageUrl.current ?? next.url),
+                  );
+                }
+              } else {
+                await start(url);
+              }
             } catch (err) {
               setError(err instanceof Error ? err.message : "地址无效。");
             }
           }}
         >
-          <input
+          <Input
+            ref={urlInput}
+            unstyled
             aria-label="网站地址"
+            title="网站地址 · ⌘L / Ctrl+L"
             autoFocus={!artifact}
             placeholder="输入网址"
             value={url}
-            onChange={(e) => setURL(e.target.value)}
+            onChange={(e) => {
+              urlDirty.current = true;
+              urlEditRevision.current += 1;
+              setURL(e.target.value);
+            }}
+            onBlur={() => {
+              if (!urlDirty.current && page?.url) setURL(page.url);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                urlDirty.current = false;
+                urlEditRevision.current += 1;
+                setURL(
+                  page?.url ??
+                    (artifact?.content.kind === "website"
+                      ? artifact.content.url
+                      : ""),
+                );
+                e.currentTarget.blur();
+              }
+            }}
           />
         </form>
         <BrowserBookmarks
@@ -455,8 +608,28 @@ export function BrowserHost({
           }
           onOpen={async (address) => {
             if (!desktop) throw new Error("请在桌面应用中打开网页。");
-            if (page) setPage(await desktop.navigate(page.pageId, address));
-            else {
+            const seq = ++navSeq.current;
+            const submittedRevision = urlEditRevision.current;
+            const stateRevision = stateCursor.current.revision;
+            if (page) {
+              const next = await desktop.navigate(page.pageId, address);
+              if (!mounted.current) return;
+              if (
+                seq === navSeq.current &&
+                stateCursor.current.revision === stateRevision
+              ) {
+                latestPageUrl.current = next.url;
+                setPage(next);
+              }
+              if (urlEditRevision.current === submittedRevision) {
+                urlDirty.current = false;
+                setURL(
+                  stateCursor.current.revision === stateRevision
+                    ? next.url
+                    : (latestPageUrl.current ?? next.url),
+                );
+              }
+            } else {
               // Unlike automatic reopening, a bookmark is an explicit navigation.
               const p = await desktop.open({
                 projectId: projectId ?? artifact!.projectId,
@@ -467,12 +640,26 @@ export function BrowserHost({
                 return;
               }
               active.current = p.pageId;
-              setPage(p);
-              setURL(p.url);
+              if (
+                seq === navSeq.current &&
+                stateCursor.current.revision === stateRevision
+              ) {
+                latestPageUrl.current = p.url;
+                setPage(p);
+              }
+              if (urlEditRevision.current === submittedRevision) {
+                urlDirty.current = false;
+                setURL(
+                  stateCursor.current.revision === stateRevision
+                    ? p.url
+                    : (latestPageUrl.current ?? p.url),
+                );
+              }
             }
           }}
         />
-        <button
+        <Button
+          unstyled
           className="browser-assistance"
           aria-label={page?.granted ? "我来接管" : "允许 Agent 协助"}
           disabled={!page}
@@ -481,15 +668,16 @@ export function BrowserHost({
         >
           {page?.granted ? <Hand /> : <ShieldCheck />}
           <span>{page?.granted ? "我来接管" : "允许 Agent 协助"}</span>
-        </button>
+        </Button>
         {onInput && (
-          <button
+          <Button
+            unstyled
             aria-label="向 Morphz 输入"
             title="围绕当前网页输入 · ⌘J"
             onClick={onInput}
           >
             <MessageCircle />
-          </button>
+          </Button>
         )}
       </div>
       {!page ? (
@@ -507,7 +695,8 @@ export function BrowserHost({
             可读取和填写页面，点击需逐次确认。
           </p>
           {artifact && (
-            <button
+            <Button
+              variant="primary"
               className="primary"
               disabled={!desktop || opening}
               onClick={() => void start()}
@@ -519,7 +708,7 @@ export function BrowserHost({
                   : autoOpen
                     ? "重新打开网站"
                     : "打开网站"}
-            </button>
+            </Button>
           )}
           {!desktop && !artifact && <p>网页操作需要桌面应用。</p>}
         </div>
@@ -532,13 +721,17 @@ export function BrowserHost({
                 <strong>{page.pending.label || "无名称元素"}</strong>
                 。请核对页面及填写内容。
               </span>
-              <button onClick={() => void control("reject")}>拒绝</button>
-              <button
+              <Button variant="secondary" size="sm" onClick={() => void control("reject")}>
+                拒绝
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
                 className="primary"
                 onClick={() => void control("approve")}
               >
                 允许这次点击
-              </button>
+              </Button>
             </div>
           )}
           <div ref={slot} className="browser-slot" aria-label="隔离的网页区域">

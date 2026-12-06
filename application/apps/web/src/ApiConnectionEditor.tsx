@@ -4,6 +4,7 @@ import type {
   ApiConnectionSettings,
   ModelSettingsAction,
 } from "../../../packages/core/src/model-settings.js";
+import { Button, Checkbox, Input } from "./components/ui/index.js";
 
 const protocolNames = {
   "openai-responses": "OpenAI Responses",
@@ -46,7 +47,8 @@ export function ApiConnectionEditor({
           <strong>{label}</strong>
           <small className="muted">{protocolNames[connection.protocol]}</small>
         </div>
-        <button
+        <Button
+          unstyled
           type="button"
           className="secondary-action"
           disabled={busy}
@@ -54,7 +56,7 @@ export function ApiConnectionEditor({
         >
           <RefreshCw size={14} />
           重新载入连接
-        </button>
+        </Button>
       </div>
       <form
         onSubmit={async (event) => {
@@ -69,7 +71,8 @@ export function ApiConnectionEditor({
       >
         <label htmlFor="edit-api-base-url">API 地址（Base URL）</label>
         <div className="model-connection-field">
-          <input
+          <Input
+            unstyled
             id="edit-api-base-url"
             type="url"
             required
@@ -80,7 +83,9 @@ export function ApiConnectionEditor({
             spellCheck={false}
             onChange={(e) => setBaseUrl(e.target.value)}
           />
-          <button
+          <Button
+            unstyled
+            type="submit"
             className="secondary-action"
             disabled={
               busy ||
@@ -90,7 +95,7 @@ export function ApiConnectionEditor({
             }
           >
             保存地址
-          </button>
+          </Button>
         </div>
         {baseUrl.trim().replace(/\/$/, "") !== connection.baseUrl && (
           <small className="muted">
@@ -99,8 +104,8 @@ export function ApiConnectionEditor({
         )}
         {connection.endpointAccounts.length > 1 && (
           <label className="model-shared-confirm">
-            <input
-              type="checkbox"
+            <Checkbox
+              unstyled
               checked={endpointConfirmed}
               disabled={busy}
               onChange={(e) => setEndpointConfirmed(e.target.checked)}
@@ -125,7 +130,8 @@ export function ApiConnectionEditor({
       >
         <label htmlFor="edit-api-key">API Key</label>
         <div className="model-connection-field">
-          <input
+          <Input
+            unstyled
             id="edit-api-key"
             type="password"
             value={key}
@@ -136,7 +142,9 @@ export function ApiConnectionEditor({
             placeholder="输入新密钥以替换，留空保持原密钥"
             onChange={(e) => setKey(e.target.value)}
           />
-          <button
+          <Button
+            unstyled
+            type="submit"
             className="secondary-action"
             disabled={
               busy ||
@@ -146,15 +154,15 @@ export function ApiConnectionEditor({
             }
           >
             更新密钥
-          </button>
+          </Button>
         </div>
         {connection.keyUnavailableReason && (
           <small className="muted">{connection.keyUnavailableReason}</small>
         )}
         {connection.keyAccounts.length > 1 && (
           <label className="model-shared-confirm">
-            <input
-              type="checkbox"
+            <Checkbox
+              unstyled
               checked={keyConfirmed}
               disabled={busy}
               onChange={(e) => setKeyConfirmed(e.target.checked)}

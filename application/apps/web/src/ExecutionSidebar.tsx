@@ -37,6 +37,7 @@ import {
   executionModelLabel,
   executionModelDescription,
 } from "./execution-model.js";
+import { Button } from "./components/ui/index.js";
 
 export function ExecutionSidebar({
   client,
@@ -178,7 +179,8 @@ export function ExecutionSidebar({
   }, [threadStatus?.kind, threadSummary]);
   const supplementAction = supplementTarget && onSupplement && (
     <Tooltip label={threadNeedsInput ? "补充 · 有待答问题" : "补充要求"}>
-      <button
+      <Button
+        unstyled
         className={`icon-button execution-supplement${threadNeedsInput ? " needs-input" : ""}`}
         ref={threadNeedsInput ? observeSupplementAttention : undefined}
         aria-label="补充"
@@ -188,7 +190,7 @@ export function ExecutionSidebar({
         onClick={() => onSupplement(supplementTarget)}
       >
         <MessageSquarePlus aria-hidden="true" />
-      </button>
+      </Button>
     </Tooltip>
   );
   const activitySummary = executionActivityOverviewSummary(
@@ -305,7 +307,8 @@ export function ExecutionSidebar({
       .join(" · ");
     return (
       <div key={t.id} className="execution-activity-entry">
-        <button
+        <Button
+          unstyled
           className="execution-activity-row"
           data-thread-id={t.id}
           data-root-id={t.rootId}
@@ -384,7 +387,7 @@ export function ExecutionSidebar({
             </span>
           </span>
           <ChevronRight size={14} aria-hidden="true" />
-        </button>
+        </Button>
         <UserInputPreview
           thread={t}
           onReply={onReply}
@@ -408,13 +411,14 @@ export function ExecutionSidebar({
         <div className="execution-control-feedback">
           <p role="alert">{controlNotice}</p>
           {onRefresh && (
-            <button
+            <Button
+              unstyled
               data-size="sm"
               disabled={refreshing}
               onClick={() => void refresh()}
             >
               刷新
-            </button>
+            </Button>
           )}
         </div>
       )}
@@ -427,9 +431,13 @@ export function ExecutionSidebar({
         <p className="execution-activity-notice" role="status">
           <span>连接中断，保留上次记录，进行中的状态待核对。</span>
           {onRefresh && (
-            <button disabled={refreshing} onClick={() => void refresh()}>
+            <Button
+              unstyled
+              disabled={refreshing}
+              onClick={() => void refresh()}
+            >
               {refreshing ? "重试中" : "重试"}
-            </button>
+            </Button>
           )}
         </p>
       )}
@@ -443,9 +451,13 @@ export function ExecutionSidebar({
               : "后台状态暂不可用，以下保留上次记录。"}
           </span>
           {onRefresh && (
-            <button disabled={refreshing} onClick={() => void refresh()}>
+            <Button
+              unstyled
+              disabled={refreshing}
+              onClick={() => void refresh()}
+            >
               {refreshing ? "刷新中" : "刷新"}
-            </button>
+            </Button>
           )}
         </p>
       )}
@@ -457,9 +469,13 @@ export function ExecutionSidebar({
           <p className="execution-activity-notice" role="status">
             <span>历史记录刷新失败，当前活动状态可用。</span>
             {onRefresh && (
-              <button disabled={refreshing} onClick={() => void refresh()}>
+              <Button
+                unstyled
+                disabled={refreshing}
+                onClick={() => void refresh()}
+              >
                 {refreshing ? "刷新中" : "刷新"}
-              </button>
+              </Button>
             )}
           </p>
         )}
@@ -545,7 +561,8 @@ export function ExecutionSidebar({
               {client
                 .boot!.outputs.filter((o) => o.inputId === input.id)
                 .map((o) => (
-                  <button
+                  <Button
+                    unstyled
                     key={o.commandId}
                     onClick={() => onOpen(o.artifactId, o.revision)}
                   >
@@ -556,19 +573,20 @@ export function ExecutionSidebar({
                       )?.title ??
                       "打开成果"}{" "}
                     · v{o.revision}
-                  </button>
+                  </Button>
                 ))}
               {client
                 .boot!.scriptOutputs.filter((o) => o.inputId === input.id)
                 .map((o) => (
-                  <button
+                  <Button
+                    unstyled
                     key={o.commandId}
                     disabled={!onOpenScript}
                     onClick={() => onOpenScript?.(o)}
                   >
                     {o.title}
                     {o.itemId ? ` · v${o.revision}` : ""}
-                  </button>
+                  </Button>
                 ))}
             </div>
           )}
@@ -706,7 +724,8 @@ export function ExecutionSidebar({
       }
       leading={
         detail && (
-          <button
+          <Button
+            unstyled
             className="icon-button"
             aria-label="返回活动概览"
             onClick={() =>
@@ -720,7 +739,7 @@ export function ExecutionSidebar({
             }
           >
             <ArrowLeft />
-          </button>
+          </Button>
         )
       }
     >

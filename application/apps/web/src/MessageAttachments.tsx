@@ -7,6 +7,7 @@ import {
   ListChecks,
   Layers,
   Link2,
+  LoaderCircle,
   Paperclip,
   Plus,
   SquareBottomDashedScissors,
@@ -24,6 +25,7 @@ import { restoreInputToolFocus } from "./input-tool-focus.js";
 import type { InputAttachment } from "../../../packages/core/src/model.js";
 import type { WorkspaceClient } from "./client.js";
 import { messageAttachmentSizeIssue } from "../../../packages/core/src/message-attachment-policy.js";
+import { Button } from "./components/ui/index.js";
 
 /** Resources belong to the draft, not the content catalogue. */
 export function MessageAttachments({
@@ -233,13 +235,14 @@ export function MessageAttachments({
   return (
     <>
       {previewTarget &&
-        attachments.length > 0 &&
+        (attachments.length > 0 || busy) &&
         createPortal(
           <div className="message-attachments" aria-label="消息附件">
             {attachments.map((a, index) => (
               <div className="message-attachment" key={a.assetId + index}>
                 <AttachmentPreview attachment={a} />
-                <button
+                <Button
+                  unstyled
                   className="remove-attachment"
                   disabled={disabled || busy}
                   aria-label={`移除附件 ${a.name}`}
@@ -253,9 +256,22 @@ export function MessageAttachments({
                   }}
                 >
                   <X />
-                </button>
+                </Button>
               </div>
             ))}
+            {busy && (
+              <span
+                className="muted text-xs inline-flex items-center gap-1 px-1.5"
+                role="status"
+              >
+                <LoaderCircle
+                  size={12}
+                  className="spin"
+                  aria-hidden="true"
+                />
+                正在添加附件…
+              </span>
+            )}
           </div>,
           previewTarget,
         )}
@@ -316,8 +332,8 @@ export function MessageAttachments({
               attachments={
                 <>
                   {association && (
-                    <button
-                      type="button"
+                    <Button
+                      unstyled
                       className="composer-creation-attachment"
                       disabled={disabled || association.disabled}
                       onClick={() => {
@@ -327,11 +343,11 @@ export function MessageAttachments({
                     >
                       <Link2 />
                       <span>关联当前页面</span>
-                    </button>
+                    </Button>
                   )}
                   {capture && (
-                    <button
-                      type="button"
+                    <Button
+                      unstyled
                       className="composer-capture-action composer-creation-attachment"
                       aria-label="截图输入"
                       title={capture.title}
@@ -345,10 +361,10 @@ export function MessageAttachments({
                     >
                       <SquareBottomDashedScissors />
                       <span>截图</span>
-                    </button>
+                    </Button>
                   )}
-                  <button
-                    type="button"
+                  <Button
+                    unstyled
                     className="composer-creation-attachment"
                     aria-label="附加文件"
                     title="支持的文件以实际附件能力为准；不保存为内容库对象"
@@ -366,7 +382,7 @@ export function MessageAttachments({
                           ? "正在添加…"
                           : "图片或文件"}
                     </span>
-                  </button>
+                  </Button>
                 </>
               }
             />
@@ -374,7 +390,8 @@ export function MessageAttachments({
         />
       )}
       {allowAdd && variant !== "menu" && (
-        <button
+        <Button
+          unstyled
           ref={trigger}
           className="icon-button"
           aria-label="附加文件"
@@ -389,7 +406,7 @@ export function MessageAttachments({
           onClick={chooseFiles}
         >
           <Paperclip />
-        </button>
+        </Button>
       )}
       {allowAdd && (
         <input

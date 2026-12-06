@@ -28,6 +28,7 @@ import {
   Square,
   SlidersHorizontal,
   ListChecks,
+  LoaderCircle,
 } from "lucide-react";
 import {
   spaceKind,
@@ -98,6 +99,7 @@ import { subjectLogoState } from "./subject-sidebar-model.js";
 import { SubjectLogo } from "./SubjectLogo.js";
 import { ApplicationDock } from "./ApplicationDock.js";
 import { WorkspaceTopbar } from "./shell/WorkspaceTopbar.js";
+import { Button, Input, Textarea } from "./components/ui/index.js";
 import {
   cognitiveApplicationTargets,
   projectApplicationPresentation,
@@ -333,7 +335,9 @@ function WorkspaceConnection({
       <BrandMark />
       <h1>Morphz</h1>
       <p>{client.error || "正在打开工作空间…"}</p>
-      <button onClick={() => void client.refresh()}>重试</button>
+      <Button variant="secondary" onClick={() => void client.refresh()}>
+        重试
+      </Button>
     </main>
   );
 }
@@ -403,7 +407,8 @@ function WorkspaceLogin({
       >
         <label>
           登录凭据
-          <input
+          <Input
+            unstyled
             autoFocus
             type="password"
             autoComplete="off"
@@ -415,9 +420,9 @@ function WorkspaceLogin({
         </label>
         <p>使用管理员提供的登录凭据，不是模型 API Key。</p>
         {error && <p role="alert">{error}</p>}
-        <button className="button primary" disabled={busy || !token.trim()}>
+        <Button type="submit" variant="primary" disabled={busy || !token.trim()}>
           {busy ? "登录中…" : "登录"}
-        </button>
+        </Button>
       </form>
     </main>
   );
@@ -814,13 +819,18 @@ function WorkspaceApp({
     // Fetch that view now instead of waiting for the next background poll.
     if (prefs.view === "inbox") void client.refreshView();
   }, [prefs.view]);
+  const directorySupported =
+    !!client.boot?.capabilities.agentDirectories &&
+    !!window.morphzDesktop?.directories;
   const canAuthorizeDirectories =
     // The reserved ID of an unsent conversation is only a local draft. Its
     // first input creates the authorized conversation atomically; there are
     // no directory grants to read or inherit until that commit succeeds.
     !selectedDraft &&
-    !!client.boot?.capabilities.agentDirectories &&
-    !!window.morphzDesktop?.directories;
+    !!project &&
+    projectStatus(project) === "active" &&
+    !selectedConversation?.archivedAt &&
+    directorySupported;
   const [directoryState, setDirectoryState] = useState<DirectoryState>({
     scope: "",
     ready: false,
@@ -1189,6 +1199,16 @@ function WorkspaceApp({
     prefer,
     onClosedFocus: () => {
       requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (
+          active &&
+          active !== document.body &&
+          (input.current?.contains(active) ||
+            active.closest?.(
+              ".exchange-surface, .composer, .composer-question, dialog[open]",
+            ))
+        )
+          return;
         const trigger =
           document.querySelector<HTMLElement>(".inspector-toggle");
         if (trigger?.getClientRects().length) trigger.focus();
@@ -2119,6 +2139,37 @@ function WorkspaceApp({
         (e.metaKey || e.ctrlKey) &&
         !e.altKey &&
         !e.shiftKey &&
+        e.key === ","
+      ) {
+        e.preventDefault();
+        setSettingsSection((current) =>
+          current ??
+          (client.boot?.capabilities.modelSettings ? "models" : "appearance"),
+        );
+        return;
+      }
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "b"
+      ) {
+        const target = e.target;
+        if (
+          target instanceof HTMLInputElement ||
+          target instanceof HTMLTextAreaElement ||
+          target instanceof HTMLSelectElement ||
+          (target instanceof HTMLElement && target.isContentEditable)
+        )
+          return;
+        e.preventDefault();
+        prefer({ sidebar: !prefs.sidebar });
+        return;
+      }
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
         e.key.toLowerCase() === "j"
       ) {
         if (creating) return;
@@ -2129,7 +2180,11 @@ function WorkspaceApp({
         }
       } else if (e.key === "Escape") {
         if (creating) return;
-        if (inspectorOpen && !input.current?.contains(document.activeElement)) {
+        if (
+          inspectorOpen &&
+          (rightInspector.mode === "overlay" ||
+            !input.current?.contains(document.activeElement))
+        ) {
           e.preventDefault();
           closeInspector();
         } else if (
@@ -2152,7 +2207,12 @@ function WorkspaceApp({
     executions,
     understandingOpen,
     collaborationVisible,
+    inspectorOpen,
+    rightInspector.mode,
+    subjectView,
+    prefs.sidebar,
     speech,
+    client.boot?.capabilities.modelSettings,
   ]);
   useDesktopAppearance(prefs.appearance);
   useLayoutEffect(() => {
@@ -2197,10 +2257,10 @@ function WorkspaceApp({
         </p>
         {client.error && (
           <>
-            <button onClick={() => void client.refresh()}>
+            <Button variant="secondary" onClick={() => void client.refresh()}>
               <RefreshCw />
               重新连接
-            </button>
+            </Button>
           </>
         )}
       </div>
@@ -2460,6 +2520,7 @@ function WorkspaceApp({
       ?.name ??
     "Morphz";
   function openQuestion(thread: Parameters<UserInputDialogHandle["open"]>[0]) {
+    if (rightInspector.mode === "overlay") closeInspector();
     showInput();
     questionDialogs.current?.open(thread);
   }
@@ -2494,44 +2555,68 @@ function WorkspaceApp({
     draft,
     !!(draft.annotation && artifact && draft.selection && draft.revision),
   );
-  const sendButton = (
-    <Tooltip label={sendLabel === "发送消息" ? "发送" : sendLabel}>
-      <button
-        type="button"
-        className={`send${inputVisible ? "" : " composer-collapsed-send"}`}
-        aria-label={sendLabel}
-        disabled={
-          (!draft.body.trim() &&
-            !draft.attachments?.length &&
-            !draft.textQuotes?.length) ||
-          sending ||
-          !!draftLengthError ||
-          cognitiveInputBlocked ||
-          (selectedDraft &&
-            client.boot?.localSavedInputIds.includes(selectedDraft.inputId)) ||
-          !!uploadingDrafts[contextKey] ||
-          (!draft.continuation &&
-            canAuthorizeDirectories &&
-            (directoryState.scope !== directoryScope ||
-              !directoryState.ready)) ||
-          !client.online
-        }
-        onClick={(event) =>
-          !cognitiveInputBlocked &&
-          void send(
-            draft.annotation === true,
-            event.altKey ? "parallel" : "interrupt",
-          )
-        }
-      >
-        {draft.annotation && !draft.continuation ? (
-          <MessageSquarePlus />
-        ) : (
-          <ArrowUp />
-        )}
-      </button>
-    </Tooltip>
+  const sendDisabled =
+    (!draft.body.trim() &&
+      !draft.attachments?.length &&
+      !draft.textQuotes?.length) ||
+    sending ||
+    !!draftLengthError ||
+    cognitiveInputBlocked ||
+    (selectedDraft &&
+      client.boot?.localSavedInputIds.includes(selectedDraft.inputId)) ||
+    !!uploadingDrafts[contextKey] ||
+    (!draft.continuation &&
+      canAuthorizeDirectories &&
+      (directoryState.scope !== directoryScope || !directoryState.ready)) ||
+    !client.online;
+  const sendDisabledReason = !client.online
+    ? "离线暂不可发送"
+    : sending
+      ? "正在发送…"
+      : uploadingDrafts[contextKey]
+        ? "正在添加附件…"
+        : draftLengthError
+          ? draftLengthError
+          : cognitiveInputBlocked
+            ? "当前应用界面暂不可发送"
+            : undefined;
+  const sendButtonLabel =
+    sendDisabled && sendDisabledReason
+      ? sendDisabledReason
+      : sendLabel === "发送消息"
+        ? "发送"
+        : sendLabel;
+  const sendButtonControl = (
+    <Button
+      unstyled
+      className={`send${inputVisible ? "" : " composer-collapsed-send"}`}
+      aria-label={sendLabel}
+      aria-busy={sending || undefined}
+      title={sendDisabled && sendDisabledReason ? sendDisabledReason : undefined}
+      disabled={sendDisabled}
+      onClick={(event) =>
+        !cognitiveInputBlocked &&
+        void send(
+          draft.annotation === true,
+          event.altKey ? "parallel" : "interrupt",
+        )
+      }
+    >
+      {sending ? (
+        <LoaderCircle className="spin" aria-hidden="true" />
+      ) : draft.annotation && !draft.continuation ? (
+        <MessageSquarePlus />
+      ) : (
+        <ArrowUp />
+      )}
+    </Button>
   );
+  const sendButton =
+    sendDisabled && sendDisabledReason ? (
+      sendButtonControl
+    ) : (
+      <Tooltip label={sendButtonLabel}>{sendButtonControl}</Tooltip>
+    );
   const presence = subjectLogoState(
     client.boot!.runtime,
     client.online,
@@ -2804,22 +2889,23 @@ function WorkspaceApp({
         <div className="sidebar-navigation">
           <div className="space-label">
             <span>{state.name}</span>
-            <button
-              type="button"
+            <Button
+              unstyled
               className="sidebar-search"
               onClick={() => setSearchOpen(true)}
               aria-label="搜索资料"
               title={`搜索资料 (${mac ? "⌘K" : "Ctrl+K"})`}
             >
               <Search />
-            </button>
+            </Button>
           </div>
           <nav aria-label="主导航">
             {(
               ["dialogue", "inbox", "content", "desk", "projects"] as View[]
             ).map((view) => {
               return (
-                <button
+                <Button
+                  unstyled
                   key={view}
                   aria-current={prefs.view === view ? "page" : undefined}
                   aria-label={
@@ -2831,19 +2917,20 @@ function WorkspaceApp({
                   <NavigationIcon kind={view} />
                   <span className="sidebar-nav-label">{labels[view]}</span>
                   {view === "inbox" && <small>{inboxCount}</small>}
-                </button>
+                </Button>
               );
             })}
           </nav>
           <div className="sidebar-section">
             <div className="section-label">
               <span>项目</span>
-              <button
+              <Button
+                unstyled
                 aria-label="新建项目"
                 onClick={() => setCreating("project")}
               >
                 <Plus />
-              </button>
+              </Button>
             </div>
             <div className="sidebar-project-list">
               {state.projects
@@ -2899,7 +2986,8 @@ function WorkspaceApp({
                   />
                 ))}
               {state.projects.some((p) => p.deletedAt || p.archivedAt) && (
-                <button
+                <Button
+                  unstyled
                   className="project-archive-directory"
                   onClick={() => {
                     writeLocal("project-directory", {
@@ -2916,7 +3004,7 @@ function WorkspaceApp({
                   }}
                 >
                   已归档 / 已删除
-                </button>
+                </Button>
               )}
             </div>
           </div>
@@ -3219,12 +3307,14 @@ function WorkspaceApp({
                     <section className="retired-project">
                       <h2>{project.deletedAt ? "已删除项目" : "已归档项目"}</h2>
                       <p>会话、内容和事项仍保留。恢复项目后可以继续工作。</p>
-                      <button
+                      <Button
+                        variant="secondary"
+                        size="sm"
                         className="secondary-action"
                         onClick={() => manageProject(project, "restore")}
                       >
                         恢复项目
-                      </button>
+                      </Button>
                       {state.conversations
                         .filter(
                           (c) =>
@@ -3233,12 +3323,13 @@ function WorkspaceApp({
                             startedConversations.has(c.id),
                         )
                         .map((c) => (
-                          <button
+                          <Button
+                            unstyled
                             key={c.id}
                             onClick={() => selectConversation(project.id, c.id)}
                           >
                             {c.title}
-                          </button>
+                          </Button>
                         ))}
                     </section>
                   ) : (
@@ -3489,14 +3580,18 @@ function WorkspaceApp({
                         项目{project.deletedAt ? "已删除" : "已归档"}
                         ，原数据与草稿仍保留。
                       </span>
-                      <button onClick={() => manageProject(project, "restore")}>
+                      <Button
+                        unstyled
+                        onClick={() => manageProject(project, "restore")}
+                      >
                         恢复项目
-                      </button>
+                      </Button>
                     </div>
                   ) : selectedConversation?.archivedAt ? (
                     <div className="archived-conversation-note">
                       <span>对话已归档，历史和后台工作仍保留。</span>
-                      <button
+                      <Button
+                        unstyled
                         onClick={() =>
                           void client
                             .execute({
@@ -3509,7 +3604,7 @@ function WorkspaceApp({
                         }
                       >
                         恢复对话
-                      </button>
+                      </Button>
                     </div>
                   ) : inputVisible ? (
                     <section
@@ -3556,7 +3651,8 @@ function WorkspaceApp({
                               )?.body ||
                               "原工作已不可用"}
                           </span>
-                          <button
+                          <Button
+                            unstyled
                             className="icon-button"
                             aria-label="取消补充，改为普通输入"
                             disabled={sending || !!draft.pendingSupplement}
@@ -3576,7 +3672,7 @@ function WorkspaceApp({
                             }}
                           >
                             <X />
-                          </button>
+                          </Button>
                         </div>
                       )}
                       {draft.selection && !draft.continuation && (
@@ -3588,7 +3684,8 @@ function WorkspaceApp({
                             </small>
                           )}
                           <blockquote>{draft.selection}</blockquote>
-                          <button
+                          <Button
+                            unstyled
                             aria-label="移除引用"
                             onClick={() =>
                               setDraft(contextKey, {
@@ -3601,7 +3698,7 @@ function WorkspaceApp({
                             }
                           >
                             <X />
-                          </button>
+                          </Button>
                         </div>
                       )}
                       {!draft.selection &&
@@ -3612,8 +3709,8 @@ function WorkspaceApp({
                         !detachedAssociation &&
                         readingExpected &&
                         (draft.skipReading ? (
-                          <button
-                            type="button"
+                          <Button
+                            unstyled
                             className="reading-context-restore"
                             onClick={() => {
                               input.current?.focus({ preventScroll: true });
@@ -3624,7 +3721,7 @@ function WorkspaceApp({
                             }}
                           >
                             附带当前阅读位置
-                          </button>
+                          </Button>
                         ) : (
                           <ReadingContext
                             focus={currentReading?.focus ?? null}
@@ -3640,7 +3737,8 @@ function WorkspaceApp({
                       {draft.annotation && !draft.continuation && (
                         <div className="annotation-mode">
                           <span>保存为批注</span>
-                          <button
+                          <Button
+                            unstyled
                             onClick={() =>
                               setDraft(contextKey, {
                                 ...draft,
@@ -3649,11 +3747,12 @@ function WorkspaceApp({
                             }
                           >
                             改为提问
-                          </button>
+                          </Button>
                         </div>
                       )}
                       <div className="composer-writing">
-                        <textarea
+                        <Textarea
+                          unstyled
                           ref={input}
                           aria-label="AI 输入内容"
                           placeholder={
@@ -3708,7 +3807,8 @@ function WorkspaceApp({
                             {!inputErrors[contextKey] && (
                               <small>原工作已结束，补充未送达。 </small>
                             )}
-                            <button
+                            <Button
+                              variant="link"
                               className="text-button"
                               onClick={() => {
                                 setDraft(contextKey, {
@@ -3727,7 +3827,7 @@ function WorkspaceApp({
                               }}
                             >
                               改为普通消息发送
-                            </button>
+                            </Button>
                           </div>
                         )}
                       {draft.pendingSupplement && !sending && (
@@ -3757,14 +3857,15 @@ function WorkspaceApp({
                                         : "尚未连接智能体 · 输入只会保存"}
                                 </span>
                                 {(!client.online || !draft.taskResult) && (
-                                  <button
+                                  <Button
+                                    variant="link"
                                     className="text-button"
                                     aria-label="连接详情"
                                     onClick={() => setConnectionOpen(true)}
                                   >
                                     <Link2 aria-hidden="true" />
                                     <span>连接详情</span>
-                                  </button>
+                                  </Button>
                                 )}
                               </small>
                             )}
@@ -3868,8 +3969,8 @@ function WorkspaceApp({
                                     </>
                                   )}
                                   <div className="cognitive-application-scope-actions">
-                                    <button
-                                      type="button"
+                                    <Button
+                                      variant="link"
                                       className="text-button"
                                       disabled={!!cognitiveChoiceBlocked}
                                       onClick={() =>
@@ -3882,10 +3983,10 @@ function WorkspaceApp({
                                       {cognitiveInputTarget
                                         ? "更改本次输入应用"
                                         : "选择本次输入应用"}
-                                    </button>
+                                    </Button>
                                     {cognitiveInputTarget && (
-                                      <button
-                                        type="button"
+                                      <Button
+                                        variant="link"
                                         className="text-button"
                                         disabled={!!cognitiveChoiceBlocked}
                                         onClick={() =>
@@ -3897,7 +3998,7 @@ function WorkspaceApp({
                                         }
                                       >
                                         移除本次输入应用
-                                      </button>
+                                      </Button>
                                     )}
                                   </div>
                                   {cognitiveChoiceBlocked && (
@@ -3917,8 +4018,8 @@ function WorkspaceApp({
                                     draft.scriptGeneration.baseRevision,
                                   ) ?? draft.scriptGeneration.targetId}{" "}
                                   · v{draft.scriptGeneration.baseRevision}
-                                  <button
-                                    type="button"
+                                  <Button
+                                    unstyled
                                     className="icon-button"
                                     aria-label="移除剧本请求引用"
                                     disabled={sending}
@@ -3929,7 +4030,7 @@ function WorkspaceApp({
                                     }
                                   >
                                     <X />
-                                  </button>
+                                  </Button>
                                 </span>
                               )}
                               {!detachedAssociation && !draft.continuation && (
@@ -3970,7 +4071,8 @@ function WorkspaceApp({
                                         ? `提交结果并完成 · v${draft.taskResult.revision}`
                                         : composerIntentLabel}
                                     </span>
-                                    <button
+                                    <Button
+                                      unstyled
                                       className="icon-button"
                                       aria-label={
                                         draft.taskResult
@@ -3987,12 +4089,12 @@ function WorkspaceApp({
                                       }
                                     >
                                       <X />
-                                    </button>
+                                    </Button>
                                   </div>
                                 )}
                               {artifact && draft.selection && (
-                                <button
-                                  type="button"
+                                <Button
+                                  unstyled
                                   disabled={
                                     !!draft.continuation ||
                                     !draft.body.trim() ||
@@ -4005,7 +4107,7 @@ function WorkspaceApp({
                                   }}
                                 >
                                   保存为批注
-                                </button>
+                                </Button>
                               )}
                             </div>
                           </ComposerScope>
@@ -4119,7 +4221,8 @@ function WorkspaceApp({
                           </>
                         }
                         microphone={
-                          <button
+                          <Button
+                            unstyled
                             className="icon-button"
                             aria-label="语音输入"
                             aria-pressed={speechRecording}
@@ -4135,7 +4238,7 @@ function WorkspaceApp({
                             onClick={inputTools.toggleDictation}
                           >
                             {speechRecording ? <Square /> : <Mic />}
-                          </button>
+                          </Button>
                         }
                         capacity={
                           !draft.continuation &&
@@ -4325,16 +4428,24 @@ function WorkspaceApp({
               onConnection={() => setConnectionOpen(true)}
               directories={directoryState}
               directoryScope={directoryScope}
+              directorySupported={directorySupported}
               directoryAvailable={canAuthorizeDirectories}
               onDirectories={() => {
+                if (rightInspector.mode === "overlay") closeInspector();
                 showInput();
-                requestAnimationFrame(() =>
+                requestAnimationFrame(() => {
                   document
                     .querySelector<HTMLButtonElement>(
                       ".composer-settings-trigger",
                     )
-                    ?.click(),
-                );
+                    ?.click();
+                  requestAnimationFrame(() => {
+                    const dir = document.querySelector<HTMLDetailsElement>(
+                      ".composer-directory-settings",
+                    );
+                    if (dir) dir.open = true;
+                  });
+                });
               }}
               activity={(navigation, openApproval) => (
                 <ExecutionSidebar
@@ -4375,6 +4486,7 @@ function WorkspaceApp({
                       onSelect={subjectInspector.selectExecution}
                       onReply={openQuestion}
                       onReplyObjective={(goal, threads) => {
+                        if (rightInspector.mode === "overlay") closeInspector();
                         showInput();
                         questionDialogs.current?.openObjective(goal, threads);
                       }}
@@ -4532,6 +4644,7 @@ function WorkspaceApp({
             title={speech.title}
             onClose={closeSpeech}
             onInsert={inputTools.transcriptInserted}
+            onNotice={setNotice}
           />
         )}
       <UserInputDialogHost

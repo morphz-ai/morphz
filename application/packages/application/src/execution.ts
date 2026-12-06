@@ -8,6 +8,7 @@ import {
   executionControlSchema,
   isExecutionThreadControl,
   reusableApprovalScopes,
+  type ExecutionApprovalStatus,
   type ExecutionScope,
   type ExecutionReadScope,
   type ExecutionSnapshot,
@@ -439,6 +440,62 @@ export class ExecutionControls {
       throw new DomainError("invalid", "工具参数尚未读取。");
     return { ...job, request_loaded: true };
   }
+  async verifyApproval(
+    scope: ExecutionReadScope,
+    approvalId: string,
+    exact: z.infer<typeof approvalSchema>,
+  ) {
+    const binding = this.binding(scope);
+    if (!binding) throw new DomainError("not_found", "工作对话不存在。");
+    const request = exact.request;
+    const roots = binding.rootsBySession?.[request.session_id];
+    const original =
+      (!binding.rootId || request.root_turn_id === binding.rootId) &&
+      (!binding.threadId || request.thread_id === binding.threadId);
+    const derived =
+      !original &&
+      !!binding.additionalRoot &&
+      !!request.root_turn_id &&
+      !!request.thread_id &&
+      (await binding.additionalRoot(request.root_turn_id, request.thread_id));
+    if (
+      request.approval_id !== approvalId ||
+      request.context_id !== binding.contextId ||
+      !sessionIds(binding).includes(request.session_id) ||
+      (roots &&
+        (!request.root_turn_id || !roots.includes(request.root_turn_id))) ||
+      (!original && !derived)
+    )
+      throw new DomainError("forbidden", "审批不属于选中的执行。");
+    if (binding.threadId && request.thread_id !== binding.threadId)
+      throw new DomainError("forbidden", "审批目标与选中的执行不一致。");
+    return { ...exact, fingerprint: approvalFingerprint(exact) };
+  }
+  async approval(
+    scope: ExecutionReadScope,
+    approvalId: string,
+  ): Promise<ExecutionApprovalStatus> {
+    const binding = this.binding(scope);
+    if (!binding) throw new DomainError("not_found", "工作对话不存在。");
+    let raw: unknown;
+    try {
+      raw = await this.request(
+        `/api/admin/approvals/${encodeURIComponent(approvalId)}`,
+      );
+    } catch (error) {
+      const isNotFound =
+        (error instanceof DomainError && error.code === "not_found") ||
+        (typeof error === "object" &&
+          error !== null &&
+          "status" in error &&
+          (error as { status?: unknown }).status === 404);
+      if (isNotFound) return { status: "resolved", approval: null };
+      throw error;
+    }
+    const exact = approvalSchema.parse(raw);
+    const approval = await this.verifyApproval(scope, approvalId, exact);
+    return { status: "pending", approval };
+  }
   async result(scope: ExecutionReadScope, jobId: string) {
     const binding = this.binding(scope);
     if (!binding) throw new DomainError("not_found", "工作对话不存在。");
@@ -621,32 +678,13 @@ export class ExecutionControls {
     );
     if (!loaded.success)
       throw new DomainError("conflict", "审批已结束或内容已变化，请重新查看。");
-    const exact = loaded.data;
-    const request = exact.request;
-    const roots = binding.rootsBySession?.[request.session_id];
-    const original =
-      (!binding.rootId || request.root_turn_id === binding.rootId) &&
-      (!binding.threadId || request.thread_id === binding.threadId);
-    const derived =
-      !original &&
-      !!binding.additionalRoot &&
-      !!request.root_turn_id &&
-      !!request.thread_id &&
-      (await binding.additionalRoot(request.root_turn_id, request.thread_id));
-    if (
-      request.approval_id !== action.approvalId ||
-      request.context_id !== binding.contextId ||
-      !sessionIds(binding).includes(request.session_id) ||
-      (roots &&
-        (!request.root_turn_id || !roots.includes(request.root_turn_id))) ||
-      (!original && !derived)
-    )
-      throw new DomainError("forbidden", "审批不属于选中的执行。");
-    const approval = { ...exact, fingerprint: approvalFingerprint(exact) };
+    const approval = await this.verifyApproval(
+      scope,
+      action.approvalId,
+      loaded.data,
+    );
     if (!approval || approval.fingerprint !== action.fingerprint)
       throw new DomainError("conflict", "审批已结束或内容已变化，请重新查看。");
-    if (binding.threadId && approval.request.thread_id !== binding.threadId)
-      throw new DomainError("forbidden", "审批目标与选中的执行不一致。");
     const reusable =
       action.type === "allow-objective" || action.type === "allow-session";
     if (reusable) {

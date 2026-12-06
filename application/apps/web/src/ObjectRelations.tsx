@@ -7,6 +7,7 @@ import type {
   PlatformWorkRelation,
 } from "./platform-client.js";
 import { useContentDirectory } from "./useContentDirectory.js";
+import { Button, Input, Select } from "./components/ui/index.js";
 
 /** Existing relationships stay visible; editing one is an explicit secondary action. */
 export function ObjectRelations({
@@ -23,10 +24,12 @@ export function ObjectRelations({
   const [editing, setEditing] = useState(false);
   const [target, setTarget] = useState("");
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [submitError, setSubmitError] = useState("");
   const [relations, setRelations] = useState<PlatformWorkRelation[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadedScope, setLoadedScope] = useState("");
+  const [relationRetry, setRelationRetry] = useState(0);
   const [lookupRetry, setLookupRetry] = useState(0);
   const scope = `${client.boot?.csrfToken ?? ""}:${artifact.id}`;
   const [query, setQuery] = useState("");
@@ -47,23 +50,25 @@ export function ObjectRelations({
       (value) => {
         if (!abort.signal.aborted) {
           setRelations(value);
-          setError("");
+          setLoadError("");
           setLoadedScope(scope);
           setLoading(false);
         }
       },
       (cause) => {
         if (!abort.signal.aborted) {
-          setError(cause instanceof Error ? cause.message : "关联读取失败。");
+          setLoadError(
+            cause instanceof Error ? cause.message : "关联读取失败。",
+          );
           setLoadedScope(scope);
           setLoading(false);
         }
       },
     );
     return () => abort.abort();
-  }, [scope]);
+  }, [scope, relationRetry]);
   const visibleRelations = loadedScope === scope ? relations : [];
-  const visibleError = loadedScope === scope ? error : "";
+  const visibleError = loadedScope === scope ? loadError : "";
   const visibleLoading = loadedScope !== scope || loading;
   const relatedIds = new Set(
     visibleRelations.map((relation) =>
@@ -158,27 +163,31 @@ export function ObjectRelations({
           关联{related.length ? ` · ${related.length}` : "对象"}
         </span>
         {canAdd && (
-          <button
-            type="button"
+          <Button
+            unstyled
             aria-label={editing ? "收起关联工具" : "关联其他对象"}
             aria-expanded={editing}
-            onClick={() => setEditing(!editing)}
+            onClick={() => {
+              setSubmitError("");
+              setEditing(!editing);
+            }}
           >
             {editing ? <X /> : <Plus />}
             {editing ? "收起" : "添加"}
-          </button>
+          </Button>
         )}
       </div>
       {related.length > 0 && (
         <div className="relation-list">
           {related.map(({ relation, id, object }) => (
-            <button
+            <Button
+              unstyled
               key={relation.id}
               disabled={!object}
               onClick={() => onOpen(id)}
             >
               {object?.title ?? "对象暂不可用"}
-            </button>
+            </Button>
           ))}
         </div>
       )}
@@ -189,7 +198,7 @@ export function ObjectRelations({
             event.preventDefault();
             if (!target || saving) return;
             setSaving(true);
-            setError("");
+            setSubmitError("");
             try {
               await client.execute({
                 type: "link-artifacts",
@@ -201,7 +210,7 @@ export function ObjectRelations({
               setTarget("");
               setEditing(false);
             } catch (cause) {
-              setError(
+              setSubmitError(
                 cause instanceof Error ? cause.message : "关联未保存，请重试。",
               );
             } finally {
@@ -209,7 +218,8 @@ export function ObjectRelations({
             }
           }}
         >
-          <input
+          <Input
+            unstyled
             type="search"
             aria-label="查找关联对象"
             placeholder="按标题查找同项目对象"
@@ -219,7 +229,8 @@ export function ObjectRelations({
               setTarget("");
             }}
           />
-          <select
+          <Select
+            unstyled
             aria-label="要关联的对象"
             value={target}
             disabled={saving}
@@ -231,18 +242,18 @@ export function ObjectRelations({
                 {a.title}
               </option>
             ))}
-          </select>
-          <button disabled={!target || saving}>
+          </Select>
+          <Button unstyled type="submit" disabled={!target || saving}>
             {saving ? "正在关联…" : "添加关联"}
-          </button>
+          </Button>
           {directory.nextCursor && (
-            <button
-              type="button"
+            <Button
+              unstyled
               disabled={directory.busy}
               onClick={() => void directory.loadMore()}
             >
               {directory.busy ? "正在加载…" : "继续加载"}
-            </button>
+            </Button>
           )}
           {!directory.busy && !directory.error && !candidates.length && (
             <small>同项目中暂无匹配对象。</small>
@@ -250,20 +261,28 @@ export function ObjectRelations({
           {directory.error && (
             <small role="alert">
               {directory.error}{" "}
-              <button type="button" onClick={directory.retry}>
+              <Button unstyled onClick={directory.retry}>
                 重试
-              </button>
+              </Button>
             </small>
           )}
+          {submitError && <small role="alert">{submitError}</small>}
         </form>
       )}
-      {visibleError && <p role="alert">{visibleError}</p>}
+      {visibleError && (
+        <p role="alert">
+          {visibleError}{" "}
+          <Button unstyled onClick={() => setRelationRetry((n) => n + 1)}>
+            重试
+          </Button>
+        </p>
+      )}
       {resolved.scope === lookupScope && resolved.error && (
         <p role="alert">
           {resolved.error}{" "}
-          <button type="button" onClick={() => setLookupRetry((n) => n + 1)}>
+          <Button unstyled onClick={() => setLookupRetry((n) => n + 1)}>
             重试
-          </button>
+          </Button>
         </p>
       )}
     </section>

@@ -31,6 +31,12 @@ import { ProfileAvatar } from "./ProfileAvatar.js";
 import type { ProfileController } from "./useProfile.js";
 import { projectDisplayLabel } from "./project-display-label.js";
 import {
+  Badge,
+  Button,
+  TabsList,
+  TabsTrigger,
+} from "./components/ui/index.js";
+import {
   subjectLogoState,
   type SubjectLogoState,
 } from "./subject-sidebar-model.js";
@@ -59,6 +65,7 @@ export function SubjectSidebar({
   directories,
   directoryScope,
   directoryAvailable,
+  directorySupported = directoryAvailable,
   onDirectories,
   profile,
   allowMotion = true,
@@ -83,6 +90,7 @@ export function SubjectSidebar({
   directories: DirectoryState;
   directoryScope: string;
   directoryAvailable: boolean;
+  directorySupported?: boolean;
   onDirectories(): void;
   profile?: ProfileController;
   allowMotion?: boolean;
@@ -92,6 +100,7 @@ export function SubjectSidebar({
   const [activityPageError, setActivityPageError] = useState("");
   const [approvalPageLoading, setApprovalPageLoading] = useState(false);
   const [approvalPageError, setApprovalPageError] = useState("");
+  const [approvalNotice, setApprovalNotice] = useState("");
   const pendingApprovalFocus = useRef<string | null>(null);
   const permissionsPanel = useRef<HTMLElement>(null);
   const bar = useRef<HTMLDivElement>(null),
@@ -120,6 +129,9 @@ export function SubjectSidebar({
       if (historyOwner.current === historyKey) historyOwner.current = "";
     });
   }, [view, detail, client.online, runtime.connected, historyKey]);
+  useEffect(() => {
+    if (view !== "permissions") setApprovalNotice("");
+  }, [view]);
   const attention = runtime.attention;
   useLayoutEffect(() => {
     if (view !== "permissions" || !pendingApprovalFocus.current) return;
@@ -160,9 +172,9 @@ export function SubjectSidebar({
       onResize={onResize}
       onClose={onClose}
       headerContent={
-        <div
+        <TabsList
+          unstyled
           className="subject-tabs"
-          role="tablist"
           aria-label="Morphz 信息分类"
           ref={bar}
           onKeyDown={(event) => {
@@ -188,11 +200,12 @@ export function SubjectSidebar({
           }}
         >
           {tabs.map(({ id, label, icon: Icon }) => (
-            <button
+            <TabsTrigger
+              unstyled
               key={id}
               data-view={id}
-              role="tab"
               id={`subject-tab-${id}`}
+              active={view === id}
               aria-label={label}
               aria-description={
                 id === "permissions" ? approvalHint || undefined : undefined
@@ -204,9 +217,7 @@ export function SubjectSidebar({
                     ? `${label} · ${approvalHint}`
                     : label
               }
-              aria-selected={view === id}
               aria-controls={`subject-view-${id}`}
-              tabIndex={view === id ? 0 : -1}
               onClick={() => onView(id)}
             >
               {id === "settings" && profile ? (
@@ -221,13 +232,17 @@ export function SubjectSidebar({
                 <Icon />
               )}
               {id === "permissions" && pendingApprovals > 0 && (
-                <span className="subject-approval-count" aria-hidden="true">
+                <Badge
+                  unstyled
+                  className="subject-approval-count"
+                  aria-hidden="true"
+                >
                   {pendingApprovals > 99 ? "99+" : pendingApprovals}
-                </span>
+                </Badge>
               )}
-            </button>
+            </TabsTrigger>
           ))}
-        </div>
+        </TabsList>
       }
     >
       <div
@@ -239,21 +254,23 @@ export function SubjectSidebar({
         {view === "activity" &&
           activity(
             detail ? (
-              <button
+              <Button
+                unstyled
                 className="subject-back"
                 aria-label="返回活动列表"
                 onClick={onBack}
               >
                 <ArrowLeft />
                 活动
-              </button>
+              </Button>
             ) : null,
             openApproval,
           )}
         {view === "activity" && !detail && client.activityPage?.hasMore && (
           <div className="subject-section">
-            <button
-              type="button"
+            <Button
+              variant="outline"
+              size="sm"
               className="outline-button"
               data-size="sm"
               disabled={
@@ -288,7 +305,7 @@ export function SubjectSidebar({
                   : client.activityPage.retry
                     ? "重试载入"
                     : "载入更多活动"}
-            </button>
+            </Button>
             {activityPageError && (
               <p role="alert" className="muted">
                 {activityPageError}
@@ -299,9 +316,24 @@ export function SubjectSidebar({
         {view === "permissions" && (
           <section className="subject-section" ref={permissionsPanel}>
             <h3>授权</h3>
+            {approvalNotice && <p role="status">{approvalNotice}</p>}
             {(!client.online ||
               !runtime.connected ||
-              !attention?.available) && <p className="muted">审批状态待核对</p>}
+              !attention?.available) && (
+              <div className="subject-permissions-offline">
+                <p className="muted">审批状态待核对</p>
+                {onConnection && (
+                  <Button
+                    unstyled
+                    type="button"
+                    className="secondary-action"
+                    onClick={onConnection}
+                  >
+                    检查智能体连接
+                  </Button>
+                )}
+              </div>
+            )}
             {attention?.approvals.length ? (
               attention.approvals.map((entry) => (
                 <ApprovalCard
@@ -317,6 +349,7 @@ export function SubjectSidebar({
                     ),
                   )}
                   onInspect={() => onInspect(entry.scope)}
+                  onRecheckNotice={setApprovalNotice}
                 />
               ))
             ) : client.online &&
@@ -326,8 +359,9 @@ export function SubjectSidebar({
               <p className="muted">没有待审批请求</p>
             ) : null}
             {attention?.hasMore && (
-              <button
-                type="button"
+              <Button
+                variant="outline"
+                size="sm"
                 className="outline-button"
                 data-size="sm"
                 disabled={
@@ -346,27 +380,44 @@ export function SubjectSidebar({
                 }}
               >
                 {approvalPageLoading ? "载入中…" : "载入更多审批"}
-              </button>
+              </Button>
             )}
             {approvalPageError && (
               <p role="alert" className="muted">
                 {approvalPageError}
               </p>
             )}
-            {directoryAvailable && (
+            {directorySupported && (
               <div className="subject-permissions">
                 <h4>
                   <FolderKey />
                   当前对话的目录权限
                 </h4>
-                {permissionsReady &&
-                  directories.grants.map((grant) => (
-                    <p key={grant.grantId} title={grant.path}>
-                      {grant.name}
-                      <small>可读写</small>
-                    </p>
-                  ))}
-                <button onClick={onDirectories}>查看和管理目录授权</button>
+                {directoryAvailable ? (
+                  <>
+                    {permissionsReady ? (
+                      directories.grants.length > 0 ? (
+                        directories.grants.map((grant) => (
+                          <p key={grant.grantId} title={grant.path}>
+                            {grant.name}
+                            <small>可读写</small>
+                          </p>
+                        ))
+                      ) : (
+                        <p className="muted">尚未授权额外目录</p>
+                      )
+                    ) : (
+                      <p className="muted">正在核对目录权限…</p>
+                    )}
+                    <Button unstyled onClick={onDirectories}>
+                      查看和管理目录授权
+                    </Button>
+                  </>
+                ) : (
+                  <p className="muted">
+                    发送首条消息并保持对话与项目处于活跃状态后，可管理目录授权。
+                  </p>
+                )}
               </div>
             )}
           </section>
@@ -418,17 +469,17 @@ export function SubjectSidebar({
                   </dd>
                 </dl>
                 {onModels && (
-                  <button onClick={onModels}>
+                  <Button unstyled onClick={onModels}>
                     <Settings2 />
                     <span>模型与账号</span>
                     <ChevronRight className="subject-settings-chevron" />
-                  </button>
+                  </Button>
                 )}
-                <button onClick={onConnection}>
+                <Button unstyled onClick={onConnection}>
                   <SlidersHorizontal />
                   <span>智能体连接</span>
                   <ChevronRight className="subject-settings-chevron" />
-                </button>
+                </Button>
                 {runtime.harnesses?.length ||
                 runtime.retainedHarnesses?.length ? (
                   <PersistentDetails

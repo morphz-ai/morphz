@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Search, MessageSquareQuote } from "lucide-react";
+import { Search, MessageSquareQuote, X } from "lucide-react";
 import type { SearchResult } from "../../../packages/core/src/retrieval.js";
 import type { WorkspaceClient } from "./client.js";
 import { ObjectIcon } from "./ui/ObjectIcon.js";
 import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
 import { searchPreview } from "./document-presentation.js";
 import { projectDisplayLabel } from "./project-display-label.js";
-import { Button, Dialog } from "./components/ui/index.js";
+import { Button, Dialog, Input, Select } from "./components/ui/index.js";
 
 export function SearchDocuments({
   client,
@@ -55,6 +55,8 @@ export function SearchDocuments({
   const [error, setError] = useState(""),
     [recentError, setRecentError] = useState(""),
     [loading, setLoading] = useState(false);
+  const resultsContainer = useRef<HTMLDivElement>(null);
+  const [retryAttempt, setRetryAttempt] = useState(0);
   const [offset, setOffset] = useState(0);
   const revision = client.boot?.workspace.revision;
   const search = useRef(client.search);
@@ -107,6 +109,7 @@ export function SearchDocuments({
     query.trim(),
     client.boot?.csrfToken,
     client.contentCatalogVersion,
+    retryAttempt,
   ]);
   useEffect(() => {
     setSelected(0);
@@ -139,7 +142,10 @@ export function SearchDocuments({
       clearTimeout(timer);
       abort.abort();
     };
-  }, [query, projectId, offset, revision]);
+  }, [query, projectId, offset, revision, retryAttempt]);
+  useEffect(() => {
+    if (resultsContainer.current) resultsContainer.current.scrollTop = 0;
+  }, [offset, query]);
   const choices = query.trim() ? (result?.hits ?? []) : recent;
   const openSelected = () => {
     const item = choices[selected];
@@ -175,13 +181,20 @@ export function SearchDocuments({
         if (dismiss) onClose();
       }}
       onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (
-          e.nativeEvent.isComposing ||
-          e.keyCode === 229 ||
-          e.target !== searchInput.current
-        )
+          (e.metaKey || e.ctrlKey) &&
+          !e.altKey &&
+          !e.shiftKey &&
+          e.key.toLowerCase() === "k"
+        ) {
+          e.preventDefault();
+          onClose();
           return;
+        }
+        if (e.target instanceof HTMLSelectElement) return;
         if (["ArrowDown", "ArrowUp"].includes(e.key)) {
+          if (!choices.length) return;
           e.preventDefault();
           const next = Math.max(
             0,
@@ -191,19 +204,26 @@ export function SearchDocuments({
             ),
           );
           setSelected(next);
-          dialog.current
-            ?.querySelector(`[data-search-index="${next}"]`)
-            ?.scrollIntoView({ block: "nearest" });
-        } else if (e.key === "Enter") {
+          const row = dialog.current?.querySelector<HTMLElement>(
+            `[data-search-index="${next}"]`,
+          );
+          row?.scrollIntoView({ block: "nearest" });
+          if (e.target !== searchInput.current) {
+            row
+              ?.querySelector<HTMLElement>(".search-result-open")
+              ?.focus({ preventScroll: true });
+          }
+        } else if (e.key === "Enter" && e.target === searchInput.current) {
           e.preventDefault();
           openSelected();
         }
       }}
     >
       <div className="workspace-search-controls">
-        <label className="search-field">
+        <div className="search-field">
           <Search />
-          <input
+          <Input
+            unstyled
             ref={searchInput}
             aria-label="全文搜索"
             placeholder="搜索内容…"
@@ -214,10 +234,28 @@ export function SearchDocuments({
               setOffset(0);
             }}
           />
-        </label>
+          {query && (
+            <Button
+              unstyled
+              type="button"
+              tabIndex={-1}
+              className="icon-button"
+              aria-label="清空搜索词"
+              title="清空搜索词"
+              onClick={() => {
+                setQuery("");
+                setOffset(0);
+                searchInput.current?.focus({ preventScroll: true });
+              }}
+            >
+              <X size={14} aria-hidden="true" />
+            </Button>
+          )}
+        </div>
       </div>
       <div className="search-scope">
-        <select
+        <Select
+          unstyled
           aria-label="搜索项目范围"
           value={projectId}
           onChange={(e) => {
@@ -237,17 +275,30 @@ export function SearchDocuments({
                 {projectDisplayLabel(p)}
               </option>
             ))}
-        </select>
-        <p className="muted" role="status">
-          {loading
-            ? "正在搜索…"
-            : (query.trim() ? error : recentError) ||
-              (!query.trim()
+        </Select>
+        {(query.trim() ? error : recentError) && !loading ? (
+          <div className="flex items-center gap-2 text-xs text-destructive" role="alert">
+            <span>{query.trim() ? error : recentError}</span>
+            <Button
+              unstyled
+              type="button"
+              className="text-button"
+              onClick={() => setRetryAttempt((n) => n + 1)}
+            >
+              重试
+            </Button>
+          </div>
+        ) : (
+          <p className="muted" role="status">
+            {loading
+              ? "正在搜索…"
+              : !query.trim()
                 ? "最近修改"
-                : `找到 ${result?.total ?? 0} 项内容`)}
-        </p>
+                : `找到 ${result?.total ?? 0} 项内容`}
+          </p>
+        )}
       </div>
-      <div className="workspace-search-results">
+      <div className="workspace-search-results" ref={resultsContainer}>
         {!query.trim() &&
           recent.map((item, index) => (
             <article
@@ -257,7 +308,8 @@ export function SearchDocuments({
               onPointerEnter={() => setSelected(index)}
               onFocus={() => setSelected(index)}
             >
-              <button
+              <Button
+                unstyled
                 className="search-result-open"
                 onClick={() => {
                   onClose();
@@ -277,7 +329,7 @@ export function SearchDocuments({
                     }
                   />
                 </span>
-              </button>
+              </Button>
             </article>
           ))}
         {result?.hits.map((hit, index) => (
@@ -292,7 +344,8 @@ export function SearchDocuments({
               !!hit.quote.trim()
             }
           >
-            <button
+            <Button
+              unstyled
               className="search-result-open"
               onClick={(event) => {
                 // Text remains selectable; releasing a drag must not navigate.
@@ -326,10 +379,11 @@ export function SearchDocuments({
                   </span>
                 )}
               </span>
-            </button>
+            </Button>
             {(hit.kind === "document" || hit.kind === "pdf") &&
               hit.quote.trim() && (
-                <button
+                <Button
+                  unstyled
                   className="search-result-quote"
                   aria-label={`AI 交互：${hit.title}`}
                   title={`引用《${hit.title}》`}
@@ -346,7 +400,7 @@ export function SearchDocuments({
                 >
                   <MessageSquareQuote aria-hidden="true" />
                   <span>AI</span>
-                </button>
+                </Button>
               )}
           </article>
         ))}

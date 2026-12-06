@@ -74,6 +74,7 @@ import {
 } from "./text-quote-dom.js";
 import { observeTextQuoteLayout } from "./text-quote-layout.js";
 import { positionTextPopover } from "../../../packages/core/src/text-popover-layout.js";
+import { Button, Checkbox, Textarea } from "./components/ui/index.js";
 
 const responseLabels = {
   sending: "正在发送…",
@@ -613,8 +614,8 @@ export function CommentDiscussionMarks({
       data-quote-ui="true"
     >
       {owner.marks.map((mark) => (
-        <button
-          type="button"
+        <Button
+          unstyled
           data-size="icon-xs"
           key={mark.key}
           className="icon-button discussion-source-mark"
@@ -630,7 +631,7 @@ export function CommentDiscussionMarks({
               {mark.more ? "+" : ""}
             </span>
           )}
-        </button>
+        </Button>
       ))}
     </div>
   );
@@ -788,8 +789,8 @@ export function CommentDiscussionPanel({
       }}
     >
       <header className="comment-discussion-header">
-        <button
-          type="button"
+        <Button
+          unstyled
           className="discussion-heading"
           aria-expanded={directoryOpen}
           onClick={() => setDirectoryOpen(!directoryOpen)}
@@ -797,10 +798,10 @@ export function CommentDiscussionPanel({
           <MessageCircle size={15} />
           <span>讨论</span>
           <ChevronDown size={13} />
-        </button>
+        </Button>
         <span className="discussion-header-spacer" />
-        <button
-          type="button"
+        <Button
+          unstyled
           title="关闭讨论"
           aria-label="关闭讨论"
           onClick={() => {
@@ -809,22 +810,22 @@ export function CommentDiscussionPanel({
           }}
         >
           <X size={16} />
-        </button>
+        </Button>
       </header>
       {directoryOpen && (
         <nav className="discussion-directory" aria-label="此来源的讨论">
-          <button
-            type="button"
+          <Button
+            unstyled
             onClick={() => {
               setDirectoryOpen(false);
               controller.open(view.quote, true);
             }}
           >
             新建讨论
-          </button>
+          </Button>
           {[...known].map(([id, preview]) => (
-            <button
-              type="button"
+            <Button
+              unstyled
               key={id}
               aria-current={view.id === id ? "true" : undefined}
               data-unread={unread.has(id) || undefined}
@@ -835,27 +836,27 @@ export function CommentDiscussionPanel({
               }}
             >
               <span>{preview}</span>
-            </button>
+            </Button>
           ))}
           {view.directoryCursor && (
-            <button
-              type="button"
+            <Button
+              unstyled
               disabled={view.directoryLoading}
               onClick={() => controller.olderDiscussions()}
             >
               更早的讨论
-            </button>
+            </Button>
           )}
         </nav>
       )}
-      <button
+      <Button
+        unstyled
         className="discussion-source"
-        type="button"
         onClick={() => onOpen(view.quote)}
         title={view.quote.text}
       >
         {view.quote.text}
-      </button>
+      </Button>
       <div
         className="discussion-messages"
         ref={thread}
@@ -868,14 +869,14 @@ export function CommentDiscussionPanel({
         }}
       >
         {view.nextCursor && (
-          <button
+          <Button
+            unstyled
             className="discussion-earlier"
-            type="button"
             disabled={view.loading}
             onClick={() => void controller.older()}
           >
             查看更早消息
-          </button>
+          </Button>
         )}
         {view.messages.map((message) => {
           const response =
@@ -922,20 +923,20 @@ export function CommentDiscussionPanel({
                   </div>
                 )}
                 {message.contentOmitted && (
-                  <button
-                    type="button"
+                  <Button
+                    unstyled
                     disabled={view.loading}
                     onClick={() => void controller.openMessage(message.id)}
                   >
                     {message.text ? "继续读取" : "展开消息"}
-                  </button>
+                  </Button>
                 )}
                 {message.truncated && (
                   <small>内容较长，完整内容可在执行记录中打开。</small>
                 )}
                 {join && (
-                  <button
-                    type="button"
+                  <Button
+                    unstyled
                     className="discussion-join"
                     disabled={!quotes?.joinReply}
                     onClick={() => {
@@ -957,7 +958,7 @@ export function CommentDiscussionPanel({
                   >
                     <MessageSquarePlus size={14} aria-hidden="true" />
                     加入对话
-                  </button>
+                  </Button>
                 )}
               </article>
               {response &&
@@ -987,14 +988,14 @@ export function CommentDiscussionPanel({
       {view.error && (
         <div className="discussion-error" role="alert">
           {view.error}
-          <button
-            type="button"
+          <Button
+            unstyled
             onClick={() =>
               view.pending ? void controller.send() : controller.retryRead()
             }
           >
             重试
-          </button>
+          </Button>
         </div>
       )}
       <form
@@ -1004,7 +1005,8 @@ export function CommentDiscussionPanel({
           void controller.send();
         }}
       >
-        <textarea
+        <Textarea
+          unstyled
           key={view.id}
           autoFocus
           rows={2}
@@ -1024,8 +1026,8 @@ export function CommentDiscussionPanel({
         <div className="discussion-compose-footer">
           {!view.submitted && (
             <label>
-              <input
-                type="checkbox"
+              <Checkbox
+                unstyled
                 checked={view.publish}
                 disabled={!!view.pending}
                 onChange={(event) => controller.publish(event.target.checked)}
@@ -1033,7 +1035,8 @@ export function CommentDiscussionPanel({
               同时显示在对话中
             </label>
           )}
-          <button
+          <Button
+            unstyled
             type="submit"
             className="discussion-send"
             disabled={
@@ -1046,7 +1049,7 @@ export function CommentDiscussionPanel({
             aria-label="发送讨论消息"
           >
             <ArrowUp size={17} />
-          </button>
+          </Button>
         </div>
       </form>
     </section>

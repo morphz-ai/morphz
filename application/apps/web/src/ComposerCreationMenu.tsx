@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, Search } from "lucide-react";
+import { Button, Input } from "./components/ui/index.js";
 
 /** A presented creation intent, never a domain invocation or a grant. The
  * owning Host rechecks its original scope when onSelect is called. */
@@ -43,9 +44,9 @@ export function ComposerCreationMenu({
       .includes(query.trim().toLocaleLowerCase()),
   );
   const row = (action: ComposerCreationAction) => (
-    <button
+    <Button
+      unstyled
       key={action.key}
-      type="button"
       className="composer-creation-action"
       aria-label={`${action.label}，${action.application}`}
       title={action.title}
@@ -58,26 +59,27 @@ export function ComposerCreationMenu({
       {action.icon}
       <span>{action.label}</span>
       <small>{action.application}</small>
-    </button>
+    </Button>
   );
   return (
     <div className="composer-creation-menu">
       {more ? (
         <>
           <div className="composer-creation-search-heading">
-            <button
-              type="button"
+            <Button
+              unstyled
               className="icon-button"
               aria-label="返回新建与添加"
               onClick={() => setMore(false)}
             >
               <ArrowLeft />
-            </button>
+            </Button>
             <strong>更多应用</strong>
           </div>
           <label className="composer-creation-search">
             <Search aria-hidden="true" />
-            <input
+            <Input
+              unstyled
               ref={search}
               aria-label="搜索应用的新建能力"
               placeholder="搜索应用或新建能力"
@@ -123,16 +125,16 @@ export function ComposerCreationMenu({
             <h3>添加资料</h3>
             {attachments}
           </section>
-          <button
+          <Button
+            unstyled
             ref={moreButton}
-            type="button"
             className="composer-creation-more"
             aria-label="更多应用新建能力"
             onClick={() => setMore(true)}
           >
             <span>更多应用</span>
             <ChevronRight />
-          </button>
+          </Button>
         </>
       )}
     </div>

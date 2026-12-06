@@ -3499,6 +3499,55 @@ export class ApplicationSession {
     this.active();
     return result;
   }
+  async executionApproval(raw: unknown) {
+    const runtime = this.runtime();
+    const { scope, approvalId } = z
+      .object({ scope: executionScopeSchema, approvalId: identifier })
+      .strict()
+      .parse(raw);
+    if (scope.taskRun) {
+      const read = runtime.beginApprovalRead(approvalId);
+      try {
+        const { controls, recheck } = await this.platformTaskExecution(scope);
+        const result = await controls.approval(scope, approvalId);
+        await recheck();
+        this.active();
+        if (result.status === "pending" && read.isResolvedEvicted()) {
+          runtime.removeFromCachedAttention(approvalId);
+          return { status: "resolved" as const, approval: null };
+        }
+        if (result.status === "pending" && read.isInvalidated()) {
+          throw new DomainError("conflict", "审批状态已变化，请稍后重试。");
+        }
+        const reconciled = runtime.reconcileCachedApproval(
+          approvalId,
+          result.status === "pending" ? result.approval : null,
+          read.seq,
+          read.endpointKey,
+        );
+        return reconciled === null
+          ? { status: "resolved" as const, approval: null }
+          : { status: "pending" as const, approval: reconciled };
+      } finally {
+        read.finish();
+      }
+    }
+    if (!scope.inputId && !scope.threadId)
+      throw new DomainError(
+        "invalid",
+        "核对单条审批需要指定具体的输入或线程。",
+      );
+    if (!this.options.platformWork)
+      throw new ApplicationUnavailable("执行记录尚未接入 Platform。");
+    const result = await runtime.platformExecutionApproval(
+      scope,
+      approvalId,
+      this.access,
+      () => this.active(),
+    );
+    this.active();
+    return result;
+  }
   async objectiveRead(raw: unknown) {
     this.active();
     if (!this.options.platformWork)
@@ -4643,6 +4692,8 @@ export function invokeApplication(
       return session.terminalOpen(params);
     case "execution.request":
       return session.executionRequest(params);
+    case "execution.approval":
+      return session.executionApproval(params);
     case "execution.result":
       return session.executionResult(params);
     case "execution.control":

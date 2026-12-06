@@ -8,6 +8,7 @@ import type { WorkspaceClient } from "./client.js";
 import { useVisibleScriptOverview } from "./useVisibleScriptOverview.js";
 import { useContentDirectory } from "./useContentDirectory.js";
 import { scriptLibraryEntryFromContent } from "./platform-workspace-view.js";
+import { Button, Input } from "./components/ui/index.js";
 
 /** A view of this workspace's existing scripts, never a second object store. */
 export function ScriptStudioLibrary({
@@ -53,7 +54,8 @@ export function ScriptStudioLibrary({
       <div className="script-library-filters">
         <div className="script-library-search">
           <Search aria-hidden="true" />
-          <input
+          <Input
+            unstyled
             aria-label="查找剧本"
             placeholder="查找剧本"
             type="search"
@@ -63,19 +65,20 @@ export function ScriptStudioLibrary({
         </div>
         <span role="status">{directory.count ?? matches.length} 部剧本</span>
         {query && (
-          <button
+          <Button
+            unstyled
             type="button"
             className="text-button"
             onClick={() => onQuery("")}
           >
             <X />
             清除搜索
-          </button>
+          </Button>
         )}
       </div>
       {directory.error && (
         <p className="script-error" role="alert">
-          {directory.error} <button onClick={directory.retry}>重试</button>
+          {directory.error} <Button unstyled onClick={directory.retry}>重试</Button>
         </p>
       )}
       {matches.length ? (
@@ -103,14 +106,15 @@ export function ScriptStudioLibrary({
         </div>
       ) : null}
       {directory.nextCursor && (
-        <button
+        <Button
+          unstyled
           type="button"
           className="outline-button content-load-more"
           disabled={directory.busy}
           onClick={() => void directory.loadMore()}
         >
           继续加载
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -148,7 +152,8 @@ function ScriptLibraryCard({
   };
   return (
     <li ref={element}>
-      <button
+      <Button
+        unstyled
         type="button"
         className="script-library-card"
         data-production-id={p.id}
@@ -181,7 +186,7 @@ function ScriptLibraryCard({
           <time dateTime={p.updatedAt}>{scriptDisplayTime(p.updatedAt)}</time>
           {p.id === lastOpenedId && <span>上次打开</span>}
         </span>
-      </button>
+      </Button>
     </li>
   );
 }

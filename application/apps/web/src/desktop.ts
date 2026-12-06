@@ -170,6 +170,12 @@ declare global {
         ): Promise<BrowserView>;
         visibility(pageId: string, visible: boolean): Promise<void>;
         onInput?(callback: () => void): () => void;
+        onShortcut?(
+          callback: (payload: {
+            action: "focus-address" | "reload";
+            pageId?: string;
+          }) => void,
+        ): () => void;
         onSelection?(
           callback: (
             selection: null | {

@@ -5,15 +5,22 @@ import type { WorkspaceClient } from "./client.js";
 export function SpeechServiceDetails({
   client,
   mode,
+  useProvided = false,
+  providedStatus,
+  providedFailed = false,
 }: {
   client: WorkspaceClient;
   mode: "read" | "dictate";
+  useProvided?: boolean;
+  providedStatus?: Awaited<ReturnType<WorkspaceClient["speechStatus"]>> | null;
+  providedFailed?: boolean;
 }) {
-  const [status, setStatus] = useState<Awaited<
+  const [fetchedStatus, setStatus] = useState<Awaited<
     ReturnType<WorkspaceClient["speechStatus"]>
   > | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [fetchedFailed, setFailed] = useState(false);
   useEffect(() => {
+    if (useProvided) return;
     const controller = new AbortController();
     void client
       .speechStatus(controller.signal)
@@ -22,7 +29,9 @@ export function SpeechServiceDetails({
         if (!controller.signal.aborted) setFailed(true);
       });
     return () => controller.abort();
-  }, [client.speechStatus]);
+  }, [client.speechStatus, useProvided]);
+  const status = useProvided ? (providedStatus ?? null) : fetchedStatus;
+  const failed = useProvided ? providedFailed : fetchedFailed;
   return (
     <details className="speech-service-details">
       <summary>语音服务与隐私</summary>

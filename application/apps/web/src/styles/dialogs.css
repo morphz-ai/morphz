@@ -26,6 +26,10 @@
     --ui-dialog-width: 760px;
   }
 
+  .app .cognitive-app-manager {
+    --ui-dialog-width: 780px;
+  }
+
   .app .connection-dialog {
     --ui-dialog-width: 520px;
   }
@@ -74,6 +78,10 @@
     line-height: 18px;
     white-space: nowrap;
     box-shadow: none;
+    transition:
+      background-color var(--motion-feedback) ease,
+      border-color var(--motion-feedback) ease,
+      color var(--motion-feedback) ease;
   }
 
   .app .secondary-action:hover:not(:disabled),
@@ -131,13 +139,22 @@
     background: var(--studio-surface-dialog);
     border: 1px solid var(--studio-border-strong);
     border-radius: var(--radius-dialog);
-    box-shadow: var(--studio-elevation-modal);
+    box-shadow: var(--studio-elevation-modal), var(--studio-top-highlight);
     backdrop-filter: var(--studio-popup-blur);
     color: var(--studio-ink);
     width: min(var(--ui-dialog-width, 460px), calc(100vw - 40px));
     max-height: var(--modal-max-height, calc(100dvh - 32px));
     padding: 4px 12px 12px;
     overflow: auto;
+  }
+
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
   }
 
   .app .create-dialog::backdrop,
@@ -499,7 +516,7 @@
     margin-top: 10px;
   }
 
-  .settings-row > span {
+  .settings-row > span:not([data-slot="switch"]) {
     display: flex;
     flex: 1 1 180px;
     flex-direction: column;
@@ -509,7 +526,7 @@
     color: var(--studio-ink);
   }
 
-  .settings-row > span small,
+  .settings-row > span:not([data-slot="switch"]) small,
   .settings-note {
     display: block;
     color: var(--studio-muted);
@@ -583,7 +600,7 @@
     border-radius: var(--radius-dialog);
     border: 1px solid var(--studio-border-strong);
     background: var(--studio-surface-dialog);
-    box-shadow: var(--studio-elevation-modal);
+    box-shadow: var(--studio-elevation-modal), var(--studio-top-highlight);
     backdrop-filter: var(--studio-popup-blur);
   }
 

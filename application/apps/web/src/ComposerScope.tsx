@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { ChevronDown, Link2, X } from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
+import { Button } from "./components/ui/index.js";
 
 /** Explain the actual next-input scope; opening it never navigates or sends. */
 export function ComposerScope({
@@ -56,8 +57,8 @@ export function ComposerScope({
   return (
     <div className="composer-scope-association">
       {summary}
-      <button
-        type="button"
+      <Button
+        unstyled
         className="icon-button composer-scope-remove"
         aria-label={dismissal.label}
         title={dismissal.label}
@@ -65,7 +66,7 @@ export function ComposerScope({
         onClick={dismissal.onRemove}
       >
         <X aria-hidden="true" />
-      </button>
+      </Button>
     </div>
   );
 }

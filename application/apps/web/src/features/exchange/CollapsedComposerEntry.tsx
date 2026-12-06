@@ -7,6 +7,7 @@ import {
   Unplug,
 } from "lucide-react";
 import type { CollapsedComposerState } from "./collapsed-composer-state.js";
+import { Badge, Button } from "../../components/ui/index.js";
 
 export function CollapsedComposerEntry({
   buttonRef,
@@ -39,9 +40,9 @@ export function CollapsedComposerEntry({
   const status =
     state.label + (state.count > 1 ? ` · ${state.count} 项工作` : "");
   return (
-    <button
+    <Button
+      unstyled
       ref={buttonRef}
-      type="button"
       className="composer-reopen"
       aria-controls="global-composer"
       aria-expanded={false}
@@ -79,9 +80,9 @@ export function CollapsedComposerEntry({
                 {agentName} · {status}
               </span>
               {unseenReply && state.kind !== "unread" && (
-                <span className="composer-entry-unread" aria-hidden="true">
+                <Badge unstyled className="composer-entry-unread" aria-hidden="true">
                   新回复
-                </span>
+                </Badge>
               )}
             </span>
             {state.detail && (
@@ -93,6 +94,6 @@ export function CollapsedComposerEntry({
         )}
       </span>
       <kbd>{shortcut}</kbd>
-    </button>
+    </Button>
   );
 }

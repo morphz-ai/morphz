@@ -8,6 +8,7 @@ import {
 } from "../../../packages/core/src/local-files.js";
 import { applicationCall } from "./application-transport.js";
 import { restoreInputToolFocus } from "./input-tool-focus.js";
+import { Button } from "./components/ui/index.js";
 
 export type DirectoryState = {
   scope: string;
@@ -152,7 +153,8 @@ export function AgentDirectories({
               grant.name
             )}
           </span>
-          <button
+          <Button
+            unstyled
             type="button"
             className="icon-button"
             disabled={disabled || busy}
@@ -161,14 +163,15 @@ export function AgentDirectories({
             onClick={() => void revoke(grant)}
           >
             <X />
-          </button>
+          </Button>
         </span>
       ))}
     </div>
   );
   return (
     <>
-      <button
+      <Button
+        unstyled
         ref={trigger}
         className={
           variant === "settings" ? "composer-directory-action" : "icon-button"
@@ -181,7 +184,7 @@ export function AgentDirectories({
       >
         <FolderKey />
         {variant === "settings" && <span>添加读写目录</span>}
-      </button>
+      </Button>
       {variant === "settings" && (
         <>
           {!ready && <p>正在读取此对话的目录权限…</p>}

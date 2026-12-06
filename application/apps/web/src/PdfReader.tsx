@@ -14,6 +14,7 @@ import { scopedStorage } from "./client.js";
 import { SelectionActions } from "./SelectionActions.js";
 import { quoteSource as quoteAttributes } from "./text-quote-dom.js";
 import type { TextQuoteSource } from "../../../packages/core/src/text-quotes.js";
+import { Button, Select } from "./components/ui/index.js";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 type Pdf = Extract<Content, { kind: "pdf" }>;
@@ -64,23 +65,25 @@ export function PdfAttachment({
   }, [url, data]);
   const controls = pdf && (
     <div className="pdf-controls">
-      <button
+      <Button
+        unstyled
         disabled={page <= 1}
         aria-label={toolbarTarget ? "PDF 上一页" : "附件上一页"}
         onClick={() => setPage(page - 1)}
       >
         <ChevronLeft />
-      </button>
+      </Button>
       <span>
         {page} / {pdf.numPages}
       </span>
-      <button
+      <Button
+        unstyled
         disabled={page >= pdf.numPages}
         aria-label={toolbarTarget ? "PDF 下一页" : "附件下一页"}
         onClick={() => setPage(page + 1)}
       >
         <ChevronRight />
-      </button>
+      </Button>
     </div>
   );
   return (
@@ -272,15 +275,17 @@ export default function PdfReader({
   }
   const controls = (
     <div className="pdf-controls" role="group" aria-label="PDF 阅读工具">
-      <button
+      <Button
+        unstyled
         aria-label="PDF 上一页"
         disabled={number === 1}
         onClick={() => go(number - 1)}
       >
         <ChevronLeft />
-      </button>
+      </Button>
       <label>
-        <select
+        <Select
+          unstyled
           aria-label="PDF 页码"
           value={number}
           onChange={(e) => go(Number(e.target.value))}
@@ -290,16 +295,17 @@ export default function PdfReader({
               {i + 1}
             </option>
           ))}
-        </select>{" "}
+        </Select>{" "}
         / {content.pages.length}
       </label>
-      <button
+      <Button
+        unstyled
         aria-label="PDF 下一页"
         disabled={number === content.pages.length}
         onClick={() => go(number + 1)}
       >
         <ChevronRight />
-      </button>
+      </Button>
     </div>
   );
   return (

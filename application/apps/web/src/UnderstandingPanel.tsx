@@ -6,6 +6,7 @@ import { SafeMarkdown } from "./SafeMarkdown.js";
 import { InspectorPanel } from "./InspectorPanel.js";
 import type { InspectorLayout } from "./inspector-layout.js";
 import type { ComposerOption } from "./ComposerOptions.js";
+import { Button } from "./components/ui/index.js";
 
 /** Public, committed understanding; inspecting it never submits an input. */
 export function UnderstandingPanel({
@@ -79,7 +80,8 @@ export function UnderstandingPanel({
       footer={
         <footer>
           {understanding && (
-            <button
+            <Button
+              unstyled
               onClick={() =>
                 onCompose(
                   "请更新当前工作空间的公开理解。需要纠正或补充的内容：",
@@ -88,9 +90,10 @@ export function UnderstandingPanel({
             >
               <MessageSquarePlus />
               纠正或补充
-            </button>
+            </Button>
           )}
-          <button
+          <Button
+            unstyled
             onClick={() =>
               onCompose(
                 understanding
@@ -101,7 +104,7 @@ export function UnderstandingPanel({
           >
             <RefreshCw />
             {understanding ? "更新理解" : "梳理理解"}
-          </button>
+          </Button>
         </footer>
       }
     >
@@ -132,7 +135,8 @@ export function UnderstandingPanel({
                     Number.isSafeInteger(revision) &&
                     revision > 0;
                   return (
-                    <button
+                    <Button
+                      unstyled
                       key={`${ref.contentId}:${ref.versionRef}`}
                       disabled={!canOpenExact}
                       title={
@@ -147,7 +151,7 @@ export function UnderstandingPanel({
                       <BookOpen size={14} />
                       <span>{ref.title ?? "内容已不可用"}</span>
                       <small>v{ref.versionRef}</small>
-                    </button>
+                    </Button>
                   );
                 })}
               </details>
@@ -160,7 +164,9 @@ export function UnderstandingPanel({
         ) : status === "error" ? (
           <p className="understanding-empty" role="status">
             暂时无法读取当前理解。{" "}
-            <button onClick={() => setRetry((value) => value + 1)}>重试</button>
+            <Button unstyled onClick={() => setRetry((value) => value + 1)}>
+              重试
+            </Button>
           </p>
         ) : (
           <p className="understanding-empty">暂无摘要</p>

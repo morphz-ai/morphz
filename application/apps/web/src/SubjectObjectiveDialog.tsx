@@ -443,7 +443,8 @@ export function SubjectObjectiveDialog({
                       : "补充目标")
                 }
               >
-                <button
+                <Button
+                  unstyled
                   className={`icon-button${goal.pendingUserInput ? " needs-input" : ""}`}
                   ref={
                     goal.pendingUserInput
@@ -459,20 +460,22 @@ export function SubjectObjectiveDialog({
                   ) : (
                     <MessageSquarePlus />
                   )}
-                </button>
+                </Button>
               </Tooltip>
               <Tooltip label="复制完整目标">
-                <button
+                <Button
+                  unstyled
                   className="icon-button"
                   aria-label="复制完整目标"
                   disabled={!bodyReady}
                   onClick={() => void copy()}
                 >
                   <Copy />
-                </button>
+                </Button>
               </Tooltip>
               <Tooltip label={unavailable || (resumable ? "恢复" : "暂停")}>
-                <button
+                <Button
+                  unstyled
                   className="icon-button"
                   aria-label={resumable ? "恢复" : "暂停"}
                   disabled={disabled || !editable}
@@ -485,7 +488,7 @@ export function SubjectObjectiveDialog({
                   ) : (
                     <Pause />
                   )}
-                </button>
+                </Button>
               </Tooltip>
               <ComposerOptions
                 label="更多目标操作"
@@ -519,14 +522,15 @@ export function SubjectObjectiveDialog({
           ) : (
             view !== "delete" && (
               <Tooltip label="返回目标">
-                <button
+                <Button
+                  unstyled
                   className="icon-button"
                   aria-label="返回目标"
                   disabled={!!busy}
                   onClick={() => changeView("reading")}
                 >
                   <ArrowLeft />
-                </button>
+                </Button>
               </Tooltip>
             )
           )}
@@ -609,7 +613,8 @@ export function SubjectObjectiveDialog({
                   ),
               );
               return (
-                <button
+                <Button
+                  unstyled
                   key={thread.id}
                   className="subject-objective-record"
                   onClick={() => {
@@ -625,7 +630,7 @@ export function SubjectObjectiveDialog({
                     <small>{status.label}</small>
                   </span>
                   <ChevronRight />
-                </button>
+                </Button>
               );
             })
           ) : (

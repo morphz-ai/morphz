@@ -7,7 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { Check, MoreHorizontal } from "lucide-react";
-import { PopoverSurface } from "./components/ui/index.js";
+import { Button, PopoverSurface } from "./components/ui/index.js";
 
 export type ComposerOption = {
   label: string;
@@ -226,7 +226,8 @@ export function ComposerOptions({
 
   return (
     <>
-      <button
+      <Button
+        unstyled
         ref={(element) => {
           trigger.current = element;
           if (triggerRef) triggerRef.current = element;
@@ -261,7 +262,7 @@ export function ComposerOptions({
             有新回复
           </span>
         )}
-      </button>
+      </Button>
       <PopoverSurface
         ref={panel}
         id={id}
@@ -289,28 +290,29 @@ export function ComposerOptions({
               event.target.matches("select,input,textarea")
             )
           ) {
+            const controls = Array.from(
+              panel.current!.querySelectorAll<HTMLElement>(
+                "button:not(:disabled), summary",
+              ),
+            ).filter((control) => control.getClientRects().length > 0);
+            if (!controls.length) return;
             event.preventDefault();
             // Nested menus own their navigation; a parent must not move focus
             // a second time or accidentally act on the neighbouring control.
             event.stopPropagation();
-            const buttons = Array.from(
-              panel.current!.querySelectorAll<HTMLButtonElement>(
-                "button:not(:disabled)",
-              ),
-            ).filter((button) => button.getClientRects().length > 0);
-            const current = buttons.indexOf(
-              document.activeElement as HTMLButtonElement,
+            const current = controls.indexOf(
+              document.activeElement as HTMLElement,
             );
             const next =
               event.key === "Home"
                 ? 0
                 : event.key === "End"
-                  ? buttons.length - 1
+                  ? controls.length - 1
                   : (current +
                       (event.key === "ArrowDown" ? 1 : -1) +
-                      buttons.length) %
-                    buttons.length;
-            buttons[next]?.focus();
+                      controls.length) %
+                    controls.length;
+            controls[next]?.focus();
           }
         }}
       >
@@ -318,7 +320,8 @@ export function ComposerOptions({
         {persistentContent}
         {open && content?.(closeToTrigger)}
         {options.map((option) => (
-          <button
+          <Button
+            unstyled
             key={option.label}
             role={singleChoice ? "menuitemradio" : undefined}
             aria-label={option.label}
@@ -338,7 +341,7 @@ export function ComposerOptions({
             {singleChoice && option.pressed && (
               <Check className="composer-option-check" aria-hidden="true" />
             )}
-          </button>
+          </Button>
         ))}
         {open && modelControl}
         {model && !modelControl && (

@@ -266,31 +266,34 @@ export function MessageShareDialog({
               aria-label="图片分页"
             >
               <Tooltip label="上一张">
-                <button
+                <Button
+                  unstyled
                   className="icon-button"
                   aria-label="上一张"
                   disabled={page === 0 || !!busy}
                   onClick={() => setPage(page - 1)}
                 >
                   <ChevronLeft />
-                </button>
+                </Button>
               </Tooltip>
               <span aria-live="polite">
                 {page + 1} / {pictures.length}
               </span>
               <Tooltip label="下一张">
-                <button
+                <Button
+                  unstyled
                   className="icon-button"
                   aria-label="下一张"
                   disabled={page === pictures.length - 1 || !!busy}
                   onClick={() => setPage(page + 1)}
                 >
                   <ChevronRight />
-                </button>
+                </Button>
               </Tooltip>
             </div>
           )}
-          <button
+          <Button
+            unstyled
             className="message-share-zoom"
             aria-label={zoomed ? "适应窗口" : "放大预览"}
             aria-pressed={zoomed}
@@ -299,10 +302,11 @@ export function MessageShareDialog({
           >
             {zoomed ? <ZoomOut /> : <ZoomIn />}
             {zoomed ? "适应" : "放大"}
-          </button>
+          </Button>
         </div>
         <div className="dialog-actions message-share-actions">
-          <button
+          <Button
+            unstyled
             className="message-share-copy"
             data-complete={completed.copy || undefined}
             disabled={
@@ -318,8 +322,9 @@ export function MessageShareDialog({
                   ? "已复制"
                   : "复制图片"}
             </span>
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="primary"
             className="primary"
             disabled={
               !picture || !!busy || generating || renderedTemplate !== template
@@ -335,7 +340,7 @@ export function MessageShareDialog({
                     ? "保存全部"
                     : "保存图片"}
             </span>
-          </button>
+          </Button>
         </div>
       </div>
       {error && (
@@ -343,12 +348,14 @@ export function MessageShareDialog({
           <p>{error}</p>
           {(!pictures.length || renderedTemplate !== template) &&
             !generating && (
-              <button
+              <Button
+                variant="secondary"
+                size="sm"
                 className="secondary-action"
                 onClick={() => setAttempt(attempt + 1)}
               >
                 重新生成
-              </button>
+              </Button>
             )}
         </div>
       )}

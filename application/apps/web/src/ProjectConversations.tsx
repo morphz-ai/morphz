@@ -10,6 +10,7 @@ import {
   Pencil,
   SquarePen,
   Trash2,
+  X,
 } from "lucide-react";
 import { ProjectMenu, type ProjectAction } from "./ProjectManagement.js";
 import type { Project } from "../../../packages/core/src/projects.js";
@@ -19,6 +20,7 @@ import {
 } from "../../../packages/core/src/model.js";
 import type { WorkspaceClient } from "./client.js";
 import { ComposerOptions } from "./ComposerOptions.js";
+import { Button, Input } from "./components/ui/index.js";
 
 /** Project-local conversations live next to the project they belong to. */
 export function ProjectConversations({
@@ -149,7 +151,8 @@ export function ProjectConversations({
       role="group"
     >
       <div className="sidebar-project-heading" data-active={defaultSelected}>
-        <button
+        <Button
+          unstyled
           className="project-link"
           aria-label={projectTitle}
           aria-current={defaultSelected ? "true" : undefined}
@@ -165,9 +168,10 @@ export function ProjectConversations({
             focusable="false"
           />
           <span>{projectTitle}</span>
-        </button>
+        </Button>
         {hasNamed && (
-          <button
+          <Button
+            unstyled
             className="project-disclosure icon-button"
             aria-label={
               (expanded ? "收起" : "展开") + "项目会话：" + projectTitle
@@ -176,9 +180,10 @@ export function ProjectConversations({
             onClick={() => setExpanded(!expanded)}
           >
             <ChevronRight />
-          </button>
+          </Button>
         )}
-        <button
+        <Button
+          unstyled
           className="project-new-conversation icon-button"
           aria-label={"新建项目对话：" + projectTitle}
           title="新建会话"
@@ -186,7 +191,7 @@ export function ProjectConversations({
           onClick={() => void create()}
         >
           <SquarePen />
-        </button>
+        </Button>
         <ProjectMenu
           project={state.projects.find((p) => p.id === projectId)!}
           onAction={onManage}
@@ -202,7 +207,8 @@ export function ProjectConversations({
               data-draft="true"
               data-selected={active && draft.id === selectedId}
             >
-              <button
+              <Button
+                unstyled
                 className="conversation-choice"
                 aria-label={"继续草稿：" + draft.title}
                 aria-current={
@@ -213,7 +219,7 @@ export function ProjectConversations({
                 <Pencil />
                 <span>{draft.title}</span>
                 <small>草稿</small>
-              </button>
+              </Button>
               <ComposerOptions
                 label={`草稿操作：${draft.title}`}
                 menuLabel="草稿操作"
@@ -238,13 +244,14 @@ export function ProjectConversations({
               }
             >
               {archivedSection && archivedCount > 0 && (
-                <button
+                <Button
+                  unstyled
                   className="project-archived-toggle"
                   aria-expanded={archived}
                   onClick={() => setArchived(!archived)}
                 >
                   已归档 · {archivedCount}
-                </button>
+                </Button>
               )}
               {conversations
                 .filter(
@@ -271,9 +278,21 @@ export function ProjectConversations({
                         <form
                           onSubmit={(e) => {
                             e.preventDefault();
-                            if (title.trim()) void update(c, { title });
+                            const trimmed = title.trim();
+                            if (!trimmed) return;
+                            if (trimmed === c.title) {
+                              setEditing(null);
+                              focusChoice(c.id);
+                              return;
+                            }
+                            void update(c, { title: trimmed });
                           }}
                           onKeyDown={(e) => {
+                            if (
+                              e.nativeEvent.isComposing ||
+                              e.keyCode === 229
+                            )
+                              return;
                             if (e.key === "Escape") {
                               e.stopPropagation();
                               setEditing(null);
@@ -281,23 +300,40 @@ export function ProjectConversations({
                             }
                           }}
                         >
-                          <input
+                          <Input
+                            unstyled
                             autoFocus
                             aria-label="对话名称"
                             value={title}
                             maxLength={180}
                             onChange={(e) => setTitle(e.target.value)}
                           />
-                          <button
+                          <Button
+                            unstyled
+                            type="submit"
                             aria-label="保存对话名称"
                             disabled={busy || !title.trim()}
                           >
                             <Check />
-                          </button>
+                          </Button>
+                          <Button
+                            unstyled
+                            type="button"
+                            className="icon-button"
+                            aria-label="取消重命名"
+                            title="取消重命名"
+                            onClick={() => {
+                              setEditing(null);
+                              focusChoice(c.id);
+                            }}
+                          >
+                            <X size={14} aria-hidden="true" />
+                          </Button>
                         </form>
                       ) : (
                         <>
-                          <button
+                          <Button
+                            unstyled
                             className="conversation-choice"
                             aria-label={"打开对话：" + c.title}
                             title={c.title}
@@ -317,7 +353,7 @@ export function ProjectConversations({
                               />
                             )}
                             {c.archivedAt && <small>已归档</small>}
-                          </button>
+                          </Button>
                           {c.id !== defaultConversationId && (
                             <ComposerOptions
                               label={"对话操作：" + c.title}
@@ -361,16 +397,18 @@ export function ProjectConversations({
           ))}
           {discardedDrafts.length > 0 && (
             <div className="discarded-drafts">
-              <button
+              <Button
+                unstyled
                 className="project-archived-toggle"
                 aria-expanded={showDiscarded}
                 onClick={() => setShowDiscarded(!showDiscarded)}
               >
                 已丢弃草稿 · {discardedDrafts.length}
-              </button>
+              </Button>
               {showDiscarded &&
                 discardedDrafts.map((d) => (
-                  <button
+                  <Button
+                    unstyled
                     key={d.id}
                     className="conversation-choice"
                     aria-label={`恢复草稿：${d.title}`}
@@ -379,7 +417,7 @@ export function ProjectConversations({
                     <ArchiveRestore />
                     <span>{d.title}</span>
                     <small>恢复</small>
-                  </button>
+                  </Button>
                 ))}
             </div>
           )}
@@ -387,7 +425,17 @@ export function ProjectConversations({
       )}
       {error && (
         <p className="project-conversation-error" role="alert">
-          {error}
+          <span>{error}</span>
+          <Button
+            unstyled
+            type="button"
+            className="icon-button"
+            aria-label="关闭错误提示"
+            title="关闭错误提示"
+            onClick={() => setError("")}
+          >
+            <X size={14} aria-hidden="true" />
+          </Button>
         </p>
       )}
     </div>

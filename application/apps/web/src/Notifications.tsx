@@ -5,11 +5,13 @@ import { z } from "zod";
 import { RequestError, scopedStorage, type WorkspaceClient } from "./client.js";
 import { createRefreshDrain } from "./refresh-drain.js";
 import {
+  Badge,
   Button,
   Dialog,
   DialogClose,
   DialogHeader,
   DialogTitle,
+  Radio,
 } from "./components/ui/index.js";
 
 type NotificationReadScope = {
@@ -227,15 +229,15 @@ function ScopedNotificationPreferences({
       </header>
       {(error || loadError) && <p role="alert">{error || loadError}</p>}
       {view && loadError && (
-        <button className="secondary-action" onClick={refresh}>
+        <Button variant="secondary" size="sm" className="secondary-action" onClick={refresh}>
           重试
-        </button>
+        </Button>
       )}
       {!view &&
         (error || loadError ? (
-          <button className="secondary-action" onClick={refresh}>
+          <Button variant="secondary" size="sm" className="secondary-action" onClick={refresh}>
             重试
-          </button>
+          </Button>
         ) : (
           <p role="status">正在读取通知设置…</p>
         ))}
@@ -249,8 +251,8 @@ function ScopedNotificationPreferences({
           <div className="notification-modes">
             {notificationModes.map((mode) => (
               <label key={mode.value}>
-                <input
-                  type="radio"
+                <Radio
+                  unstyled
                   name="notification-mode"
                   value={mode.value}
                   checked={view.mode === mode.value}
@@ -446,9 +448,9 @@ function ScopedNotifications({
         >
           <Bell size={17} />
           {view.unread > 0 && (
-            <span className="notification-badge" aria-hidden="true">
+            <Badge unstyled className="notification-badge" aria-hidden="true">
               {view.unread > 99 ? "99+" : view.unread}
-            </span>
+            </Badge>
           )}
         </Button>
       )}
@@ -486,7 +488,8 @@ function ScopedNotifications({
           )}
           <div className="notification-list">
             {view.items.map((i) => (
-              <button
+              <Button
+                unstyled
                 key={i.id}
                 data-unread={!i.read}
                 aria-label={`${i.read ? "" : "未读，"}${i.title}，${i.reason}`}
@@ -517,7 +520,7 @@ function ScopedNotifications({
               >
                 <strong>{i.title}</strong>
                 <small>{i.reason}</small>
-              </button>
+              </Button>
             ))}
             {!view.items.length && !error && !loadError && (
               <p className="notification-empty">暂无通知</p>

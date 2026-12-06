@@ -157,6 +157,10 @@ test(
           '"/src/ComposerActionBar.tsx"',
         )
         .replace(
+          /"\.\.\/\.\.\/apps\/web\/src\/components\/ui\/index\.js"/,
+          '"/src/components/ui/index.ts"',
+        )
+        .replace(
           "// Actual main.tsx CSS imports are inserted here by the isolated test server.",
           styles
             .map(

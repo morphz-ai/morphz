@@ -36,7 +36,7 @@ import { useVisibleScriptOverview } from "./useVisibleScriptOverview.js";
 import { useContentDirectory } from "./useContentDirectory.js";
 import { searchPreview } from "./document-presentation.js";
 import { scriptLibraryEntryFromContent } from "./platform-workspace-view.js";
-import { Button, EmptyState, Select } from "./components/ui/index.js";
+import { Button, EmptyState, Input, Select } from "./components/ui/index.js";
 
 const listedApps = ["morphz.objects", "morphz.reader", "morphz.script-studio"];
 
@@ -236,7 +236,8 @@ export function ObjectCollection({
                 "script",
               ] as const
             ).map((kind) => (
-              <button
+              <Button
+                unstyled
                 key={kind}
                 aria-pressed={kind === filter}
                 onClick={() => setFilter(kind)}
@@ -246,7 +247,7 @@ export function ObjectCollection({
                   : kind === "script"
                     ? "剧本"
                     : kindLabel[kind]}
-              </button>
+              </Button>
             ))}
           </div>
           <div className="library-controls">
@@ -274,7 +275,8 @@ export function ObjectCollection({
             )}
             <label className="search-field" title="查找标题或智能体产物正文">
               <Search />
-              <input
+              <Input
+                unstyled
                 aria-label="搜索内容"
                 placeholder="搜索内容"
                 value={query}
@@ -282,28 +284,30 @@ export function ObjectCollection({
                 onChange={(e) => setQuery(e.target.value)}
               />
               {query && (
-                <button aria-label="清除搜索" onClick={() => setQuery("")}>
+                <Button unstyled aria-label="清除搜索" onClick={() => setQuery("")}>
                   <X />
-                </button>
+                </Button>
               )}
             </label>
             <div className="layout-switch" role="group" aria-label="内容布局">
-              <button
+              <Button
+                unstyled
                 aria-label="卡片视图"
                 title="卡片视图"
                 aria-pressed={layout === "grid"}
                 onClick={() => setLayout("grid")}
               >
                 <LayoutGrid />
-              </button>
-              <button
+              </Button>
+              <Button
+                unstyled
                 aria-label="列表视图"
                 title="列表视图"
                 aria-pressed={layout === "list"}
                 onClick={() => setLayout("list")}
               >
                 <List />
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -338,16 +342,17 @@ export function ObjectCollection({
               {undo.mode === "rename" ? "已重命名" : "已设置项目"}：
               {undo.old.value.title}
             </span>
-            <button disabled={busy} onClick={() => void undoChange()}>
+            <Button unstyled disabled={busy} onClick={() => void undoChange()}>
               撤销
-            </button>
-            <button
+            </Button>
+            <Button
+              unstyled
               className="icon-button"
               aria-label="关闭操作提示"
               onClick={() => setUndo(null)}
             >
               <X />
-            </button>
+            </Button>
           </div>
         )}
         {error && (
@@ -357,13 +362,18 @@ export function ObjectCollection({
         )}
         {directory.error && (
           <p className="content-search-note" role="alert">
-            {directory.error} <button onClick={directory.retry}>重试</button>
+            {directory.error}{" "}
+            <Button unstyled onClick={directory.retry}>
+              重试
+            </Button>
           </p>
         )}
         {directory.searchError && (
           <p className="content-search-note" role="alert">
             {directory.searchError}{" "}
-            <button onClick={directory.retry}>重试</button>
+            <Button unstyled onClick={directory.retry}>
+              重试
+            </Button>
           </p>
         )}
         <div className={layout === "grid" ? "artifact-grid" : "artifact-list"}>
@@ -375,7 +385,8 @@ export function ObjectCollection({
               const script = entry.value;
               return (
                 <article className="artifact-card" key={script.id}>
-                  <button
+                  <Button
+                    unstyled
                     className="artifact-card-open"
                     aria-label={`打开内容：${script.title}`}
                     onClick={() => onOpen(script.id)}
@@ -401,7 +412,7 @@ export function ObjectCollection({
                         )}
                       </time>
                     </div>
-                  </button>
+                  </Button>
                   <div className="content-item-actions" key="content-actions">
                     <ComposerOptions
                       label={`内容操作：${script.title}`}
@@ -440,7 +451,8 @@ export function ObjectCollection({
                   : null;
               return (
                 <article className="artifact-card" key={a.id}>
-                  <button
+                  <Button
+                    unstyled
                     className="artifact-card-open"
                     onClick={() => onOpen(a.id)}
                     aria-label={`打开内容：${a.title}`}
@@ -482,16 +494,17 @@ export function ObjectCollection({
                         })}
                       </time>
                     </div>
-                  </button>
+                  </Button>
                   <div className="content-item-actions" key="content-actions">
-                    <button
+                    <Button
+                      unstyled
                       className="icon-button"
                       aria-label={`让智能体处理：${a.title}`}
                       title="让智能体处理"
                       onClick={() => onCompose(a.id)}
                     >
                       <MessageSquareText />
-                    </button>
+                    </Button>
                     <ComposerOptions
                       label={`内容操作：${a.title}`}
                       menuLabel="内容操作"
@@ -519,7 +532,8 @@ export function ObjectCollection({
               const p = entry.value;
               return (
                 <article className="artifact-card" key={p.contentId ?? p.id}>
-                  <button
+                  <Button
+                    unstyled
                     className="artifact-card-open"
                     aria-label={`打开内容：${p.title}`}
                     onClick={() => onOpen(p.id)}
@@ -546,7 +560,7 @@ export function ObjectCollection({
                         })}
                       </time>
                     </div>
-                  </button>
+                  </Button>
                   <div className="content-item-actions" key="content-actions">
                     <ComposerOptions
                       label={`内容操作：${p.title}`}
@@ -583,7 +597,8 @@ export function ObjectCollection({
                 : null;
             return (
               <article className="artifact-card" key={a.id}>
-                <button
+                <Button
+                  unstyled
                   className="artifact-card-open"
                   onClick={() => onOpen(a.id)}
                   aria-label={`打开内容：${a.title}`}
@@ -616,32 +631,34 @@ export function ObjectCollection({
                       })}
                     </time>
                   </div>
-                </button>
+                </Button>
                 {tasks.length > 0 && (
                   <div className="content-related">
                     <span>来自事项</span>
                     {tasks.slice(0, 1).map((task) => (
-                      <button
+                      <Button
+                        unstyled
                         key={task.id}
                         onClick={() => onOpen(task.id)}
                         title={task.title}
                       >
                         <span>{task.title}</span>
                         <ArrowRight />
-                      </button>
+                      </Button>
                     ))}
                     {tasks.length > 1 && <span>等 {tasks.length} 项</span>}
                   </div>
                 )}
                 <div className="content-item-actions" key="content-actions">
-                  <button
+                  <Button
+                    unstyled
                     className="icon-button"
                     aria-label={`让智能体处理：${a.title}`}
                     title="让智能体处理"
                     onClick={() => onCompose(a.id)}
                   >
                     <MessageSquareText />
-                  </button>
+                  </Button>
                   <ComposerOptions
                     label={`内容操作：${a.title}`}
                     menuLabel="内容操作"
@@ -685,7 +702,7 @@ export function ObjectCollection({
                   : "这个范围内还没有内容"
               }
               action={
-                (scope !== "all" || query || filter !== "all") ? (
+                query || filter !== "all" || (catalog && scope !== "all") ? (
                   <Button
                     variant="outline"
                     size="sm"
@@ -697,7 +714,15 @@ export function ObjectCollection({
                   >
                     显示全部内容
                   </Button>
-                ) : undefined
+                ) : (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => onCreate("document")}
+                  >
+                    起草文档
+                  </Button>
+                )
               }
             />
           )}

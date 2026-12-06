@@ -6,7 +6,7 @@ import type {
   ConversationSearchHit,
 } from "../../../packages/core/src/conversation-search.js";
 import { searchPreview } from "./document-presentation.js";
-import { Dialog } from "./components/ui/index.js";
+import { Button, Dialog, Input } from "./components/ui/index.js";
 
 /** Disposable, identity-bound read task. Does not write a draft, select a
  * Session, subscribe to output, or treat a bounded page as all history. */
@@ -160,25 +160,30 @@ export function ConversationSearch({
       }}
       onKeyDown={(e) => {
         if (
-          e.target !== input.current ||
           e.nativeEvent.isComposing ||
-          e.keyCode === 229
+          e.keyCode === 229 ||
+          e.target instanceof HTMLSelectElement
         )
           return;
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          if (!result?.hits.length) return;
           e.preventDefault();
           const next = Math.max(
             0,
             Math.min(
-              (result?.hits.length ?? 0) - 1,
+              result.hits.length - 1,
               selected + (e.key === "ArrowDown" ? 1 : -1),
             ),
           );
           setSelected(next);
-          dialog.current
-            ?.querySelector(`[data-search-index="${next}"]`)
-            ?.scrollIntoView({ block: "nearest" });
-        } else if (e.key === "Enter") {
+          const target = dialog.current?.querySelector<HTMLElement>(
+            `[data-search-index="${next}"]`,
+          );
+          target?.scrollIntoView({ block: "nearest" });
+          if (e.target !== input.current) {
+            target?.focus({ preventScroll: true });
+          }
+        } else if (e.key === "Enter" && e.target === input.current) {
           e.preventDefault();
           open(result?.hits[selected]);
         }
@@ -187,7 +192,8 @@ export function ConversationSearch({
       <div className="conversation-search-heading">
         <label className="search-field">
           <Search aria-hidden="true" />
-          <input
+          <Input
+            unstyled
             ref={input}
             aria-label="查找当前对话"
             placeholder="查找当前对话…"
@@ -213,10 +219,12 @@ export function ConversationSearch({
           <ul aria-label="对话查找结果">
             {result.hits.map((hit, index) => (
               <li key={hit.messageId}>
-                <button
-                  type="button"
+                <Button
+                  unstyled
                   data-search-index={index}
                   data-selected={index === selected}
+                  onPointerEnter={() => setSelected(index)}
+                  onFocus={() => setSelected(index)}
                   onClick={() => open(hit)}
                 >
                   {hit.kind === "input" ? (
@@ -244,7 +252,7 @@ export function ConversationSearch({
                       </time>
                     </small>
                   </span>
-                </button>
+                </Button>
               </li>
             ))}
           </ul>
@@ -257,25 +265,25 @@ export function ConversationSearch({
               : "当前对话没有匹配的消息。"}
           </p>
         )}
-        {result?.nextCursor && (
-          <button
-            type="button"
+        {result?.nextCursor && !error && (
+          <Button
+            unstyled
             className="conversation-search-more"
             disabled={loading}
             onClick={() => setPage((value) => value + 1)}
           >
             继续查找更早消息
-          </button>
+          </Button>
         )}
         {error && (
-          <button
-            type="button"
+          <Button
+            variant="link"
             className="text-button"
             disabled={loading}
             onClick={() => setPage((value) => value + 1)}
           >
             重试查找
-          </button>
+          </Button>
         )}
       </div>
     </Dialog>

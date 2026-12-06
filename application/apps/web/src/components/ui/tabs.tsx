@@ -27,9 +27,10 @@ export function Tabs({
 
 export function TabsList({
   className,
+  unstyled = false,
   onKeyDown,
   ...props
-}: ComponentPropsWithRef<"div">) {
+}: ComponentPropsWithRef<"div"> & { unstyled?: boolean }) {
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     onKeyDown?.(event);
     if (event.defaultPrevented) return;
@@ -41,10 +42,14 @@ export function TabsList({
     if (!tabs.length) return;
     const currentIndex = tabs.indexOf(document.activeElement as HTMLButtonElement);
     if (currentIndex < 0) return;
+    const vertical =
+      event.currentTarget.getAttribute("aria-orientation") === "vertical";
+    const nextKey = vertical ? "ArrowDown" : "ArrowRight";
+    const prevKey = vertical ? "ArrowUp" : "ArrowLeft";
     let nextIndex = -1;
-    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+    if (event.key === nextKey) {
       nextIndex = (currentIndex + 1) % tabs.length;
-    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+    } else if (event.key === prevKey) {
       nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
     } else if (event.key === "Home") {
       nextIndex = 0;
@@ -61,10 +66,14 @@ export function TabsList({
       role="tablist"
       data-slot="tabs-list"
       onKeyDown={handleKeyDown}
-      className={cn(
-        "inline-flex items-center gap-0.5 rounded-control border border-border bg-surface-subtle p-0.5 min-w-0 max-w-full overflow-x-auto",
-        className,
-      )}
+      className={
+        unstyled
+          ? className
+          : cn(
+              "inline-flex items-center gap-0.5 rounded-control border border-border bg-surface-subtle p-0.5 min-w-0 max-w-full overflow-x-auto",
+              className,
+            )
+      }
       {...props}
     />
   );
@@ -74,9 +83,14 @@ export function TabsTrigger({
   className,
   active,
   value,
+  unstyled = false,
   type = "button",
   ...props
-}: ComponentPropsWithRef<"button"> & { active?: boolean; value?: string }) {
+}: ComponentPropsWithRef<"button"> & {
+  active?: boolean;
+  value?: string;
+  unstyled?: boolean;
+}) {
   const idPrefix = useContext(TabsContext);
   const triggerId =
     props.id ?? (idPrefix && value ? `${idPrefix}-tab-${value}` : undefined);
@@ -93,14 +107,18 @@ export function TabsTrigger({
       tabIndex={active === false ? -1 : 0}
       data-slot="tabs-trigger"
       data-state={active ? "active" : "inactive"}
-      className={cn(
-        "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 py-1 text-[12px] font-medium transition-colors duration-100",
-        "min-h-[28px] [@media(pointer:coarse)]:min-h-[44px]",
-        active
-          ? "bg-canvas text-foreground shadow-small"
-          : "text-muted-foreground hover:text-foreground hover:bg-hover/60",
-        className,
-      )}
+      className={
+        unstyled
+          ? className
+          : cn(
+              "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 py-1 text-[12px] font-medium transition-colors duration-100",
+              "min-h-[28px] [@media(pointer:coarse)]:min-h-[44px]",
+              active
+                ? "bg-canvas text-foreground shadow-small"
+                : "text-muted-foreground hover:text-foreground hover:bg-hover/60",
+              className,
+            )
+      }
       {...props}
     />
   );

@@ -34,6 +34,7 @@ import {
   positionTextQuote,
   textQuoteRegion,
 } from "./text-quote-layout.js";
+import { Button, Textarea } from "./components/ui/index.js";
 
 type CommentPoint = QuotePoint & { above?: boolean; start?: boolean };
 const markerSize = 18;
@@ -464,17 +465,17 @@ export function TextQuoteProvider({
                 aria-label="选文操作"
                 onPointerDown={(e) => e.preventDefault()}
               >
-                <button
-                  type="button"
+                <Button
+                  unstyled
                   disabled={disabled}
                   onClick={() => comment(offer)}
                 >
                   <MessageSquarePlus size={15} />
                   加入对话
-                </button>
+                </Button>
                 {!discussionDisabled && (
-                  <button
-                    type="button"
+                  <Button
+                    unstyled
                     onClick={() => {
                       onDiscuss?.(offer);
                       setOffer(null);
@@ -483,13 +484,14 @@ export function TextQuoteProvider({
                   >
                     <MessageCircle size={15} />
                     讨论
-                  </button>
+                  </Button>
                 )}
               </div>
             )}
             {discussionPanel}
             {markers.map((m) => (
-              <button
+              <Button
+                unstyled
                 data-quote-ui="true"
                 key={m.id}
                 className="text-quote-marker"
@@ -510,7 +512,7 @@ export function TextQuoteProvider({
                 }}
               >
                 {m.index + 1}
-              </button>
+              </Button>
             ))}
             {quote && editing && (
               <div
@@ -526,7 +528,8 @@ export function TextQuoteProvider({
                   }
                 }}
               >
-                <textarea
+                <Textarea
+                  unstyled
                   key={quote.id}
                   autoFocus
                   rows={2}
@@ -590,8 +593,8 @@ export function TextQuoteDrafts({
       {quotes.map((q, index) => (
         <div className="text-quote-chip" key={q.id}>
           {q.discussionReply ? (
-            <button
-              type="button"
+            <Button
+              unstyled
               className="text-quote-reply"
               title={q.discussionReply.text}
               aria-label={`查看引用 ${index + 1} 的原文和讨论回复`}
@@ -601,20 +604,20 @@ export function TextQuoteDrafts({
               <span>
                 {q.discussionReply.text.trimStart().split("\n", 1)[0]}
               </span>
-            </button>
+            </Button>
           ) : (
             <>
-              <button
-                type="button"
+              <Button
+                unstyled
                 className="text-quote-source"
                 title={`查看原文 · ${quoteSourceLabel(q.source)}${q.draft ? " · 编辑中" : ""}`}
                 aria-label={`查看引用 ${index + 1} 的原文`}
                 onClick={() => actions?.open(q.id)}
               >
                 <span className="text-quote-number">{index + 1}</span>
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                unstyled
                 className="text-quote-edit"
                 disabled={disabled}
                 title={`${quoteSourceLabel(q.source)}${q.draft ? " · 编辑中" : ""}\n${q.text}${q.comment ? `\n${q.comment}` : ""}`}
@@ -631,18 +634,18 @@ export function TextQuoteDrafts({
                     aria-label="已评论"
                   />
                 )}
-              </button>
+              </Button>
             </>
           )}
-          <button
-            type="button"
+          <Button
+            unstyled
             className="text-quote-remove"
             disabled={disabled}
             aria-label={`移除引用 ${index + 1}`}
             onClick={() => actions?.remove(q.id)}
           >
             <X size={13} />
-          </button>
+          </Button>
         </div>
       ))}
     </div>
@@ -785,8 +788,8 @@ function SentTextQuote({
           if (!entry.current?.contains(event.relatedTarget)) deferClose();
         }}
       >
-        <button
-          type="button"
+        <Button
+          unstyled
           className="sent-text-quote"
           ref={trigger}
           title={`查看原文 · ${quoteSourceLabel(quote.source)}`}
@@ -806,9 +809,9 @@ function SentTextQuote({
             <span>{quote.discussionReply?.text ?? quote.text}</span>
           </span>
           <ArrowUpLeft size={14} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          unstyled
           className="sent-text-quote-preview-toggle"
           aria-label={`阅读引用 ${index + 1} 的全文`}
           aria-expanded={open}
@@ -820,7 +823,7 @@ function SentTextQuote({
           }}
         >
           全文
-        </button>
+        </Button>
       </div>
       <div
         id={id}
@@ -843,13 +846,13 @@ function SentTextQuote({
       >
         <header>
           <small>{quoteSourceLabel(quote.source)}</small>
-          <button
-            type="button"
+          <Button
+            unstyled
             aria-label="关闭引用全文"
             onClick={closeToTrigger}
           >
             <X size={14} aria-hidden="true" />
-          </button>
+          </Button>
         </header>
         <div className="sent-text-quote-preview-text">{quote.text}</div>
         {quote.discussionReply && (

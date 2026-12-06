@@ -54,7 +54,8 @@ function ObjectiveHeading({
   return (
     <div className="subject-objective-row">
       <Tooltip label={title} className="subject-objective-preview">
-        <button
+        <Button
+          unstyled
           className="subject-objective-heading"
           aria-expanded={open}
           onClick={onToggle}
@@ -65,7 +66,7 @@ function ObjectiveHeading({
             <small>{status}</small>
           </span>
           {open ? <ChevronDown /> : <ChevronRight />}
-        </button>
+        </Button>
       </Tooltip>
       <span className="subject-objective-actions">
         {supplement}
@@ -277,7 +278,8 @@ export function SubjectObjectives({
                     : "暂停目标"
                 }
               >
-                <button
+                <Button
+                  unstyled
                   className="icon-button"
                   data-size="icon-xs"
                   aria-label={
@@ -294,14 +296,15 @@ export function SubjectObjectives({
                   ) : (
                     <Pause />
                   )}
-                </button>
+                </Button>
               </Tooltip>
             ) : undefined
           }
           supplement={
             goal.pendingUserInput && onReplyObjective ? (
               <Tooltip label="补充 · 有待答问题">
-                <button
+                <Button
+                  unstyled
                   type="button"
                   className="icon-button needs-input"
                   ref={observeSupplementAttention}
@@ -311,7 +314,7 @@ export function SubjectObjectives({
                   onClick={() => onReplyObjective(goal, threads)}
                 >
                   <MessageSquarePlus />
-                </button>
+                </Button>
               </Tooltip>
             ) : undefined
           }
@@ -356,7 +359,8 @@ export function SubjectObjectives({
                   label={thread.title}
                   className="subject-objective-preview"
                 >
-                  <button
+                  <Button
+                    unstyled
                     className="subject-objective-execution"
                     data-thread-id={thread.id}
                     aria-label={`${thread.title} · ${status.label}`}
@@ -376,7 +380,7 @@ export function SubjectObjectives({
                       <small>{status.label}</small>
                     </span>
                     <ChevronRight />
-                  </button>
+                  </Button>
                 </Tooltip>
               );
             })}

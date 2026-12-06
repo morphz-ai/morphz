@@ -317,6 +317,7 @@ export function createExchangeSubmissionCommands({
         ? branch.continuationSource
         : undefined;
     if (!original && !source) {
+      if (rightInspector.mode === "overlay") closeInspector();
       showInput();
       setInputErrors((old) => ({
         ...old,

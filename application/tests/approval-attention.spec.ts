@@ -317,3 +317,235 @@ test("审批在外层和授权页可见，旧消息不必在当前页；状态�
   await expect(await openInput(page)).toHaveValue(draft);
   expect(mutations).toEqual([]);
 });
+
+test("审批结果未确认后核对最新状态按审批 ID 点读，区分仍待批、失败与已解决，并同步授权列表与角标", async ({
+  page,
+}) => {
+  const stamp = "2026-10-25T06:04:21Z";
+  const runtime: ConversationRuntime = {
+    ...disconnectedRuntime,
+    configured: true,
+    connected: true,
+    activity: { available: true, truncated: false, threads: [] },
+    attention: { available: true, approvals: [] },
+  };
+  const f = await mockPlatformConversation(page, () => ({
+    inputs: [],
+    runtime,
+  }));
+  const thread = {
+    ...f.scope,
+    id: "TEST-recheck-thread",
+    kind: "execution",
+    inputId: "old-input",
+    rootId: "recheck-root",
+    sessionId: "TEST-recheck-session",
+    contextId: "TEST-recheck-context",
+    title: "TEST 审批核对任务",
+    phase: "waiting",
+    waitKinds: ["thread"],
+    lifecycle: "open",
+    revision: 1,
+    updatedAt: stamp,
+  };
+  const approvalEntry = {
+    scope: {
+      ...f.scope,
+      artifactId: null,
+      inputId: "old-input",
+      threadId: thread.id,
+    },
+    approval: {
+      fingerprint: "a".repeat(64),
+      requested_at: stamp,
+      request: {
+        approval_id: "TEST-recheck-approval",
+        session_id: thread.sessionId,
+        context_id: thread.contextId,
+        thread_id: thread.id,
+        root_turn_id: thread.rootId,
+        justification: "TEST 需要按审批 ID 点读核对的最新请求。",
+        action: { command: "TEST synthetic recheck command" },
+        requested: { filesystem_write: ["/TEST"] },
+      },
+    },
+  };
+  runtime.activity!.threads.push(thread);
+  runtime.attention!.approvals.push(approvalEntry);
+
+  const bootOrNavRequests: string[] = [];
+  let bootstrapCount = 0;
+  let runtimeNavCount = 0;
+  let bootOrNavInFlight = 0;
+  const isBootOrNav = (url: string) => {
+    const pathname = new URL(url).pathname;
+    return (
+      pathname === "/api/platform/bootstrap" ||
+      pathname === "/api/platform/runtime-navigation" ||
+      pathname === "/api/platform/conversations/navigation"
+    );
+  };
+  page.on("request", (request) => {
+    if (!isBootOrNav(request.url())) return;
+    const pathname = new URL(request.url()).pathname;
+    bootOrNavInFlight += 1;
+    bootOrNavRequests.push(pathname);
+    if (pathname === "/api/platform/bootstrap") bootstrapCount += 1;
+    if (pathname === "/api/platform/runtime-navigation") runtimeNavCount += 1;
+  });
+  const onSettled = (request: { url(): string }) => {
+    if (isBootOrNav(request.url())) bootOrNavInFlight -= 1;
+  };
+  page.on("requestfinished", onSettled);
+  page.on("requestfailed", onSettled);
+
+  let controlCalls = 0;
+  await page.route("**/api/executions/control", async (route) => {
+    controlCalls += 1;
+    await route.fulfill({
+      status: 502,
+      json: { message: "结果未确认，请查看最新执行状态；不要重复批准。" },
+    });
+  });
+
+  const listSnapshotCalls: string[] = [];
+  await page.route("**/api/executions?*", async (route) => {
+    listSnapshotCalls.push(route.request().url());
+    await route.fulfill({
+      json: {
+        jobs: [],
+        approvals: [],
+        limit: 100,
+        nextApprovalCursor: null,
+      },
+    });
+  });
+
+  let approvalMode: "pending" | "error" | "resolved" = "pending";
+  const approvalReads: {
+    approvalId: string | null;
+    threadId: string | null;
+  }[] = [];
+  await page.route("**/api/executions/approval?*", async (route) => {
+    const url = new URL(route.request().url());
+    approvalReads.push({
+      approvalId: url.searchParams.get("approvalId"),
+      threadId: url.searchParams.get("threadId"),
+    });
+    if (approvalMode === "error") {
+      await route.fulfill({
+        status: 502,
+        json: { message: "未能核对审批状态，请稍后重试。" },
+      });
+      return;
+    }
+    if (approvalMode === "pending") {
+      await route.fulfill({
+        json: {
+          status: "pending",
+          approval: approvalEntry.approval,
+        },
+      });
+      return;
+    }
+    await route.fulfill({
+      json: {
+        status: "resolved",
+        approval: null,
+      },
+    });
+  });
+
+  await page.goto("/");
+  await openExecutionPanel(page);
+  const panel = page.getByRole("complementary", {
+    name: "Morphz 信息",
+    exact: true,
+  });
+  const permissionTab = panel.getByRole("tab", { name: "授权", exact: true });
+  await expect(permissionTab.locator(".subject-approval-count")).toHaveText(
+    "1",
+  );
+  await permissionTab.click();
+  const card = panel.locator('[data-approval-id="TEST-recheck-approval"]');
+  await expect(card).toBeVisible();
+
+  const bootsBeforeDecide = bootstrapCount;
+  const navsBeforeDecide = runtimeNavCount;
+  await card.getByRole("button", { name: "仅允许这一次", exact: true }).click();
+  await expect.poll(() => controlCalls).toBe(1);
+  const recheckButton = card.getByRole("button", {
+    name: "核对最新状态",
+    exact: true,
+  });
+  await expect(recheckButton).toBeEnabled();
+  await expect(
+    card.getByRole("button", { name: "仅允许这一次", exact: true }),
+  ).toBeDisabled();
+  await expect
+    .poll(
+      () =>
+        bootstrapCount > bootsBeforeDecide &&
+        runtimeNavCount > navsBeforeDecide &&
+        bootOrNavInFlight === 0,
+    )
+    .toBe(true);
+  await page.waitForTimeout(50);
+  await expect.poll(() => bootOrNavInFlight).toBe(0);
+
+  bootOrNavRequests.length = 0;
+  approvalReads.length = 0;
+  listSnapshotCalls.length = 0;
+
+  // 1. Still pending (same fingerprint)
+  approvalMode = "pending";
+  await recheckButton.click();
+  await expect(
+    card.getByText("审批仍在等待处理，状态未变更。", { exact: true }),
+  ).toBeVisible();
+  expect(approvalReads).toEqual([
+    { approvalId: "TEST-recheck-approval", threadId: thread.id },
+  ]);
+  expect(listSnapshotCalls).toEqual([]);
+  expect(bootOrNavRequests).toEqual([]);
+  await expect(permissionTab.locator(".subject-approval-count")).toHaveText(
+    "1",
+  );
+  await expect(recheckButton).toBeVisible();
+
+  // 2. Point-read failure retains pending card & badge
+  approvalMode = "error";
+  await recheckButton.click();
+  await expect(
+    card.getByText("未能核对审批状态，请稍后重试。", { exact: true }),
+  ).toBeVisible();
+  await expect(permissionTab.locator(".subject-approval-count")).toHaveText(
+    "1",
+  );
+  await expect(
+    card.getByText("TEST 需要按审批 ID 点读核对的最新请求。", { exact: true }),
+  ).toBeVisible();
+
+  // 3. Resolved clears card, attention list, and tab badge, and stays gone across tab switch
+  approvalMode = "resolved";
+  await recheckButton.click();
+  await expect(
+    panel.getByText("审批已处理或已失效，不再需要操作。", { exact: true }),
+  ).toBeVisible();
+  await expect(panel.getByText("没有待审批请求", { exact: true })).toBeVisible();
+  await expect(permissionTab.locator(".subject-approval-count")).toHaveCount(
+    0,
+  );
+  await expect(card).toHaveCount(0);
+  expect(listSnapshotCalls).toEqual([]);
+  expect(bootOrNavRequests).toEqual([]);
+
+  // Switch away to 「活动」 and back to 「授权」: stale Host runtime cache must not resurrect it
+  await panel.getByRole("tab", { name: "活动", exact: true }).click();
+  await permissionTab.click();
+  await expect(permissionTab.locator(".subject-approval-count")).toHaveCount(
+    0,
+  );
+  await expect(card).toHaveCount(0);
+  await expect(panel.getByText("没有待审批请求", { exact: true })).toBeVisible();
+});

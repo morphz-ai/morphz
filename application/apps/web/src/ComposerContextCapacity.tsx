@@ -20,6 +20,7 @@ import {
   applicationIdentity,
 } from "./application-transport.js";
 import { ComposerOptions } from "./ComposerOptions.js";
+import { Button, Input, Slider } from "./components/ui/index.js";
 
 export function ComposerContextCapacity({
   scope,
@@ -404,8 +405,8 @@ export function ComposerContextCapacity({
             >
               <div className="composer-capacity-setting-title">
                 <label htmlFor={valueId}>最大上下文</label>
-                <button
-                  type="button"
+                <Button
+                  unstyled
                   className="composer-capacity-auto"
                   aria-pressed={draft.automatic}
                   disabled={!editable}
@@ -418,11 +419,11 @@ export function ComposerContextCapacity({
                   }
                 >
                   自动
-                </button>
+                </Button>
               </div>
               <div className="composer-capacity-input-row">
-                <input
-                  type="range"
+                <Slider
+                  unstyled
                   aria-label="最大上下文滑块"
                   min={rangeMin}
                   max={Math.max(1, rangeMax)}
@@ -436,7 +437,8 @@ export function ComposerContextCapacity({
                   onChange={(event) => change(event.target.value)}
                 />
                 <span className="composer-capacity-number">
-                  <input
+                  <Input
+                    unstyled
                     id={valueId}
                     aria-label="最大上下文 K"
                     type="number"
@@ -467,23 +469,23 @@ export function ComposerContextCapacity({
                   共享上限 · 下次请求生效
                 </span>
                 {blocked || state.error ? (
-                  <button
-                    type="button"
+                  <Button
+                    variant="link"
                     className="text-button"
                     onClick={refresh}
                     disabled={!online || saving}
                   >
                     重新读取
-                  </button>
+                  </Button>
                 ) : actual.canUpdate ? (
-                  <button
-                    type="button"
+                  <Button
+                    unstyled
                     className="composer-capacity-apply"
                     disabled={!editable || !valid || !dirty}
                     onClick={() => void apply()}
                   >
                     {saving ? "应用中…" : "应用"}
-                  </button>
+                  </Button>
                 ) : (
                   <span>只读</span>
                 )}
@@ -503,9 +505,9 @@ export function ComposerContextCapacity({
             </p>
           )}
           {!actual && state.key === key && state.error && online && (
-            <button type="button" className="text-button" onClick={refresh}>
+            <Button variant="link" className="text-button" onClick={refresh}>
               重新读取
-            </button>
+            </Button>
           )}
         </div>
       )}

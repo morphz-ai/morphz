@@ -12,6 +12,12 @@ import type {
 } from "../../../packages/core/src/user-input.js";
 import { userInputAnswerText } from "../../../packages/core/src/user-input.js";
 import { Tooltip } from "./ui/Tooltip.js";
+import {
+  Button,
+  Checkbox,
+  Radio,
+  Textarea,
+} from "./components/ui/index.js";
 
 export type UserInputDialogProps = {
   title: string;
@@ -68,7 +74,8 @@ export function UserInputDialog({
       (available && answerText !== null && answerText.length <= 30000));
   const singleQuestion = request.questions.length === 1;
   const send = (
-    <button
+    <Button
+      unstyled
       type="submit"
       className={`question-send${frozen ? " is-recheck" : ""}`}
       disabled={!canSend}
@@ -82,7 +89,7 @@ export function UserInputDialog({
         <ArrowUp size={18} aria-hidden="true" />
       )}
       {frozen && <span>核对投递</span>}
-    </button>
+    </Button>
   );
   function change(
     questionId: string,
@@ -140,14 +147,15 @@ export function UserInputDialog({
             {title}
           </span>
           <Tooltip label="关闭，稍后回复">
-            <button
+            <Button
+              unstyled
               type="button"
               className="icon-button"
               aria-label="关闭，稍后回复"
               onClick={onClose}
             >
               <X size={18} aria-hidden="true" />
-            </button>
+            </Button>
           </Tooltip>
         </header>
         <div className="user-input-composer-body" ref={body}>
@@ -195,18 +203,18 @@ export function UserInputDialog({
                               <small>{option.description}</small>
                             )}
                           </span>
-                          <input
-                            type={question.multi_select ? "checkbox" : "radio"}
-                            name={`${titleId}-${question.id}`}
-                            value={option.id}
-                            checked={selected}
-                            disabled={frozen}
-                            onChange={() =>
-                              change(
-                                question.id,
-                                {
-                                  selected_option_ids: question.multi_select
-                                    ? selected
+                          {question.multi_select ? (
+                            <Checkbox
+                              unstyled
+                              name={`${titleId}-${question.id}`}
+                              value={option.id}
+                              checked={selected}
+                              disabled={frozen}
+                              onChange={() =>
+                                change(
+                                  question.id,
+                                  {
+                                    selected_option_ids: selected
                                       ? answer!.selected_option_ids.filter(
                                           (id) => id !== option.id,
                                         )
@@ -214,13 +222,30 @@ export function UserInputDialog({
                                           ...(answer?.selected_option_ids ??
                                             []),
                                           option.id,
-                                        ]
-                                    : [option.id],
-                                },
-                                !question.multi_select,
-                              )
-                            }
-                          />
+                                        ],
+                                  },
+                                  false,
+                                )
+                              }
+                            />
+                          ) : (
+                            <Radio
+                              unstyled
+                              name={`${titleId}-${question.id}`}
+                              value={option.id}
+                              checked={selected}
+                              disabled={frozen}
+                              onChange={() =>
+                                change(
+                                  question.id,
+                                  {
+                                    selected_option_ids: [option.id],
+                                  },
+                                  true,
+                                )
+                              }
+                            />
+                          )}
                         </label>
                       );
                     })}
@@ -234,7 +259,8 @@ export function UserInputDialog({
                     {inputLabel}
                   </label>
                   {!!answer?.selected_option_ids.length && (
-                    <button
+                    <Button
+                      unstyled
                       type="button"
                       className="user-input-clear"
                       disabled={frozen}
@@ -243,11 +269,12 @@ export function UserInputDialog({
                       }
                     >
                       取消选择
-                    </button>
+                    </Button>
                   )}
                 </div>
                 <div className="question-answer-row">
-                  <textarea
+                  <Textarea
+                    unstyled
                     id={textId}
                     rows={1}
                     placeholder={options.length ? "补充回答…" : "输入回答…"}

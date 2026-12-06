@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { Mic, Square } from "lucide-react";
 import { ComposerActionBar } from "../../apps/web/src/ComposerActionBar.js";
+import { Button } from "../../apps/web/src/components/ui/index.js";
 
 // Actual main.tsx CSS imports are inserted here by the isolated test server.
 // No App, Client, microphone, provider, Runtime, profile or input submission.
@@ -65,7 +66,8 @@ function Fixture() {
                   </button>
                 }
                 microphone={
-                  <button
+                  <Button
+                    unstyled
                     className="icon-button"
                     aria-label="语音输入"
                     aria-pressed={speechRecording}
@@ -81,7 +83,7 @@ function Fixture() {
                     onClick={inputTools.toggleDictation}
                   >
                     {speechRecording ? <Square /> : <Mic />}
-                  </button>
+                  </Button>
                 }
                 send={
                   <button className="send" aria-label="发送输入">

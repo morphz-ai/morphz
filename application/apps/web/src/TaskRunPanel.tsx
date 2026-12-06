@@ -4,6 +4,7 @@ import type { WorkspaceClient } from "./client.js";
 import { ExecutionDialog } from "./ExecutionDialog.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { useTaskRunPanel } from "./features/tasks/useTaskRunPanel.js";
+import { Button } from "./components/ui/index.js";
 
 export function TaskRunPanel({
   artifact,
@@ -82,30 +83,33 @@ export function TaskRunPanel({
           ) : (
             <>
               {primary && (
-                <button
+                <Button
+                  unstyled
                   className="task-primary-action"
                   disabled={primary.disabled}
                   title={primary.title}
                   onClick={primary.onSelect}
                 >
                   {primary.label}
-                </button>
+                </Button>
               )}
               {active && run && (
-                <button
+                <Button
+                  unstyled
                   disabled={busy || !connected || run.stopRequested}
                   onClick={stopCurrentRun}
                 >
                   {run.stopRequested ? status.label : "停止"}
-                </button>
+                </Button>
               )}
               {active && !run && (
-                <button
+                <Button
+                  unstyled
                   disabled={busy || !connected}
                   onClick={withdrawArrangement}
                 >
                   撤回安排
-                </button>
+                </Button>
               )}
             </>
           )}
@@ -155,9 +159,9 @@ export function TaskRunPanel({
             </blockquote>
           ))}
           {canRespond && !beforeMore && (
-            <button className="task-result-action" onClick={onRespond}>
+            <Button unstyled className="task-result-action" onClick={onRespond}>
               提交结果并完成
-            </button>
+            </Button>
           )}
         </>
       ) : (
@@ -169,9 +173,9 @@ export function TaskRunPanel({
             <div className="task-dependency-actions">
               <span>等待前置事项</span>
               {dependencies.map((a) => (
-                <button key={a.taskId} onClick={() => onOpen?.(a.taskId)}>
+                <Button unstyled key={a.taskId} onClick={() => onOpen?.(a.taskId)}>
                   {a.title}
-                </button>
+                </Button>
               ))}
             </div>
           )}
@@ -186,12 +190,13 @@ export function TaskRunPanel({
                 !run.sourceStopped &&
                 (["queued", "paused"].includes(run.record.status) ||
                   run.hasSourceWatch) && (
-                  <button
+                  <Button
+                    unstyled
                     disabled={busy || !connected}
                     onClick={toggleFutureTriggers}
                   >
                     {run.paused ? "恢复后续触发" : "暂停后续触发"}
-                  </button>
+                  </Button>
                 )}
             </details>
           )}

@@ -871,6 +871,13 @@ export class HttpApplicationClient {
           query({ ...executionReadQuery(p.scope), jobId: p.jobId });
         break;
       }
+      case "execution.approval": {
+        const p = fields(params);
+        path =
+          "/api/executions/approval?" +
+          query({ ...executionReadQuery(p.scope), approvalId: p.approvalId });
+        break;
+      }
       case "execution.result": {
         const p = fields(params);
         path =

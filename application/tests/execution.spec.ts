@@ -347,6 +347,7 @@ test("执行面板显示真实协议状态，批准只限单次，停止不会�
     })
     .toBeLessThan(2);
   await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
   for (const width of [760, 390, 320]) {
     await page.setViewportSize({ width, height: 800 });
     await openInput(page);

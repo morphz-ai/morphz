@@ -1,14 +1,12 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronDown, MessagesSquare, Shield, Target } from "lucide-react";
 import {
   reusableApprovalScopes,
   type ExecutionApprovalControl,
+  type ExecutionAttention,
+  type ExecutionSnapshot,
 } from "../../../packages/core/src/execution.js";
 import { ComposerOptions } from "./ComposerOptions.js";
-import type {
-  ExecutionAttention,
-  ExecutionSnapshot,
-} from "../../../packages/core/src/execution.js";
 import type { WorkspaceClient } from "./client.js";
 import {
   Button,
@@ -120,21 +118,97 @@ export function ApprovalCard({
   available,
   origin,
   onInspect,
+  onRecheckNotice,
 }: {
   entry: ExecutionAttention["approvals"][number];
   client: WorkspaceClient;
   available: boolean;
   origin?: string;
   onInspect?: () => void;
+  onRecheckNotice?: (message: string) => void;
 }) {
   const [notice, setNotice] = useState("");
   const [locked, setLocked] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [rechecked, setRechecked] = useState<
+    | { kind: "resolved" }
+    | { kind: "updated"; approval: ExecutionSnapshot["approvals"][number] }
+    | null
+  >(null);
   const submitted = useRef(false);
-  const { approval, scope } = entry;
+  const recheckAbort = useRef<AbortController | null>(null);
+  const { approval: initialApproval, scope } = entry;
+  const approval =
+    rechecked?.kind === "updated" ? rechecked.approval : initialApproval;
+  const reconciled = rechecked?.kind === "resolved";
+  const identity = `${scope.projectId}:${scope.artifactId ?? ""}:${scope.conversationId ?? ""}:${scope.inputId ?? ""}:${scope.threadId ?? ""}:${initialApproval.request.approval_id}:${initialApproval.fingerprint}`;
+  useEffect(() => {
+    setRechecked(null);
+    setChecking(false);
+    return () => {
+      recheckAbort.current?.abort();
+      recheckAbort.current = null;
+    };
+  }, [identity]);
   const previouslySubmitted = client.approvalSubmitted(
     approval.request.approval_id,
     approval.fingerprint,
   );
+  async function recheck() {
+    if (checking) return;
+    recheckAbort.current?.abort();
+    const controller = new AbortController();
+    recheckAbort.current = controller;
+    setChecking(true);
+    try {
+      const {
+        jobCursor: _jobCursor,
+        approvalCursor: _approvalCursor,
+        ...checkScope
+      } = scope;
+      const result = await client.executionApproval(
+        checkScope,
+        approval.request.approval_id,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      if (result.status === "resolved") {
+        const message = "审批已处理或已失效，不再需要操作。";
+        setRechecked({ kind: "resolved" });
+        setNotice(message);
+        onRecheckNotice?.(message);
+        return;
+      }
+      if (result.approval.fingerprint === approval.fingerprint) {
+        setRechecked(
+          approval === initialApproval
+            ? null
+            : { kind: "updated", approval: result.approval },
+        );
+        setNotice("审批仍在等待处理，状态未变更。");
+        onRecheckNotice?.("");
+        return;
+      }
+      const message = "审批状态已更新，请核对最新请求。";
+      setRechecked({ kind: "updated", approval: result.approval });
+      setLocked(false);
+      submitted.current = false;
+      setNotice(message);
+      onRecheckNotice?.(message);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setNotice(
+        error instanceof Error
+          ? error.message
+          : "核对最新状态失败，请稍后重试。",
+      );
+    } finally {
+      if (recheckAbort.current === controller) {
+        recheckAbort.current = null;
+        setChecking(false);
+      }
+    }
+  }
   async function decide(action: ExecutionApprovalControl) {
     if (submitted.current || !available) return;
     submitted.current = true;
@@ -173,25 +247,37 @@ export function ApprovalCard({
             </small>
           )}
           {onInspect && (
-            <button data-size="sm" onClick={onInspect}>
+            <Button unstyled data-size="sm" onClick={onInspect}>
               查看执行
-            </button>
+            </Button>
           )}
         </div>
       )}
-      <ApprovalDetails approval={approval} />
-      {!available && <p role="status">审批状态待确认，暂不能操作。</p>}
+      {!reconciled && <ApprovalDetails approval={approval} />}
+      {!reconciled && !available && <p role="status">审批状态待确认，暂不能操作。</p>}
       {notice && <p role="status">{notice}</p>}
-      {!notice && previouslySubmitted && (
+      {!reconciled && !notice && previouslySubmitted && (
         <p role="status">已提交本次决定，等待最新状态确认。</p>
       )}
-      <div className="execution-actions approval-actions">
-        <ApprovalActions
-          approval={approval}
-          disabled={!available || locked || previouslySubmitted}
-          onDecide={decide}
-        />
-      </div>
+      {!reconciled && (
+        <div className="execution-actions approval-actions">
+          <ApprovalActions
+            approval={approval}
+            disabled={!available || locked || previouslySubmitted}
+            onDecide={decide}
+          />
+          {(locked || previouslySubmitted) && (
+            <Button
+              unstyled
+              data-size="sm"
+              disabled={checking}
+              onClick={() => void recheck()}
+            >
+              {checking ? "正在核对…" : "核对最新状态"}
+            </Button>
+          )}
+        </div>
+      )}
     </section>
   );
 }
@@ -221,22 +307,24 @@ export function ApprovalActions({
   });
   return (
     <>
-      <button
+      <Button
+        unstyled
         data-size="sm"
         disabled={disabled}
         onClick={() => void onDecide(action("deny"))}
       >
         拒绝
-      </button>
+      </Button>
       <div className="approval-allow" role="group" aria-label="允许操作">
-        <button
+        <Button
+          unstyled
           data-size="sm"
           aria-label="仅允许这一次"
           disabled={disabled}
           onClick={() => void onDecide(action("allow-once"))}
         >
           允许一次
-        </button>
+        </Button>
         {scopes.length > 0 && (
           <ComposerOptions
             label="更多授权范围"

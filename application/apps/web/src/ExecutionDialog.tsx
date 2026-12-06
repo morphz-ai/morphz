@@ -96,9 +96,13 @@ export function ExecutionDialog({
                 : ""}
           </span>
           <Tooltip label="刷新执行记录">
-            <button aria-label="刷新执行记录" onClick={() => void refresh()}>
+            <Button
+              unstyled
+              aria-label="刷新执行记录"
+              onClick={() => void refresh()}
+            >
               <RefreshCw />
-            </button>
+            </Button>
           </Tooltip>
         </div>
       )}
@@ -268,7 +272,8 @@ export function ExecutionDialog({
                             <p>{executionResultSummary(result.text)}</p>
                           )}
                           {producedId && (
-                            <button
+                            <Button
+                              unstyled
                               onClick={() => {
                                 onOpen(producedId!);
                                 onClose();
@@ -282,7 +287,7 @@ export function ExecutionDialog({
                                   (entry) => entry.id === producedId,
                                 )?.title ??
                                 "打开成果"}
-                            </button>
+                            </Button>
                           )}
                           <ExecutionDataView
                             label="结果"

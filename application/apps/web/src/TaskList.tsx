@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Check,
@@ -39,7 +39,7 @@ import {
   type TaskArtifact,
 } from "./task-list.js";
 import { useObservedRead } from "./useObservedRead.js";
-import { Button, EmptyState } from "./components/ui/index.js";
+import { Button, EmptyState, Input, Select } from "./components/ui/index.js";
 
 export function TaskList({
   state,
@@ -94,6 +94,19 @@ export function TaskList({
     completed: boolean;
   } | null>(null);
   const undoButton = useRef<HTMLButtonElement>(null);
+  const listRoot = useRef<HTMLElement>(null);
+  const pendingBoardFocus = useRef<{
+    id: string;
+    targetStatus: string;
+    origin: HTMLElement;
+  } | null>(null);
+  const cancelBoardFocusWatch = useRef<(() => void) | null>(null);
+  function clearPendingBoardFocus() {
+    cancelBoardFocusWatch.current?.();
+    cancelBoardFocusWatch.current = null;
+    pendingBoardFocus.current = null;
+  }
+  useEffect(() => () => clearPendingBoardFocus(), []);
   useEffect(() => {
     const tick = () => setToday(localDay());
     const timer = setInterval(tick, 60000);
@@ -227,6 +240,23 @@ export function TaskList({
       ]
     : dateGroups.map((group) => ({ ...group, status: null }));
   const count = tasks.length;
+  useLayoutEffect(() => {
+    const target = pendingBoardFocus.current;
+    if (!target || !board || busy || edit.busy || !client.online) return;
+    const handle = listRoot.current?.querySelector<HTMLButtonElement>(
+      `[data-task-state="${target.targetStatus}"] [data-task-id="${CSS.escape(target.id)}"] .task-drag-handle`,
+    );
+    if (!handle || handle.disabled) return;
+    clearPendingBoardFocus();
+    const active = document.activeElement;
+    if (
+      active === null ||
+      active === document.body ||
+      active === target.origin
+    ) {
+      handle.focus({ preventScroll: true });
+    }
+  }, [board, busy, edit.busy, client.online, groups]);
   async function reorder(
     source: TaskArtifact,
     target: TaskArtifact | undefined,
@@ -343,7 +373,8 @@ export function TaskList({
     }
   }
   const ownerSelect = (
-    <select
+    <Select
+      unstyled
       aria-label="事项负责人筛选"
       value={options.owner}
       onChange={(e) =>
@@ -358,10 +389,11 @@ export function TaskList({
           {label}
         </option>
       ))}
-    </select>
+    </Select>
   );
   const statusSelect = (
-    <select
+    <Select
+      unstyled
       aria-label="事项状态筛选"
       value={options.status}
       onChange={(e) =>
@@ -376,10 +408,11 @@ export function TaskList({
           {label}
         </option>
       ))}
-    </select>
+    </Select>
   );
   const projectSelect = (
-    <select
+    <Select
+      unstyled
       aria-label="事项项目筛选"
       value={options.projectId ?? ""}
       onChange={(e) => onOptions({ ...options, projectId: e.target.value })}
@@ -399,12 +432,13 @@ export function TaskList({
             {p.kind === "inbox" ? "无项目" : p.title}
           </option>
         ))}
-    </select>
+    </Select>
   );
   const search = (
     <label className="search-field task-search">
       <Search aria-hidden="true" />
-      <input
+      <Input
+        unstyled
         aria-label="搜索事项"
         placeholder="搜索事项"
         maxLength={200}
@@ -415,6 +449,7 @@ export function TaskList({
   );
   return (
     <section
+      ref={listRoot}
       className={`collection matter-collection task-list${board ? " task-board" : ""}`}
       aria-label="事项列表"
     >
@@ -422,22 +457,24 @@ export function TaskList({
         createPortal(
           <div className="task-list-toolbar">
             <div className="task-view-tabs" role="group" aria-label="事项视图">
-              <button
+              <Button
+                unstyled
                 title="清单"
                 aria-label="清单视图"
                 aria-pressed={!board}
                 onClick={() => onOptions({ ...options, view: "list" })}
               >
                 <List />
-              </button>
-              <button
+              </Button>
+              <Button
+                unstyled
                 title="看板"
                 aria-label="看板视图"
                 aria-pressed={board}
                 onClick={() => onOptions({ ...options, view: "board" })}
               >
                 <Columns3 />
-              </button>
+              </Button>
             </div>
             <div className="task-list-wide">
               <div
@@ -446,7 +483,8 @@ export function TaskList({
                 aria-label="事项负责人"
               >
                 {Object.entries(taskOwners).map(([key, label]) => (
-                  <button
+                  <Button
+                    unstyled
                     key={key}
                     aria-pressed={options.owner === key}
                     onClick={() =>
@@ -457,7 +495,7 @@ export function TaskList({
                     }
                   >
                     {label}
-                  </button>
+                  </Button>
                 ))}
               </div>
               {search}
@@ -489,7 +527,8 @@ export function TaskList({
               />
             </div>
             <small className="task-list-count">{count} 项</small>
-            <button
+            <Button
+              unstyled
               className="secondary-action"
               aria-label="新建事项"
               title="新建事项"
@@ -497,32 +536,42 @@ export function TaskList({
             >
               <Plus />
               <span className="toolbar-action-label">新建</span>
-            </button>
+            </Button>
           </div>,
           toolbarTarget,
         )}
       {error && (
-        <p role="alert" className="task-list-error">
-          {error}
-        </p>
+        <div role="alert" className="task-list-error">
+          <span>{error}</span>
+          <Button
+            unstyled
+            className="icon-button"
+            aria-label="关闭错误提示"
+            onClick={() => setError("")}
+          >
+            <X />
+          </Button>
+        </div>
       )}
       {edit.feedback}
       {orderUndo && (
         <div className="task-completion-feedback" role="status">
           <span>已调整顺序</span>
-          <button
+          <Button
+            unstyled
             disabled={busy || !client.online}
             onClick={() => void undoOrder()}
           >
             撤销
-          </button>
-          <button
+          </Button>
+          <Button
+            unstyled
             className="icon-button"
             aria-label="关闭排序提示"
             onClick={() => setOrderUndo(null)}
           >
             <X />
-          </button>
+          </Button>
         </div>
       )}
       {undo && (
@@ -530,7 +579,8 @@ export function TaskList({
           <span>
             {undo.completed ? "已完成" : "已重新打开"}：{undo.title}
           </span>
-          <button
+          <Button
+            unstyled
             ref={undoButton}
             disabled={busy || !client.online}
             title="撤销事项状态，不会撤回已产生的后续执行或结果"
@@ -539,14 +589,15 @@ export function TaskList({
             }
           >
             撤销
-          </button>
-          <button
+          </Button>
+          <Button
+            unstyled
             className="icon-button"
             aria-label="关闭完成提示"
             onClick={() => setUndo(null)}
           >
             <X />
-          </button>
+          </Button>
         </div>
       )}
       <div className={board ? "task-board-columns" : "task-list-groups"}>
@@ -700,13 +751,14 @@ export function TaskList({
                       setDragging(null);
                     }}
                   >
-                    <button
+                    <Button
+                      unstyled
                       className="task-drag-handle"
                       aria-label={`排序：${a.title}`}
                       title={
                         board
                           ? own
-                            ? "拖动排序或移到其他状态列；按 ↑ / ↓ 调整顺序"
+                            ? "拖动排序或移到其他状态列；按 ↑ / ↓ 调序，按 ← / → 切换状态列"
                             : "同列拖动排序；执行状态由 Morphz 更新"
                           : "同一日期组内拖动排序；按 ↑ / ↓ 调整顺序"
                       }
@@ -786,6 +838,96 @@ export function TaskList({
                         setDragging(null);
                       }}
                       onKeyDown={(e) => {
+                        if (
+                          board &&
+                          own &&
+                          (e.key === "ArrowLeft" || e.key === "ArrowRight")
+                        ) {
+                          const colIndex = columns.findIndex(
+                            (c) => c.status === group.status,
+                          );
+                          if (colIndex < 0) return;
+                          const nextCol =
+                            columns[
+                              colIndex + (e.key === "ArrowLeft" ? -1 : 1)
+                            ];
+                          if (!nextCol) return;
+                          e.preventDefault();
+                          const dest = groups.find(
+                            (g) => g.status === nextCol.status,
+                          );
+                          const origin = e.currentTarget;
+                          const target = {
+                            id: a.id,
+                            targetStatus: nextCol.status,
+                            origin,
+                          };
+                          clearPendingBoardFocus();
+                          pendingBoardFocus.current = target;
+                          const onPointerDown = (event: PointerEvent) => {
+                            const node = event.target as Node | null;
+                            if (!node || !origin.contains(node)) {
+                              clearPendingBoardFocus();
+                            }
+                          };
+                          const onFocusIn = (event: FocusEvent) => {
+                            const node = event.target as Node | null;
+                            if (
+                              node &&
+                              node !== origin &&
+                              !origin.contains(node)
+                            ) {
+                              clearPendingBoardFocus();
+                            }
+                          };
+                          document.addEventListener(
+                            "pointerdown",
+                            onPointerDown,
+                            true,
+                          );
+                          document.addEventListener("focusin", onFocusIn, true);
+                          cancelBoardFocusWatch.current = () => {
+                            document.removeEventListener(
+                              "pointerdown",
+                              onPointerDown,
+                              true,
+                            );
+                            document.removeEventListener(
+                              "focusin",
+                              onFocusIn,
+                              true,
+                            );
+                          };
+                          void reorder(
+                            a,
+                            dest?.tasks.filter((t) => t.id !== a.id).at(-1),
+                            true,
+                            nextCol.status,
+                          ).finally(() => {
+                            requestAnimationFrame(() => {
+                              if (pendingBoardFocus.current !== target) return;
+                              clearPendingBoardFocus();
+                              const active = document.activeElement;
+                              if (
+                                active === null ||
+                                active === document.body ||
+                                active === target.origin
+                              ) {
+                                const fallback =
+                                  listRoot.current?.querySelector<HTMLElement>(
+                                    `[data-task-id="${CSS.escape(a.id)}"] .task-drag-handle`,
+                                  ) ??
+                                  listRoot.current?.querySelector<HTMLElement>(
+                                    ".task-drag-handle, button:not(:disabled)",
+                                  );
+                                fallback?.focus({
+                                  preventScroll: true,
+                                });
+                              }
+                            });
+                          });
+                          return;
+                        }
                         if (!["ArrowUp", "ArrowDown"].includes(e.key)) return;
                         e.preventDefault();
                         const index = group.tasks.findIndex(
@@ -798,18 +940,20 @@ export function TaskList({
                       }}
                     >
                       <GripVertical />
-                    </button>
+                    </Button>
                     {canComplete && needsResult ? (
-                      <button
+                      <Button
+                        unstyled
                         className="task-toggle"
                         aria-label={`提交结果：${a.title}`}
                         title="此事项关联后续工作，请打开详情提交结果"
                         onClick={() => onOpen(a.id)}
                       >
                         <MessageCircle />
-                      </button>
+                      </Button>
                     ) : canComplete ? (
-                      <button
+                      <Button
+                        unstyled
                         className="task-toggle"
                         role="checkbox"
                         aria-checked={done}
@@ -825,7 +969,7 @@ export function TaskList({
                         }
                       >
                         {done ? <Check /> : <Circle />}
-                      </button>
+                      </Button>
                     ) : (
                       <span className="task-status-icon" title={status}>
                         {done ? (
@@ -837,7 +981,8 @@ export function TaskList({
                         )}
                       </span>
                     )}
-                    <button
+                    <Button
+                      unstyled
                       className="task-row-open"
                       aria-label={`打开事项：${a.title}`}
                       onClick={() => onOpen(a.id)}
@@ -892,7 +1037,7 @@ export function TaskList({
                           </time>
                         )}
                       </span>
-                    </button>
+                    </Button>
                     {board ? (
                       <>
                         <TaskProperties
@@ -931,7 +1076,7 @@ export function TaskList({
                   : "没有符合筛选的事项"
           }
           action={
-            options.query ? (
+            options.query.trim() ? (
               <Button
                 variant="secondary"
                 size="sm"
@@ -939,7 +1084,28 @@ export function TaskList({
               >
                 清除搜索
               </Button>
-            ) : undefined
+            ) : options.owner !== "mine" ||
+              options.status !== "open" ||
+              (options.projectId ?? "") !== "" ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() =>
+                  onOptions({
+                    ...options,
+                    owner: "mine",
+                    status: "open",
+                    projectId: "",
+                  })
+                }
+              >
+                重置筛选
+              </Button>
+            ) : (
+              <Button variant="primary" size="sm" onClick={onCreate}>
+                创建第一条事项
+              </Button>
+            )
           }
         />
       )}

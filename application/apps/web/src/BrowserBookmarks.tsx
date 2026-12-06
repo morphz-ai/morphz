@@ -119,7 +119,8 @@ export function BrowserBookmarks({
   }
   return (
     <>
-      <button
+      <Button
+        unstyled
         aria-label={
           currentSaved?.error
             ? "重试读取收藏状态"
@@ -146,8 +147,9 @@ export function BrowserBookmarks({
         }
       >
         <BookmarkIcon fill={saved ? "currentColor" : "none"} />
-      </button>
-      <button
+      </Button>
+      <Button
+        unstyled
         aria-label="浏览器收藏"
         title="收藏"
         onClick={() => {
@@ -156,7 +158,7 @@ export function BrowserBookmarks({
         }}
       >
         <Library />
-      </button>
+      </Button>
       {(error || currentSaved?.error) && (
         <span className="bookmark-inline-error" role="alert">
           {error || currentSaved?.error}
@@ -196,7 +198,8 @@ function BookmarkDialog({
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(false);
   const [listRevision, setListRevision] = useState(0);
-  const [error, setError] = useState(""),
+  const [listError, setListError] = useState(""),
+    [actionError, setActionError] = useState(""),
     [busy, setBusy] = useState(false);
   const [removed, setRemoved] = useState<{
     id: string;
@@ -209,6 +212,7 @@ function BookmarkDialog({
   useEffect(() => {
     if (!identityGeneration) return;
     let active = true;
+    setListError("");
     setRows([]);
     setHasMore(false);
     setLoading(true);
@@ -217,6 +221,7 @@ function BookmarkDialog({
         .bookmarkList({ query, limit: 50 })
         .then((result) => {
           if (!active) return;
+          setListError("");
           setRows(result);
           setHasMore(result.length === 50);
           setLoading(false);
@@ -226,7 +231,9 @@ function BookmarkDialog({
           setRows([]);
           setHasMore(false);
           setLoading(false);
-          setError(cause instanceof Error ? cause.message : "读取收藏失败。");
+          setListError(
+            cause instanceof Error ? cause.message : "读取收藏失败。",
+          );
         });
     }, 180);
     return () => {
@@ -250,7 +257,7 @@ function BookmarkDialog({
       }
     } catch (cause) {
       if (key === listKey.current)
-        setError(cause instanceof Error ? cause.message : "读取收藏失败。");
+        setListError(cause instanceof Error ? cause.message : "读取收藏失败。");
     } finally {
       if (key === listKey.current) setLoading(false);
     }
@@ -259,20 +266,20 @@ function BookmarkDialog({
     setEditing(b);
     setName(b.title);
     setURL(b.url);
-    setError("");
+    setActionError("");
   }
   async function run(operation: BookmarkOperation, done: () => void) {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
-    setError("");
+    setActionError("");
     try {
       await client.bookmarkCommand(operation);
       setListRevision((value) => value + 1);
       onChanged();
       done();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "操作失败，请重试。");
+      setActionError(e instanceof Error ? e.message : "操作失败，请重试。");
     } finally {
       pending.current = false;
       setBusy(false);
@@ -295,12 +302,12 @@ function BookmarkDialog({
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
-    setError("");
+    setActionError("");
     try {
       await onOpen(b.url);
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "打开失败，请重试。");
+      setActionError(e instanceof Error ? e.message : "打开失败，请重试。");
     } finally {
       pending.current = false;
       setBusy(false);
@@ -323,7 +330,7 @@ function BookmarkDialog({
             disabled={busy}
             onClick={() => {
               setEditing(undefined);
-              setError("");
+              setActionError("");
               setListRevision((value) => value + 1);
             }}
           >
@@ -400,7 +407,8 @@ function BookmarkDialog({
             {rows.length ? (
               rows.map((b) => (
                 <div className="bookmark-row" key={b.id}>
-                  <button
+                  <Button
+                    unstyled
                     className="bookmark-open"
                     aria-label={`打开收藏：${b.title}`}
                     disabled={busy}
@@ -408,41 +416,61 @@ function BookmarkDialog({
                   >
                     <strong>{b.title}</strong>
                     <small>{b.url}</small>
-                  </button>
-                  <button
+                  </Button>
+                  <Button
+                    unstyled
                     aria-label={`编辑收藏：${b.title}`}
                     disabled={busy}
                     onClick={() => edit(b)}
                   >
                     <Pencil />
-                  </button>
-                  <button
+                  </Button>
+                  <Button
+                    unstyled
                     aria-label={`移除收藏：${b.title}`}
                     disabled={busy}
                     onClick={() => remove(b)}
                   >
                     <Trash2 />
-                  </button>
+                  </Button>
                 </div>
               ))
             ) : loading ? (
               <p className="muted">正在读取收藏…</p>
+            ) : listError ? (
+              <div className="bookmark-error-recovery">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={loading || busy}
+                  onClick={() => {
+                    setListError("");
+                    setActionError("");
+                    setListRevision((value) => value + 1);
+                  }}
+                >
+                  重试读取
+                </Button>
+              </div>
             ) : (
               <p className="muted">{query ? "没有匹配的收藏" : "暂无收藏"}</p>
             )}
             {hasMore && (
-              <button
+              <Button
+                variant="secondary"
+                size="sm"
                 disabled={loading || busy}
                 onClick={() => void loadMore()}
               >
                 {loading ? "读取中…" : "加载更多"}
-              </button>
+              </Button>
             )}
           </div>
           {removed && (
             <div className="bookmark-undo" role="status">
               已移除收藏
-              <button
+              <Button
+                variant="link"
                 disabled={busy}
                 onClick={() =>
                   void run(
@@ -456,14 +484,14 @@ function BookmarkDialog({
                 }
               >
                 撤销
-              </button>
+              </Button>
             </div>
           )}
         </>
       )}
-      {error && (
+      {(editing ? actionError : actionError || listError) && (
         <p className="form-error" role="alert">
-          {error}
+          {editing ? actionError : actionError || listError}
         </p>
       )}
     </Dialog>,

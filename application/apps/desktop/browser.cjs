@@ -466,14 +466,33 @@ class DesktopBrowser {
         (process.platform === "darwin" ? input.meta : input.control) &&
         !input.alt &&
         !input.shift &&
-        input.key.toLowerCase() === "j" &&
         this.current === c &&
         c.state.visible
       ) {
-        event.preventDefault();
-        this.window.webContents.focus();
-        this.window.webContents.send("browser:input");
-        return;
+        const key = input.key.toLowerCase();
+        if (key === "j") {
+          event.preventDefault();
+          this.window.webContents.focus();
+          this.window.webContents.send("browser:input");
+          return;
+        }
+        if (key === "l") {
+          event.preventDefault();
+          this.window.webContents.focus();
+          this.window.webContents.send("browser:shortcut", {
+            action: "focus-address",
+            pageId: c.state.pageId,
+          });
+          return;
+        }
+        if (key === "r") {
+          event.preventDefault();
+          this.window.webContents.send("browser:shortcut", {
+            action: "reload",
+            pageId: c.state.pageId,
+          });
+          return;
+        }
       }
       if (input.type === "keyDown") this.invalidate(c);
       if (input.type === "keyUp") captureSelection();

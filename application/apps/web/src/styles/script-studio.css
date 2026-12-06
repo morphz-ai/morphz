@@ -756,8 +756,9 @@
 .script-warning {
   margin: 8px 12px;
   padding: 8px 10px;
-  border-left: 3px solid var(--accent, var(--ink));
-  background: var(--soft);
+  border: 1px solid color-mix(in oklab, var(--studio-accent) 28%, var(--studio-border));
+  border-radius: var(--radius-control);
+  background: var(--studio-surface-subtle);
   font-size: 12px;
   line-height: 1.6;
   overflow-wrap: anywhere;
@@ -776,6 +777,20 @@
 .script-editor-error > span {
   flex: 1;
   min-width: 0;
+}
+.script-save-notice {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--studio-border);
+  background: var(--studio-surface-subtle);
+  color: var(--studio-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-radius: 8px;
 }
 .script-workflow {
   margin-top: 14px;

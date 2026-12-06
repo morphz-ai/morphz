@@ -2,7 +2,12 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { FileText } from "lucide-react";
 import type { InputAttachment } from "../../../packages/core/src/model.js";
 import { useImagePreviewSize } from "./useImagePreviewSize.js";
-import { Dialog, DialogClose, DialogHeader } from "./components/ui/index.js";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogHeader,
+} from "./components/ui/index.js";
 const PdfAttachment = lazy(() =>
   import("./PdfReader.js").then((m) => ({ default: m.PdfAttachment })),
 );
@@ -20,7 +25,8 @@ export function AttachmentPreview({
   const url = `/api/attachments/${a.assetId}${source ? `?${new URLSearchParams(source)}` : ""}`;
   return (
     <>
-      <button
+      <Button
+        unstyled
         className="attachment-preview-button"
         title={a.name}
         aria-label={`预览附件 ${a.name}`}
@@ -34,7 +40,7 @@ export function AttachmentPreview({
             {a.name}
           </span>
         )}
-      </button>
+      </Button>
       {open && <Preview a={a} url={url} onClose={() => setOpen(false)} />}
     </>
   );

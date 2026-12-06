@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { Workspace } from "../../../packages/core/src/model.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import type { CognitiveOriginal } from "./host/use-cognitive-original.js";
+import { Button } from "./components/ui/index.js";
 
 /** Read-only App-owned original. The Host's existing toolbar and composer stay
  * the only owners of navigation/input; no builtin Artifact or numeric version
@@ -32,7 +33,8 @@ export function CognitiveOriginalView({
         </span>
       )}
       {(original || message) && (
-        <button
+        <Button
+          unstyled
           className="secondary-action"
           type="button"
           onClick={onRetry}
@@ -43,7 +45,7 @@ export function CognitiveOriginalView({
           <span className="toolbar-action-label">
             {message ? "重试" : "重新读取"}
           </span>
-        </button>
+        </Button>
       )}
     </div>
   );

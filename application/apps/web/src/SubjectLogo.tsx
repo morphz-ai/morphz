@@ -1,5 +1,6 @@
 import { BrandMark } from "./BrandMark.js";
 import { ProfileAvatar } from "./ProfileAvatar.js";
+import { Button } from "./components/ui/index.js";
 import type { SubjectLogoState, SubjectView } from "./subject-sidebar-model.js";
 
 export function SubjectLogo({
@@ -21,7 +22,8 @@ export function SubjectLogo({
 }) {
   const action = presence.view === "permissions" ? "授权" : "活动";
   return (
-    <button
+    <Button
+      unstyled
       className="wordmark agent-presence"
       data-state={presence.state}
       data-working={presence.working}
@@ -48,6 +50,6 @@ export function SubjectLogo({
         )}
       </span>
       <span className="wordmark-label">{name}</span>
-    </button>
+    </Button>
   );
 }

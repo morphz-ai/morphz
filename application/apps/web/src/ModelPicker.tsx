@@ -11,6 +11,7 @@ import {
   type ModelCatalog,
   type ReasoningEffort,
 } from "../../../packages/core/src/inference.js";
+import { Button, Select } from "./components/ui/index.js";
 
 export function ModelPicker({
   value = "",
@@ -124,7 +125,8 @@ export function ModelPicker({
     >
       <label className={menu ? "composer-model-selector" : undefined}>
         {menu ? <span>模型</span> : !compact && label}
-        <select
+        <Select
+          unstyled
           ref={select}
           aria-label={label}
           title={
@@ -151,12 +153,13 @@ export function ModelPicker({
               {modelLabel(m)}
             </option>
           ))}
-        </select>
+        </Select>
       </label>
       {error && (
         <small role="alert">
           模型列表暂不可用。
-          <button
+          <Button
+            unstyled
             ref={retryButton}
             onClick={() => {
               picker.current?.focus({ preventScroll: true });
@@ -165,7 +168,7 @@ export function ModelPicker({
             title={error}
           >
             重试
-          </button>
+          </Button>
         </small>
       )}
       {!compact && !error && !catalog && !disabled && (
@@ -211,7 +214,8 @@ export function ModelPicker({
           ) : (
             !compact && reasoning.label && <span>{reasoning.label}</span>
           )}
-          <select
+          <Select
+            unstyled
             aria-label={reasoning.label ?? "本次输入推理强度"}
             value={reasoning.value ?? ""}
             disabled={
@@ -237,7 +241,7 @@ export function ModelPicker({
                 {reasoningLabels[level]}
               </option>
             ))}
-          </select>
+          </Select>
           {invalidEffort && <small role="alert">请重新选择推理强度</small>}
         </label>
       )}

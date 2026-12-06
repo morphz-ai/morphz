@@ -245,8 +245,19 @@ async function metrics(page: Page) {
       return [r.x, r.y, r.width, r.height];
     };
     const style = getComputedStyle(header);
+    const normalizedHtml = (() => {
+      const clone = header.cloneNode(true) as HTMLElement;
+      for (const button of clone.querySelectorAll("button")) {
+        if (button.getAttribute("type") === "button")
+          button.removeAttribute("type");
+        button.removeAttribute("data-slot");
+        button.removeAttribute("data-variant");
+        button.removeAttribute("data-size");
+      }
+      return clone.outerHTML;
+    })();
     return {
-      html: header.outerHTML,
+      html: normalizedHtml,
       rect: rect(header),
       style: [
         style.display,

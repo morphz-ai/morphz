@@ -1,5 +1,6 @@
 import { Palette } from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
+import { Button, Separator } from "./components/ui/index.js";
 import type { InterfacePreferences } from "./interface-preferences.js";
 
 type Props = {
@@ -18,21 +19,21 @@ export function AppearanceChoices({
       <span className="section-label">外观模式</span>
       <div className="mode-options" role="group" aria-label="外观模式">
         {(["system", "light", "dark"] as const).map((mode) => (
-          <button
-            type="button"
+          <Button
+            unstyled
             key={mode}
             aria-pressed={prefs.appearance === mode}
             onClick={() => onPreference({ appearance: mode })}
           >
             {{ system: "跟随系统", light: "亮色", dark: "暗色" }[mode]}
-          </button>
+          </Button>
         ))}
       </div>
       <span className="section-label">主题色</span>
       <div className="color-options" role="group" aria-label="主题色">
         {(["cyan", "iris", "coral", "mono"] as const).map((accent) => (
-          <button
-            type="button"
+          <Button
+            unstyled
             key={accent}
             aria-pressed={prefs.accent === accent}
             onClick={() => {
@@ -49,7 +50,7 @@ export function AppearanceChoices({
                 mono: "纯单色",
               }[accent]
             }
-          </button>
+          </Button>
         ))}
       </div>
     </>
@@ -77,8 +78,10 @@ export function AppearanceMenu({
             onPreference={onPreference}
             onAccent={close}
           />
-          <button
-            type="button"
+          <Separator className="my-2" />
+          <Button
+            variant="secondary"
+            size="sm"
             className="appearance-more secondary-action"
             onClick={() => {
               close();
@@ -86,7 +89,7 @@ export function AppearanceMenu({
             }}
           >
             更多外观设置
-          </button>
+          </Button>
         </div>
       )}
     />

@@ -1,5 +1,6 @@
 import { BookOpen, ChevronDown, X } from "lucide-react";
 import type { ReadingFocus } from "./reading-context-model.js";
+import { Button } from "./components/ui/index.js";
 export type {
   ReadingFocus,
   ReadingSurface,
@@ -48,8 +49,8 @@ export function ReadingContext({
           )}
         </div>
       </details>
-      <button
-        type="button"
+      <Button
+        unstyled
         className="icon-button"
         data-size="icon-xs"
         aria-label="移除阅读引用"
@@ -57,7 +58,7 @@ export function ReadingContext({
         onClick={onRemove}
       >
         <X size={14} />
-      </button>
+      </Button>
     </div>
   );
 }

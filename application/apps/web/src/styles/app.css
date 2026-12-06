@@ -73,6 +73,18 @@
     -webkit-font-smoothing: antialiased;
   }
 
+  :root,
+  .app {
+    accent-color: var(--studio-accent);
+    caret-color: var(--studio-accent);
+    scrollbar-color: var(--studio-border-strong) transparent;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--studio-accent) 22%, transparent);
+    color: inherit;
+  }
+
   body {
     margin: 0;
     background: var(--studio-shell);
@@ -112,6 +124,17 @@
   h2,
   h3 {
     font-weight: 600;
+    text-wrap: balance;
+    letter-spacing: -0.015em;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  a {
+    text-underline-offset: 0.22em;
+    text-decoration-thickness: from-font;
   }
 
   small {
@@ -119,8 +142,28 @@
   }
 
   kbd {
-    font: 11px / 1.5 var(--font-mono);
-    color: var(--studio-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1px 5px;
+    border-radius: 5px;
+    border: 1px solid var(--studio-border);
+    background: var(--studio-surface-subtle);
+    box-shadow: inset 0 -1px 0 var(--studio-border-strong);
+    font: 11px / 1.4 var(--font-mono);
+    color: var(--studio-ink-secondary);
+  }
+
+  time,
+  .nav-count,
+  .subject-approval-count,
+  .notification-badge,
+  .task-list-count,
+  .reader-library-count,
+  .object-version-summary,
+  .voice-recorder span,
+  .composer-context-capacity {
+    font-variant-numeric: tabular-nums;
   }
 
   svg {
@@ -174,6 +217,16 @@
     color: var(--studio-muted);
     opacity: 1;
   }
+}
+
+@keyframes ui-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: ui-spin 0.9s linear infinite;
 }
 
 /* Pointer focus suppression must beat @layer components focus-visible rings */

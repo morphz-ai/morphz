@@ -581,7 +581,7 @@ function validate(contents: Sources) {
     "direct-panel-values-not-reassigned",
   );
   const buttonByClass = (name: string) => {
-    const found = tag(renderer, "button").filter((n) =>
+    const found = [...tag(renderer, "button"), ...tag(renderer, "Button")].filter((n) =>
       n.attributes.properties.some(
         (a) =>
           ts.isJsxAttribute(a) &&
@@ -635,7 +635,7 @@ function validate(contents: Sources) {
   ];
   for (let index = 0; index < 3; index++) {
     const name = actions[index]!,
-      buttons = tag(renderer, "button").filter((n) =>
+      buttons = [...tag(renderer, "button"), ...tag(renderer, "Button")].filter((n) =>
         n.attributes.properties.some(
           (a) =>
             ts.isJsxAttribute(a) &&

@@ -169,14 +169,17 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
     await desktop.evaluate(({ session }, partition) => {
       session
         .fromPartition(partition)
-        .protocol.handle(
-          "https",
-          () =>
-            new Response(
-              `<!doctype html><title>TEST 悬浮网页</title><style>body{margin:0;background:#d9eef2;font:20px system-ui}header{padding:60px}article{height:1800px;background:repeating-linear-gradient(#d9eef2 0px,#d9eef2 79px,#84aeb7 80px)}button{position:fixed;left:20px;bottom:80px;padding:15px}#footer-button{left:calc(50% + 200px);bottom:10px;height:32px;padding:0 8px}</style><header><input id="form" value="TEST 网页未提交表单"><p>TEST 网页画布</p></header><article></article><button id="page-button" onclick="this.textContent='TEST 网页点击成功'">TEST 网页按钮</button><button id="footer-button" onclick="this.textContent='TEST 底部点击成功'">TEST 网页底部</button><script>window.instance=crypto.randomUUID()</script>`,
-              { headers: { "Content-Type": "text/html; charset=utf-8" } },
-            ),
-        );
+        .protocol.handle("https", (request) => {
+          if (request.url === "https://redirect-source.invalid/")
+            return Response.redirect(
+              "https://redirect-target.invalid/landed",
+              302,
+            );
+          return new Response(
+            `<!doctype html><title>TEST 悬浮网页</title><style>body{margin:0;background:#d9eef2;font:20px system-ui}header{padding:60px}article{height:1800px;background:repeating-linear-gradient(#d9eef2 0px,#d9eef2 79px,#84aeb7 80px)}button{position:fixed;left:20px;bottom:80px;padding:15px}#footer-button{left:calc(50% + 200px);bottom:10px;height:32px;padding:0 8px}</style><header><input id="form" value="TEST 网页未提交表单"><p>TEST 网页画布</p></header><article></article><button id="page-button" onclick="this.textContent='TEST 网页点击成功'">TEST 网页按钮</button><button id="footer-button" onclick="this.textContent='TEST 底部点击成功'">TEST 网页底部</button><script>window.instance=crypto.randomUUID()</script>`,
+            { headers: { "Content-Type": "text/html; charset=utf-8" } },
+          );
+        });
     }, partition);
     await page
       .getByRole("navigation", { name: "主导航" })
@@ -1380,6 +1383,122 @@ test("真实 Electron 网页上叠放交流：视口与表单不变、入口可�
     await page.getByRole("button", { name: "移除引用 1", exact: true }).click();
     await expect(input).toBeFocused();
     await expectDraft("native 200 percent quote removal");
+
+    // Collapse the composer first so its quote-removal rAF cannot fire later,
+    // then re-measure the 200%-zoomed guest slot before testing Cmd/Ctrl+L and Cmd/Ctrl+R.
+    await page
+      .getByRole("button", { name: "收起 AI 输入框", exact: true })
+      .click();
+    await expect(input).toBeHidden();
+    await expect(reopen).toBeVisible();
+    await page.evaluate(() => {
+      (window as unknown as { __hostStay?: boolean }).__hostStay = true;
+    });
+    const currentSlot = (await page.locator(".browser-slot").boundingBox())!;
+    await page.mouse.click(currentSlot.x + 40, currentSlot.y + 40);
+    await expect(address).not.toBeFocused();
+    await expect
+      .poll(() =>
+        desktop.evaluate(async ({ webContents }) => {
+          const site = webContents
+            .getAllWebContents()
+            .find((c) => c.getURL() === "https://browser-overlay.invalid/");
+          return site ? site.executeJavaScript("document.hasFocus()") : false;
+        }),
+      )
+      .toBe(true);
+    await desktop.evaluate(({ webContents }) => {
+      const site = webContents
+        .getAllWebContents()
+        .find((c) => c.getURL() === "https://browser-overlay.invalid/")!;
+      site.sendInputEvent({
+        type: "keyDown",
+        keyCode: "L",
+        modifiers: [process.platform === "darwin" ? "meta" : "control"],
+      });
+    });
+    await expect(address).toBeFocused();
+    await desktop.evaluate(({ webContents }) => {
+      webContents
+        .getAllWebContents()
+        .find((c) => c.getURL() === "morphz://app/")!
+        .sendInputEvent({
+          type: "keyUp",
+          keyCode: "L",
+          modifiers: [process.platform === "darwin" ? "meta" : "control"],
+        });
+    });
+    await expect(address).toBeFocused();
+    expect(
+      await address.evaluate(
+        (el) =>
+          el instanceof HTMLInputElement &&
+          el.selectionStart === 0 &&
+          el.selectionEnd === el.value.length &&
+          el.value.length > 0,
+      ),
+    ).toBe(true);
+
+    const beforeInstance = await desktop.evaluate(async ({ webContents }) => {
+      const site = webContents
+        .getAllWebContents()
+        .find((c) => c.getURL() === "https://browser-overlay.invalid/")!;
+      return site.executeJavaScript("window.instance");
+    });
+    await page.mouse.click(currentSlot.x + 40, currentSlot.y + 40);
+    await expect(address).not.toBeFocused();
+    await expect
+      .poll(() =>
+        desktop.evaluate(async ({ webContents }) => {
+          const site = webContents
+            .getAllWebContents()
+            .find((c) => c.getURL() === "https://browser-overlay.invalid/");
+          return site ? site.executeJavaScript("document.hasFocus()") : false;
+        }),
+      )
+      .toBe(true);
+    await desktop.evaluate(({ webContents }) => {
+      const site = webContents
+        .getAllWebContents()
+        .find((c) => c.getURL() === "https://browser-overlay.invalid/")!;
+      site.sendInputEvent({
+        type: "keyDown",
+        keyCode: "R",
+        modifiers: [process.platform === "darwin" ? "meta" : "control"],
+      });
+      site.sendInputEvent({
+        type: "keyUp",
+        keyCode: "R",
+        modifiers: [process.platform === "darwin" ? "meta" : "control"],
+      });
+    });
+    await expect
+      .poll(async () => {
+        const nextInstance = await desktop.evaluate(async ({ webContents }) => {
+          const site = webContents
+            .getAllWebContents()
+            .find((c) => c.getURL() === "https://browser-overlay.invalid/");
+          if (!site || site.isLoading()) return null;
+          return site.executeJavaScript("window.instance");
+        });
+        return nextInstance && nextInstance !== beforeInstance
+          ? nextInstance
+          : null;
+      })
+      .not.toBeNull();
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __hostStay?: boolean }).__hostStay,
+      ),
+    ).toBe(true);
+
+    // Submitting a URL while keeping address-bar focus must sync post-redirect URL
+    // without losing focus in real Electron.
+    await address.click();
+    await address.fill("https://redirect-source.invalid/");
+    await address.press("Enter");
+    await expect(address).toHaveValue("https://redirect-target.invalid/landed");
+    await expect(address).toBeFocused();
   } finally {
     try {
       const page = desktop.windows().find((p) => p.url() === "morphz://app/");

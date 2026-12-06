@@ -20,6 +20,7 @@ import { actorName } from "./client.js";
 import type { WorkspaceClient } from "./client.js";
 import { TaskArrangement } from "./TaskArrangement.js";
 import { reasoningLabels } from "../../../packages/core/src/inference.js";
+import { Button } from "./components/ui/index.js";
 
 const executionLabel = {
   planned: "已计划",
@@ -147,7 +148,9 @@ export function TaskSummary({
         )}
       </div>
       {onCompose && (
-        <button
+        <Button
+          variant="secondary"
+          size="sm"
           className="task-compose-action secondary-action"
           aria-label="补充或调整"
           title="补充或调整这项工作"
@@ -155,15 +158,15 @@ export function TaskSummary({
         >
           <MessageCircle aria-hidden="true" />
           补充
-        </button>
+        </Button>
       )}
       {results.length > 0 && (
         <section className="task-results" aria-label="事项成果">
           <h2>成果</h2>
           {results.map((a) => (
-            <button key={a.id} onClick={() => onOpen(a.id)}>
+            <Button unstyled key={a.id} onClick={() => onOpen(a.id)}>
               {a.title}
-            </button>
+            </Button>
           ))}
         </section>
       )}

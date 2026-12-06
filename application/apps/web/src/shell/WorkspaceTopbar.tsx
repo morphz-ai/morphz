@@ -6,6 +6,7 @@ import {
   MessageSquareText,
 } from "lucide-react";
 import { SidebarToggle } from "../SidebarToggle.js";
+import { Button } from "../components/ui/index.js";
 import type { WorkSurfaceView } from "../host/work-surface.js";
 
 /** Read-only chrome facts, not a workspace, preference writer or navigation owner. */
@@ -67,7 +68,8 @@ export function WorkspaceTopbar({
         onClick={onToggleSidebar}
       />
       <div className="navigation-history" role="group" aria-label="浏览位置">
-        <button
+        <Button
+          unstyled
           className="icon-button"
           aria-label="返回上一位置"
           title="后退 · ⌘[ / Alt+←"
@@ -75,8 +77,9 @@ export function WorkspaceTopbar({
           onClick={() => onTravel(-1)}
         >
           <ArrowLeft />
-        </button>
-        <button
+        </Button>
+        <Button
+          unstyled
           className="icon-button"
           aria-label="前往下一位置"
           title="前进 · ⌘] / Alt+→"
@@ -84,7 +87,7 @@ export function WorkspaceTopbar({
           onClick={() => onTravel(1)}
         >
           <ArrowRight />
-        </button>
+        </Button>
       </div>
       <div
         className="application-toolbar-slot"
@@ -93,7 +96,9 @@ export function WorkspaceTopbar({
       />
       {!view.applicationWorkspaceOpen && view.artifact?.kind === "task" ? (
         <div className="breadcrumb task-breadcrumb">
-          <button onClick={onNavigateView}>{view.viewLabel}</button>
+          <Button unstyled onClick={onNavigateView}>
+            {view.viewLabel}
+          </Button>
           <ChevronRight />
           <h1 className="toolbar-title">{view.artifact.title}</h1>
         </div>
@@ -102,7 +107,9 @@ export function WorkspaceTopbar({
           <div className="breadcrumb">
             <h1 className="toolbar-title">
               {view.artifact || view.cognitiveTitle ? (
-                <button onClick={onNavigateView}>{view.viewLabel}</button>
+                <Button unstyled onClick={onNavigateView}>
+                  {view.viewLabel}
+                </Button>
               ) : (
                 view.viewLabel
               )}
@@ -110,7 +117,9 @@ export function WorkspaceTopbar({
             {view.view === "projects" && view.projectOpen && (
               <>
                 <ChevronRight />
-                <button onClick={onOpenProject}>{view.projectTitle}</button>
+                <Button unstyled onClick={onOpenProject}>
+                  {view.projectTitle}
+                </Button>
                 {projectControls}
               </>
             )}
@@ -150,7 +159,8 @@ export function WorkspaceTopbar({
       />
       <div className="top-actions" ref={slots.conversation}>
         {view.artifact && (
-          <button
+          <Button
+            unstyled
             className="icon-button collaboration-panel-toggle"
             aria-label={view.collaborationVisible ? "收起批注栏" : "展开批注栏"}
             title={view.artifact ? "对象批注" : "打开对象后查看批注"}
@@ -159,7 +169,7 @@ export function WorkspaceTopbar({
             onClick={onToggleCollaboration}
           >
             <MessageSquareText />
-          </button>
+          </Button>
         )}
       </div>
     </header>

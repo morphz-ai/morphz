@@ -42,6 +42,8 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  TabsList,
+  TabsTrigger,
 } from "./components/ui/index.js";
 import {
   cognitiveAvailabilityReason,
@@ -236,7 +238,8 @@ export function ApplicationHost({
       className="application-strip"
       aria-label={`${space.title}的应用`}
     >
-      <button
+      <Button
+        unstyled
         className="application-home"
         aria-label="应用启动台"
         title={`${space.title} · 应用启动台`}
@@ -244,14 +247,15 @@ export function ApplicationHost({
         onClick={() => onActivate(null)}
       >
         <ApplicationLauncherIcon />
-      </button>
+      </Button>
       {!active && (
         <h1 className="toolbar-title">
           {spaceKind(space) === "project" ? space.title : "工作台"}
         </h1>
       )}
       {projectControls}
-      <button
+      <Button
+        unstyled
         className="workspace-content"
         aria-label={
           spaceKind(space) === "project" ? "查看项目内容" : "查看内容库"
@@ -266,13 +270,13 @@ export function ApplicationHost({
       >
         <NavigationIcon kind="content" />
         <span>{spaceKind(space) === "project" ? "项目内容" : "内容库"}</span>
-      </button>
-      <div
-        role="tablist"
+      </Button>
+      <TabsList
+        unstyled
         aria-label="已打开的应用"
         className="application-tabs"
       >
-        {instances.map((instance) => {
+        {instances.map((instance, index) => {
           const app = applicationFor(
             state,
             instance.applicationId,
@@ -284,27 +288,32 @@ export function ApplicationHost({
               data-active={active?.id === instance.id}
               key={instance.id}
             >
-              <button
-                role="tab"
-                aria-selected={active?.id === instance.id}
+              <TabsTrigger
+                unstyled
+                active={active?.id === instance.id}
+                tabIndex={
+                  active?.id === instance.id || (!active && index === 0) ? 0 : -1
+                }
                 title={`${app.title} · ${app.version}`}
                 onClick={() => onActivate(instance.id)}
               >
                 <AppIcon app={app} />
                 <span>{app.title}</span>
-              </button>
-              <button
+              </TabsTrigger>
+              <Button
+                unstyled
                 aria-label={`关闭应用 ${app.title}`}
                 onClick={() => void close(instance)}
               >
                 <X />
-              </button>
+              </Button>
             </div>
           );
         })}
-      </div>
+      </TabsList>
       {!active && (
-        <button
+        <Button
+          unstyled
           className="toolbar-install"
           aria-label="安装应用"
           title="安装应用"
@@ -312,7 +321,7 @@ export function ApplicationHost({
         >
           <Upload />
           <span>安装应用</span>
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -330,8 +339,8 @@ export function ApplicationHost({
               <ul className="workspace-recent" aria-label="最近打开的内容">
                 {recent.map(({ entry, openedAt }) => (
                   <li key={entry.value.id}>
-                    <button
-                      type="button"
+                    <Button
+                      unstyled
                       onClick={() => onOpenRecent(entry)}
                       aria-label={`继续打开：${entry.value.title}`}
                       title={`${entry.value.title} · ${listingKind(entry) === "script" ? "剧本" : (kindLabel[listingKind(entry) as keyof typeof kindLabel] ?? "内容")} · ${contentVisitTime(openedAt)} 打开`}
@@ -364,7 +373,7 @@ export function ApplicationHost({
                           </time>
                         </span>
                       </span>
-                    </button>
+                    </Button>
                   </li>
                 ))}
               </ul>
@@ -376,13 +385,14 @@ export function ApplicationHost({
             <div className="workspace-section-heading">
               <h2>应用</h2>
               {spaceKind(space) === "desk" && (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   className="secondary-action"
                   onClick={() => setManaging(true)}
                 >
                   管理应用
-                </button>
+                </Button>
               )}
             </div>
             <div
@@ -393,8 +403,8 @@ export function ApplicationHost({
             >
               {applications.map((app) => (
                 <div role="listitem" key={presentationKey(app)}>
-                  <button
-                    type="button"
+                  <Button
+                    unstyled
                     className="application-tile"
                     aria-label={
                       app.kind === "cognitive"
@@ -457,7 +467,7 @@ export function ApplicationHost({
                             : "用于本次输入")
                         : applicationDescription(app.application)}
                     </small>
-                  </button>
+                  </Button>
                 </div>
               ))}
             </div>
@@ -492,13 +502,13 @@ export function ApplicationHost({
                     ? "此应用没有独立界面，原应用现场和草稿已保留。"
                     : "应用界面尚未开放，原应用现场和草稿已保留。"}
                 </p>
-                <button
-                  type="button"
+                <Button
+                  variant="link"
                   className="text-button"
                   onClick={() => onActivate(null)}
                 >
                   {spaceKind(space) === "desk" ? "返回工作台" : "返回项目"}
-                </button>
+                </Button>
               </section>
             ) : app.ui.type === "builtin" ? (
               renderBuiltin({
@@ -514,14 +524,15 @@ export function ApplicationHost({
             ) : (
               <>
                 {app.ui.presentation === "immersive" && (
-                  <button
+                  <Button
+                    unstyled
                     className="immersive-return"
                     aria-label="返回工作空间"
                     title="返回工作空间"
                     onClick={() => onActivate(null)}
                   >
                     <PanelLeftClose />
-                  </button>
+                  </Button>
                 )}
                 <SandboxApplication
                   key={instance.id}

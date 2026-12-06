@@ -10,6 +10,7 @@ import {
   arrangementTime,
   runtimeArrangementLabel,
 } from "./subject-schedules-model.js";
+import { Button } from "./components/ui/index.js";
 
 export function SubjectSchedules({
   client,
@@ -34,20 +35,29 @@ export function SubjectSchedules({
     <section className="subject-section" aria-label="定时任务">
       <div className="subject-section-heading">
         <h3>定时任务</h3>
-        <button
+        <Button
+          unstyled
           className="icon-button"
           aria-label="刷新定时任务"
+          title="刷新定时任务"
           disabled={loading || !client.online}
           onClick={refresh}
         >
-          <RefreshCw />
-        </button>
+          <RefreshCw className={loading ? "spin" : undefined} />
+        </Button>
       </div>
       {(nativeError || error) && (
         <p role="alert" className="muted">
           {[nativeError ? "部分定时任务暂时无法读取。" : "", error]
             .filter(Boolean)
-            .join(" ")}
+            .join(" ")}{" "}
+          <Button
+            unstyled
+            disabled={loading || !client.online}
+            onClick={refresh}
+          >
+            重试
+          </Button>
         </p>
       )}
       {nativeRows.map((row) => {
@@ -72,7 +82,8 @@ export function SubjectSchedules({
         return (
           <div className="subject-schedule-row" key={row.scheduleId}>
             {exactThread ? (
-              <button
+              <Button
+                unstyled
                 className="subject-record"
                 data-schedule-id={row.scheduleId}
                 onClick={() =>
@@ -86,7 +97,7 @@ export function SubjectSchedules({
                 }
               >
                 {content}
-              </button>
+              </Button>
             ) : (
               <div className="subject-record" data-schedule-id={row.scheduleId}>
                 {content}
@@ -110,7 +121,8 @@ export function SubjectSchedules({
         rows.map(({ task, runtime }) => {
           const run = liveArrangement(runtime, task.headVersion.runRequested)!;
           return (
-            <button
+            <Button
+              unstyled
               className="subject-record"
               key={task.id}
               onClick={() => onOpen(task.id)}
@@ -137,7 +149,7 @@ export function SubjectSchedules({
                     : ""}
                 </small>
               </span>
-            </button>
+            </Button>
           );
         })
       ) : !nativeRows.length &&

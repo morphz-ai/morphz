@@ -4,17 +4,22 @@ import { cn } from "../../lib/utils.js";
 export function Card({
   className,
   interactive = false,
+  unstyled = false,
   ...props
-}: ComponentPropsWithRef<"div"> & { interactive?: boolean }) {
+}: ComponentPropsWithRef<"div"> & { interactive?: boolean; unstyled?: boolean }) {
   return (
     <div
       data-slot="card"
-      className={cn(
-        "rounded-card border border-border bg-card text-card-foreground shadow-small",
-        interactive &&
-          "transition-colors duration-100 hover:bg-hover hover:border-border-strong",
-        className,
-      )}
+      className={
+        unstyled
+          ? className
+          : cn(
+              "rounded-card border border-border bg-card text-card-foreground shadow-small",
+              interactive &&
+                "transition-[background-color,border-color,box-shadow,transform] duration-150 hover:bg-surface-raised hover:border-border-strong hover:shadow-floating",
+              className,
+            )
+      }
       {...props}
     />
   );

@@ -1,6 +1,7 @@
 import { useId, useRef, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
 import { RotateCcw } from "lucide-react";
+import { Button, Slider } from "./components/ui/index.js";
 import {
   reasoningEffortSchema,
   reasoningLabels,
@@ -69,10 +70,10 @@ export function ComposerReasoningControl({
           } as CSSProperties
         }
       >
-        <input
+        <Slider
+          unstyled
           ref={range}
           id={`${id}-range`}
-          type="range"
           aria-label={label}
           aria-valuetext={caption}
           aria-description={stops
@@ -137,8 +138,8 @@ export function ComposerReasoningControl({
           ))}
         </div>
       </div>
-      <button
-        type="button"
+      <Button
+        unstyled
         className="icon-button composer-reasoning-reset"
         data-size="icon-xs"
         aria-label="恢复默认推理强度"
@@ -159,7 +160,7 @@ export function ComposerReasoningControl({
         }}
       >
         <RotateCcw aria-hidden="true" />
-      </button>
+      </Button>
       {invalid && (
         <small role="alert" id={`${id}-invalid`}>
           请重新选择推理强度

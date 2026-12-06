@@ -8,6 +8,7 @@ import {
   type OcrLayout,
   type ReaderOcrStatus,
 } from "../../../packages/core/src/reader-ocr.js";
+import { Button, Select, Textarea } from "./components/ui/index.js";
 
 export function ReaderOcrControls({
   client,
@@ -192,7 +193,8 @@ export function ReaderOcrControls({
       <div className="reader-ocr-actions">
         <label>
           版式{" "}
-          <select
+          <Select
+            unstyled
             aria-label="OCR 阅读顺序"
             value={layout}
             disabled={running || busy}
@@ -201,7 +203,7 @@ export function ReaderOcrControls({
             <option value="horizontal">横排</option>
             <option value="columns">左右双栏</option>
             <option value="vertical">古籍竖排 · 右起</option>
-          </select>
+          </Select>
         </label>
         {running ? (
           <>
@@ -210,7 +212,8 @@ export function ReaderOcrControls({
                 ? "准备本地模型…"
                 : "正在识别这一页…"}
             </span>
-            <button
+            <Button
+              unstyled
               onClick={() =>
                 void readOcr({
                   operation: "cancel",
@@ -223,10 +226,12 @@ export function ReaderOcrControls({
             >
               <Square />
               取消识别
-            </button>
+            </Button>
           </>
         ) : (
-          <button
+          <Button
+            variant="primary"
+            size="sm"
             className="primary"
             disabled={busy || !status?.available}
             onClick={() => void start()}
@@ -236,17 +241,17 @@ export function ReaderOcrControls({
                 ? "重新识别这一页"
                 : "识别这一页"
               : "下载模型并识别（31 MB）"}
-          </button>
+          </Button>
         )}
         {status?.sectionId && status.sectionId !== section.id && (
-          <button onClick={() => onOpen(status.sectionId!)}>
+          <Button unstyled onClick={() => onOpen(status.sectionId!)}>
             查看已保存的识别文本
-          </button>
+          </Button>
         )}
         {section.ocr && (
-          <button onClick={() => onOpen(`page-${binding.page}`)}>
+          <Button unstyled onClick={() => onOpen(`page-${binding.page}`)}>
             只看原页
-          </button>
+          </Button>
         )}
       </div>
       <p>
@@ -268,7 +273,8 @@ export function ReaderOcrControls({
           </summary>
           <label>
             校对行{" "}
-            <select
+            <Select
+              unstyled
               aria-label="选择校对行"
               value={line}
               onChange={(e) => {
@@ -282,18 +288,19 @@ export function ReaderOcrControls({
                   {item.score < 0.9 ? "（建议核对）" : ""}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
-          <textarea
+          <Textarea
+            unstyled
             aria-label="校对后的文字"
             value={correction}
             rows={2}
             maxLength={4000}
             onChange={(e) => setCorrection(e.target.value)}
           />
-          <button disabled={busy} onClick={() => void saveCorrection()}>
+          <Button unstyled disabled={busy} onClick={() => void saveCorrection()}>
             保存校对版本
-          </button>
+          </Button>
           <small>保留原识别结果；已有批注和聊天引用仍指向原版本。</small>
         </details>
       )}
