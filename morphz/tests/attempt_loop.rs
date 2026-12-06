@@ -3609,6 +3609,7 @@ async fn test_reasoning_only_is_carried_forward_until_final_text() {
             .flat_map(|continuation| match continuation {
                 ProviderContinuation::OpenaiResponses { reasoning_items } => reasoning_items,
                 ProviderContinuation::OpenaiChat { .. }
+                | ProviderContinuation::AnthropicMessages { .. }
                 | ProviderContinuation::GeminiContent { .. } => Vec::new(),
             })
             .filter_map(|item| {
@@ -3634,6 +3635,7 @@ async fn test_reasoning_only_is_carried_forward_until_final_text() {
             .flat_map(|continuation| match continuation {
                 ProviderContinuation::OpenaiResponses { reasoning_items } => reasoning_items,
                 ProviderContinuation::OpenaiChat { .. }
+                | ProviderContinuation::AnthropicMessages { .. }
                 | ProviderContinuation::GeminiContent { .. } => Vec::new(),
             })
             .filter_map(|item| {

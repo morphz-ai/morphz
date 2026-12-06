@@ -1,13 +1,15 @@
 use crate::config::{
-    AppConfig, ChatTokenLimitParameter, CredentialConfig, CredentialSource, LlmConfig,
-    ModelProtocol, PromptCacheStrategy, ProviderConfig, ProviderModelConfig,
+    AnthropicThinkingConfig, AppConfig, ChatTokenLimitParameter, CredentialConfig,
+    CredentialSource, LlmConfig, ModelProtocol, PromptCacheStrategy, ProviderConfig,
+    ProviderModelConfig,
 };
 use crate::llm::{
-    model_attachments, model_visible_message_text, provider_continuation, segmented_model_text,
-    Client, GeminiFunctionCallContinuation, Message, ModelAttachment, ModelAttemptBinding,
-    ModelFailure, ModelFailureKind, ModelStreamEvent, ModelStreamSender, ModelTextPart, ModelUsage,
-    PromptTokenAccuracy, PromptTokenCount, ProviderContinuation, ReasoningEffort, Response,
-    SegmentedModelText, ToolCallRepr, ToolDefinition, MODEL_ATTACHMENT_MESSAGE_NAME,
+    anthropic_signed_thinking, model_attachments, model_visible_message_text,
+    provider_continuation, segmented_model_text, Client, GeminiFunctionCallContinuation, Message,
+    ModelAttachment, ModelAttemptBinding, ModelFailure, ModelFailureKind, ModelStreamEvent,
+    ModelStreamSender, ModelTextPart, ModelUsage, PromptTokenAccuracy, PromptTokenCount,
+    ProviderContinuation, ReasoningEffort, Response, SegmentedModelText, ToolCallRepr,
+    ToolDefinition, MODEL_ATTACHMENT_MESSAGE_NAME, PROVIDER_CONTINUATION_MESSAGE_NAME,
 };
 use base64::Engine;
 use futures_util::StreamExt;
@@ -166,6 +168,7 @@ fn discovered_model_profile(row: &Value, protocol: ModelProtocol) -> ProviderMod
         positive_usize(row.get("max_input_attachment_total_bytes"));
     ProviderModelConfig {
         supported_reasoning_efforts,
+        anthropic_thinking: None,
         prompt_cache_strategy: PromptCacheStrategy::Auto,
         context_window_tokens,
         max_input_tokens,
@@ -736,6 +739,8 @@ struct PromptUsageAnchor {
 }
 
 const OPENAI_MAX_EXPLICIT_CACHE_BOUNDARIES: usize = 4;
+const ANTHROPIC_MAX_CACHE_BREAKPOINTS: usize = 4;
+const ANTHROPIC_DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
 const OPENAI_TRACKED_CACHE_BOUNDARIES: usize = 50;
 const OPENAI_TRACKED_CACHE_COHORTS: usize = 256;
 const OPENAI_TRACKED_WIRE_REQUESTS: usize = 50;
@@ -1274,13 +1279,14 @@ fn prompt_cache_boundary_diagnostics(segmented: &SegmentedModelText) -> String {
     boundaries.join(",")
 }
 
-/// Select at most four OpenAI explicit breakpoints: fixed protocol, the
+/// Select explicit breakpoints within the wire budget: fixed protocol, the
 /// longest still-matching recent Inbox prefixes, and the current Inbox end.
 /// Returning the current identity lets the caller remember it for the next
 /// physical request without persisting cache state into Context semantics.
 fn plan_incremental_cache_boundaries(
     segmented: &mut SegmentedModelText,
     history: &VecDeque<PromptCacheBoundaryIdentity>,
+    max_breakpoints: usize,
 ) -> Option<PromptCacheBoundaryIdentity> {
     let candidates = incremental_cache_boundary_candidates(segmented);
     let (current_index, current_identity) = candidates.last()?.clone();
@@ -1295,6 +1301,9 @@ fn plan_incremental_cache_boundaries(
         .iter()
         .filter(|part| part.cache_boundary_after && !part.cache_boundary_candidate_after)
         .count();
+    if fixed_boundaries >= max_breakpoints {
+        return None;
+    }
     let mut selected = HashSet::from([current_index]);
     let mut matching_history = history
         .iter()
@@ -1307,8 +1316,7 @@ fn plan_incremental_cache_boundaries(
         .collect::<Vec<_>>();
     matching_history.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
     matching_history.dedup_by_key(|(index, _)| *index);
-    let remaining = OPENAI_MAX_EXPLICIT_CACHE_BOUNDARIES
-        .saturating_sub(fixed_boundaries.saturating_add(selected.len()));
+    let remaining = max_breakpoints.saturating_sub(fixed_boundaries + selected.len());
     for (index, _) in matching_history.into_iter().take(remaining) {
         selected.insert(index);
     }
@@ -1339,6 +1347,49 @@ fn coalesce_selected_cache_parts(parts: &[ModelTextPart]) -> Vec<ModelTextPart> 
         });
     }
     coalesced
+}
+
+fn effective_model_output_tokens(
+    override_tokens: Option<u32>,
+    profile: Option<&ProviderModelConfig>,
+) -> Option<u32> {
+    override_tokens.or_else(|| {
+        profile
+            .and_then(|profile| profile.max_output_tokens)
+            .and_then(|limit| u32::try_from(limit).ok())
+    })
+}
+
+fn validate_anthropic_thinking(
+    model: &str,
+    thinking: &AnthropicThinkingConfig,
+    max_output_tokens: Option<u32>,
+    effort: Option<ReasoningEffort>,
+) -> Result<(), ProviderError> {
+    let max_tokens = max_output_tokens.unwrap_or(ANTHROPIC_DEFAULT_MAX_OUTPUT_TOKENS);
+    let detail = match thinking {
+        AnthropicThinkingConfig::Enabled { budget_tokens, .. } if *budget_tokens < 1024 => {
+            "Anthropic thinking budget_tokens must be at least 1024".to_owned()
+        }
+        // This profile represents standard manual thinking, not the legacy
+        // beta's tool-interleaved budget spanning several physical requests.
+        AnthropicThinkingConfig::Enabled { budget_tokens, .. } if *budget_tokens >= max_tokens => {
+            format!("Anthropic max_tokens ({max_tokens}) must exceed thinking budget_tokens ({budget_tokens})")
+        }
+        AnthropicThinkingConfig::BetweenTools
+            if matches!(
+                effort,
+                Some(ReasoningEffort::Off | ReasoningEffort::XHigh | ReasoningEffort::Max)
+            ) =>
+        {
+            "Anthropic between_tools thinking supports only low, medium, or high effort".to_owned()
+        }
+        _ => return Ok(()),
+    };
+    Err(boxed_model_failure(ModelFailure::new(
+        ModelFailureKind::InvalidModelOrRequest,
+        format!("model '{model}': {detail}"),
+    )))
 }
 
 impl ProtocolClient {
@@ -1385,6 +1436,20 @@ impl ProtocolClient {
                     "model '{model}' output allowance exceeds the request token-limit range"
                 )
                 .into());
+            }
+            if let Some(thinking) = &profile.anthropic_thinking {
+                if provider.protocol != ModelProtocol::AnthropicMessages {
+                    return Err(format!(
+                        "model '{model}' declares anthropic_thinking on a non-Anthropic Provider"
+                    )
+                    .into());
+                }
+                validate_anthropic_thinking(
+                    model,
+                    thinking,
+                    effective_model_output_tokens(llm.max_output_tokens, Some(profile)),
+                    None,
+                )?;
             }
         }
         if provider.models.get(&model).is_some_and(|profile| {
@@ -1484,6 +1549,15 @@ impl ProtocolClient {
         reasoning_override: Option<Option<ReasoningEffort>>,
         record_current_boundary: bool,
     ) -> Result<Vec<Message>, ProviderError> {
+        if messages.iter().any(|message| {
+            message.name.as_deref() == Some(PROVIDER_CONTINUATION_MESSAGE_NAME)
+                && provider_continuation(message).is_none()
+        }) {
+            return Err(boxed_model_failure(ModelFailure::new(
+                ModelFailureKind::InvalidModelOrRequest,
+                "Provider continuation marker is malformed; refusing to expose opaque state as model text",
+            )));
+        }
         if self.model_profiles.get(model).is_some_and(|profile| {
             profile.context_window_tokens.is_some()
                 && profile
@@ -1497,6 +1571,15 @@ impl ProtocolClient {
         }
         let protocol = self.protocol_for_model(model);
         let effort = self.request_reasoning_effort(model, reasoning_override);
+        let profile = self.model_profiles.get(model);
+        if let Some(thinking) = profile.and_then(|profile| profile.anthropic_thinking.as_ref()) {
+            validate_anthropic_thinking(
+                model,
+                thinking,
+                effective_model_output_tokens(self.max_output_tokens, profile),
+                effort,
+            )?;
+        }
         let capabilities = model_reasoning_efforts(
             &self.adapter,
             protocol,
@@ -1519,6 +1602,11 @@ impl ProtocolClient {
                 )));
             }
         }
+        if protocol == ModelProtocol::GeminiContent {
+            validate_gemini_native_parts(&messages)?;
+        } else if protocol == ModelProtocol::AnthropicMessages {
+            validate_anthropic_native_blocks(&messages)?;
+        }
         let mut messages = if matches!(
             protocol,
             ModelProtocol::OpenaiChat | ModelProtocol::OpenaiResponses
@@ -1527,13 +1615,15 @@ impl ProtocolClient {
         } else {
             messages
         };
-        if protocol != ModelProtocol::OpenaiResponses {
-            return Ok(messages);
-        }
-        let reasoning_effort = self.request_reasoning_effort(model, reasoning_override);
         let wire_mode = self.prompt_cache_wire_mode(model);
-        let Some(cohort_key) =
-            prompt_cache_cohort_key(model, reasoning_effort, wire_mode, &messages, tools)
+        let max_breakpoints = match protocol {
+            ModelProtocol::OpenaiResponses => OPENAI_MAX_EXPLICIT_CACHE_BOUNDARIES,
+            ModelProtocol::AnthropicMessages if wire_mode.plans_cache_boundaries() => {
+                anthropic_message_cache_slots(&anthropic_system_text(&messages), tools)
+            }
+            _ => return Ok(messages),
+        };
+        let Some(cohort_key) = prompt_cache_cohort_key(model, effort, wire_mode, &messages, tools)
         else {
             return Ok(messages);
         };
@@ -1550,7 +1640,7 @@ impl ProtocolClient {
                     let history_before = history.len();
                     let candidate_count = incremental_cache_boundary_candidates(&segmented).len();
                     if let Some(current) =
-                        plan_incremental_cache_boundaries(&mut segmented, history)
+                        plan_incremental_cache_boundaries(&mut segmented, history, max_breakpoints)
                     {
                         if record_current_boundary {
                             history.retain(|prior| prior != &current);
@@ -1575,7 +1665,11 @@ impl ProtocolClient {
                     );
                 } else {
                     let empty_history = VecDeque::new();
-                    plan_incremental_cache_boundaries(&mut segmented, &empty_history);
+                    plan_incremental_cache_boundaries(
+                        &mut segmented,
+                        &empty_history,
+                        max_breakpoints,
+                    );
                 }
             }
             message.content = serde_json::to_string(&segmented)?;
@@ -1635,7 +1729,7 @@ impl ProtocolClient {
         Ok(endpoint)
     }
 
-    fn request_for_model_with_reasoning(
+    fn native_request_for_model(
         &self,
         model: &str,
         messages: &[Message],
@@ -1643,13 +1737,9 @@ impl ProtocolClient {
         reasoning_override: Option<Option<ReasoningEffort>>,
     ) -> Value {
         let reasoning_effort = self.request_reasoning_effort(model, reasoning_override);
-        let max_output_tokens = self.max_output_tokens.or_else(|| {
-            self.model_profiles
-                .get(model)
-                .and_then(|profile| profile.max_output_tokens)
-                .and_then(|limit| u32::try_from(limit).ok())
-        });
-        let request = build_request_with_prompt_cache(
+        let max_output_tokens =
+            effective_model_output_tokens(self.max_output_tokens, self.model_profiles.get(model));
+        let mut request = build_request_with_prompt_cache(
             self.protocol_for_model(model),
             model,
             max_output_tokens,
@@ -1658,7 +1748,17 @@ impl ProtocolClient {
             tools,
             self.prompt_cache_wire_mode(model),
         );
-        self.adapt_request(model, request, tools)
+        if self.protocol_for_model(model) == ModelProtocol::AnthropicMessages {
+            if let Some(thinking) = self
+                .model_profiles
+                .get(model)
+                .and_then(|profile| profile.anthropic_thinking.as_ref())
+            {
+                request["thinking"] =
+                    serde_json::to_value(thinking).expect("validated Anthropic thinking config");
+            }
+        }
+        request
     }
 
     fn record_prompt_cache_wire_audit(
@@ -1736,6 +1836,27 @@ impl ProtocolClient {
             .get(model)
             .map(|profile| profile.prompt_cache_strategy)
             .unwrap_or_default();
+        if self.protocol_for_model(model) == ModelProtocol::AnthropicMessages {
+            // Claude Code owns its 1h breakpoints in the OAuth adapter. Do not
+            // place generic 5m markers before them or exhaust the four slots.
+            if self.adapter == "claude-code" {
+                return PromptCacheWireMode::ImplicitText;
+            }
+            return match strategy {
+                PromptCacheStrategy::ExplicitContentBoundaries => {
+                    PromptCacheWireMode::ExplicitContentBoundaries
+                }
+                // Unknown compatible gateways only receive cache metadata on
+                // explicit opt-in. Auto uses it on the official Messages API.
+                PromptCacheStrategy::Auto if self.base_url == "https://api.anthropic.com/v1" => {
+                    PromptCacheWireMode::ExplicitContentBoundaries
+                }
+                PromptCacheStrategy::ImplicitContentBoundaries => {
+                    PromptCacheWireMode::ImplicitContentBoundaries
+                }
+                _ => PromptCacheWireMode::ImplicitText,
+            };
+        }
         if self.protocol_for_model(model) != ModelProtocol::OpenaiResponses {
             return if strategy == PromptCacheStrategy::ExperimentalStructuredDeltas
                 && cfg!(feature = "experimental-structured-context-delta-cache")
@@ -1809,7 +1930,8 @@ impl ProtocolClient {
         messages: &[Message],
         tools: &[ToolDefinition],
     ) -> Value {
-        self.request_for_model_with_reasoning(model, messages, tools, None)
+        let native = self.native_request_for_model(model, messages, tools, None);
+        self.adapt_request(model, native, tools)
     }
 
     fn adapt_request(&self, model: &str, request: Value, tools: &[ToolDefinition]) -> Value {
@@ -2954,29 +3076,20 @@ impl Client for ProtocolClient {
             options.reasoning_effort,
             true,
         )?;
-        let mut request = self.request_for_model_with_reasoning(
-            &model,
-            &messages,
-            &tools,
-            options.reasoning_effort,
-        );
-        if let Err(error) = apply_output_encoding(
-            self.protocol_for_model(&model),
-            &mut request,
-            options.output_encoding,
-        )
-        .and_then(|()| {
-            apply_tool_choice(
-                self.protocol_for_model(&model),
-                &mut request,
-                options.tool_choice,
-            )
-        }) {
+        let protocol = self.protocol_for_model(&model);
+        let mut native =
+            self.native_request_for_model(&model, &messages, &tools, options.reasoning_effort);
+        if let Err(error) = apply_output_encoding(protocol, &mut native, options.output_encoding)
+            .and_then(|()| apply_tool_choice(protocol, &mut native, options.tool_choice))
+        {
             let _ = stream.send(ModelStreamEvent::Failed {
                 message: error.to_string(),
             });
             return Err(error);
         }
+        // The adapter consumes a complete native request. Antigravity wraps
+        // it in an envelope; later protocol-specific writes would miss it.
+        let request = self.adapt_request(&model, native, &tools);
         let claude_aliases = self.claude_tool_aliases(&tools);
         match self
             .send_stream(
@@ -3345,6 +3458,11 @@ struct StreamAccumulator {
     content: String,
     tools: BTreeMap<usize, StreamingToolCall>,
     chat_reasoning_content: String,
+    anthropic_blocks: BTreeMap<usize, Value>,
+    anthropic_closed_blocks: BTreeSet<usize>,
+    anthropic_tool_json: BTreeMap<usize, String>,
+    anthropic_invalid_block: Option<String>,
+    anthropic_output_limited: bool,
     reasoning_active: bool,
     chat_output_limited: bool,
     responses_reasoning_items: BTreeMap<usize, Value>,
@@ -3358,6 +3476,7 @@ struct StreamAccumulator {
     responses_unindexed_text_outputs: BTreeSet<usize>,
     responses_unindexed_text_final: Option<PartiallyIndexedResponsesText>,
     gemini_function_calls: BTreeMap<usize, GeminiFunctionCallContinuation>,
+    gemini_native_parts: Vec<Value>,
     gemini_tool_index: usize,
     terminal: bool,
     responses_completed: bool,
@@ -3382,6 +3501,11 @@ struct StreamingToolCall {
     arguments: String,
     announced: bool,
     completed: bool,
+}
+
+fn append_native_block_string(block: &mut Value, key: &str, delta: &str) {
+    let current = block.get(key).and_then(Value::as_str).unwrap_or_default();
+    block[key] = Value::String(format!("{current}{delta}"));
 }
 
 impl StreamAccumulator {
@@ -4259,6 +4383,10 @@ impl StreamAccumulator {
             "content_block_start" => {
                 let index = event.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let block = event.get("content_block").unwrap_or(&Value::Null);
+                if block.is_object() {
+                    self.anthropic_blocks.insert(index, block.clone());
+                    self.anthropic_closed_blocks.remove(&index);
+                }
                 match block.get("type").and_then(Value::as_str) {
                     Some("text") => {
                         if let Some(text) = block.get("text").and_then(Value::as_str) {
@@ -4273,6 +4401,11 @@ impl StreamAccumulator {
                             stream,
                         );
                     }
+                    Some("thinking") => {
+                        if let Some(thinking) = block.get("thinking").and_then(Value::as_str) {
+                            self.reasoning_summary(thinking, stream);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -4282,12 +4415,39 @@ impl StreamAccumulator {
                 match delta.get("type").and_then(Value::as_str) {
                     Some("text_delta") => {
                         if let Some(text) = delta.get("text").and_then(Value::as_str) {
+                            if let Some(block) = self.anthropic_blocks.get_mut(&index) {
+                                append_native_block_string(block, "text", text);
+                            }
                             self.text(text, stream);
                         }
                     }
                     Some("input_json_delta") => {
                         if let Some(arguments) = delta.get("partial_json").and_then(Value::as_str) {
-                            self.arguments(index, arguments, stream);
+                            let buffered = self.anthropic_tool_json.entry(index).or_default();
+                            buffered.push_str(arguments);
+                            if let Some(tool) = self.tools.get(&index) {
+                                if !tool.arguments.is_empty() {
+                                    self.arguments(index, arguments, stream);
+                                } else if !arguments.trim().is_empty() {
+                                    let first = buffered.clone();
+                                    self.arguments(index, &first, stream);
+                                }
+                            }
+                        }
+                    }
+                    Some("thinking_delta") => {
+                        if let Some(thinking) = delta.get("thinking").and_then(Value::as_str) {
+                            if let Some(block) = self.anthropic_blocks.get_mut(&index) {
+                                append_native_block_string(block, "thinking", thinking);
+                            }
+                            self.reasoning_summary(thinking, stream);
+                        }
+                    }
+                    Some("signature_delta") => {
+                        if let Some(signature) = delta.get("signature").and_then(Value::as_str) {
+                            if let Some(block) = self.anthropic_blocks.get_mut(&index) {
+                                append_native_block_string(block, "signature", signature);
+                            }
                         }
                     }
                     _ => {}
@@ -4295,16 +4455,11 @@ impl StreamAccumulator {
             }
             "content_block_stop" => {
                 let index = event.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                self.complete_tool(index, stream);
+                self.close_anthropic_block(index, stream);
             }
             "message_delta" => {
                 match event.pointer("/delta/stop_reason").and_then(Value::as_str) {
-                    Some("max_tokens") => {
-                        return Err(provider_incomplete_response(
-                            ModelProtocol::AnthropicMessages,
-                            "max_tokens",
-                        ));
-                    }
+                    Some("max_tokens") => self.anthropic_output_limited = true,
                     Some("refusal") => {
                         return Err(provider_safety_refusal(
                             ModelProtocol::AnthropicMessages,
@@ -4328,6 +4483,64 @@ impl StreamAccumulator {
             _ => {}
         }
         Ok(())
+    }
+
+    fn close_anthropic_block(&mut self, index: usize, stream: &ModelStreamSender) {
+        let deltas = self.anthropic_tool_json.remove(&index);
+        let Some(block) = self.anthropic_blocks.get_mut(&index) else {
+            return;
+        };
+        let kind = block.get("type").and_then(Value::as_str);
+        if matches!(kind, Some("tool_use" | "server_tool_use")) {
+            let arguments = deltas.as_deref().filter(|value| !value.trim().is_empty());
+            let input = match arguments {
+                Some(arguments) => serde_json::from_str::<Value>(arguments).ok(),
+                None => Some(block.get("input").cloned().unwrap_or_else(|| json!({}))),
+            };
+            let Some(input) = input.filter(Value::is_object) else {
+                // Fine-grained streaming can close a truncated JSON block
+                // before reporting max_tokens. Never make that a valid call;
+                // its terminal stop reason decides incomplete vs malformed.
+                self.anthropic_invalid_block.get_or_insert_with(|| {
+                    format!("tool input in content block {index} is not a complete JSON object")
+                });
+                return;
+            };
+            let initial_input =
+                (kind == Some("tool_use") && arguments.is_none()).then(|| input.to_string());
+            block["input"] = input;
+            if let Some(initial_input) = initial_input {
+                // No nonblank deltas: initial input is authoritative for both
+                // the normalized tool event and the continuation block.
+                self.arguments(index, &initial_input, stream);
+            }
+        } else if kind == Some("thinking") {
+            self.end_reasoning(stream);
+            let _ = stream.send(ModelStreamEvent::ReasoningSummaryCompleted);
+        }
+        self.anthropic_closed_blocks.insert(index);
+        self.complete_tool(index, stream);
+    }
+
+    fn emit_anthropic_output_limit_state(&self, stream: &ModelStreamSender) {
+        // Replay only the intact prefix. In particular, never replay an
+        // open block, unsigned thinking, or a client/server tool call with
+        // no committed result, even if that call's input was complete.
+        let blocks = self
+            .anthropic_blocks
+            .iter()
+            .take_while(|(index, block)| {
+                self.anthropic_closed_blocks.contains(index)
+                    && (anthropic_signed_thinking(block)
+                        || block.get("type").and_then(Value::as_str) == Some("text"))
+            })
+            .map(|(_, block)| block.clone())
+            .collect::<Vec<_>>();
+        if blocks.iter().any(anthropic_signed_thinking) {
+            let _ = stream.send(ModelStreamEvent::ProviderContinuation {
+                continuation: ProviderContinuation::AnthropicMessages { blocks },
+            });
+        }
     }
 
     fn apply_gemini(
@@ -4375,6 +4588,17 @@ impl StreamAccumulator {
             .into_iter()
             .flatten()
         {
+            // Drop only empty plain deltas. A signed empty Part (including
+            // a terminal one), or any Part with other metadata, is evidence.
+            let empty_text_delta = part.as_object().is_some_and(|object| {
+                object.get("text").and_then(Value::as_str) == Some("")
+                    && object.iter().all(|(key, value)| {
+                        key == "text" || (key == "thought" && value.is_boolean())
+                    })
+            });
+            if !empty_text_delta {
+                self.gemini_native_parts.push(part.clone());
+            }
             // Gemini may stream internal reasoning as a normal-looking text
             // part marked with `thought: true`. It is protocol metadata, not
             // assistant-visible content, and must never reach the user-facing
@@ -4424,6 +4648,31 @@ impl StreamAccumulator {
     fn finish(mut self, stream: &ModelStreamSender) -> Result<Response, ProviderError> {
         if !self.terminal {
             return Err("Provider stream disconnected before the protocol terminal event".into());
+        }
+        if self.anthropic_output_limited {
+            self.emit_anthropic_output_limit_state(stream);
+            return Err(provider_incomplete_response(
+                ModelProtocol::AnthropicMessages,
+                "max_tokens",
+            ));
+        }
+        if let Some(error) = self.anthropic_invalid_block.take() {
+            return Err(provider_protocol_failure(
+                ModelProtocol::AnthropicMessages,
+                error,
+            ));
+        }
+        if (!self.tools.is_empty()
+            || self
+                .anthropic_blocks
+                .values()
+                .any(anthropic_signed_thinking))
+            && self.anthropic_blocks.len() != self.anthropic_closed_blocks.len()
+        {
+            return Err(provider_protocol_failure(
+                ModelProtocol::AnthropicMessages,
+                "message_stop arrived before all native content blocks were closed",
+            ));
         }
         if self.chat_output_limited {
             if !self.chat_reasoning_content.is_empty() {
@@ -4531,7 +4780,7 @@ impl StreamAccumulator {
         for index in indices {
             self.complete_tool(index, stream);
         }
-        let tool_calls = self
+        let tool_calls: Vec<ToolCallRepr> = self
             .tools
             .into_values()
             .map(|tool| ToolCallRepr {
@@ -4553,13 +4802,25 @@ impl StreamAccumulator {
             Some(ProviderContinuation::OpenaiResponses {
                 reasoning_items: self.responses_reasoning_items.into_values().collect(),
             })
-        } else if self
-            .gemini_function_calls
-            .values()
-            .any(|call| call.thought_signature.is_some())
+        } else if !self.anthropic_blocks.is_empty()
+            && (!tool_calls.is_empty()
+                || self
+                    .anthropic_blocks
+                    .values()
+                    .any(anthropic_signed_thinking))
         {
+            Some(ProviderContinuation::AnthropicMessages {
+                blocks: self.anthropic_blocks.into_values().collect(),
+            })
+        } else if self.gemini_native_parts.iter().any(|part| {
+            part.get("thoughtSignature")
+                .or_else(|| part.get("thought_signature"))
+                .and_then(Value::as_str)
+                .is_some_and(|signature| !signature.is_empty())
+        }) {
             Some(ProviderContinuation::GeminiContent {
                 function_calls: self.gemini_function_calls.into_values().collect(),
+                parts: self.gemini_native_parts,
             })
         } else {
             None
@@ -4647,11 +4908,14 @@ fn apply_output_encoding(
                 format["type"] = json!("json_schema");
                 request["text"]["format"] = format;
             }
-            ModelProtocol::GeminiContent | ModelProtocol::AnthropicMessages => {
-                return Err(Box::new(ModelFailure::new(
-                    ModelFailureKind::InvalidModelOrRequest,
-                    "The selected Provider adapter has no verified native JSON Schema output transport; the bound schema was not silently downgraded",
-                )));
+            ModelProtocol::AnthropicMessages => {
+                request["output_config"]["format"] = json!({
+                    "type":"json_schema", "schema":schema
+                });
+            }
+            ModelProtocol::GeminiContent => {
+                request["generationConfig"]["responseMimeType"] = json!("application/json");
+                request["generationConfig"]["responseJsonSchema"] = schema;
             }
         }
         return Ok(());
@@ -5149,6 +5413,25 @@ fn adapt_codex_request(mut request: Value) -> Value {
     request
 }
 
+fn anthropic_system_text(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .filter(|message| {
+            message.role == "system"
+                && model_attachments(message).is_none()
+                && provider_continuation(message).is_none()
+        })
+        .map(model_visible_message_text)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn anthropic_message_cache_slots(system: &str, tools: &[ToolDefinition]) -> usize {
+    ANTHROPIC_MAX_CACHE_BREAKPOINTS
+        - usize::from(!tools.is_empty())
+        - usize::from(!system.is_empty())
+}
+
 fn build_anthropic_request(
     model: &str,
     max_output_tokens: Option<u32>,
@@ -5157,18 +5440,33 @@ fn build_anthropic_request(
     tools: &[ToolDefinition],
     prompt_cache_wire_mode: PromptCacheWireMode,
 ) -> Value {
-    let system = messages
-        .iter()
-        .filter(|message| message.role == "system" && model_attachments(message).is_none())
-        .map(model_visible_message_text)
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    let system = anthropic_system_text(messages);
+    let explicit_cache = prompt_cache_wire_mode.emits_explicit_breakpoints();
+    let mut message_cache_slots = if explicit_cache {
+        anthropic_message_cache_slots(&system, tools)
+    } else {
+        0
+    };
     let mut converted: Vec<Value> = Vec::new();
-    let mut messages = messages
-        .iter()
-        .filter(|message| message.role != "system")
-        .peekable();
+    let mut messages = messages.iter().peekable();
+    let mut pending_continuation: Option<Vec<Value>> = None;
     while let Some(message) = messages.next() {
+        if let Some(continuation) = provider_continuation(message) {
+            pending_continuation = match continuation {
+                ProviderContinuation::AnthropicMessages { blocks } => Some(blocks),
+                _ => None,
+            };
+            continue;
+        }
+        if message.role == "system" {
+            continue;
+        }
+        let native_blocks = if message.role == "assistant" {
+            pending_continuation.take()
+        } else {
+            pending_continuation = None;
+            None
+        };
         if let Some(attachments) = model_attachments(message) {
             let content = attachments
                 .iter()
@@ -5185,7 +5483,14 @@ fn build_anthropic_request(
                     .parts
                     .into_iter()
                     .filter(|part| !part.text.is_empty())
-                    .map(|part| json!({"type": "text", "text": part.text}))
+                    .map(|part| {
+                        let mut block = json!({"type": "text", "text": part.text});
+                        if part.cache_boundary_after && message_cache_slots > 0 {
+                            block["cache_control"] = json!({"type":"ephemeral"});
+                            message_cache_slots -= 1;
+                        }
+                        block
+                    })
                     .collect::<Vec<_>>()
             } else {
                 let text = segmented
@@ -5238,19 +5543,21 @@ fn build_anthropic_request(
             } else {
                 "user"
             };
-            let mut blocks = Vec::new();
-            if !message.content.is_empty() {
-                blocks.push(json!({"type": "text", "text": message.content}));
-            }
-            for call in message.tool_calls.as_deref().unwrap_or_default() {
-                let input = serde_json::from_str::<Value>(&call.function.arguments)
-                    .unwrap_or_else(|_| json!({"raw": call.function.arguments}));
-                blocks.push(json!({
-                    "type": "tool_use",
-                    "id": call.id,
-                    "name": call.function.name,
-                    "input": input,
-                }));
+            let mut blocks = native_blocks.unwrap_or_default();
+            if blocks.is_empty() {
+                if !message.content.is_empty() {
+                    blocks.push(json!({"type": "text", "text": message.content}));
+                }
+                for call in message.tool_calls.as_deref().unwrap_or_default() {
+                    let input = serde_json::from_str::<Value>(&call.function.arguments)
+                        .unwrap_or_else(|_| json!({"raw": call.function.arguments}));
+                    blocks.push(json!({
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.function.name,
+                        "input": input,
+                    }));
+                }
             }
             (role, blocks)
         };
@@ -5269,11 +5576,15 @@ fn build_anthropic_request(
     }
     let mut request = json!({
         "model": model,
-        "max_tokens": max_output_tokens.unwrap_or(8192),
+        "max_tokens": max_output_tokens.unwrap_or(ANTHROPIC_DEFAULT_MAX_OUTPUT_TOKENS),
         "messages": converted,
     });
     if !system.is_empty() {
-        request["system"] = json!(system);
+        request["system"] = if explicit_cache {
+            json!([{"type":"text","text":system,"cache_control":{"type":"ephemeral"}}])
+        } else {
+            json!(system)
+        };
     }
     if let Some(effort) = reasoning_effort {
         request["output_config"] = json!({"effort": effort.as_str()});
@@ -5291,8 +5602,130 @@ fn build_anthropic_request(
                 })
                 .collect(),
         );
+        if explicit_cache {
+            if let Some(last) = request["tools"]
+                .as_array_mut()
+                .and_then(|tools| tools.last_mut())
+            {
+                last["cache_control"] = json!({"type":"ephemeral"});
+            }
+        }
     }
     request
+}
+
+fn validate_anthropic_native_blocks(messages: &[Message]) -> Result<(), ProviderError> {
+    let mut pending: Option<Vec<Value>> = None;
+    for message in messages {
+        if let Some(ProviderContinuation::AnthropicMessages { blocks }) =
+            provider_continuation(message)
+        {
+            pending = Some(blocks);
+            continue;
+        }
+        if message.role == "assistant" {
+            if let Some(blocks) = pending.take() {
+                let text = blocks
+                    .iter()
+                    .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+                    .filter_map(|block| block.get("text").and_then(Value::as_str))
+                    .collect::<String>();
+                let native_calls = blocks
+                    .iter()
+                    .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+                    .collect::<Vec<_>>();
+                let calls = message.tool_calls.as_deref().unwrap_or_default();
+                let matches = text == message.content
+                    && native_calls.len() == calls.len()
+                    && native_calls.into_iter().zip(calls).all(|(native, call)| {
+                        serde_json::from_str::<Value>(&call.function.arguments).is_ok_and(|args| {
+                            native.get("id").and_then(Value::as_str) == Some(call.id.as_str())
+                                && native.get("name").and_then(Value::as_str)
+                                    == Some(call.function.name.as_str())
+                                && native.get("input") == Some(&args)
+                        })
+                    });
+                if !matches {
+                    return Err(boxed_model_failure(ModelFailure::new(
+                        ModelFailureKind::InvalidModelOrRequest,
+                        "Anthropic native content blocks belong to a different assistant response; refusing to replay modified signed content",
+                    )));
+                }
+            }
+        } else {
+            pending = None;
+        }
+    }
+    Ok(())
+}
+
+fn validate_gemini_native_parts(messages: &[Message]) -> Result<(), ProviderError> {
+    let mut pending: Option<(Vec<GeminiFunctionCallContinuation>, Vec<Value>)> = None;
+    for message in messages {
+        if let Some(ProviderContinuation::GeminiContent {
+            function_calls,
+            parts,
+        }) = provider_continuation(message)
+        {
+            pending = Some((function_calls, parts));
+            continue;
+        }
+        if message.role == "assistant" {
+            if let Some((function_calls, parts)) = pending.take() {
+                if !parts.is_empty()
+                    && !gemini_native_parts_match_assistant(
+                        &parts,
+                        &message.content,
+                        message.tool_calls.as_deref().unwrap_or_default(),
+                        &function_calls,
+                    )
+                {
+                    return Err(boxed_model_failure(ModelFailure::new(
+                        ModelFailureKind::InvalidModelOrRequest,
+                        "Gemini native thought signature belongs to a different assistant response; refusing to replay modified signed Parts",
+                    )));
+                }
+            }
+        } else {
+            pending = None;
+        }
+    }
+    Ok(())
+}
+
+fn gemini_native_parts_match_assistant(
+    parts: &[Value],
+    visible_text: &str,
+    tool_calls: &[crate::llm::ToolCall],
+    continuation_calls: &[GeminiFunctionCallContinuation],
+) -> bool {
+    let replay_text = parts
+        .iter()
+        .filter(|part| part.get("thought").and_then(Value::as_bool) != Some(true))
+        .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .collect::<String>();
+    if replay_text != visible_text || tool_calls.len() != continuation_calls.len() {
+        return false;
+    }
+    let native_calls = parts
+        .iter()
+        .filter_map(|part| part.get("functionCall"))
+        .collect::<Vec<_>>();
+    native_calls.len() == tool_calls.len()
+        && native_calls
+            .into_iter()
+            .zip(tool_calls)
+            .zip(continuation_calls)
+            .all(|((native, call), continuation)| {
+                let Ok(args) = serde_json::from_str::<Value>(&call.function.arguments) else {
+                    return false;
+                };
+                call.id == continuation.tool_call_id
+                    && native == &continuation.function_call
+                    && native.get("name").and_then(Value::as_str)
+                        == Some(call.function.name.as_str())
+                    && native.get("args").cloned().unwrap_or_else(|| json!({})) == args
+            })
 }
 
 fn build_gemini_request(
@@ -5313,12 +5746,15 @@ fn build_gemini_request(
         .collect::<Vec<_>>()
         .join("\n\n");
     let mut contents: Vec<Value> = Vec::new();
-    let mut pending_continuation = None;
+    let mut pending_continuation: Option<(Vec<GeminiFunctionCallContinuation>, Vec<Value>)> = None;
     let mut pending_function_responses = HashMap::<String, GeminiFunctionRef>::new();
     for message in messages {
         if let Some(continuation) = provider_continuation(message) {
             pending_continuation = match continuation {
-                ProviderContinuation::GeminiContent { function_calls } => Some(function_calls),
+                ProviderContinuation::GeminiContent {
+                    function_calls,
+                    parts,
+                } => Some((function_calls, parts)),
                 _ => None,
             };
             continue;
@@ -5389,46 +5825,67 @@ fn build_gemini_request(
                 "user"
             };
             let mut parts = Vec::new();
-            if !message.content.is_empty() {
-                parts.push(json!({"text": message.content}));
-            }
             if message.role == "assistant" {
                 pending_function_responses.clear();
             }
-            let mut continuation_calls = pending_continuation.take().unwrap_or_default();
-            for call in message.tool_calls.as_deref().unwrap_or_default() {
-                let args = serde_json::from_str::<Value>(&call.function.arguments)
-                    .unwrap_or_else(|_| json!({"raw": call.function.arguments}));
-                let signed_call_index = continuation_calls.iter().position(|candidate| {
-                    candidate.tool_call_id == call.id
-                        && candidate.function_call.get("name").and_then(Value::as_str)
-                            == Some(call.function.name.as_str())
-                        && candidate
-                            .function_call
-                            .get("args")
-                            .map_or(args == json!({}), |candidate_args| candidate_args == &args)
-                });
-                if let Some(index) = signed_call_index {
-                    let signed_call = continuation_calls.remove(index);
+            let (mut continuation_calls, native_parts) =
+                pending_continuation.take().unwrap_or_default();
+            let tool_calls = message.tool_calls.as_deref().unwrap_or_default();
+            if message.role == "assistant"
+                && !native_parts.is_empty()
+                && gemini_native_parts_match_assistant(
+                    &native_parts,
+                    &message.content,
+                    tool_calls,
+                    &continuation_calls,
+                )
+            {
+                for signed_call in continuation_calls {
                     if let Some(function_ref) =
                         gemini_function_object_ref(&signed_call.function_call)
                     {
-                        pending_function_responses.insert(call.id.clone(), function_ref);
+                        pending_function_responses.insert(signed_call.tool_call_id, function_ref);
                     }
-                    let mut part = json!({"functionCall": signed_call.function_call});
-                    if let Some(signature) = signed_call.thought_signature {
-                        part["thoughtSignature"] = json!(signature);
+                }
+                parts = native_parts;
+            } else {
+                if !message.content.is_empty() {
+                    parts.push(json!({"text": message.content}));
+                }
+                for call in tool_calls {
+                    let args = serde_json::from_str::<Value>(&call.function.arguments)
+                        .unwrap_or_else(|_| json!({"raw": call.function.arguments}));
+                    let signed_call_index = continuation_calls.iter().position(|candidate| {
+                        candidate.tool_call_id == call.id
+                            && candidate.function_call.get("name").and_then(Value::as_str)
+                                == Some(call.function.name.as_str())
+                            && candidate
+                                .function_call
+                                .get("args")
+                                .map_or(args == json!({}), |candidate_args| candidate_args == &args)
+                    });
+                    if let Some(index) = signed_call_index {
+                        let signed_call = continuation_calls.remove(index);
+                        if let Some(function_ref) =
+                            gemini_function_object_ref(&signed_call.function_call)
+                        {
+                            pending_function_responses.insert(call.id.clone(), function_ref);
+                        }
+                        let mut part = json!({"functionCall": signed_call.function_call});
+                        if let Some(signature) = signed_call.thought_signature {
+                            part["thoughtSignature"] = json!(signature);
+                        }
+                        parts.push(part);
+                    } else {
+                        let mut function_call = json!({"name": call.function.name, "args": args});
+                        if !call.id.is_empty() {
+                            function_call["id"] = json!(call.id);
+                        }
+                        if let Some(function_ref) = gemini_function_object_ref(&function_call) {
+                            pending_function_responses.insert(call.id.clone(), function_ref);
+                        }
+                        parts.push(json!({"functionCall": function_call}));
                     }
-                    parts.push(part);
-                } else {
-                    let mut function_call = json!({"name": call.function.name, "args": args});
-                    if !call.id.is_empty() {
-                        function_call["id"] = json!(call.id);
-                    }
-                    if let Some(function_ref) = gemini_function_object_ref(&function_call) {
-                        pending_function_responses.insert(call.id.clone(), function_ref);
-                    }
-                    parts.push(json!({"functionCall": function_call}));
                 }
             }
             (role, parts)
@@ -7108,25 +7565,62 @@ mod tests {
     }
 
     #[test]
-    fn native_schema_does_not_downgrade_an_unsupported_adapter() {
+    fn native_schema_uses_anthropic_and_gemini_fields_without_erasing_controls() {
+        let schema = json!({"type":"object","additionalProperties":false,"required":["body"],"properties":{"body":{"type":"string"}}});
         for protocol in [
             ModelProtocol::GeminiContent,
             ModelProtocol::AnthropicMessages,
         ] {
-            let original = json!({"sentinel":true,"tools":[{"name":"unchanged"}]});
+            let original = build_request(
+                protocol,
+                "test-model",
+                Some(2048),
+                Some(ReasoningEffort::High),
+                &messages(),
+                &tools(),
+            );
             let mut request = original.clone();
-            let error = apply_output_encoding(
+            apply_output_encoding(
                 protocol,
                 &mut request,
                 Some(crate::llm::ModelOutputEncoding::JsonSchema {
                     name: "bound_output".into(),
-                    schema: json!({"type":"object"}),
+                    schema: schema.clone(),
                     strict: true,
                 }),
             )
-            .unwrap_err();
-            assert!(error.to_string().contains("not silently downgraded"));
-            assert_eq!(request, original);
+            .unwrap();
+            assert_eq!(request["tools"], original["tools"]);
+            if protocol == ModelProtocol::AnthropicMessages {
+                assert_eq!(
+                    request["output_config"]["effort"],
+                    original["output_config"]["effort"]
+                );
+                assert_eq!(
+                    request["output_config"]["format"],
+                    json!({"type":"json_schema","schema":schema})
+                );
+                assert_eq!(request["max_tokens"], original["max_tokens"]);
+            } else {
+                assert_eq!(
+                    request["generationConfig"]["responseMimeType"],
+                    "application/json"
+                );
+                assert_eq!(request["generationConfig"]["responseJsonSchema"], schema);
+                assert!(request["generationConfig"].get("responseSchema").is_none());
+                assert_eq!(
+                    request["generationConfig"]["thinkingConfig"],
+                    original["generationConfig"]["thinkingConfig"]
+                );
+                assert_eq!(
+                    request["generationConfig"]["maxOutputTokens"],
+                    original["generationConfig"]["maxOutputTokens"]
+                );
+                assert!(
+                    request.get("toolConfig").is_none(),
+                    "native schema must not disable work tools"
+                );
+            }
         }
     }
 
@@ -8252,7 +8746,12 @@ mod tests {
         let mut segmented = segmented_model_text(&messages[1]).unwrap();
         segmented.prompt_cache_key = Some(cohort_key.clone());
         if wire_mode.plans_cache_boundaries() {
-            let current = plan_incremental_cache_boundaries(&mut segmented, history).unwrap();
+            let current = plan_incremental_cache_boundaries(
+                &mut segmented,
+                history,
+                OPENAI_MAX_EXPLICIT_CACHE_BOUNDARIES,
+            )
+            .unwrap();
             history.retain(|prior| prior != &current);
             history.push_front(current);
             history.truncate(OPENAI_TRACKED_CACHE_BOUNDARIES);

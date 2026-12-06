@@ -693,6 +693,7 @@ struct PutProviderAccountModelsRequest {
 struct ProviderAccountModelSelection {
     id: String,
     supported_reasoning_efforts: Option<Vec<ReasoningEffort>>,
+    anthropic_thinking: Option<crate::config::AnthropicThinkingConfig>,
     alias: Option<String>,
     prompt_cache_strategy: Option<crate::config::PromptCacheStrategy>,
     context_window_tokens: Option<usize>,
@@ -3325,6 +3326,7 @@ async fn handle_put_provider_account_models(
             id,
             ProviderModelConfig {
                 supported_reasoning_efforts: selection.supported_reasoning_efforts,
+                anthropic_thinking: selection.anthropic_thinking,
                 prompt_cache_strategy,
                 context_window_tokens: selection.context_window_tokens,
                 max_input_tokens: selection.max_input_tokens,
@@ -17788,6 +17790,7 @@ mod tests {
                         ReasoningEffort::High,
                         ReasoningEffort::XHigh,
                     ]),
+                    anthropic_thinking: None,
                     prompt_cache_strategy: None,
                     id: "physical-subscription-model".to_string(),
                     alias: None,
@@ -17834,6 +17837,7 @@ mod tests {
             Json(PutProviderAccountModelsRequest {
                 models: vec![ProviderAccountModelSelection {
                     supported_reasoning_efforts: None,
+                    anthropic_thinking: None,
                     prompt_cache_strategy: None,
                     id: "physical-subscription-model".to_string(),
                     alias: Some("fast-subscription".to_string()),
@@ -17886,6 +17890,7 @@ mod tests {
             Json(PutProviderAccountModelsRequest {
                 models: vec![ProviderAccountModelSelection {
                     supported_reasoning_efforts: None,
+                    anthropic_thinking: None,
                     prompt_cache_strategy: None,
                     id: "physical-subscription-model".to_string(),
                     alias: None,
@@ -19168,6 +19173,7 @@ account = "xai-account"
                 models: vec![
                     ProviderAccountModelSelection {
                         supported_reasoning_efforts: None,
+                        anthropic_thinking: None,
                         prompt_cache_strategy: None,
                         id: "model-a".to_string(),
                         alias: Some("primary-local".to_string()),
@@ -19180,6 +19186,7 @@ account = "xai-account"
                     },
                     ProviderAccountModelSelection {
                         supported_reasoning_efforts: None,
+                        anthropic_thinking: None,
                         prompt_cache_strategy: None,
                         id: "model-b".to_string(),
                         alias: None,

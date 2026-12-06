@@ -19646,11 +19646,6 @@ mod tests {
         calls: AtomicU64,
     }
 
-    struct ObjectiveCompletionRecoveryClient {
-        calls: AtomicU64,
-        observed_repaired_receipt: AtomicBool,
-    }
-
     struct SharedContextObjectiveClient {
         calls: AtomicU64,
     }
@@ -20097,44 +20092,6 @@ mod tests {
                     arguments: arguments.to_string(),
                 }],
             })
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl Client for ObjectiveCompletionRecoveryClient {
-        async fn create_completion(
-            &self,
-            messages: Vec<Message>,
-            tools: Vec<ToolDefinition>,
-        ) -> Result<Response, RuntimeError> {
-            if self.calls.fetch_add(1, Ordering::SeqCst) != 0 {
-                return Err("completion recovery produced an extra model evaluation".into());
-            }
-            let transcript = serde_json::to_string(&messages)?;
-            let observed_prepared_status = transcript.contains("completion_prepared");
-            let observed_receipt =
-                transcript.contains("The Runtime persisted your Objective completion decision");
-            let observed_finalization_tools = ["no_reply", "deliver_message", "objective_update"]
-                .iter()
-                .all(|name| tools.iter().any(|tool| tool.name == *name));
-            let observed =
-                observed_prepared_status && observed_receipt && observed_finalization_tools;
-            self.observed_repaired_receipt
-                .store(observed, Ordering::SeqCst);
-            if !observed {
-                let diagnostic = format!(
-                    "completion recovery did not reconstruct the finalization protocol: \
-                     prepared_status={observed_prepared_status}, receipt={observed_receipt}, \
-                     finalization_tools={observed_finalization_tools}, tools={:?}",
-                    tools
-                        .iter()
-                        .map(|tool| tool.name.as_str())
-                        .collect::<Vec<_>>()
-                );
-                eprintln!("{diagnostic}");
-                return Err(diagnostic.into());
-            }
-            Ok(text_response("recovered-completion-final-report"))
         }
     }
 
@@ -28424,6 +28381,292 @@ mod tests {
             }));
     }
 
+    fn anthropic_fixture_block(index: usize, block: Value) -> [Value; 2] {
+        [
+            json!({"type":"content_block_start","index":index,"content_block":block}),
+            json!({"type":"content_block_stop","index":index}),
+        ]
+    }
+
+    fn anthropic_fixture_stream(
+        blocks: impl IntoIterator<Item = Value>,
+        stop: &str,
+    ) -> axum::response::Response {
+        let body = blocks.into_iter().chain([
+            json!({"type":"message_delta","delta":{"stop_reason":stop},"usage":{"output_tokens":20}}),
+            json!({"type":"message_stop"}),
+        ]).map(|event| format!("data: {event}\n\n")).collect::<String>();
+        axum::response::Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(axum::body::Body::from(body))
+            .unwrap()
+    }
+
+    async fn anthropic_fixture_provider(
+        config: &mut AppConfig,
+        respond: impl Fn(usize, &Value) -> axum::response::Response + Send + Sync + 'static,
+    ) -> (
+        Arc<dyn Client>,
+        Arc<std::sync::Mutex<Vec<Value>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = requests.clone();
+        let respond = Arc::new(respond);
+        let app = axum::Router::new().route(
+            "/messages",
+            axum::routing::post(move |axum::Json(packet): axum::Json<Value>| {
+                let captured = captured.clone();
+                let respond = respond.clone();
+                async move {
+                    let index = {
+                        let mut requests = captured.lock().unwrap();
+                        let index = requests.len();
+                        requests.push(packet.clone());
+                        index
+                    };
+                    respond(index, &packet)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        config.llm.model = "fixture-claude".into();
+        config.llm.provider = Some("fixture-claude-api".into());
+        config.orchestrator.reasoning_continuation_safety_limit = Some(4);
+        config.providers.insert(
+            "fixture-claude-api".into(),
+            ProviderConfig {
+                protocol: crate::config::ModelProtocol::AnthropicMessages,
+                base_url: format!("http://{address}"),
+                ..Default::default()
+            },
+        );
+        let (client, _) = crate::provider::build_configured_client(config, None, None).unwrap();
+        (client, requests, server)
+    }
+
+    #[tokio::test]
+    async fn runtime_anthropic_tool_roundtrip_preserves_text_signature_and_zero_args() {
+        use axum::response::IntoResponse as _;
+
+        let database = TempSqliteDb::new().unwrap();
+        let mut config = AppConfig::default();
+        config.permissions.mode = PermissionMode::Custom;
+        config.permissions.reviewer = ReviewerKind::Deny;
+        let blocks = json!([
+            {"type":"thinking","thinking":"","signature":"roundtrip-signature"},
+            {"type":"text","text":"Checking now."},
+            {"type":"tool_use","id":"fixture-zero-args","name":"embedded_probe","input":{}}
+        ]);
+        let expected = blocks.clone();
+        let (client, requests, server) = anthropic_fixture_provider(&mut config, move |index, request| {
+            match index {
+                0 if request["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "embedded_probe") => {
+                    anthropic_fixture_stream(
+                        anthropic_fixture_block(0, blocks[0].clone()).into_iter()
+                            .chain(anthropic_fixture_block(1, blocks[1].clone()))
+                            .chain([
+                                json!({"type":"content_block_start","index":2,"content_block":blocks[2]}),
+                                json!({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":""}}),
+                                json!({"type":"content_block_stop","index":2}),
+                            ]),
+                        "tool_use",
+                    )
+                }
+                1 => anthropic_fixture_stream(anthropic_fixture_block(0, json!({"type":"text","text":"Fixture tool loop complete."})), "end_turn"),
+                _ => (axum::http::StatusCode::BAD_REQUEST, "unexpected model call").into_response(),
+            }
+        }).await;
+        let runtime = MorphzRuntime::builder(config, client)
+            .database_path(database.path().to_string_lossy())
+            .tool_policy(RuntimeToolPolicy {
+                context_only: true,
+                coding_eval: true,
+            })
+            .extra_tool(Arc::new(EmbeddedProbeTool))
+            .build()
+            .await
+            .unwrap();
+        let session_id = "native-anthropic-work-fixture";
+        let mut replies = runtime.subscribe("chat/reply", 8);
+        runtime.start().await.unwrap();
+        let session = runtime
+            .ensure_session(NewSession {
+                id: session_id.into(),
+                agent_id: runtime.identity().agent_id.clone(),
+                context_id: runtime.identity().context_id.clone(),
+                parent_session_id: None,
+                title: "Native Anthropic tool fixture".into(),
+                mount_kind: crate::memory::SessionMountKind::ExistingContext,
+            })
+            .await
+            .unwrap();
+        session
+            .send(
+                "Use the fixture tool once.",
+                "User-Test",
+                Some("native-anthropic-fixture-message".into()),
+            )
+            .await
+            .unwrap();
+        let received =
+            tokio::time::timeout(std::time::Duration::from_secs(12), replies.recv()).await;
+        let packets = requests.lock().unwrap();
+        assert_eq!(
+            packets.len(),
+            2,
+            "expected one work call and one provider continuation: {received:?}"
+        );
+        let messages = packets[1]["messages"].as_array().unwrap();
+        let pair = messages
+            .windows(2)
+            .find(|pair| pair[0]["role"] == "assistant")
+            .expect("native assistant/result pair");
+        assert_eq!(pair[0]["content"], expected);
+        assert_eq!(pair[1]["content"][0]["tool_use_id"], "fixture-zero-args");
+        assert!(
+            pair[1]["content"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("embedded-probe-ok"),
+            "expected the actual work receipt"
+        );
+        assert_eq!(
+            received.unwrap().unwrap().payload["text"],
+            "Fixture tool loop complete."
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn runtime_anthropic_output_limit_continues_without_executing_partial_tool() {
+        use axum::response::IntoResponse as _;
+
+        let database = TempSqliteDb::new().unwrap();
+        let mut config = AppConfig::default();
+        config.permissions.mode = PermissionMode::Custom;
+        config.permissions.reviewer = ReviewerKind::Deny;
+        let (client, requests, server) = anthropic_fixture_provider(&mut config, |index, _| {
+            match index {
+                0 => anthropic_fixture_stream(
+                    anthropic_fixture_block(0, json!({"type":"thinking","thinking":"","signature":"first-boundary"})).into_iter()
+                        .chain(anthropic_fixture_block(1, json!({"type":"text","text":"Saved prefix. "})))
+                        .chain([
+                            json!({"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"incomplete-call","name":"embedded_probe","input":{}}}),
+                            json!({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"partial\":"}}),
+                            json!({"type":"content_block_stop","index":2}),
+                        ]),
+                    "max_tokens",
+                ),
+                // A second, thinking-only physical boundary verifies that
+                // rebuilding the suffix does not rewrite the first retry.
+                1 => anthropic_fixture_stream(anthropic_fixture_block(0, json!({"type":"thinking","thinking":"","signature":"second-boundary"})), "end_turn"),
+                2 => anthropic_fixture_stream(anthropic_fixture_block(0, json!({"type":"text","text":"Completed."})), "end_turn"),
+                _ => (axum::http::StatusCode::BAD_REQUEST, "unexpected model call").into_response(),
+            }
+        }).await;
+        let runtime = MorphzRuntime::builder(config, client)
+            .database_path(database.path().to_string_lossy())
+            .tool_policy(RuntimeToolPolicy {
+                context_only: true,
+                coding_eval: true,
+            })
+            .extra_tool(Arc::new(EmbeddedProbeTool))
+            .build()
+            .await
+            .unwrap();
+        let session_id = "native-anthropic-truncated-fixture";
+        let mut replies = runtime.subscribe("chat/reply", 8);
+        runtime.start().await.unwrap();
+        let session = runtime
+            .ensure_session(NewSession {
+                id: session_id.into(),
+                agent_id: runtime.identity().agent_id.clone(),
+                context_id: runtime.identity().context_id.clone(),
+                parent_session_id: None,
+                title: "Native Anthropic truncation fixture".into(),
+                mount_kind: crate::memory::SessionMountKind::ExistingContext,
+            })
+            .await
+            .unwrap();
+        session
+            .send(
+                "Finish the fixture reply.",
+                "User-Test",
+                Some("native-anthropic-limit-message".into()),
+            )
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(12), replies.recv()).await;
+        {
+            let packets = requests.lock().unwrap();
+            assert_eq!(
+                packets.len(),
+                3,
+                "expected two continuations and one final reply: {reply:?}"
+            );
+            let second = packets[1]["messages"].as_array().unwrap();
+            let third = packets[2]["messages"].as_array().unwrap();
+            assert!(
+                third.starts_with(second),
+                "second continuation must retain the exact first continuation's prefix"
+            );
+            assert_eq!(
+                second[second.len() - 2]["content"],
+                json!([
+                    {"type":"thinking","thinking":"","signature":"first-boundary"},
+                    {"type":"text","text":"Saved prefix. "}
+                ])
+            );
+            assert_eq!(
+                third[third.len() - 2]["content"],
+                json!([
+                    {"type":"thinking","thinking":"","signature":"second-boundary"}
+                ])
+            );
+            assert!(packets[1..]
+                .iter()
+                .all(|packet| !packet.to_string().contains("incomplete-call")));
+        }
+        assert_eq!(
+            reply.unwrap().unwrap().payload["text"],
+            "Saved prefix. Completed."
+        );
+        let checkpoints = runtime
+            .query_events(QueryFilter {
+                session_id: Some(session_id.into()),
+                topic: Some("runtime/reasoning_continuation".into()),
+                latest_k: Some(3),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(checkpoints.len(), 2);
+        assert_eq!(
+            checkpoints[0].payload["provider_boundary_kind"],
+            "output_limit"
+        );
+        assert_eq!(
+            checkpoints[1].payload["provider_boundary_kind"],
+            "empty_response"
+        );
+        let tool_outputs = runtime
+            .query_events(QueryFilter {
+                session_id: Some(session_id.into()),
+                topic: Some("chat/tool_output".into()),
+                latest_k: Some(1),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(tool_outputs.is_empty());
+        server.abort();
+    }
+
     #[tokio::test]
     async fn runtime_restart_repairs_completion_receipt_and_finishes_original_activation() {
         let database = TempSqliteDb::new().unwrap();
@@ -28579,14 +28822,17 @@ mod tests {
             mutation => panic!("unexpected Activation mutation: {mutation:?}"),
         };
         let completion_call_id = "completion-recovery-call";
-        let completion_arguments = json!({
+        let completion_input = json!({
             "objective_id": "objective-completion-recover",
             "base_revision": 2,
             "status": "completed",
             "reason": "完成条件与证据均已审计",
             "evidence_refs": []
-        })
-        .to_string();
+        });
+        let signed_blocks = vec![
+            json!({"type":"thinking","thinking":"","signature":"persisted-objective-signature"}),
+            json!({"type":"tool_use","id":completion_call_id,"name":"objective_update","input":completion_input}),
+        ];
         store
             .append(Event::new(
                 format!("call_{}", activation.id),
@@ -28606,13 +28852,19 @@ mod tests {
                     ("phase".to_string(), json!("work")),
                     ("text".to_string(), json!("")),
                     (
+                        "provider_continuation".into(),
+                        json!(crate::llm::ProviderContinuation::AnthropicMessages {
+                            blocks: signed_blocks.clone()
+                        }),
+                    ),
+                    (
                         "tool_calls".to_string(),
                         json!([{
                             "id": completion_call_id,
                             "type": "function",
                             "function": {
                                 "name": "objective_update",
-                                "arguments": completion_arguments
+                                "arguments": completion_input.to_string()
                             }
                         }]),
                     ),
@@ -28640,11 +28892,17 @@ mod tests {
         let mut config = AppConfig::default();
         config.permissions.mode = PermissionMode::Custom;
         config.permissions.reviewer = ReviewerKind::Deny;
-        let client = Arc::new(ObjectiveCompletionRecoveryClient {
-            calls: AtomicU64::new(0),
-            observed_repaired_receipt: AtomicBool::new(false),
-        });
-        let runtime = MorphzRuntime::builder(config, client.clone())
+        let (client, requests, server) = anthropic_fixture_provider(&mut config, |_, _| {
+            anthropic_fixture_stream(
+                anthropic_fixture_block(
+                    0,
+                    json!({"type":"text","text":"recovered-completion-final-report"}),
+                ),
+                "end_turn",
+            )
+        })
+        .await;
+        let runtime = MorphzRuntime::builder(config, client)
             .database_path(&database_path)
             .tool_policy(RuntimeToolPolicy {
                 context_only: true,
@@ -28655,7 +28913,7 @@ mod tests {
             .unwrap();
         let mut replies = runtime.subscribe("chat/reply", 8);
         runtime.start().await.unwrap();
-        let reply = tokio::time::timeout(std::time::Duration::from_secs(3), replies.recv())
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(12), replies.recv())
             .await
             .unwrap()
             .unwrap();
@@ -28672,8 +28930,33 @@ mod tests {
                 .status,
             ObjectiveStatus::Completed
         );
-        assert_eq!(client.calls.load(Ordering::SeqCst), 1);
-        assert!(client.observed_repaired_receipt.load(Ordering::SeqCst));
+        {
+            let packets = requests.lock().unwrap();
+            assert_eq!(
+                packets.len(),
+                1,
+                "restart must not re-ask the completion decision"
+            );
+            let request = &packets[0];
+            let messages = request["messages"].as_array().unwrap();
+            let pair = messages
+                .windows(2)
+                .find(|pair| pair[0]["role"] == "assistant")
+                .expect("recovered assistant/result pair");
+            assert_eq!(pair[0]["content"], json!(signed_blocks));
+            assert_eq!(pair[1]["content"][0]["tool_use_id"], completion_call_id);
+            let receipt = pair[1]["content"][0]["content"].as_str().unwrap();
+            assert!(receipt.contains("completion_prepared"));
+            assert!(pair[1]["content"]
+                .to_string()
+                .contains("The Runtime persisted your Objective completion decision"));
+            let tools = request["tools"].as_array().unwrap();
+            assert!(["no_reply", "deliver_message", "objective_update"]
+                .iter()
+                .all(|name| tools
+                    .iter()
+                    .any(|tool| tool["name"].as_str() == Some(*name))));
+        }
         let repaired = runtime
             .query_events(QueryFilter {
                 event_id: Some(format!("output_{}_{}", activation.id, completion_call_id)),
@@ -28683,6 +28966,7 @@ mod tests {
             .unwrap();
         assert_eq!(repaired.len(), 1);
         assert_eq!(repaired[0].payload.get("recovered"), Some(&json!(true)));
+        server.abort();
     }
 
     #[tokio::test]

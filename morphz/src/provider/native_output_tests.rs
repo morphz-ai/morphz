@@ -1,7 +1,7 @@
 //! Real HTTP-boundary checks with an isolated synthetic upstream. These prove
 //! the adapter sends the requested schema, not that every service enforces it.
 use super::*;
-use crate::llm::{ModelOutputEncoding, ModelRequestContext, ModelRequestOptions};
+use crate::llm::{ModelOutputEncoding, ModelRequestContext, ModelRequestOptions, ModelToolChoice};
 use axum::{
     body::Body, extract::State, http::StatusCode, response::Response as HttpResponse,
     routing::post, Json, Router,
@@ -162,6 +162,7 @@ struct Upstream {
 }
 
 async fn endpoint(State(state): State<Upstream>, Json(request): Json<Value>) -> HttpResponse {
+    let antigravity = request["userAgent"] == "antigravity";
     state.requests.lock().unwrap().push(request);
     if state.rejection {
         return HttpResponse::builder()
@@ -176,22 +177,37 @@ async fn endpoint(State(state): State<Upstream>, Json(request): Json<Value>) -> 
     }
     // Deliberately preserve the observed DeepSeek counterexample: HTTP 200 and
     // completed do not imply that this scalar satisfies the requested object.
-    let frames = if state.protocol == ModelProtocol::OpenaiResponses {
-        vec![
+    let frames = match state.protocol {
+        ModelProtocol::OpenaiResponses => vec![
             json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"5"}),
             json!({"type":"response.output_text.done","output_index":0,"content_index":0,"text":"5"}),
             json!({"type":"response.completed","response":{"status":"completed",
                 "output":[{"type":"message","content":[{"type":"output_text","text":"5"}]}]}}),
-        ]
-    } else {
-        vec![
+        ],
+        ModelProtocol::OpenaiChat => vec![
             json!({"choices":[{"index":0,"delta":{"role":"assistant","content":"5"}}]}),
             json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
-        ]
+        ],
+        ModelProtocol::AnthropicMessages => vec![
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":"5"}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}),
+            json!({"type":"message_stop"}),
+        ],
+        ModelProtocol::GeminiContent => {
+            vec![json!({"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"5"}]}}]})]
+        }
     };
     let mut wire = frames
         .into_iter()
-        .map(|value| format!("data: {value}\n\n"))
+        .map(|value| {
+            let value = if antigravity {
+                json!({"response":value})
+            } else {
+                value
+            };
+            format!("data: {value}\n\n")
+        })
         .collect::<String>();
     if state.protocol == ModelProtocol::OpenaiChat {
         wire.push_str("data: [DONE]\n\n");
@@ -340,6 +356,167 @@ async fn schema_is_on_the_actual_wire_without_schema_repair_or_retry() {
             }
             server.abort();
             let _ = server.await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn anthropic_and_gemini_native_schema_reach_wire_without_downgrade_or_retry() {
+    for (protocol, adapter, path) in [
+        (ModelProtocol::AnthropicMessages, "", "/messages"),
+        (
+            ModelProtocol::GeminiContent,
+            "",
+            "/models/TEST-native-model:streamGenerateContent",
+        ),
+        (
+            ModelProtocol::GeminiContent,
+            "google-antigravity",
+            "/v1internal:streamGenerateContent",
+        ),
+    ] {
+        for (rejection, tool_choice) in [
+            (false, None),
+            (false, Some(ModelToolChoice::None)),
+            (true, Some(ModelToolChoice::None)),
+        ] {
+            let requests = Arc::new(Mutex::new(vec![]));
+            let app = Router::new()
+                .route(path, post(endpoint))
+                .with_state(Upstream {
+                    requests: requests.clone(),
+                    rejection,
+                    protocol,
+                });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let client = ProtocolClient::new_with_adapter(
+                &ProviderConfig {
+                    protocol,
+                    base_url: format!("http://{address}"),
+                    ..Default::default()
+                },
+                adapter,
+                "TEST-native-model".into(),
+                None,
+                &LlmConfig {
+                    max_retries: 2,
+                    initial_backoff_secs: 0,
+                    max_output_tokens: Some(2048),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let binding = binding(&client).await;
+            let tools = vec![ToolDefinition {
+                name: "read_fixture".into(),
+                description: "Read fixture".into(),
+                parameters: json!({"type":"object","properties":{}}),
+            }];
+            let (stream, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            let result = client
+                .create_completion_bound_stream_with_options(
+                    &binding,
+                    prompt(),
+                    tools,
+                    None,
+                    stream,
+                    ModelRequestOptions {
+                        reasoning_effort: Some(Some(ReasoningEffort::High)),
+                        output_encoding: Some(ModelOutputEncoding::JsonSchema {
+                            name: "native_test".into(),
+                            schema: schema(),
+                            strict: true,
+                        }),
+                        tool_choice,
+                    },
+                )
+                .await;
+            let packets = requests.lock().unwrap();
+            assert_eq!(
+                packets.len(),
+                1,
+                "HTTP 400 must not trigger schema repair or retry"
+            );
+            let envelope = &packets[0];
+            let packet = if adapter == "google-antigravity" {
+                assert_eq!(envelope["model"], "TEST-native-model");
+                assert_eq!(envelope["requestType"], "agent");
+                assert!(envelope.get("generationConfig").is_none());
+                assert!(envelope.get("toolConfig").is_none());
+                assert!(envelope["request"]["sessionId"].is_string());
+                &envelope["request"]
+            } else {
+                envelope
+            };
+            match protocol {
+                ModelProtocol::AnthropicMessages => {
+                    assert_eq!(
+                        packet["output_config"]["format"],
+                        json!({"type":"json_schema","schema":schema()})
+                    );
+                    assert_eq!(packet["max_tokens"], 2048);
+                    assert_eq!(packet["output_config"]["effort"], "high");
+                    if tool_choice.is_some() {
+                        assert_eq!(packet["tool_choice"], json!({"type":"none"}));
+                    } else {
+                        assert!(packet.get("tool_choice").is_none());
+                    }
+                    assert_eq!(packet["tools"][0]["name"], "read_fixture");
+                }
+                ModelProtocol::GeminiContent => {
+                    assert_eq!(
+                        packet["generationConfig"]["responseMimeType"],
+                        "application/json"
+                    );
+                    assert_eq!(packet["generationConfig"]["responseJsonSchema"], schema());
+                    assert!(packet["generationConfig"].get("responseSchema").is_none());
+                    assert_eq!(packet["generationConfig"]["maxOutputTokens"], 2048);
+                    assert_eq!(
+                        packet["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+                        "high"
+                    );
+                    if tool_choice.is_some() {
+                        assert_eq!(
+                            packet["toolConfig"]["functionCallingConfig"]["mode"],
+                            "NONE"
+                        );
+                    } else {
+                        assert!(packet.get("toolConfig").is_none());
+                    }
+                    let declaration = &packet["tools"][0]["functionDeclarations"][0];
+                    assert_eq!(declaration["name"], "read_fixture");
+                    if adapter == "google-antigravity" {
+                        assert!(declaration["parameters"].is_object());
+                        assert!(declaration.get("parametersJsonSchema").is_none());
+                    } else {
+                        assert!(declaration["parametersJsonSchema"].is_object());
+                    }
+                }
+                _ => unreachable!(),
+            }
+            drop(packets);
+            let events = std::iter::from_fn(|| receiver.try_recv().ok()).collect::<Vec<_>>();
+            if rejection {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error.downcast_ref::<ModelFailure>().unwrap().kind,
+                    ModelFailureKind::InvalidModelOrRequest
+                );
+                assert!(events
+                    .iter()
+                    .any(|event| matches!(event, ModelStreamEvent::Failed { .. })));
+                assert!(!events
+                    .iter()
+                    .any(|event| matches!(event, ModelStreamEvent::Completed)));
+            } else {
+                assert_eq!(result.unwrap().content, "5");
+                assert!(events
+                    .iter()
+                    .any(|event| matches!(event, ModelStreamEvent::Completed)));
+            }
+            server.abort();
         }
     }
 }

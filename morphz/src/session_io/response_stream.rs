@@ -518,6 +518,9 @@ impl NativeStream {
                     crate::llm::ProviderContinuation::OpenaiResponses { reasoning_items } => {
                         !reasoning_items.is_empty()
                     }
+                    crate::llm::ProviderContinuation::AnthropicMessages { blocks } => {
+                        blocks.iter().any(crate::llm::anthropic_signed_thinking)
+                    }
                     crate::llm::ProviderContinuation::GeminiContent { .. } => false,
                 };
                 vec![event]

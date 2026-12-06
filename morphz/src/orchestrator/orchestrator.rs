@@ -27,7 +27,7 @@ use crate::harness_package::{
     persist_evaluation_harness_binding, recover_bound_harness,
 };
 use crate::llm::{
-    attachment_message, model_attachments, model_visible_message_text,
+    anthropic_signed_thinking, attachment_message, model_attachments, model_visible_message_text,
     provider_continuation_message, segmented_model_text, segmented_text_message, Client, Message,
     ModelAttemptBinding, ModelAttemptBindingError, ModelFailure, ModelFailureKind,
     ModelRequestContext, ModelTextPart, ModelUsage, PromptTokenAccuracy, PromptTokenCount,
@@ -2137,10 +2137,32 @@ fn continuation_progress_key(
 }
 
 fn replayable_reasoning(continuation: &ProviderContinuation) -> bool {
-    matches!(
-        continuation,
-        ProviderContinuation::OpenaiResponses { .. } | ProviderContinuation::OpenaiChat { .. }
-    )
+    match continuation {
+        ProviderContinuation::OpenaiResponses { .. } | ProviderContinuation::OpenaiChat { .. } => {
+            true
+        }
+        ProviderContinuation::AnthropicMessages { blocks } => {
+            anthropic_reasoning_history_text(blocks).is_some()
+        }
+        ProviderContinuation::GeminiContent { .. } => false,
+    }
+}
+
+fn anthropic_reasoning_history_text(blocks: &[serde_json::Value]) -> Option<String> {
+    if !blocks.iter().any(anthropic_signed_thinking) {
+        return None;
+    }
+    let mut text = String::new();
+    for block in blocks {
+        if block.get("type").and_then(serde_json::Value::as_str) == Some("text") {
+            text.push_str(block.get("text")?.as_str()?);
+        } else if !anthropic_signed_thinking(block) {
+            // A reasoning-only replay never carries an unexecuted tool, or
+            // an incomplete/unknown block, into an assistant history turn.
+            return None;
+        }
+    }
+    Some(text)
 }
 
 fn durable_reasoning_continuation_state_from_events(
@@ -4086,6 +4108,35 @@ fn append_reasoning_continuation_input(
     reasoning_history: &[String],
     public_text: &str,
 ) -> Result<(), DynError> {
+    if provider_continuation_chain_complete && !provider_continuations.is_empty() {
+        let anthropic_text = provider_continuations
+            .iter()
+            .map(|continuation| match continuation {
+                ProviderContinuation::AnthropicMessages { blocks } => {
+                    anthropic_reasoning_history_text(blocks)
+                }
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(parts) = anthropic_text.filter(|parts| parts.concat() == public_text) {
+            let mut has_public_prefix = false;
+            for (continuation, text) in provider_continuations.iter().zip(parts) {
+                messages.push(provider_continuation_message(continuation.clone())?);
+                has_public_prefix |= !text.is_empty();
+                messages.push(reasoning_history_message("assistant", text));
+                // Keep the user instruction from each preceding recovery
+                // request in place. Rebuilding as consecutive assistant
+                // messages edits the prefix to which later blocks are bound.
+                let mut prompt = reasoning_continuation_prompt(&[], true);
+                if has_public_prefix {
+                    prompt.push_str("\n\n");
+                    prompt.push_str("Continue after the partial assistant text in the preceding turns without repeating it. Runtime joins the saved text with the remaining body. A frozen structured business output must still be returned in full.");
+                }
+                messages.push(reasoning_history_message("user", prompt));
+            }
+            return Ok(());
+        }
+    }
     // In manually managed Responses history, every prior response output item
     // must be replayed. The complete available portable-summary history is
     // the fallback for a chain with a missing item or a model switch, but must
@@ -4144,6 +4195,16 @@ fn append_reasoning_continuation_input(
         tool_calls: None,
     });
     Ok(())
+}
+
+fn reasoning_history_message(role: &str, content: String) -> Message {
+    Message {
+        role: role.into(),
+        content,
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+    }
 }
 
 fn response_protocol_snapshot(response: &crate::llm::Response) -> serde_json::Value {
@@ -14451,6 +14512,13 @@ impl Orchestrator {
             let protocol_calls = persisted_bundle.as_ref().map(annotation_raw_tool_calls)
                 .unwrap_or_else(|| vec![call.clone()]);
             let companions = crate::session_io::response::evaluation_publications(&assistant_call);
+            if let Some(continuation) = assistant_call.payload.get("provider_continuation")
+                .filter(|value| !value.is_null())
+            {
+                messages.push(provider_continuation_message(
+                    serde_json::from_value::<ProviderContinuation>(continuation.clone())?,
+                )?);
+            }
             messages.push(Message {
                 role: "assistant".to_string(),
                 content: persisted_bundle.as_ref().map(|bundle| bundle.raw_response.content.clone()).unwrap_or_else(|| assistant_call
@@ -15840,6 +15908,9 @@ impl Orchestrator {
                 });
             match classification {
                 Ok(None) if !completion_prepared && completed_objective_update_call(&response, native_arguments) => {
+                    let protocol_text = annotation_bundle.as_ref()
+                        .map(|bundle| bundle.raw_response.content.clone())
+                        .unwrap_or_else(|| response.content.clone());
                     let call = response.tool_calls[0].clone();
                     let protocol_call = crate::llm::ToolCall {
                         id: call.id.clone(),
@@ -15886,7 +15957,7 @@ impl Orchestrator {
                     }
                     let protocol_calls=annotation_bundle.as_ref().map(annotation_raw_tool_calls).unwrap_or_else(||vec![protocol_call.clone()]);
                     protocol_messages.push(Message{
-                        role:"assistant".into(),content:annotation_bundle.as_ref().map(|bundle|bundle.raw_response.content.clone()).unwrap_or_default(),
+                        role:"assistant".into(),content:protocol_text,
                         name:None,tool_call_id:None,tool_calls:Some(protocol_calls.clone()),
                     });
                     for call in &protocol_calls {

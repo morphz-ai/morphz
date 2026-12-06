@@ -554,15 +554,32 @@ pub enum ProviderContinuation {
     /// Keep the complete Provider-authored JSON so opaque fields such as
     /// `encrypted_content` survive without Morphz interpreting them.
     OpenaiResponses { reasoning_items: Vec<JsonValue> },
-    /// Gemini `generateContent` is stateless. Thinking models attach an opaque
-    /// signature to function-call Parts and require that exact Part metadata
-    /// on the following request. Keep the Provider-authored function-call
-    /// object so native IDs, omitted IDs, arguments, and future fields survive
-    /// the normalized Runtime tool boundary without exposing the signature as
-    /// assistant text.
+    /// Anthropic requires the assistant content blocks that accompany a
+    /// tool-use response to be replayed in their original order. Keep the
+    /// complete native block sequence so signed thinking and interleaved
+    /// redacted_thinking are not reconstructed from normalized text/tools.
+    AnthropicMessages { blocks: Vec<JsonValue> },
+    /// Gemini `generateContent` can attach a thought signature to any Part.
+    /// Keep the complete native Part sequence when available so signatures on
+    /// text/thought Parts and the original interleaving survive a tool turn.
+    /// Older persisted continuations contain only `function_calls`.
     GeminiContent {
         function_calls: Vec<GeminiFunctionCallContinuation>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<JsonValue>,
     },
+}
+
+pub(crate) fn anthropic_signed_thinking(block: &JsonValue) -> bool {
+    let signature_field = match block.get("type").and_then(JsonValue::as_str) {
+        Some("thinking") => "signature",
+        Some("redacted_thinking") => "data",
+        _ => return false,
+    };
+    block
+        .get(signature_field)
+        .and_then(JsonValue::as_str)
+        .is_some_and(|value| !value.is_empty())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -642,6 +659,16 @@ pub struct ToolDefinition {
 pub struct Response {
     pub content: String,
     pub tool_calls: Vec<ToolCallRepr>,
+}
+
+/// A direct completion that keeps Provider-native state needed by the next
+/// request. `Response` remains the normalized convenience result; callers
+/// performing their own tool loop must use this state-carrying entry point.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelCompletion {
+    pub response: Response,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_continuation: Option<ProviderContinuation>,
 }
 
 /// Normalized representation of actual usage reported by a Provider for one model request.
@@ -1304,6 +1331,30 @@ pub trait Client: Send + Sync {
                 Err(error)
             }
         }
+    }
+
+    /// Non-UI entry point for callers that manage a Provider tool loop outside
+    /// Runtime. It uses the streaming contract internally so opaque signed
+    /// state is returned with the normalized response instead of discarded.
+    async fn create_completion_with_state(
+        &self,
+        messages: Vec<Message>,
+        tools: Vec<ToolDefinition>,
+    ) -> Result<ModelCompletion, Box<dyn std::error::Error + Send + Sync>> {
+        let (stream, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let response = self
+            .create_completion_measured_stream(messages, tools, None, stream)
+            .await?;
+        let mut provider_continuation = None;
+        while let Ok(event) = events.try_recv() {
+            if let ModelStreamEvent::ProviderContinuation { continuation } = event {
+                provider_continuation = Some(continuation);
+            }
+        }
+        Ok(ModelCompletion {
+            response,
+            provider_continuation,
+        })
     }
 
     /// Execute against a previously persisted immutable binding. Implementors

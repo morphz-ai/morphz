@@ -1287,6 +1287,32 @@ impl<'de> Deserialize<'de> for ModelRouteConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AnthropicThinkingDisplay {
+    Summarized,
+    Omitted,
+}
+
+/// Exact Anthropic Messages thinking request, declared for a physical model.
+/// The vendor accepts different modes for different model generations; Morphz
+/// never guesses a mode from a logical alias or from `reasoning_effort`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AnthropicThinkingConfig {
+    Adaptive {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<AnthropicThinkingDisplay>,
+    },
+    Enabled {
+        budget_tokens: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<AnthropicThinkingDisplay>,
+    },
+    BetweenTools,
+    Disabled,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProviderModelConfig {
@@ -1295,6 +1321,10 @@ pub struct ProviderModelConfig {
     /// the dial. This is endpoint metadata, never a task's selected effort.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supported_reasoning_efforts: Option<Vec<ReasoningEffort>>,
+    /// Explicit physical Anthropic thinking mode. Omit to retain the model's
+    /// native default; `output_config.effort` does not itself enable thinking.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anthropic_thinking: Option<AnthropicThinkingConfig>,
     /// Physical prompt-cache capability for this exact Provider/model pair.
     pub prompt_cache_strategy: PromptCacheStrategy,
     /// Total model context window, including input and generated output.

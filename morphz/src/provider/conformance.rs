@@ -6,7 +6,10 @@
 //! wire shape.
 
 use super::*;
-use crate::llm::{provider_continuation_message, FunctionCall, ProviderContinuation, ToolCall};
+use crate::llm::{
+    provider_continuation_message, segmented_text_message, FunctionCall, ModelRequestContext,
+    ProviderContinuation, ToolCall,
+};
 use axum::{
     body::Body, http::StatusCode, response::Response as AxumResponse, routing::post, Json, Router,
 };
@@ -23,6 +26,30 @@ fn prompt() -> Vec<Message> {
         tool_call_id: None,
         tool_calls: None,
     }]
+}
+
+#[test]
+fn malformed_native_continuation_never_becomes_model_visible_system_text() {
+    let marker = Message {
+        role: "system".into(),
+        content: "{invalid-native-state".into(),
+        name: Some(crate::llm::PROVIDER_CONTINUATION_MESSAGE_NAME.into()),
+        tool_call_id: None,
+        tool_calls: None,
+    };
+    for protocol in [
+        ModelProtocol::OpenaiChat,
+        ModelProtocol::OpenaiResponses,
+        ModelProtocol::AnthropicMessages,
+        ModelProtocol::GeminiContent,
+    ] {
+        let client = client(protocol, "http://127.0.0.1:1".into(), 0);
+        let error = client
+            .prepare_prompt_cache_messages("test-model", vec![marker.clone()], &[], None, true)
+            .err()
+            .expect("bad opaque state must fail before transport");
+        assert!(error.to_string().contains("marker is malformed"));
+    }
 }
 
 fn client(protocol: ModelProtocol, base_url: String, max_retries: u32) -> ProtocolClient {
@@ -495,6 +522,922 @@ fn anthropic_ignores_future_events_without_losing_known_content() {
     }
 
     assert_eq!(accumulator.finish(&tx).unwrap().content, "hello");
+}
+
+#[test]
+fn anthropic_nonstream_thinking_is_not_mistaken_for_public_text_or_tool_input() {
+    let response = parse_anthropic_response(json!({
+        "stop_reason":"tool_use",
+        "content":[
+            {"type":"thinking","thinking":"private summary","signature":"opaque"},
+            {"type":"redacted_thinking","data":"opaque-data"},
+            {"type":"tool_use","id":"toolu_1","name":"lookup","input":{"id":1}}
+        ]
+    }))
+    .unwrap();
+    assert!(response.content.is_empty());
+    assert_eq!(response.tool_calls.len(), 1);
+    assert_eq!(response.tool_calls[0].arguments, "{\"id\":1}");
+}
+
+#[test]
+fn anthropic_plain_reply_emits_only_signed_thinking_as_native_state() {
+    for (block, signed) in [
+        (json!({"type":"thinking","thinking":"summary"}), false),
+        (
+            json!({"type":"thinking","thinking":"summary","signature":""}),
+            false,
+        ),
+        (json!({"type":"redacted_thinking","data":""}), false),
+        (
+            json!({"type":"thinking","thinking":"","signature":"signed"}),
+            true,
+        ),
+        (json!({"type":"redacted_thinking","data":"opaque"}), true),
+    ] {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut accumulator = StreamAccumulator::default();
+        let text = json!({"type":"text","text":"Public reply"});
+        for event in [
+            json!({"type":"content_block_start","index":0,"content_block":block}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"content_block_start","index":1,"content_block":text}),
+            json!({"type":"content_block_stop","index":1}),
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+            json!({"type":"message_stop"}),
+        ] {
+            accumulator
+                .apply(ModelProtocol::AnthropicMessages, event, &tx)
+                .unwrap();
+        }
+        let response = accumulator.finish(&tx).unwrap();
+        assert_eq!(response.content, "Public reply");
+        assert!(response.tool_calls.is_empty());
+        let continuation =
+            std::iter::from_fn(|| rx.try_recv().ok()).find_map(|event| match event {
+                ModelStreamEvent::ProviderContinuation { continuation } => Some(continuation),
+                _ => None,
+            });
+        assert_eq!(
+            continuation,
+            signed.then(|| ProviderContinuation::AnthropicMessages {
+                blocks: vec![block, text]
+            })
+        );
+    }
+}
+
+#[test]
+fn anthropic_signed_blocks_survive_stream_and_tool_result_round_trip_in_order() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut accumulator = StreamAccumulator::default();
+    for event in [
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"first ","signature":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"second"}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"signed"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":"Checking "}}),
+        json!({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"now"}}),
+        json!({"type":"content_block_stop","index":1}),
+        json!({"type":"content_block_start","index":2,"content_block":{"type":"redacted_thinking","data":"opaque-data"}}),
+        json!({"type":"content_block_stop","index":2}),
+        json!({"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}}),
+        json!({"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"id\":1}"}}),
+        json!({"type":"content_block_stop","index":3}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":12}}),
+        json!({"type":"message_stop"}),
+    ] {
+        accumulator
+            .apply(ModelProtocol::AnthropicMessages, event, &tx)
+            .unwrap();
+    }
+    let response = accumulator.finish(&tx).unwrap();
+    assert_eq!(response.content, "Checking now");
+    assert_eq!(response.tool_calls.len(), 1);
+    assert_eq!(response.tool_calls[0].arguments, "{\"id\":1}");
+    let events = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+    assert!(events.iter().any(|event| matches!(event, ModelStreamEvent::ReasoningSummaryDelta { text } if text == "second")));
+    let continuation = events
+        .into_iter()
+        .find_map(|event| match event {
+            ModelStreamEvent::ProviderContinuation { continuation } => Some(continuation),
+            _ => None,
+        })
+        .expect("signed native blocks must be available to the next request");
+    let expected = vec![
+        json!({"type":"thinking","thinking":"first second","signature":"signed"}),
+        json!({"type":"text","text":"Checking now"}),
+        json!({"type":"redacted_thinking","data":"opaque-data"}),
+        json!({"type":"tool_use","id":"toolu_1","name":"lookup","input":{"id":1}}),
+    ];
+    assert_eq!(
+        continuation,
+        ProviderContinuation::AnthropicMessages {
+            blocks: expected.clone()
+        }
+    );
+    let messages = vec![
+        Message {
+            role: "system".into(),
+            content: "original system".into(),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+        },
+        prompt().into_iter().next().unwrap(),
+        provider_continuation_message(continuation).unwrap(),
+        Message {
+            role: "assistant".into(),
+            content: response.content,
+            name: None,
+            tool_call_id: None,
+            tool_calls: Some(vec![ToolCall {
+                id: "toolu_1".into(),
+                r#type: "function".into(),
+                function: FunctionCall {
+                    name: "lookup".into(),
+                    arguments: "{\"id\":1}".into(),
+                },
+            }]),
+        },
+        Message {
+            role: "tool".into(),
+            content: "result".into(),
+            name: None,
+            tool_call_id: Some("toolu_1".into()),
+            tool_calls: None,
+        },
+    ];
+    let request = build_anthropic_request(
+        "claude-test",
+        None,
+        None,
+        &messages,
+        &[],
+        PromptCacheWireMode::ImplicitText,
+    );
+    assert_eq!(
+        request["system"], "original system",
+        "the transport marker is not system text"
+    );
+    assert_eq!(request["messages"][1]["content"], json!(expected));
+    assert_eq!(
+        request["messages"][2]["content"][0]["tool_use_id"],
+        "toolu_1"
+    );
+}
+
+#[test]
+fn anthropic_interleaved_text_and_tools_keep_native_order_without_thinking() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut accumulator = StreamAccumulator::default();
+    for event in [
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":"before"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}}),
+        json!({"type":"content_block_stop","index":1}),
+        json!({"type":"content_block_start","index":2,"content_block":{"type":"text","text":"after"}}),
+        json!({"type":"content_block_stop","index":2}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+        json!({"type":"message_stop"}),
+    ] {
+        accumulator
+            .apply(ModelProtocol::AnthropicMessages, event, &tx)
+            .unwrap();
+    }
+    let response = accumulator.finish(&tx).unwrap();
+    assert_eq!(response.content, "beforeafter");
+    let continuation = std::iter::from_fn(|| rx.try_recv().ok())
+        .find_map(|event| match event {
+            ModelStreamEvent::ProviderContinuation { continuation } => Some(continuation),
+            _ => None,
+        })
+        .expect("a tool turn must preserve native content order");
+    let assistant = Message {
+        role: "assistant".into(),
+        content: response.content,
+        name: None,
+        tool_call_id: None,
+        tool_calls: Some(vec![ToolCall {
+            id: "toolu_1".into(),
+            r#type: "function".into(),
+            function: FunctionCall {
+                name: "lookup".into(),
+                arguments: "{}".into(),
+            },
+        }]),
+    };
+    let messages = vec![
+        provider_continuation_message(continuation).unwrap(),
+        assistant.clone(),
+    ];
+    validate_anthropic_native_blocks(&messages).unwrap();
+    let request = build_anthropic_request(
+        "claude-test",
+        None,
+        None,
+        &messages,
+        &[],
+        PromptCacheWireMode::ImplicitText,
+    );
+    let blocks = request["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(
+        blocks
+            .iter()
+            .map(|block| block["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["text", "tool_use", "text"]
+    );
+    let mut changed = messages;
+    changed[1] = Message {
+        content: "changed".into(),
+        ..assistant
+    };
+    assert!(validate_anthropic_native_blocks(&changed).is_err());
+}
+
+#[test]
+fn anthropic_explicit_cache_breakpoints_are_bounded_and_off_is_silent() {
+    let segmented = segmented_text_message(
+        "user",
+        SegmentedModelText {
+            parts: vec![
+                ModelTextPart {
+                    text: "stable".into(),
+                    cache_boundary_after: true,
+                    cache_boundary_candidate_after: false,
+                },
+                ModelTextPart {
+                    text: " changing".into(),
+                    cache_boundary_after: true,
+                    cache_boundary_candidate_after: true,
+                },
+            ],
+            prompt_cache_key: None,
+        },
+    )
+    .unwrap();
+    let mut messages = vec![Message {
+        role: "system".into(),
+        content: "system".into(),
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+    }];
+    messages.extend(std::iter::repeat_n(segmented, 8));
+    let tools = vec![ToolDefinition {
+        name: "lookup".into(),
+        description: "lookup".into(),
+        parameters: json!({"type":"object"}),
+    }];
+    let direct = client(
+        ModelProtocol::AnthropicMessages,
+        "https://api.anthropic.com/v1/".into(),
+        1,
+    );
+    let prepared = direct
+        .prepare_prompt_cache_messages("test-model", messages.clone(), &tools, None, true)
+        .unwrap();
+    let explicit = direct.request_for_model("test-model", &prepared, &tools);
+    assert_eq!(explicit["system"][0]["cache_control"]["type"], "ephemeral");
+    assert_eq!(explicit["tools"][0]["cache_control"]["type"], "ephemeral");
+    let message_markers = explicit["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|message| message["content"].as_array().unwrap())
+        .filter(|block| block.get("cache_control").is_some())
+        .count();
+    assert_eq!(message_markers, 2);
+    assert_eq!(
+        explicit["messages"][0]["content"][0]["cache_control"]["type"],
+        "ephemeral"
+    );
+    assert_eq!(
+        explicit["messages"][0]["content"][1]["cache_control"]["type"],
+        "ephemeral"
+    );
+    let off = build_anthropic_request(
+        "claude-test",
+        None,
+        None,
+        &messages,
+        &tools,
+        PromptCacheWireMode::ImplicitText,
+    );
+    assert_eq!(off["system"], "system");
+    assert!(!off.to_string().contains("cache_control"));
+}
+
+#[test]
+fn anthropic_cache_rotates_inbox_boundaries_without_mutating_content() {
+    let system = Message {
+        role: "system".into(),
+        ..prompt().remove(0)
+    };
+    let messages = |count| {
+        let mut parts = vec![ModelTextPart {
+            text: "stable".into(),
+            cache_boundary_after: true,
+            cache_boundary_candidate_after: false,
+        }];
+        parts.extend((0..count).map(|index| ModelTextPart {
+            text: format!(" observation {index}"),
+            cache_boundary_after: false,
+            cache_boundary_candidate_after: true,
+        }));
+        parts.push(ModelTextPart {
+            text: " variable suffix".into(),
+            cache_boundary_after: false,
+            cache_boundary_candidate_after: false,
+        });
+        vec![
+            system.clone(),
+            segmented_text_message(
+                "user",
+                SegmentedModelText {
+                    parts,
+                    prompt_cache_key: None,
+                },
+            )
+            .unwrap(),
+        ]
+    };
+    for (endpoint, strategy, expected) in [
+        (
+            "https://api.anthropic.com/v1",
+            PromptCacheStrategy::Auto,
+            true,
+        ),
+        (
+            "https://api.anthropic.com/v1",
+            PromptCacheStrategy::Disabled,
+            false,
+        ),
+        (
+            "https://anthropic-gateway.example.test/v1",
+            PromptCacheStrategy::Auto,
+            false,
+        ),
+        (
+            "https://anthropic-gateway.example.test/v1",
+            PromptCacheStrategy::ExplicitContentBoundaries,
+            true,
+        ),
+    ] {
+        let client = ProtocolClient::new(
+            &ProviderConfig {
+                protocol: ModelProtocol::AnthropicMessages,
+                base_url: endpoint.into(),
+                models: BTreeMap::from([(
+                    "test-model".into(),
+                    ProviderModelConfig {
+                        prompt_cache_strategy: strategy,
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+            "test-model".into(),
+            None,
+            &LlmConfig::default(),
+        )
+        .unwrap();
+        for (count, expected_markers) in [
+            (1, vec!["stable", " observation 0"]),
+            (2, vec!["stable", " observation 0", " observation 1"]),
+            (3, vec!["stable", " observation 1", " observation 2"]),
+        ] {
+            // A single system slot leaves three for message boundaries,
+            // enough for the fixed prefix, most recent reusable, and new end.
+            let original = messages(count);
+            let prepared = client
+                .prepare_prompt_cache_messages("test-model", original.clone(), &[], None, true)
+                .unwrap();
+            let request = client.request_for_model("test-model", &prepared, &[]);
+            let blocks = request["messages"][0]["content"].as_array().unwrap();
+            let text = blocks
+                .iter()
+                .map(|block| block["text"].as_str().unwrap())
+                .collect::<String>();
+            assert_eq!(text, model_visible_message_text(&original[1]));
+            if expected {
+                let markers = blocks
+                    .iter()
+                    .filter(|block| block.get("cache_control").is_some())
+                    .map(|block| block["text"].as_str().unwrap())
+                    .collect::<Vec<_>>();
+                assert_eq!(markers, expected_markers, "{endpoint}, request {count}");
+                assert_eq!(request["system"][0]["cache_control"]["type"], "ephemeral");
+                assert_eq!(
+                    request.to_string().matches("\"cache_control\"").count(),
+                    markers.len() + 1
+                );
+            } else {
+                assert_eq!(blocks.len(), 1);
+                assert!(!request.to_string().contains("cache_control"));
+            }
+        }
+    }
+}
+
+#[test]
+fn claude_oauth_cache_profile_never_mixes_generic_5m_before_1h_breakpoints() {
+    fn cache_controls(value: &Value, controls: &mut Vec<Value>) {
+        match value {
+            Value::Array(values) => values
+                .iter()
+                .for_each(|value| cache_controls(value, controls)),
+            Value::Object(object) => {
+                if let Some(control) = object.get("cache_control") {
+                    controls.push(control.clone());
+                }
+                object
+                    .iter()
+                    .filter(|(key, _)| key.as_str() != "cache_control")
+                    .for_each(|(_, value)| cache_controls(value, controls));
+            }
+            _ => {}
+        }
+    }
+    let model = "claude-sonnet-4-6";
+    let client = ProtocolClient::new_with_adapter(
+        &ProviderConfig {
+            protocol: ModelProtocol::AnthropicMessages,
+            models: BTreeMap::from([(
+                model.into(),
+                ProviderModelConfig {
+                    prompt_cache_strategy: PromptCacheStrategy::ExplicitContentBoundaries,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        },
+        "claude-code",
+        model.into(),
+        None,
+        &LlmConfig::default(),
+    )
+    .unwrap();
+    let messages = vec![
+        Message {
+            role: "system".into(),
+            content: "stable system".into(),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+        },
+        segmented_text_message(
+            "user",
+            SegmentedModelText {
+                parts: vec![ModelTextPart {
+                    text: "stable context".into(),
+                    cache_boundary_after: true,
+                    cache_boundary_candidate_after: false,
+                }],
+                prompt_cache_key: None,
+            },
+        )
+        .unwrap(),
+    ];
+    let tools = vec![ToolDefinition {
+        name: "lookup".into(),
+        description: "lookup".into(),
+        parameters: json!({"type":"object"}),
+    }];
+    let request = client.request_for_model(model, &messages, &tools);
+    let mut controls = Vec::new();
+    cache_controls(&request, &mut controls);
+    assert!(!controls.is_empty());
+    assert!(controls.len() <= 4);
+    assert!(controls
+        .iter()
+        .all(|control| control["type"] == "ephemeral" && control["ttl"] == "1h"));
+}
+
+#[test]
+fn anthropic_thinking_mode_is_explicit_and_independent_of_effort_and_schema() {
+    let model = "claude-sonnet-4-6";
+    let profile: ProviderModelConfig =
+        toml::from_str("anthropic_thinking = { type = 'adaptive', display = 'omitted' }").unwrap();
+    let provider = ProviderConfig {
+        protocol: ModelProtocol::AnthropicMessages,
+        models: BTreeMap::from([(model.into(), profile)]),
+        ..Default::default()
+    };
+    let client = ProtocolClient::new(&provider, model.into(), None, &LlmConfig::default()).unwrap();
+    client
+        .set_reasoning_effort(Some(ReasoningEffort::High))
+        .unwrap();
+    let mut request = client.request_for_model(model, &prompt(), &[]);
+    assert_eq!(
+        request["thinking"],
+        json!({"type":"adaptive","display":"omitted"})
+    );
+    assert_eq!(request["output_config"]["effort"], "high");
+    apply_output_encoding(
+        ModelProtocol::AnthropicMessages,
+        &mut request,
+        Some(crate::llm::ModelOutputEncoding::JsonSchema {
+            name: "result".into(),
+            schema: json!({"type":"object"}),
+            strict: true,
+        }),
+    )
+    .unwrap();
+    assert_eq!(request["thinking"]["type"], "adaptive");
+    assert_eq!(request["output_config"]["effort"], "high");
+    assert_eq!(request["output_config"]["format"]["type"], "json_schema");
+
+    let default = ProtocolClient::new(
+        &ProviderConfig {
+            protocol: ModelProtocol::AnthropicMessages,
+            ..Default::default()
+        },
+        model.into(),
+        None,
+        &LlmConfig::default(),
+    )
+    .unwrap()
+    .request_for_model(model, &prompt(), &[]);
+    assert!(default.get("thinking").is_none());
+
+    for (mode, expected) in [
+        ("{ type = 'disabled' }", json!({"type":"disabled"})),
+        (
+            "{ type = 'between_tools' }",
+            json!({"type":"between_tools"}),
+        ),
+        (
+            "{ type = 'enabled', budget_tokens = 2048 }",
+            json!({"type":"enabled","budget_tokens":2048}),
+        ),
+    ] {
+        let profile: ProviderModelConfig =
+            toml::from_str(&format!("anthropic_thinking = {mode}")).unwrap();
+        assert_eq!(
+            serde_json::to_value(profile.anthropic_thinking).unwrap(),
+            expected
+        );
+    }
+    let invalid_budget: ProviderModelConfig =
+        toml::from_str("anthropic_thinking = { type = 'enabled', budget_tokens = 1000 }").unwrap();
+    let error = ProtocolClient::new(
+        &ProviderConfig {
+            protocol: ModelProtocol::AnthropicMessages,
+            models: BTreeMap::from([(model.into(), invalid_budget)]),
+            ..Default::default()
+        },
+        model.into(),
+        None,
+        &LlmConfig::default(),
+    )
+    .err()
+    .expect("invalid manual thinking budget must fail before HTTP");
+    assert!(error.to_string().contains("at least 1024"));
+}
+
+#[tokio::test]
+async fn anthropic_rejects_invalid_effective_thinking_controls_before_http() {
+    let profile = |max_output_tokens| ProviderModelConfig {
+        max_output_tokens,
+        anthropic_thinking: Some(AnthropicThinkingConfig::Enabled {
+            budget_tokens: 8192,
+            display: None,
+        }),
+        ..Default::default()
+    };
+    let new = |profile, max_output_tokens| {
+        ProtocolClient::new(
+            &ProviderConfig {
+                protocol: ModelProtocol::AnthropicMessages,
+                base_url: "http://127.0.0.1:1".into(),
+                models: BTreeMap::from([("test-model".into(), profile)]),
+                ..Default::default()
+            },
+            "test-model".into(),
+            None,
+            &LlmConfig {
+                max_output_tokens,
+                ..Default::default()
+            },
+        )
+    };
+    for (profile, override_tokens) in [(profile(None), None), (profile(Some(10000)), Some(8192))] {
+        let error = new(profile, override_tokens)
+            .err()
+            .expect("budget must leave room for output");
+        assert_eq!(
+            error.downcast_ref::<ModelFailure>().unwrap().kind,
+            ModelFailureKind::InvalidModelOrRequest
+        );
+        assert!(error
+            .to_string()
+            .contains("must exceed thinking budget_tokens"));
+    }
+    let valid = new(profile(Some(8193)), None).unwrap();
+    assert_eq!(
+        valid.request_for_model("test-model", &prompt(), &[])["max_tokens"],
+        8193
+    );
+    let valid_override = new(profile(Some(8192)), Some(10000)).unwrap();
+    assert_eq!(
+        valid_override.request_for_model("test-model", &prompt(), &[])["max_tokens"],
+        10000
+    );
+
+    let client = new(
+        ProviderModelConfig {
+            anthropic_thinking: Some(AnthropicThinkingConfig::BetweenTools),
+            supported_reasoning_efforts: Some(ReasoningEffort::ALL.to_vec()),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    for effort in [
+        None,
+        Some(ReasoningEffort::Low),
+        Some(ReasoningEffort::Medium),
+        Some(ReasoningEffort::High),
+    ] {
+        assert!(client
+            .prepare_prompt_cache_messages("test-model", prompt(), &[], Some(effort), true)
+            .is_ok());
+    }
+    for effort in [
+        ReasoningEffort::Off,
+        ReasoningEffort::XHigh,
+        ReasoningEffort::Max,
+    ] {
+        client.set_reasoning_effort(Some(effort)).unwrap();
+        let error = client
+            .create_completion(prompt(), vec![])
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<ModelFailure>().unwrap().kind,
+            ModelFailureKind::InvalidModelOrRequest
+        );
+        assert!(error.to_string().contains("between_tools"));
+        let binding = client
+            .bind_model_attempt(&ModelRequestContext {
+                context_id: "ctx".into(),
+                session_id: "session".into(),
+                attempt_id: "attempt".into(),
+                objective_id: None,
+                required_capabilities: vec![],
+            })
+            .await
+            .unwrap();
+        let (stream, _events) = tokio::sync::mpsc::unbounded_channel();
+        let error = client
+            .create_completion_bound_stream_with_options(
+                &binding,
+                prompt(),
+                vec![],
+                None,
+                stream,
+                crate::llm::ModelRequestOptions {
+                    reasoning_effort: Some(Some(effort)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<ModelFailure>().unwrap().kind,
+            ModelFailureKind::InvalidModelOrRequest
+        );
+        assert!(error.to_string().contains("between_tools"));
+    }
+}
+
+#[tokio::test]
+async fn anthropic_stream_continuation_survives_the_complete_transport_round_trip() {
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let captured = Arc::clone(&requests);
+    let request_count = Arc::clone(&attempts);
+    let app = Router::new().route(
+        "/messages",
+        post(move |Json(body): Json<Value>| {
+            captured.lock().unwrap().push(body);
+            let attempt = request_count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let wire = if attempt == 0 {
+                    [
+                        json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}),
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"checking"}}),
+                        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"opaque-signature"}}),
+                        json!({"type":"content_block_stop","index":0}),
+                        json!({"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"opaque-data"}}),
+                        json!({"type":"content_block_stop","index":1}),
+                        json!({"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}}),
+                        json!({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"id\":1}"}}),
+                        json!({"type":"content_block_stop","index":2}),
+                        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":10}}),
+                        json!({"type":"message_stop"}),
+                    ].into_iter().map(|event| format!("data: {event}\n\n")).collect::<String>()
+                } else {
+                    [
+                        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":"done"}}),
+                        json!({"type":"content_block_stop","index":0}),
+                        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}),
+                        json!({"type":"message_stop"}),
+                    ].into_iter().map(|event| format!("data: {event}\n\n")).collect::<String>()
+                };
+                AxumResponse::builder().header("content-type", "text/event-stream").body(Body::from(wire)).unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = client(
+        ModelProtocol::AnthropicMessages,
+        format!("http://{address}"),
+        1,
+    );
+    let first = client
+        .create_completion_with_state(prompt(), vec![])
+        .await
+        .unwrap();
+    let continuation = first.provider_continuation.unwrap();
+    let call = &first.response.tool_calls[0];
+    let messages = vec![
+        prompt().into_iter().next().unwrap(),
+        provider_continuation_message(continuation).unwrap(),
+        Message {
+            role: "assistant".into(),
+            content: first.response.content,
+            name: None,
+            tool_call_id: None,
+            tool_calls: Some(vec![ToolCall {
+                id: call.id.clone(),
+                r#type: call.r#type.clone(),
+                function: FunctionCall {
+                    name: call.func_name.clone(),
+                    arguments: call.arguments.clone(),
+                },
+            }]),
+        },
+        Message {
+            role: "tool".into(),
+            content: "result".into(),
+            name: None,
+            tool_call_id: Some(call.id.clone()),
+            tool_calls: None,
+        },
+    ];
+    let second = client
+        .create_completion_with_state(messages, vec![])
+        .await
+        .unwrap();
+    assert_eq!(second.response.content, "done");
+    assert!(second.provider_continuation.is_none());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[1].get("system").is_none(),
+        "opaque marker must not become a system prompt"
+    );
+    assert_eq!(
+        requests[1]["messages"][1]["content"][0],
+        json!({"type":"thinking","thinking":"checking","signature":"opaque-signature"})
+    );
+    assert_eq!(
+        requests[1]["messages"][1]["content"][1],
+        json!({"type":"redacted_thinking","data":"opaque-data"})
+    );
+    assert_eq!(
+        requests[1]["messages"][1]["content"][2]["tool_use_id"],
+        Value::Null
+    );
+    assert_eq!(requests[1]["messages"][1]["content"][2]["id"], "toolu_1");
+    assert_eq!(
+        requests[1]["messages"][2]["content"][0]["tool_use_id"],
+        "toolu_1"
+    );
+    server.abort();
+}
+
+#[test]
+fn anthropic_tool_input_uses_nonblank_deltas_or_initial_object() {
+    for (initial, deltas, expected) in [
+        (json!({}), vec![""], json!({})),
+        (json!({"id":1}), vec![], json!({"id":1})),
+        (json!({"id":1}), vec!["", " \t"], json!({"id":1})),
+        (json!({}), vec!["", " ", "{\"id\":", "2}"], json!({"id":2})),
+    ] {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut accumulator = StreamAccumulator::default();
+        let mut frames = vec![
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-1","name":"lookup","input":initial}}),
+        ];
+        frames.extend(deltas.into_iter().map(|delta| json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":delta}})));
+        frames.extend([
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+            json!({"type":"message_stop"}),
+        ]);
+        let client = client(
+            ModelProtocol::AnthropicMessages,
+            "http://127.0.0.1:1".into(),
+            1,
+        );
+        for frame in frames {
+            client
+                .apply_sse_frame(
+                    ModelProtocol::AnthropicMessages,
+                    format!("data: {frame}\n\n").as_bytes(),
+                    &mut accumulator,
+                    &tx,
+                    None,
+                )
+                .unwrap();
+        }
+        let response = accumulator.finish(&tx).unwrap();
+        let mut emitted_arguments = String::new();
+        let mut emitted_completion = false;
+        let mut continuation = None;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                ModelStreamEvent::ToolArgumentsDelta { delta, .. } => {
+                    assert!(!emitted_completion);
+                    emitted_arguments.push_str(&delta);
+                }
+                ModelStreamEvent::ToolCallCompleted { .. } => emitted_completion = true,
+                ModelStreamEvent::ProviderContinuation {
+                    continuation: state,
+                } => continuation = Some(state),
+                _ => {}
+            }
+        }
+        assert!(emitted_completion);
+        assert_eq!(emitted_arguments, response.tool_calls[0].arguments);
+        assert_eq!(
+            serde_json::from_str::<Value>(&emitted_arguments).unwrap(),
+            expected
+        );
+        let Some(ProviderContinuation::AnthropicMessages { blocks }) = continuation else {
+            panic!("missing native state");
+        };
+        assert_eq!(blocks[0]["input"], expected);
+    }
+}
+
+#[test]
+fn anthropic_max_tokens_retains_only_closed_signed_state_and_final_usage() {
+    let signed = json!({"type":"thinking","thinking":"","signature":"signed"});
+    for (stop, terminal, kind) in [
+        ("max_tokens", true, Some(ModelFailureKind::OutputLimit)),
+        ("tool_use", true, Some(ModelFailureKind::ServerUnavailable)),
+        ("max_tokens", false, None),
+    ] {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut accumulator = StreamAccumulator::default();
+        let mut events = vec![
+            json!({"type":"content_block_start","index":0,"content_block":signed.clone()}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"partial","name":"lookup","input":{}}}),
+            json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"id\":"}}),
+            json!({"type":"content_block_stop","index":1}),
+            json!({"type":"message_delta","delta":{"stop_reason":stop},"usage":{"output_tokens":50}}),
+        ];
+        if terminal {
+            events.push(json!({"type":"message_stop"}));
+        }
+        for event in events {
+            accumulator
+                .apply(ModelProtocol::AnthropicMessages, event, &tx)
+                .unwrap();
+        }
+        let error = accumulator.finish(&tx).unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<ModelFailure>()
+                .map(|failure| failure.kind),
+            kind
+        );
+        let events = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, ModelStreamEvent::ToolCallCompleted { .. })));
+        assert!(events.iter().any(|event| matches!(event, ModelStreamEvent::Usage { usage } if usage.output_tokens == Some(50))));
+        let replay = events.iter().find_map(|event| match event {
+            ModelStreamEvent::ProviderContinuation { continuation } => Some(continuation),
+            _ => None,
+        });
+        assert_eq!(
+            replay,
+            (stop == "max_tokens" && terminal)
+                .then(|| ProviderContinuation::AnthropicMessages {
+                    blocks: vec![signed.clone()]
+                })
+                .as_ref()
+        );
+    }
 }
 
 #[test]
@@ -1163,6 +2106,110 @@ fn gemini_replays_native_thought_signature_with_the_exact_function_call_part() {
 }
 
 #[test]
+fn gemini_replays_signed_text_and_thought_parts_in_native_order() {
+    let native_parts = vec![
+        json!({"text":"Checking "}),
+        json!({"text":"the ","thoughtSignature":"signed-visible-text"}),
+        json!({"text":"private summary","thought":true,"thoughtSignature":"signed-thought"}),
+        json!({"functionCall":{"id":"native-1","name":"lookup","args":{"id":1}},"thoughtSignature":"signed-call"}),
+        json!({"text":"now","thoughtSignature":"signed-final-text"}),
+        json!({"text":"","thoughtSignature":"signed-terminal"}),
+    ];
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut accumulator = StreamAccumulator::default();
+    for (index, part) in native_parts.iter().enumerate() {
+        let mut candidate =
+            json!({"content":{"parts":[part,{"text":""},{"text":"","thought":true}]}});
+        if index + 1 == native_parts.len() {
+            candidate["finishReason"] = json!("STOP");
+        }
+        accumulator
+            .apply(
+                ModelProtocol::GeminiContent,
+                json!({"candidates":[candidate]}),
+                &tx,
+            )
+            .unwrap();
+    }
+    let response = accumulator.finish(&tx).unwrap();
+    assert_eq!(response.content, "Checking the now");
+    let continuation = std::iter::from_fn(|| rx.try_recv().ok())
+        .find_map(|event| match event {
+            ModelStreamEvent::ProviderContinuation { continuation } => Some(continuation),
+            _ => None,
+        })
+        .unwrap();
+    let ProviderContinuation::GeminiContent { parts, .. } = &continuation else {
+        panic!("Gemini must emit its native Parts");
+    };
+    assert_eq!(parts, &native_parts);
+    let assistant = Message {
+        role: "assistant".into(),
+        content: response.content,
+        name: None,
+        tool_call_id: None,
+        tool_calls: Some(vec![ToolCall {
+            id: response.tool_calls[0].id.clone(),
+            r#type: "function".into(),
+            function: FunctionCall {
+                name: response.tool_calls[0].func_name.clone(),
+                arguments: response.tool_calls[0].arguments.clone(),
+            },
+        }]),
+    };
+    let messages = vec![
+        provider_continuation_message(continuation).unwrap(),
+        assistant.clone(),
+        Message {
+            role: "tool".into(),
+            content: "result".into(),
+            name: None,
+            tool_call_id: Some("native-1".into()),
+            tool_calls: None,
+        },
+    ];
+    validate_gemini_native_parts(&messages).unwrap();
+    let request = build_gemini_request(
+        None,
+        None,
+        &messages,
+        &[],
+        PromptCacheWireMode::ImplicitText,
+    );
+    assert_eq!(request["contents"][0]["parts"], json!(native_parts));
+    assert_eq!(
+        request["contents"][1]["parts"][0]["functionResponse"]["id"],
+        "native-1"
+    );
+    let mut modified = messages;
+    modified[1] = Message {
+        content: "changed".into(),
+        ..assistant
+    };
+    let error = validate_gemini_native_parts(&modified).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("refusing to replay modified signed Parts"));
+}
+
+#[test]
+fn old_gemini_function_call_continuation_remains_readable() {
+    let legacy = json!({
+        "protocol":"gemini-content",
+        "function_calls":[{
+            "tool_call_id":"call-1",
+            "function_call":{"name":"lookup","args":{}},
+            "thought_signature":"opaque"
+        }]
+    });
+    let restored: ProviderContinuation = serde_json::from_value(legacy).unwrap();
+    assert!(matches!(
+        restored,
+        ProviderContinuation::GeminiContent { parts, .. } if parts.is_empty()
+    ));
+}
+
+#[test]
 fn antigravity_normalizes_native_function_response_role_and_parallel_order() {
     let continuation = ProviderContinuation::GeminiContent {
         function_calls: vec![
@@ -1177,6 +2224,7 @@ fn antigravity_normalizes_native_function_response_role_and_parallel_order() {
                 thought_signature: None,
             },
         ],
+        parts: vec![],
     };
     let assistant = Message {
         role: "assistant".to_string(),
@@ -1313,6 +2361,7 @@ fn gemini_never_attaches_a_signature_to_a_modified_function_call() {
                 function_call: json!({"id":"call-1","name":"lookup","args":{"id":1}}),
                 thought_signature: Some("signature-for-original-call".to_string()),
             }],
+            parts: vec![],
         })
         .unwrap(),
         Message {

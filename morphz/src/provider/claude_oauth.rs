@@ -85,6 +85,11 @@ pub(crate) fn adapt_request(
     tools: &[ToolDefinition],
     mut body: Value,
 ) -> (Value, ClaudeOAuthToolAliases) {
+    // This adapter owns its 1h breakpoints. A generic 5m marker ahead of the
+    // injected identity is invalid, and inherited markers can exceed the
+    // protocol's four-slot limit. Remove only cache metadata at documented
+    // wire positions, never tool inputs or signed thinking content.
+    clear_inherited_cache_breakpoints(&mut body);
     let device_id = request_context
         .get("device_id")
         .map(String::as_str)
@@ -238,6 +243,43 @@ fn collect_system_text(body: &Value) -> Vec<String> {
     }
 }
 
+fn clear_inherited_cache_breakpoints(body: &mut Value) {
+    if let Some(object) = body.as_object_mut() {
+        object.remove("cache_control");
+    }
+    if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) {
+        for tool in tools {
+            if let Some(object) = tool.as_object_mut() {
+                object.remove("cache_control");
+            }
+        }
+    }
+    if let Some(system) = body.get_mut("system").and_then(Value::as_array_mut) {
+        for block in system {
+            if let Some(object) = block.as_object_mut() {
+                object.remove("cache_control");
+            }
+        }
+    }
+    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+        for message in messages {
+            if let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) {
+                for block in blocks {
+                    if matches!(
+                        block.get("type").and_then(Value::as_str),
+                        Some("thinking" | "redacted_thinking")
+                    ) {
+                        continue;
+                    }
+                    if let Some(object) = block.as_object_mut() {
+                        object.remove("cache_control");
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn relocate_system_prompt(body: &mut Value, model: &str, system: Vec<String>) {
     if system.is_empty() {
         return;
@@ -267,17 +309,17 @@ fn relocate_system_prompt(body: &mut Value, model: &str, system: Vec<String>) {
         prepend_user_blocks(&mut messages[first_user], reminders);
         return;
     }
-    let inserted = system.into_iter().map(|text| {
+    messages.insert(
+        first_user + 1,
         json!({
             "role": "system",
             "content": [{
                 "type": "text",
-                "text": text,
+                "text": system.join("\n\n"),
                 "cache_control": {"type": "ephemeral", "ttl": "1h"}
             }]
-        })
-    });
-    messages.splice(first_user + 1..first_user + 1, inserted);
+        }),
+    );
 }
 
 fn inject_current_date(body: &mut Value) {
@@ -431,6 +473,13 @@ fn rename_request_name_values(value: &mut Value, names: &BTreeMap<String, String
             }
         }
         Value::Object(object) => {
+            if matches!(
+                object.get("type").and_then(Value::as_str),
+                Some("thinking" | "redacted_thinking")
+            ) {
+                // Signed/opaque provider state must survive alias projection.
+                return;
+            }
             if object.get("type").and_then(Value::as_str) == Some("tool_use") {
                 if let Some(Value::String(name)) = object.get_mut("name") {
                     if let Some(mapped) = names.get(name).cloned() {
@@ -460,6 +509,12 @@ fn restore_name_values(value: &mut Value, names: &HashMap<String, String>) {
             }
         }
         Value::Object(object) => {
+            if matches!(
+                object.get("type").and_then(Value::as_str),
+                Some("thinking" | "redacted_thinking")
+            ) {
+                return;
+            }
             if object.get("type").and_then(Value::as_str) == Some("tool_use") {
                 if let Some(Value::String(name)) = object.get_mut("name") {
                     if let Some(mapped) = names.get(name).cloned() {
@@ -684,6 +739,56 @@ mod tests {
         aliases.restore_event(&mut response);
         assert_eq!(response["content_block"]["name"], "read");
         assert_eq!(response["content_block"]["input"]["name"], alias);
+    }
+
+    #[test]
+    fn tool_aliases_never_touch_signed_or_redacted_thinking_blocks() {
+        let tools = vec![ToolDefinition {
+            name: "read".to_string(),
+            description: "Read a file".to_string(),
+            parameters: json!({"type":"object"}),
+        }];
+        let aliases = ClaudeOAuthToolAliases::for_tools(&tools, &"a".repeat(64));
+        let blocks = json!([
+            {"type":"thinking","thinking":"read","signature":"opaque","name":"read"},
+            {"type":"redacted_thinking","data":"opaque-data","name":"read"}
+        ]);
+        let mut request = json!({"messages":[{"role":"assistant","content":blocks.clone()}]});
+        aliases.rename_request(&mut request);
+        assert_eq!(request["messages"][0]["content"], blocks);
+        let mut event = json!({"type":"content_block_start","content_block":blocks[0]});
+        aliases.restore_event(&mut event);
+        assert_eq!(event["content_block"], blocks[0]);
+    }
+
+    #[test]
+    fn oauth_replaces_inherited_cache_breakpoints_with_bounded_1h_markers() {
+        let thinking = json!({"type":"thinking","thinking":"opaque","signature":"signed"});
+        let body = json!({
+            "system":[
+                {"type":"text","text":"alpha","cache_control":{"type":"ephemeral"}},
+                {"type":"text","text":"beta","cache_control":{"type":"ephemeral"}}
+            ],
+            "tools":[{"name":"read","input_schema":{"type":"object"},"cache_control":{"type":"ephemeral"}}],
+            "messages":[
+                {"role":"user","content":[{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}]},
+                {"role":"assistant","content":[thinking.clone(),{"type":"text","text":"done","cache_control":{"type":"ephemeral"}}]}
+            ]
+        });
+        let (adapted, _) = adapt_request("claude-opus-5", &BTreeMap::new(), &[], body);
+        assert_eq!(adapted["messages"][2]["content"][0], thinking);
+        assert_eq!(
+            adapted["messages"][1]["content"][0]["text"],
+            "alpha\n\nbeta"
+        );
+        assert!(adapted["tools"][0].get("cache_control").is_none());
+        let markers = adapted.to_string().matches("\"cache_control\"").count();
+        assert_eq!(markers, 2);
+        assert_eq!(adapted["system"][1]["cache_control"]["ttl"], "1h");
+        assert_eq!(
+            adapted["messages"][1]["content"][0]["cache_control"]["ttl"],
+            "1h"
+        );
     }
 
     #[test]
