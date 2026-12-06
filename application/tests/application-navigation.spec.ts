@@ -99,3 +99,60 @@ for (const operation of ["close", "launch"] as const) {
     }
   });
 }
+
+test("工作台不显示冗余内容库入口，再次点击工作台回到首页，项目内打开应用保留项目标题", async ({
+  page,
+}) => {
+  const source = await PlatformClient.connect(httpFixtureClient());
+  const projectTitle = `TEST 导航标题 ${randomUUID().slice(0, 8)}`;
+  const projectId = `nav_title_${randomUUID().replaceAll("-", "")}`;
+  await source.createProject(projectTitle, randomUUID(), projectId);
+
+  await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "工作台", exact: true })
+    .click();
+
+  // Workbench strip must not contain a duplicate "查看内容库" teleport button.
+  await expect(
+    page.getByRole("button", { name: "查看内容库", exact: true }),
+  ).toHaveCount(0);
+
+  // Launch Writing in Desk, then click Desk in main navigation again -> returns to Desk home.
+  await page.getByRole("button", { name: "写作 1.0.0", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "应用启动台", exact: true }),
+  ).toHaveAttribute("aria-pressed", "false");
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "工作台", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "应用启动台", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+
+  // Open project -> launch a tab -> project title button stays visible in topbar and navigates back to project overview.
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "项目", exact: true })
+    .click();
+  await page.getByRole("button", { name: projectTitle, exact: true }).click();
+  await page.getByRole("button", { name: "写作 1.0.0", exact: true }).click();
+  await expect(
+    page.getByRole("tab", { name: "写作", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  const projectBtn = page
+    .getByRole("banner")
+    .getByRole("button", { name: projectTitle, exact: true });
+  await expect(projectBtn).toBeVisible();
+  await projectBtn.click();
+  await expect(
+    page
+      .getByRole("banner")
+      .getByRole("heading", { name: projectTitle, exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "应用启动台", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+});

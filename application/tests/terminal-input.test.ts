@@ -175,3 +175,45 @@ test("repeated layout observations do not resubmit an in-flight or already ackno
   assert.equal(commands.length, 1);
   input.dispose();
 });
+test("acknowledgeAndReset clears unconfirmed bytes without replaying and resumes serialized input", async () => {
+  const sent: TerminalCommand[] = [];
+  const errors: string[] = [];
+  let shouldFail = true;
+  const input = new TerminalInput(
+    10,
+    async (command) => {
+      sent.push(structuredClone(command));
+      if (shouldFail) throw Error("temporary transport drop");
+      return {
+        command_id: command.command_id,
+        terminal_id: "terminal",
+        revision: command.expected_revision + 1,
+        input_status: "submitted",
+        command_completion: "not_asserted",
+      };
+    },
+    () => {},
+    (message) => errors.push(message),
+  );
+  input.input("rm -rf /tmp/do-not-replay\r");
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.equal(errors.length, 1);
+  assert.equal(input.pending(), "rm -rf /tmp/do-not-replay\r");
+
+  // While blocked, further input must not be sent.
+  input.input("blocked");
+  await settle();
+  assert.equal(sent.length, 1);
+
+  // Explicit acknowledgeAndReset drops pending bytes cleanly and allows new input.
+  shouldFail = false;
+  input.acknowledgeAndReset(11);
+  assert.equal(input.pending(), "");
+  input.input("echo safe\r");
+  await settle();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1]!.action, { type: "input", data: "echo safe\r" });
+  assert.equal(sent[1]!.expected_revision, 11);
+  input.dispose();
+});

@@ -1,14 +1,19 @@
 import { createElement, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ArrowRight,
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
+  Home,
   RotateCw,
   Hand,
   Globe,
   ShieldCheck,
   MessageCircle,
+  X,
 } from "lucide-react";
+import type { Bookmark } from "../../../packages/core/src/bookmarks.js";
 import type { Artifact } from "../../../packages/core/src/model.js";
 import type { BrowserView } from "./desktop.js";
 import { registerNativeBrowserLayout } from "./native-browser-layout.js";
@@ -24,6 +29,7 @@ export function BrowserHost({
   projectId,
   initialURL = "",
   onPage,
+  onResetHome,
   onReturn,
   onInput,
   returnLabel = "工作空间",
@@ -34,6 +40,7 @@ export function BrowserHost({
   projectId?: string;
   initialURL?: string;
   onPage?: (page: BrowserView | null) => void;
+  onResetHome?: () => void;
   onReturn?: () => void;
   onInput?: () => void;
   returnLabel?: string;
@@ -51,13 +58,15 @@ export function BrowserHost({
   const urlEditRevision = useRef(0);
   const navSeq = useRef(0);
   const latestPageUrl = useRef<string | null>(null);
+  const lastObservedUrl = useRef<string | undefined>(undefined);
   const [page, setPage] = useState<BrowserView | null>(null),
     [url, setURL] = useState(
       initialURL ||
         (artifact?.content.kind === "website" ? artifact.content.url : ""),
     ),
     [error, setError] = useState(""),
-    [opening, setOpening] = useState(false);
+    [opening, setOpening] = useState(false),
+    [startBookmarks, setStartBookmarks] = useState<Bookmark[]>([]);
   const activeViewRef = useRef(activeView);
   activeViewRef.current = activeView;
   const latestOnPage = useRef(onPage);
@@ -263,8 +272,23 @@ export function BrowserHost({
     };
   }, [desktop, projectId, artifact?.id, activeView]);
   useEffect(() => {
-    if (page?.url && !urlDirty.current) {
-      setURL(page.url);
+    const nextUrl = page?.url;
+    if (!nextUrl) {
+      lastObservedUrl.current = undefined;
+      return;
+    }
+    const urlChanged = nextUrl !== lastObservedUrl.current;
+    lastObservedUrl.current = nextUrl;
+    if (urlChanged) {
+      setError("");
+      if (document.activeElement !== urlInput.current) {
+        urlDirty.current = false;
+        setURL(nextUrl);
+        return;
+      }
+    }
+    if (!urlDirty.current) {
+      setURL(nextUrl);
     }
   }, [page?.url]);
   useEffect(() => {
@@ -374,11 +398,77 @@ export function BrowserHost({
         .catch(() => {});
     };
   }, [desktop, page?.pageId]);
+  const csrfToken = client.boot?.csrfToken;
+  const bookmarkCapability = !!client.boot?.capabilities.browserBookmarks;
+  useEffect(() => {
+    if (!activeView || page || artifact || !csrfToken) return;
+    if (!bookmarkCapability) {
+      setStartBookmarks(
+        (client.boot?.workspace.bookmarks ?? [])
+          .filter((b) => !b.deletedAt)
+          .slice(0, 8),
+      );
+      return;
+    }
+    let current = true;
+    void client
+      .bookmarkList({ limit: 8 })
+      .then((rows) => {
+        if (current) setStartBookmarks(rows.slice(0, 8));
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [
+    activeView,
+    !!page,
+    !!artifact,
+    csrfToken,
+    bookmarkCapability,
+    client.workspaceChangeRevision,
+  ]);
   const pending = useRef(false);
   const openedFromIntent = useRef(false);
+  async function goHome() {
+    const id = active.current;
+    navSeq.current += 1;
+    urlEditRevision.current += 1;
+    urlDirty.current = false;
+    active.current = null;
+    latestPageUrl.current = null;
+    lastObservedUrl.current = undefined;
+    openedFromIntent.current = true;
+    setPage(null);
+    setOpening(false);
+    setError("");
+    setURL(artifact?.content.kind === "website" ? artifact.content.url : "");
+    onResetHome?.();
+    if (id && desktop) {
+      try {
+        await desktop.close(id);
+      } catch {
+        /* Host state already cleared on close failure. */
+      }
+    }
+  }
+  async function reopenFromError() {
+    if (!desktop || pending.current) return;
+    openedFromIntent.current = true;
+    const targetUrl = page?.url || url;
+    const id = active.current;
+    active.current = null;
+    latestPageUrl.current = null;
+    setPage(null);
+    if (id && desktop) {
+      await desktop.close(id).catch(() => {});
+    }
+    await start(targetUrl || undefined);
+  }
   async function start(address?: string) {
     if (!desktop || pending.current) return;
     pending.current = true;
+    openedFromIntent.current = true;
     const seq = ++navSeq.current;
     const submittedRevision = urlEditRevision.current;
     const stateRevision = stateCursor.current.revision;
@@ -518,6 +608,15 @@ export function BrowserHost({
               <RotateCw />
             )}
           </Button>
+          <Button
+            unstyled
+            aria-label="浏览器主页"
+            title="回到浏览器起始页"
+            disabled={!page && !opening}
+            onClick={() => void goHome()}
+          >
+            <Home />
+          </Button>
         </div>
         <form
           onSubmit={async (e) => {
@@ -588,6 +687,18 @@ export function BrowserHost({
               }
             }}
           />
+          {(!page || url.trim() !== (page?.url ?? "")) && (
+            <Button
+              unstyled
+              type="submit"
+              className="browser-go"
+              aria-label="打开网址"
+              title="前往"
+              disabled={!desktop || opening || !url.trim()}
+            >
+              <ArrowRight />
+            </Button>
+          )}
         </form>
         <BrowserBookmarks
           client={client}
@@ -608,6 +719,7 @@ export function BrowserHost({
           }
           onOpen={async (address) => {
             if (!desktop) throw new Error("请在桌面应用中打开网页。");
+            setError("");
             const seq = ++navSeq.current;
             const submittedRevision = urlEditRevision.current;
             const stateRevision = stateCursor.current.revision;
@@ -631,6 +743,7 @@ export function BrowserHost({
               }
             } else {
               // Unlike automatic reopening, a bookmark is an explicit navigation.
+              openedFromIntent.current = true;
               const p = await desktop.open({
                 projectId: projectId ?? artifact!.projectId,
                 url: address,
@@ -658,12 +771,32 @@ export function BrowserHost({
             }
           }}
         />
+        {page?.url && window.morphzDesktop?.openExternal && (
+          <Button
+            unstyled
+            aria-label="在外部浏览器打开"
+            title="在系统默认浏览器中打开当前网址"
+            onClick={() => {
+              void window.morphzDesktop?.openExternal?.(page.url).catch((e) => {
+                setError(e instanceof Error ? e.message : "无法在外部浏览器打开。");
+              });
+            }}
+          >
+            <ExternalLink />
+          </Button>
+        )}
         <Button
           unstyled
           className="browser-assistance"
           aria-label={page?.granted ? "我来接管" : "允许 Agent 协助"}
+          aria-pressed={!!page?.granted}
+          data-active={page?.granted ? "true" : undefined}
           disabled={!page}
-          title="开启后允许读取、填写；点击操作仍需逐次确认"
+          title={
+            page?.granted
+              ? "Morphz 协助已开启 · 点击切回手动接管"
+              : "开启后允许读取、填写；点击操作仍需逐次确认"
+          }
           onClick={() => void control(page?.granted ? "takeover" : "grant")}
         >
           {page?.granted ? <Hand /> : <ShieldCheck />}
@@ -694,26 +827,75 @@ export function BrowserHost({
             网站使用独立的浏览器配置。登录由你完成；开启协助后，Agent
             可读取和填写页面，点击需逐次确认。
           </p>
-          {artifact && (
-            <Button
-              variant="primary"
-              className="primary"
-              disabled={!desktop || opening}
-              onClick={() => void start()}
-            >
-              {!desktop
-                ? "请在桌面应用中打开网站"
-                : opening
+          {artifact &&
+            (desktop ? (
+              <Button
+                variant="primary"
+                className="primary"
+                disabled={opening}
+                onClick={() => void start(url.trim() || undefined)}
+              >
+                {opening
                   ? "打开中…"
                   : autoOpen
                     ? "重新打开网站"
                     : "打开网站"}
-            </Button>
-          )}
+              </Button>
+            ) : (
+              <div className="browser-start-fallback">
+                <a
+                  className="secondary-action"
+                  href={
+                    artifact.content.kind === "website"
+                      ? artifact.content.url
+                      : "#"
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  在新标签页打开
+                </a>
+                <p>网页内置浏览需要桌面应用。</p>
+              </div>
+            ))}
           {!desktop && !artifact && <p>网页操作需要桌面应用。</p>}
+          {!artifact && startBookmarks.length > 0 && (
+            <div className="browser-start-bookmarks" aria-label="常用收藏">
+              <div className="browser-start-bookmarks-label">常用收藏</div>
+              <div className="browser-start-bookmarks-grid">
+                {startBookmarks.map((b) => (
+                  <Button
+                    key={b.id}
+                    unstyled
+                    className="browser-start-bookmark"
+                    disabled={!desktop || opening}
+                    title={b.url}
+                    onClick={() => void start(b.url)}
+                  >
+                    <strong>{b.title}</strong>
+                    <small>{b.url}</small>
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <>
+          {page.granted && !page.pending && (
+            <div className="browser-assist-banner" role="status">
+              <span>
+                Morphz 协助已开启（可读取和填写页面；操作页面或点击「我来接管」将立即收回）。
+              </span>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void control("takeover")}
+              >
+                收回控制
+              </Button>
+            </div>
+          )}
           {page.pending && (
             <div className="browser-confirm" role="status">
               <span>
@@ -747,9 +929,39 @@ export function BrowserHost({
         </>
       )}
       {(error || page?.error) && (
-        <p role="alert" className="form-error">
-          {error || page?.error}
-        </p>
+        <div role="alert" className="browser-error-bar form-error">
+          <span>{error || page?.error}</span>
+          <div className="browser-error-actions">
+            {page?.error && desktop && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void reopenFromError()}
+              >
+                重新打开
+              </Button>
+            )}
+            {page && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void goHome()}
+              >
+                回到起始页
+              </Button>
+            )}
+            {error && !page?.error && (
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="关闭提示"
+                onClick={() => setError("")}
+              >
+                <X className="w-3.5 h-3.5" />
+              </Button>
+            )}
+          </div>
+        </div>
       )}
     </section>
   );
@@ -758,6 +970,10 @@ export function BrowserHost({
 function normalizeAddress(value: string) {
   const text = value.trim();
   if (!text) throw new Error("请输入网址。");
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return text;
+  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(text)) {
+    return `http://${text}`;
+  }
   return /^[a-z][a-z\d+.-]*:/i.test(text) && !/^localhost:\d+/i.test(text)
     ? text
     : `https://${text}`;

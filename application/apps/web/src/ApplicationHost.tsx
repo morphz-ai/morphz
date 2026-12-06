@@ -95,6 +95,7 @@ export function ApplicationHost({
   foreground = true,
   toolbarTarget,
   projectControls,
+  manageTrigger,
   renderBuiltin,
   onOpenRecent,
   applicationDirectory,
@@ -116,6 +117,7 @@ export function ApplicationHost({
   foreground?: boolean;
   toolbarTarget: HTMLElement | null;
   projectControls?: ReactNode;
+  manageTrigger?: number;
   renderBuiltin: BuiltinApplicationRenderer;
   onOpenRecent: (entry: CatalogContentEntry) => void;
   applicationDirectory?: ApplicationPresentationDirectory;
@@ -161,6 +163,11 @@ export function ApplicationHost({
     if (!enabled || !foreground || active || spaceKind(space) !== "desk")
       setManaging(false);
   }, [enabled, foreground, active?.id, space.id]);
+  useEffect(() => {
+    if (manageTrigger && enabled && spaceKind(space) === "desk") {
+      setManaging(true);
+    }
+  }, [manageTrigger, enabled, space.id]);
   const launching = useRef(false);
   const upload = useRef<HTMLInputElement>(null);
   const strip = useRef<HTMLDivElement>(null);
@@ -248,29 +255,36 @@ export function ApplicationHost({
       >
         <ApplicationLauncherIcon />
       </Button>
-      {!active && (
+      {!active ? (
         <h1 className="toolbar-title">
           {spaceKind(space) === "project" ? space.title : "工作台"}
         </h1>
+      ) : (
+        spaceKind(space) === "project" && (
+          <Button
+            unstyled
+            className="toolbar-project-title"
+            title={`返回 ${space.title} 概览`}
+            onClick={() => onActivate(null)}
+          >
+            {space.title}
+          </Button>
+        )
       )}
       {projectControls}
-      <Button
-        unstyled
-        className="workspace-content"
-        aria-label={
-          spaceKind(space) === "project" ? "查看项目内容" : "查看内容库"
-        }
-        title={
-          spaceKind(space) === "project"
-            ? `查看${space.title}的内容列表`
-            : "查看内容库"
-        }
-        disabled={busy}
-        onClick={() => void launch(objectsApplication, true)}
-      >
-        <NavigationIcon kind="content" />
-        <span>{spaceKind(space) === "project" ? "项目内容" : "内容库"}</span>
-      </Button>
+      {spaceKind(space) === "project" && (
+        <Button
+          unstyled
+          className="workspace-content"
+          aria-label="查看项目内容"
+          title={`查看${space.title}的内容列表`}
+          disabled={busy}
+          onClick={() => void launch(objectsApplication, true)}
+        >
+          <NavigationIcon kind="content" />
+          <span>项目内容</span>
+        </Button>
+      )}
       <TabsList
         unstyled
         aria-label="已打开的应用"

@@ -4,8 +4,10 @@ import {
   Bookmark as BookmarkIcon,
   Library,
   Pencil,
+  Plus,
   Trash2,
   ArrowLeft,
+  X,
 } from "lucide-react";
 import type {
   Bookmark,
@@ -161,7 +163,28 @@ export function BrowserBookmarks({
       </Button>
       {(error || currentSaved?.error) && (
         <span className="bookmark-inline-error" role="alert">
-          {error || currentSaved?.error}
+          <Button
+            unstyled
+            className="bookmark-inline-retry"
+            onClick={() => {
+              if (currentSaved?.error) {
+                setSavedRevision((value) => value + 1);
+              } else {
+                setError("");
+              }
+            }}
+          >
+            {error || currentSaved?.error}
+          </Button>
+          {error && !currentSaved?.error && (
+            <Button
+              unstyled
+              aria-label="关闭收藏提示"
+              onClick={() => setError("")}
+            >
+              <X className="w-3 h-3" />
+            </Button>
+          )}
         </span>
       )}
       {panel && (
@@ -177,6 +200,16 @@ export function BrowserBookmarks({
   );
 }
 
+function normalizeBookmarkAddress(raw: string) {
+  const text = raw.trim();
+  if (!text) return "";
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return text;
+  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(text)) {
+    return `http://${text}`;
+  }
+  return `https://${text}`;
+}
+
 function BookmarkDialog({
   client,
   selected,
@@ -190,7 +223,7 @@ function BookmarkDialog({
   onClose: () => void;
   onOpen: (url: string) => Promise<void>;
 }) {
-  const [editing, setEditing] = useState(selected);
+  const [editing, setEditing] = useState<Bookmark | "new" | undefined>(selected);
   const [name, setName] = useState(selected?.title ?? "");
   const [url, setURL] = useState(selected?.url ?? "");
   const [query, setQuery] = useState("");
@@ -206,6 +239,7 @@ function BookmarkDialog({
     revision: number;
   } | null>(null);
   const pending = useRef(false);
+  const loadedOnce = useRef(false);
   const listKey = useRef("");
   const identityGeneration = client.boot?.csrfToken;
   listKey.current = `${identityGeneration ?? ""}:${query}:${listRevision}:${client.workspaceChangeRevision}`;
@@ -213,14 +247,14 @@ function BookmarkDialog({
     if (!identityGeneration) return;
     let active = true;
     setListError("");
-    setRows([]);
-    setHasMore(false);
     setLoading(true);
+    const delay = !loadedOnce.current && !query ? 0 : 180;
     const timer = setTimeout(() => {
       void client
         .bookmarkList({ query, limit: 50 })
         .then((result) => {
           if (!active) return;
+          loadedOnce.current = true;
           setListError("");
           setRows(result);
           setHasMore(result.length === 50);
@@ -235,7 +269,7 @@ function BookmarkDialog({
             cause instanceof Error ? cause.message : "读取收藏失败。",
           );
         });
-    }, 180);
+    }, delay);
     return () => {
       active = false;
       clearTimeout(timer);
@@ -337,7 +371,9 @@ function BookmarkDialog({
             <ArrowLeft className="w-4 h-4" />
           </Button>
         )}
-        <DialogTitle className="mr-auto">{editing ? "编辑收藏" : "收藏"}</DialogTitle>
+        <DialogTitle className="mr-auto">
+          {editing === "new" ? "添加收藏" : editing ? "编辑收藏" : "收藏"}
+        </DialogTitle>
         <DialogClose aria-label="关闭收藏" disabled={busy} onClick={onClose} />
       </DialogHeader>
       {editing ? (
@@ -345,13 +381,25 @@ function BookmarkDialog({
           className="flex flex-col gap-3"
           onSubmit={(e) => {
             e.preventDefault();
+            const normalizedUrl = normalizeBookmarkAddress(url);
+            if (editing === "new") {
+              void run(
+                {
+                  type: "bookmark-add",
+                  title: name.trim(),
+                  url: normalizedUrl,
+                },
+                () => setEditing(undefined),
+              );
+              return;
+            }
             void run(
               {
                 type: "bookmark-update",
                 bookmarkId: editing.id,
                 expectedRevision: editing.revision,
                 title: name.trim(),
-                url,
+                url: normalizedUrl,
               },
               () => setEditing(undefined),
             );
@@ -372,37 +420,57 @@ function BookmarkDialog({
             <Input
               aria-label="收藏网址"
               required
+              placeholder="https://example.com"
               value={url}
               onChange={(e) => setURL(e.target.value)}
             />
           </label>
           <div className="bookmark-edit-actions flex items-center justify-end gap-2">
-            <Button
-              variant="secondary"
-              disabled={busy}
-              onClick={() => remove(editing)}
-            >
-              移除收藏
-            </Button>
+            {editing !== "new" && (
+              <Button
+                variant="secondary"
+                disabled={busy}
+                onClick={() => remove(editing)}
+              >
+                移除收藏
+              </Button>
+            )}
             <Button
               type="submit"
               variant="primary"
               className="primary"
               disabled={busy || !name.trim() || !url.trim()}
             >
-              {busy ? "保存中…" : "保存"}
+              {busy ? "保存中…" : editing === "new" ? "添加" : "保存"}
             </Button>
           </div>
         </form>
       ) : (
         <>
-          <Input
-            type="search"
-            aria-label="搜索收藏"
-            placeholder="搜索收藏"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+          <div className="bookmark-toolbar-row flex items-center gap-2">
+            <Input
+              type="search"
+              aria-label="搜索收藏"
+              placeholder="搜索收藏"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              className="secondary-action shrink-0"
+              disabled={busy}
+              onClick={() => {
+                setEditing("new");
+                setName("");
+                setURL("");
+                setActionError("");
+              }}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              添加收藏
+            </Button>
+          </div>
           <div className="bookmark-list">
             {rows.length ? (
               rows.map((b) => (

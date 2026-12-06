@@ -143,6 +143,19 @@ export function createBuiltinApplicationAdapters({
               })
               .catch((e) => onNotice(e.message));
         }}
+        onResetHome={() => {
+          onBrowserPage?.(null);
+          if (instance.state.url) {
+            void client
+              .execute({
+                type: "set-application-state",
+                instanceId: instance.id,
+                expectedRevision: instance.revision,
+                state: { ...instance.state, url: "" },
+              })
+              .catch((e) => onNotice(e.message));
+          }
+        }}
       />
     ) : view === "reader" ? (
       <Reader

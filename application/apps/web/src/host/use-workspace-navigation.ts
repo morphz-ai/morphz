@@ -952,7 +952,10 @@ export function createWorkspaceNavigationCommands<
         artifactId: null,
         artifactRevision: null,
         readingTarget: null,
-        ...(id === null ? { scriptLocation: null } : {}),
+        ...(id === null ||
+        capturedInstance?.applicationId !== scriptStudioApplication.id
+          ? { scriptLocation: null }
+          : {}),
         ...(application.historyVisible
           ? { interactions: { [exchangeKey]: "recent" as const } }
           : {}),

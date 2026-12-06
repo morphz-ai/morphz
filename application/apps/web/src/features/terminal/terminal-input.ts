@@ -138,6 +138,19 @@ export class TerminalInput {
   pending() {
     return this.buffer;
   }
+  acknowledgeAndReset(revision?: number) {
+    if (this.sending) return false;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.buffer = "";
+    this.dimensions = undefined;
+    this.failure = false;
+    if (revision !== undefined && revision > this.revision) {
+      this.revision = revision;
+    }
+    if (!this.disposed) this.changed();
+    return true;
+  }
   dispose() {
     this.disposed = true;
     clearTimeout(this.timer);

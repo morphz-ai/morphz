@@ -1714,8 +1714,80 @@ h3 {
 }
 .browser-toolbar form {
   display: flex;
+  align-items: center;
+  gap: 4px;
   flex: 1;
   min-width: 80px;
+}
+.browser-toolbar form input {
+  flex: 1;
+  min-width: 0;
+}
+.browser-assistance[data-active="true"] {
+  background: var(--soft);
+  color: var(--accent);
+}
+.browser-assist-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--soft);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--ink);
+}
+.browser-error-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+}
+.browser-error-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.browser-start-bookmarks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(100%, 540px);
+  margin-top: 8px;
+}
+.browser-start-bookmarks-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.browser-start-bookmarks-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 8px;
+}
+.browser-start-bookmark {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: var(--ui-radius-control);
+  background: var(--soft);
+  text-align: left;
+  min-width: 0;
+}
+.browser-start-bookmark strong,
+.browser-start-bookmark small {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.browser-start-bookmark small {
+  font-size: 11px;
+  color: var(--muted);
 }
 .browser-slot {
   min-height: 440px;
@@ -1983,6 +2055,7 @@ h3 {
   color: var(--muted);
 }
 .application-host {
+  position: relative;
   --border: var(--line);
   --surface: var(--paper);
   --surface-hover: var(--hover);
@@ -1990,6 +2063,26 @@ h3 {
   min-height: 100%;
   display: flex;
   flex-direction: column;
+}
+.cognitive-document-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: color-mix(in oklab, var(--studio-canvas) 92%, transparent);
+}
+.toolbar-project-title {
+  padding: 4px 8px;
+  border-radius: var(--ui-radius-control);
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--ink);
+  white-space: nowrap;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.toolbar-project-title:hover {
+  background: var(--hover);
 }
 .application-strip {
   display: flex;
@@ -11315,8 +11408,11 @@ button.needs-input::before,
   gap: 8px;
 }
 .bookmark-inline-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 12px;
-  max-width: 180px;
+  max-width: 220px;
 }
 .browser-bookmarks-dialog svg {
   width: 16px;

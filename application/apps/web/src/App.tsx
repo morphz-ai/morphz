@@ -765,6 +765,7 @@ function WorkspaceApp({
     scopeKey: string;
     entryKey: string;
   } | null>(null);
+  const [manageApplicationsTrigger, setManageApplicationsTrigger] = useState(0);
   useEffect(() => {
     if (cognitiveGuiChoice?.scopeKey !== cognitiveChoiceScopeKey)
       setCognitiveGuiChoice(null);
@@ -1684,15 +1685,19 @@ function WorkspaceApp({
       const commit: CurrentDestination = (current) =>
         committing && destination(current);
       try {
+        const targetSpace = state?.projects.find((p) => p.id === projectId);
+        const isProjectSpace =
+          !!targetSpace && spaceKind(targetSpace) === "project";
         flushSync(() => {
           setCreating(null);
           setExecutions(null);
           setWebsiteIntent(null);
           continueNavigation(
             {
-              view: "projects",
-              projectId,
-              projectOpen: true,
+              view: isProjectSpace ? "projects" : "desk",
+              ...(isProjectSpace
+                ? { projectId, projectOpen: true }
+                : { projectOpen: false }),
               artifactId: null,
               cognitiveLocation: opened.location,
             },
@@ -1927,15 +1932,21 @@ function WorkspaceApp({
       // this publication attempt ends, so a deferred updater cannot navigate
       // after a refusal. Successful navigation may retire its source Document;
       // that retirement must not roll back the newly published original.
+      const targetSpace = state?.projects.find(
+        (p) => p.id === locator.projectId,
+      );
+      const isProjectSpace =
+        !!targetSpace && spaceKind(targetSpace) === "project";
       flushSync(() => {
         setCreating(null);
         setExecutions(null);
         setWebsiteIntent(null);
         continueNavigation(
           {
-            view: "projects",
-            projectId: locator.projectId,
-            projectOpen: true,
+            view: isProjectSpace ? "projects" : "desk",
+            ...(isProjectSpace
+              ? { projectId: locator.projectId, projectOpen: true }
+              : { projectOpen: false }),
             artifactId: null,
             artifactRevision: null,
             cognitiveLocation: location,
@@ -2912,7 +2923,23 @@ function WorkspaceApp({
                     labels[view] + (view === "inbox" ? ` ${inboxCount}` : "")
                   }
                   title={labels[view]}
-                  onClick={() => navigate(view)}
+                  onClick={() => {
+                    if (view === "desk" && prefs.view === "desk") {
+                      const desk = personalSpace("desk");
+                      navigate("desk");
+                      if (desk && prefs.applications?.[desk.id] !== null) {
+                        prefer({
+                          applications: {
+                            ...prefs.applications,
+                            [desk.id]: null,
+                          },
+                          scriptLocation: null,
+                        });
+                      }
+                      return;
+                    }
+                    navigate(view);
+                  }}
                 >
                   <NavigationIcon kind={view} />
                   <span className="sidebar-nav-label">{labels[view]}</span>
@@ -3084,7 +3111,9 @@ function WorkspaceApp({
             conversation: setConversationSearchTarget,
           }}
           projectControls={
-            <ProjectMenu project={project} onAction={manageProject} />
+            spaceKind(project) === "project" ? (
+              <ProjectMenu project={project} onAction={manageProject} />
+            ) : null
           }
           onToggleSidebar={() => prefer({ sidebar: !prefs.sidebar })}
           onTravel={travel}
@@ -3158,6 +3187,7 @@ function WorkspaceApp({
               <div className="object-surface" hidden={creating === "document"}>
                 <ApplicationHost
                   toolbarTarget={toolbarTarget}
+                  manageTrigger={manageApplicationsTrigger}
                   projectControls={
                     spaceKind(project) === "project" ? (
                       <ProjectMenu project={project} onAction={manageProject} />
@@ -3204,6 +3234,7 @@ function WorkspaceApp({
                       }}
                       onRetry={cognitiveView.reload}
                       onClose={() => prefer({ cognitiveLocation: null })}
+                      toolbarTarget={detailToolbarTarget}
                     />
                   ) : cognitive.requested ? (
                     <CognitiveOriginalView
@@ -3314,6 +3345,14 @@ function WorkspaceApp({
                         onClick={() => manageProject(project, "restore")}
                       >
                         恢复项目
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="secondary-action"
+                        onClick={() => navigate("projects")}
+                      >
+                        返回项目列表
                       </Button>
                       {state.conversations
                         .filter(
@@ -3569,6 +3608,7 @@ function WorkspaceApp({
                                   [owner.id]: null,
                                 },
                               });
+                            setManageApplicationsTrigger((n) => n + 1);
                           }}
                           onLaunch={launchDockApplication}
                         />
@@ -4600,6 +4640,18 @@ function WorkspaceApp({
                 cognitiveChoice.scopeKey,
                 cognitiveChoice.contextKey,
               )
+            }
+            onClear={
+              cognitiveInputTarget
+                ? () => {
+                    chooseInputApplication(
+                      null,
+                      cognitiveChoice.scopeKey,
+                      cognitiveChoice.contextKey,
+                    );
+                    setCognitiveChoice(null);
+                  }
+                : undefined
             }
             onClose={() => setCognitiveChoice(null)}
           />

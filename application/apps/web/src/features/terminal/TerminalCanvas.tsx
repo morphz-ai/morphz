@@ -52,6 +52,7 @@ export function TerminalCanvas({
   onData,
   onResize,
   onFocusChange,
+  onWheelScroll,
 }: {
   screen: TerminalScreen;
   connected: boolean;
@@ -59,6 +60,7 @@ export function TerminalCanvas({
   onData?: (data: string) => void;
   onResize?: (rows: number, cols: number) => void;
   onFocusChange?: (focused: boolean) => void;
+  onWheelScroll?: (deltaLines: number) => void;
 }) {
   const host = useRef<HTMLDivElement>(null),
     mount = useRef<HTMLDivElement>(null),
@@ -70,6 +72,7 @@ export function TerminalCanvas({
     onData,
     onResize,
     onFocusChange,
+    onWheelScroll,
   });
   latest.current = {
     screen,
@@ -78,11 +81,13 @@ export function TerminalCanvas({
     onData,
     onResize,
     onFocusChange,
+    onWheelScroll,
   };
   const [ready, setReady] = useState(false);
   const write = useRef<() => void>(() => {});
   useEffect(() => {
     let disposed = false,
+      hasFocused = false,
       renderer: Emulator | undefined,
       resize: ResizeObserver | undefined,
       appearance: MutationObserver | undefined,
@@ -168,7 +173,8 @@ export function TerminalCanvas({
         if (
           !renderer ||
           !latest.current.canInput ||
-          !mount.current?.contains(document.activeElement)
+          !mount.current ||
+          (!hasFocused && document.activeElement !== renderer.textarea)
         )
           return;
         const box = renderer.element
@@ -176,6 +182,7 @@ export function TerminalCanvas({
           ?.getBoundingClientRect();
         if (!box?.width || !box.height) return;
         const parent = mount.current.getBoundingClientRect();
+        if (!parent.width || !parent.height) return;
         const cols = Math.max(
           20,
           Math.min(160, Math.floor(parent.width / (box.width / renderer.cols))),
@@ -194,6 +201,7 @@ export function TerminalCanvas({
           latest.current.onResize?.(rows, cols);
       };
       const focused = () => {
+        hasFocused = true;
         latest.current.onFocusChange?.(true);
         measure();
       };
@@ -252,6 +260,17 @@ export function TerminalCanvas({
       data-input={canInput ? "enabled" : "readonly"}
       onPointerDown={(event) => {
         if (canInput && event.button === 0) term.current?.focus();
+      }}
+      onWheel={(event) => {
+        if (
+          latest.current.screen.alternate_screen ||
+          !latest.current.onWheelScroll ||
+          event.deltaY === 0
+        )
+          return;
+        event.preventDefault();
+        const lines = Math.max(1, Math.min(24, Math.round(Math.abs(event.deltaY) / 24)));
+        latest.current.onWheelScroll(event.deltaY < 0 ? lines : -lines);
       }}
     >
       <div

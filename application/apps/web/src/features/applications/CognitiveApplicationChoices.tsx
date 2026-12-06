@@ -136,6 +136,7 @@ export function CognitiveApplicationPicker({
   disabledReason,
   purpose = "input",
   onChoose,
+  onClear,
   onClose,
 }: {
   entries: readonly CognitiveApplicationEntry[];
@@ -143,6 +144,7 @@ export function CognitiveApplicationPicker({
   disabledReason?: string;
   purpose?: "input" | "view";
   onChoose(target: CognitiveAppApplicationTarget): void;
+  onClear?(): void;
   onClose(): void;
 }) {
   const id = useId();
@@ -169,6 +171,18 @@ export function CognitiveApplicationPicker({
           purpose={purpose}
           onChoose={onChoose}
         />
+        {purpose === "input" && current && onClear && (
+          <div className="cognitive-application-picker-footer mt-3 flex justify-end">
+            <Button
+              variant="secondary"
+              size="sm"
+              className="secondary-action"
+              onClick={onClear}
+            >
+              不使用应用
+            </Button>
+          </div>
+        )}
       </div>
     </Dialog>
   );

@@ -323,10 +323,16 @@ export function CognitiveAppManager({
     setMode(next);
     setNotice(null);
   }
+  const [lastInstalledApp, setLastInstalledApp] = useState<{
+    appId: string;
+    version: string;
+  } | null>(null);
   function switchAddMode(next: typeof addMode) {
     if (pending.current?.kind === "write") return;
     cancelRead();
     setAddMode(next);
+    setInstalled(false);
+    setLastInstalledApp(null);
     setNotice(null);
   }
   async function select(entry: Metadata) {
@@ -641,6 +647,11 @@ export function CognitiveAppManager({
         latest.current.management.install(request, ticket.controller.signal),
       );
       acknowledged = true;
+      setLastInstalledApp(
+        "definition" in request
+          ? { appId: request.definition.id, version: request.definition.version }
+          : { appId: request.appId, version: request.version },
+      );
       // This cleanup belongs to the exact captured installation/scope, not to
       // the lifetime of its now possibly unmounted visual presentation.
       try {
@@ -1122,7 +1133,9 @@ export function CognitiveAppManager({
                                   />
                                 </label>
                                 <p className="cognitive-app-manager-hint">
-                                  使用服务提供方给出的公开标识；连接地址与凭据须由宿主预先配置。
+                                  {selected.grant?.state !== "active"
+                                    ? "请先在上方开启「允许数据访问」，再建立连接。"
+                                    : "使用服务提供方给出的公开标识；连接地址与凭据须由宿主预先配置。"}
                                 </p>
                                 <div className="cognitive-app-manager-action-row">
                                   <Button
@@ -1159,11 +1172,25 @@ export function CognitiveAppManager({
                           </section>
                         </>
                       ) : (
-                        <p className="cognitive-app-manager-empty">
-                          {busy === "read"
-                            ? "正在读取定义…"
-                            : "请选择该应用以读取定义"}
-                        </p>
+                        <div className="cognitive-app-manager-empty">
+                          <p>
+                            {busy === "read"
+                              ? "正在读取定义…"
+                              : notice?.kind === "error"
+                                ? "未能读取该应用的定义。"
+                                : "请选择该应用以读取定义"}
+                          </p>
+                          {busy !== "read" && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="secondary-action"
+                              onClick={() => void select(selected)}
+                            >
+                              重试读取
+                            </Button>
+                          )}
+                        </div>
                       )}
                     </>
                   ) : (
@@ -1341,6 +1368,54 @@ export function CognitiveAppManager({
                             ? "登记应用"
                             : "安装应用"}
                     </Button>
+                    {installed && (
+                      <>
+                        {lastInstalledApp &&
+                          catalog.versions.some(
+                            (entry) =>
+                              entry.appId === lastInstalledApp.appId &&
+                              entry.version === lastInstalledApp.version,
+                          ) && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="secondary-action"
+                              onClick={() => {
+                                const entry = catalog.versions.find(
+                                  (item) =>
+                                    item.appId === lastInstalledApp.appId &&
+                                    item.version === lastInstalledApp.version,
+                                );
+                                switchMode("registered");
+                                if (entry) void select(entry);
+                              }}
+                            >
+                              配置权限与连接
+                            </Button>
+                          )}
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="secondary-action"
+                          onClick={() => {
+                            setInstalled(false);
+                            setLastInstalledApp(null);
+                            setDefinition(null);
+                            setManifest(null);
+                            setDefinitionName("");
+                            setManifestName("");
+                            setRegistration({
+                              appId: "",
+                              version: "",
+                              definitionHash: "",
+                            });
+                            setNotice(null);
+                          }}
+                        >
+                          继续添加其他应用
+                        </Button>
+                      </>
+                    )}
                   </div>
                 </form>
               </section>

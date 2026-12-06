@@ -2,6 +2,7 @@ import { subscribeTerminalChanges } from "../../application-transport.js";
 import { useEffect, useRef, useState } from "react";
 import {
   Check,
+  ChevronDown,
   ChevronUp,
   Copy,
   CornerDownLeft,
@@ -155,9 +156,20 @@ export function Terminal({
     terminal,
     view,
   );
+  const [clearedUncertain, setClearedUncertain] = useState<{
+    id: string;
+    revision: number;
+  } | null>(null);
+  const uncertainBlocked =
+    terminal?.last_input_status === "uncertain" &&
+    !(
+      clearedUncertain &&
+      clearedUncertain.id === terminal.id &&
+      clearedUncertain.revision === terminal.revision
+    );
   const inputFailure =
     inputError ||
-    (terminal?.last_input_status === "uncertain"
+    (uncertainBlocked
       ? "上次输入的提交结果待核对，已暂停后续输入；不会自动重发。"
       : "");
   const canInput =
@@ -166,7 +178,7 @@ export function Terminal({
     !!view?.input_supported &&
     !inputError &&
     scrollback === 0 &&
-    terminal?.last_input_status !== "uncertain";
+    !uncertainBlocked;
   const liveInputScope = useRef({ identity, selection });
   liveInputScope.current = { identity, selection };
   useEffect(() => {
@@ -224,6 +236,7 @@ export function Terminal({
     setCopyState("idle");
     setOpening(false);
     setCreateError("");
+    setClearedUncertain(null);
     pendingCreate.current = null;
     creating.current = false;
     automaticSelection.current = "";
@@ -538,6 +551,21 @@ export function Terminal({
         {scrollback > 0 && (
           <Button
             unstyled
+            className="icon-button"
+            aria-label="较新输出"
+            title="较新输出"
+            onClick={() =>
+              setScrollback(
+                Math.max(0, scrollback - (view?.screen?.rows ?? 24)),
+              )
+            }
+          >
+            <ChevronDown size={15} />
+          </Button>
+        )}
+        {scrollback > 0 && (
+          <Button
+            unstyled
             className="icon-button terminal-latest"
             aria-label="最新屏幕"
             title="返回最新屏幕，恢复键盘输入"
@@ -588,7 +616,7 @@ export function Terminal({
         >
           <Plus size={16} />
         </Button>
-        {(error || !client.online || view?.checkpoint) && (
+        {(error || !client.online || view?.checkpoint || (feed && !feed.ready)) && (
           <Button
             unstyled
             className="icon-button terminal-refresh"
@@ -614,6 +642,29 @@ export function Terminal({
           <span>{connectionNotice}</span>
         </div>
       )}
+      {feed && !feed.ready && client.online && !connectionNotice && (
+        <div className="terminal-notice" role="status">
+          <Unplug size={15} />
+          <span>终端实时连接已断开，等待恢复或点击刷新核对。</span>
+          <Button
+            unstyled
+            onClick={() => {
+              void refreshCatalog();
+              void refreshView();
+            }}
+          >
+            刷新核对
+          </Button>
+        </div>
+      )}
+      {scrollback > 0 && (
+        <div className="terminal-notice terminal-scrollback-banner" role="status">
+          <span>正在回看历史输出（上翻 {scrollback} 行），键盘输入已暂停。</span>
+          <Button unstyled onClick={() => setScrollback(0)}>
+            跳回底部
+          </Button>
+        </div>
+      )}
       {inputFailure && (
         <div className="terminal-notice terminal-input-error" role="status">
           <span>{inputFailure}</span>
@@ -634,6 +685,23 @@ export function Terminal({
                   : "复制未确认输入"}
             </Button>
           )}
+          <Button
+            unstyled
+            onClick={() => {
+              if (keyboard.current && !keyboard.current.acknowledgeAndReset(terminal?.revision)) return;
+              setInputError("");
+              setPendingCopy("idle");
+              if (terminal) {
+                setClearedUncertain({
+                  id: terminal.id,
+                  revision: terminal.revision,
+                });
+              }
+              void refreshView();
+            }}
+          >
+            已核对，清除并恢复输入
+          </Button>
         </div>
       )}
       {terminal ? (
@@ -645,6 +713,13 @@ export function Terminal({
               canInput={canInput}
               onData={(data) => keyboard.current?.input(data)}
               onResize={(rows, cols) => keyboard.current?.resize(rows, cols)}
+              onWheelScroll={(delta) =>
+                setScrollback((prev) => {
+                  if (delta > 0 && !view?.screen?.previous_available && prev === 0)
+                    return 0;
+                  return Math.max(0, Math.min(500, prev + delta));
+                })
+              }
             />
           ) : (
             <div
@@ -658,7 +733,18 @@ export function Terminal({
       ) : (
         <div className="terminal-empty">
           <SquareTerminal size={28} strokeWidth={1.5} />
-          <p>{records.length ? "选择终端" : "点击右上角 ＋ 新建终端"}</p>
+          <p>{records.length ? "选择终端" : "还没有运行中的终端"}</p>
+          {!records.length && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="secondary-action"
+              disabled={opening || selecting || !client.online}
+              onClick={() => void openTerminal()}
+            >
+              新建终端
+            </Button>
+          )}
         </div>
       )}
       {catalog?.scope === identity && catalog.hasMore && (

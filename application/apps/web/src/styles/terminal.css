@@ -232,6 +232,13 @@
     margin-top: 3px;
   }
 
+  .terminal-scrollback-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
   .terminal-empty {
     flex: 1;
     display: flex;

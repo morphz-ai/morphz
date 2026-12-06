@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { CognitiveAppViewUi } from "../../../../../packages/core/src/cognitive-app-view-api.js";
 import type { CognitiveBrowserRouterPorts } from "../../host/cognitive-browser-router.js";
 import {
@@ -17,6 +18,7 @@ export interface CognitiveDocumentViewProps {
   current(): boolean;
   routerPorts: CognitiveBrowserRouterPorts;
   presentation: CognitiveDocumentPresentation;
+  toolbarTarget?: HTMLElement | null;
   onRetry(): void;
   onClose(): void;
 }
@@ -153,19 +155,49 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
 
   const failedCurrent = failedPlan === plan;
   const showDocument = executable && !failedCurrent;
+  const handshaking = showDocument && readyPlan !== plan;
+  const loadingState = props.status === "loading" || handshaking;
   const message = failedCurrent
     ? unavailable
     : props.message ||
-      (showDocument && readyPlan !== plan ? "正在加载应用界面…" : "");
+      (loadingState ? "正在加载应用界面…" : "");
   return (
     <section className="application-host">
+      {props.toolbarTarget &&
+        createPortal(
+          <div className="cognitive-document-toolbar flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              className="secondary-action"
+              onClick={props.onRetry}
+            >
+              刷新界面
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="secondary-action"
+              onClick={props.onClose}
+            >
+              关闭界面
+            </Button>
+          </div>,
+          props.toolbarTarget,
+        )}
       <div
         ref={container}
         className="application-pane cognitive-document-container"
         hidden={!showDocument}
       />
       {message && (
-        <div className="empty-state">
+        <div
+          className={
+            handshaking
+              ? "empty-state cognitive-document-overlay"
+              : "empty-state"
+          }
+        >
           <p
             role={
               failedCurrent || props.status === "error" ? "alert" : "status"
@@ -173,16 +205,18 @@ export function CognitiveDocumentView(props: CognitiveDocumentViewProps) {
           >
             {message}
           </p>
-          {(!showDocument || failedCurrent) && (
+          {(!showDocument || failedCurrent || loadingState) && (
             <div className="empty-state-actions">
-              <Button
-                unstyled
-                type="button"
-                className="secondary-action"
-                onClick={props.onRetry}
-              >
-                重试
-              </Button>
+              {!loadingState && (
+                <Button
+                  unstyled
+                  type="button"
+                  className="secondary-action"
+                  onClick={props.onRetry}
+                >
+                  重试
+                </Button>
+              )}
               <Button
                 unstyled
                 type="button"
