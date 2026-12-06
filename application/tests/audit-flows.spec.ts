@@ -145,7 +145,7 @@ test("模型列表按实际目录选择；失败气泡保留冻结模型与推�
     .getByRole("button", { name: "恢复默认推理强度", exact: true })
     .click();
   await expect(effort).toBeDisabled();
-  await expect(page.locator(".composer-reasoning-value")).toHaveText("default");
+  await expect(page.locator(".composer-reasoning-value")).toHaveText("默认");
   await page.keyboard.press("Escape");
   await retry.click();
   await expect.poll(() => submissions.length).toBe(2);
@@ -161,7 +161,7 @@ test("模型列表按实际目录选择；失败气泡保留冻结模型与推�
   await expect(input).toHaveValue(nextDraft);
   await openComposerSettings(page);
   await expect(select).toHaveValue("model-c");
-  await expect(effort).toHaveAttribute("aria-valuetext", "default");
+  await expect(effort).toHaveAttribute("aria-valuetext", "默认");
   await page.screenshot({ path: "test-results/audit-model-picker.png" });
 });
 

@@ -434,6 +434,25 @@ function ScopedNotifications({
     trigger.current?.focus();
     onSettings();
   }
+  function markAllRead() {
+    const unreadItems = view.items.filter((item) => !item.read);
+    if (!unreadItems.length) return;
+    let addedHex = false;
+    for (const item of unreadItems) {
+      if (/^[a-f0-9]{64}$/.test(item.id)) {
+        pendingReads.current.add(item.id);
+        addedHex = true;
+      }
+    }
+    if (addedHex) rememberReads();
+    setView((previous) => ({
+      ...previous,
+      unread: 0,
+      items: previous.items.map((item) => ({ ...item, read: true })),
+    }));
+    if (addedHex)
+      window.dispatchEvent(new Event("morphz:notifications-changed"));
+  }
   return (
     <>
       {!hideTrigger && (
@@ -468,6 +487,16 @@ function ScopedNotifications({
               通知
             </DialogTitle>
             <div className="flex items-center gap-1">
+              {view.items.some((item) => !item.read) && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  onClick={markAllRead}
+                >
+                  全部标为已读
+                </Button>
+              )}
               <Button
                 variant="ghost"
                 size="icon"

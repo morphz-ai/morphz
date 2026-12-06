@@ -125,6 +125,9 @@ test("通知可打开事项，已读与提醒范围刷新后保留", async ({ pa
   await expect(
     dialog.getByRole("button", { name: new RegExp(title) }),
   ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "全部标为已读", exact: true }),
+  ).toBeVisible();
   await dialog.getByRole("button", { name: "通知设置", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   await settings.getByRole("radio", { name: "不提示", exact: true }).click();

@@ -594,11 +594,11 @@ test("最高推理在刷新和连续输入后保持；真实Host冻结参数一�
   await settings
     .getByRole("button", { name: "恢复默认推理强度", exact: true })
     .click();
-  await expect(summary).toHaveText("default");
+  await expect(summary).toHaveText("默认");
   await page.keyboard.press("Escape");
   await page.reload();
   await openInput(page);
-  await expect(summary).toHaveText("default");
+  await expect(summary).toHaveText("默认");
   await nextInput.fill("TEST 主动恢复默认后的输入");
   await nextInput.press("Enter");
   await expect.poll(() => messageHost.deliveries().length).toBe(3);

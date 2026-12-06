@@ -824,7 +824,15 @@ test("用量沿现有事件流更新；容量可调、可恢复自动，回车�
   });
   await expect(value).toBeEnabled();
   await expect(value).toHaveValue("256");
+  await value.fill("99999");
+  await expect(
+    page.locator(".composer-capacity-hint"),
+  ).toContainText("请输入有效数值");
+  await expect(
+    page.getByRole("button", { name: "应用", exact: true }),
+  ).toBeDisabled();
   await value.fill("128");
+  await expect(page.locator(".composer-capacity-hint")).toHaveCount(0);
   await value.press("Enter");
   await expect
     .poll(
@@ -898,7 +906,15 @@ test("容量写入回执未知时停止重放；重新读取确认实际值并�
     exact: true,
   });
   await expect(value).toBeEnabled();
+  await value.fill("99999");
+  await expect(
+    page.locator(".composer-capacity-hint"),
+  ).toContainText("请输入有效数值");
+  await expect(
+    page.getByRole("button", { name: "应用", exact: true }),
+  ).toBeDisabled();
   await value.fill("128");
+  await expect(page.locator(".composer-capacity-hint")).toHaveCount(0);
   f.state.loseCapacityWrite = true;
   await page.getByRole("button", { name: "应用", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("回执未知");

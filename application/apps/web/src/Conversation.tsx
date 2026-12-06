@@ -1490,7 +1490,9 @@ export function Conversation({
                     waiting &&
                     !runtime.activity?.threads.some(
                       (thread) =>
-                        thread.inputId === item.id && !!thread.userInputRequest,
+                        thread.lifecycle === "open" &&
+                        thread.inputId === item.id &&
+                        !!thread.userInputRequest,
                     ) && (
                       <ResponseWaiting
                         inputId={item.id}
@@ -1498,12 +1500,20 @@ export function Conversation({
                         {...waiting}
                       />
                     )}
-                  {reply && continuingResponses.has(id) && (
-                    <ResponseWaiting
-                      {...continuingResponses.get(id)!}
-                      showElapsed={false}
-                    />
-                  )}
+                  {reply &&
+                    continuingResponses.has(id) &&
+                    !runtime.activity?.threads.some(
+                      (thread) =>
+                        thread.lifecycle === "open" &&
+                        thread.inputId ===
+                          continuingResponses.get(id)!.inputId &&
+                        !!thread.userInputRequest,
+                    ) && (
+                      <ResponseWaiting
+                        {...continuingResponses.get(id)!}
+                        showElapsed={false}
+                      />
+                    )}
                 </Fragment>
               );
             },

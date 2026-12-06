@@ -436,16 +436,16 @@ test("继承轻量仍显示默认：弹层、底栏、重开与刷新一致，�
   const summary = page.locator(
     ".composer-settings-trigger .composer-settings-effort",
   );
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "default");
-  await expect(summary).toHaveText("default");
+  await expect(f.slider).toHaveAttribute("aria-valuetext", "默认");
+  await expect(summary).toHaveText("默认");
   await page.keyboard.press("Escape");
-  await expect(summary).toHaveText("default");
+  await expect(summary).toHaveText("默认");
   await openComposerSettings(page);
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "default");
+  await expect(f.slider).toHaveAttribute("aria-valuetext", "默认");
   await chooseReasoning(f.slider, "low");
   await expect(summary).toHaveText("low");
   await f.reset.click();
-  await expect(summary).toHaveText("default");
+  await expect(summary).toHaveText("默认");
   await expect(f.input).toHaveValue(f.draft);
   expect(f.writes).toEqual([]);
   await f.input.fill("");
@@ -454,8 +454,8 @@ test("继承轻量仍显示默认：弹层、底栏、重开与刷新一致，�
   await openComposerSettings(page);
   await expect(
     page.getByLabel("本次输入推理强度", { exact: true }),
-  ).toHaveAttribute("aria-valuetext", "default");
-  await expect(summary).toHaveText("default");
+  ).toHaveAttribute("aria-valuetext", "默认");
+  await expect(summary).toHaveText("默认");
   expect(f.writes).toEqual([]);
 });
 
@@ -476,9 +476,9 @@ test("默认不冒充标准：首档可鼠标选择、键盘离散调节并恢�
     "none,low,medium,high,max",
   );
   await expect(f.control).toHaveAttribute("data-state", "default");
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "default");
+  await expect(f.slider).toHaveAttribute("aria-valuetext", "默认");
   await expect(f.control.locator(".composer-reasoning-value")).toHaveText(
-    "default",
+    "默认",
   );
   await expect(
     f.control.locator(".composer-reasoning-rail"),
@@ -495,7 +495,7 @@ test("默认不冒充标准：首档可鼠标选择、键盘离散调节并恢�
   await expect(f.reset).toBeDisabled();
   await f.control.locator(".composer-reasoning-value").click();
   await expect(f.slider).toBeFocused();
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "default");
+  await expect(f.slider).toHaveAttribute("aria-valuetext", "默认");
   await expect(f.control.locator(".composer-reasoning-value")).toHaveCSS(
     "text-decoration-line",
     "underline",
@@ -512,7 +512,7 @@ test("默认不冒充标准：首档可鼠标选择、键盘离散调节并恢�
   await f.reset.click();
   await expect(f.control).toHaveAttribute("data-state", "default");
   await expect(f.slider).toBeFocused();
-  await expect(f.slider).toHaveAttribute("aria-valuetext", "default");
+  await expect(f.slider).toHaveAttribute("aria-valuetext", "默认");
   await f.slider.focus();
   await f.slider.press("ArrowRight");
   await expect(f.slider).toHaveAttribute("aria-valuetext", "none");
@@ -658,7 +658,7 @@ test("档位按所选模型声明，不兼容选择保留且可恢复默认，�
   await expect(f.control).toHaveAttribute("data-state", "default");
   await expect(f.control).toBeFocused();
   await expect(f.control.locator(".composer-reasoning-value")).toHaveText(
-    "default",
+    "默认",
   );
   await expect(f.control.getByRole("alert")).toHaveCount(0);
   await f.settings

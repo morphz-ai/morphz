@@ -19,6 +19,7 @@ import {
   applicationIdentity,
 } from "./application-transport.js";
 import { Button } from "./components/ui/index.js";
+import { Tooltip } from "./ui/Tooltip.js";
 
 type Scope = { projectId: string; conversationId: string };
 type PermissionMode = SessionPermissionsUpdate["permissionMode"];
@@ -283,18 +284,20 @@ export function ComposerSessionPermissions({
     current?.loading ||
     current?.saving ||
     !!current?.error;
-  const note =
+  const transientNote = current?.loading
+    ? "正在读取审批方式…"
+    : current?.saving
+      ? "正在确认审批方式…"
+      : "";
+  const staticNote =
     !scope || snapshot?.readOnlyReason === "not_started"
       ? "首次发送后可调整"
       : snapshot?.readOnlyReason === "team_managed"
         ? "此会话由团队管理"
         : snapshot?.readOnlyReason === "local_only"
           ? "请在本机 Morphz 调整"
-          : current?.loading
-            ? "正在读取审批方式…"
-            : current?.saving
-              ? "正在确认审批方式…"
-              : "";
+          : "";
+  const note = transientNote || staticNote;
   const workspace = snapshot?.workspace;
   const directoryLabel = !directoryReady
     ? "待核对"
@@ -314,73 +317,81 @@ export function ComposerSessionPermissions({
     approvalTrigger.current?.focus({ preventScroll: true });
   }
 
+  const approvalRow = (
+    <div
+      className="composer-setting-row composer-approval-choice"
+      data-approval-mode={snapshot?.permissionMode ?? "unread"}
+    >
+      <ComposerApprovalIcon mode={snapshot?.permissionMode} />
+      <span className="visually-hidden">审批</span>
+      <ComposerOptions
+        triggerRef={approvalTrigger}
+        label="当前会话审批方式"
+        menuLabel="会话审批方式选项"
+        triggerClassName="composer-approval-select"
+        menuClassName="composer-approval-menu"
+        triggerDisabled={!!unavailable || !open}
+        singleChoice
+        align="start"
+        description={[
+          note,
+          scopeNote,
+          snapshot?.permissionMode === "auto_review"
+            ? "自动安全评审，可能拒绝或交由你批准"
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+        triggerIcon={
+          <>
+            <span className="composer-approval-value">
+              {snapshot?.permissionMode
+                ? approvalLabel(snapshot.permissionMode)
+                : current?.loading
+                  ? "读取中…"
+                  : "审批方式待核对"}
+            </span>
+            <ChevronDown aria-hidden="true" />
+          </>
+        }
+        options={(Object.keys(labels) as PermissionMode[]).map((mode) => ({
+          label: labels[mode],
+          icon: <ComposerApprovalIcon mode={mode} />,
+          pressed: snapshot?.permissionMode === mode,
+          disabled: !!unavailable,
+          onSelect: () => {
+            if (
+              currentKey.current !== key ||
+              !open ||
+              unavailable ||
+              mode === snapshot?.permissionMode
+            )
+              return;
+            if (mode === "full_access") setConfirmFull(true);
+            else void update(mode);
+          },
+        }))}
+      />
+      {/* Read/save feedback must not add a grid row and move the anchored
+          popover. The disabled control and its title retain visible context;
+          announce the operation without changing the canvas geometry. */}
+      <small className="visually-hidden" role="status">
+        {note}
+      </small>
+    </div>
+  );
+
   return (
     <section
       className="composer-session-permissions"
       hidden={continuation}
       aria-busy={current?.loading || current?.saving || undefined}
     >
-      <div
-        className="composer-setting-row composer-approval-choice"
-        data-approval-mode={snapshot?.permissionMode ?? "unread"}
-      >
-        <ComposerApprovalIcon mode={snapshot?.permissionMode} />
-        <span className="visually-hidden">审批</span>
-        <ComposerOptions
-          triggerRef={approvalTrigger}
-          label="当前会话审批方式"
-          menuLabel="会话审批方式选项"
-          triggerClassName="composer-approval-select"
-          menuClassName="composer-approval-menu"
-          triggerDisabled={!!unavailable || !open}
-          singleChoice
-          align="start"
-          description={[
-            note,
-            scopeNote,
-            snapshot?.permissionMode === "auto_review"
-              ? "自动安全评审，可能拒绝或交由你批准"
-              : "",
-          ]
-            .filter(Boolean)
-            .join(" ")}
-          triggerIcon={
-            <>
-              <span className="composer-approval-value">
-                {snapshot?.permissionMode
-                  ? approvalLabel(snapshot.permissionMode)
-                  : current?.loading
-                    ? "读取中…"
-                    : "审批方式待核对"}
-              </span>
-              <ChevronDown aria-hidden="true" />
-            </>
-          }
-          options={(Object.keys(labels) as PermissionMode[]).map((mode) => ({
-            label: labels[mode],
-            icon: <ComposerApprovalIcon mode={mode} />,
-            pressed: snapshot?.permissionMode === mode,
-            disabled: !!unavailable,
-            onSelect: () => {
-              if (
-                currentKey.current !== key ||
-                !open ||
-                unavailable ||
-                mode === snapshot?.permissionMode
-              )
-                return;
-              if (mode === "full_access") setConfirmFull(true);
-              else void update(mode);
-            },
-          }))}
-        />
-        {/* Read/save feedback must not add a grid row and move the anchored
-            popover. The disabled control and its title retain visible context;
-            announce the operation without changing the canvas geometry. */}
-        <small className="visually-hidden" role="status">
-          {note}
-        </small>
-      </div>
+      {staticNote && !transientNote ? (
+        <Tooltip label={staticNote}>{approvalRow}</Tooltip>
+      ) : (
+        approvalRow
+      )}
       {current?.error && (
         <div className="composer-permission-error" role="alert">
           <span>{current.error}</span>

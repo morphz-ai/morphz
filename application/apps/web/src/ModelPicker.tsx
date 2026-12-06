@@ -230,7 +230,7 @@ export function ModelPicker({
               )
             }
           >
-            <option value="">default</option>
+            <option value="">默认</option>
             {invalidEffort && (
               <option value={reasoning.value}>
                 {reasoningLabels[reasoning.value!]} · 不支持

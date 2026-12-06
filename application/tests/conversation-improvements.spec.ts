@@ -581,6 +581,7 @@ test("查找按中间栏上方居中，两侧栏和缩放不偏移，结果增�
   const empty = await checkPosition();
   await search.fill("TEST");
   await expect(dialog.locator("[data-search-index]")).toHaveCount(12);
+  await expect(dialog.locator("mark.conversation-search-highlight").first()).toHaveText(/test/i);
   const full = await checkPosition();
   expect(full.height).toBeGreaterThan(empty.height);
   expect(full.y).toBeCloseTo(empty.y, 1);
@@ -628,7 +629,21 @@ test("查找按中间栏上方居中，两侧栏和缩放不偏移，结果增�
     });
     await search.fill("");
   }
+  await search.fill("超".repeat(201));
+  await expect(dialog).toContainText("查找词请控制在 200 字符以内。");
+  await expect(
+    dialog.getByRole("button", { name: "重试查找", exact: true }),
+  ).toHaveCount(0);
   await search.press("Escape");
+  await page.evaluate(() => {
+    document.querySelector<HTMLElement>(".app")!.style.zoom = "";
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole("button", { name: "新建或添加", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "更多应用新建能力" }),
+  ).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await expect(draft).toHaveValue("TEST 定位回归未发送草稿");
   expect(f.writes).toEqual([]);
 });

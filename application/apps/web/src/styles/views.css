@@ -3190,6 +3190,12 @@ body:has(dialog[open]) .cognitive-application-frame {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+.conversation-search-highlight {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
 .conversation-search-empty {
   color: var(--muted);
   font-size: 13px;
@@ -3274,11 +3280,16 @@ body:has(dialog[open]) .cognitive-application-frame {
   background: var(--hover);
 }
 .message-stop-controls .delivery-error {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip-path: none;
+  font-size: 12px;
+  line-height: 1.4;
+  color: light-dark(#b42318, #fda29b);
+  white-space: normal;
+  max-width: min(320px, 60vw);
 }
 .response-controls .delivery-error {
   margin: 0;
@@ -3328,7 +3339,8 @@ body:has(dialog[open]) .cognitive-application-frame {
   pointer-events: none;
 }
 .conversation-message:hover .message-work-actions,
-.conversation-message:focus-within .message-work-actions {
+.conversation-message:focus-within .message-work-actions,
+.message-work-actions:has(.needs-input) {
   opacity: 1;
   pointer-events: auto;
 }
@@ -12986,6 +12998,19 @@ button.needs-input::before,
   color: var(--muted);
   font-size: 11px;
   line-height: 1.4;
+}
+.app .composer-capacity-hint {
+  margin: 4px 0 0;
+  color: light-dark(#b42318, #fda29b);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.subject-directory-manager {
+  margin-top: 8px;
+}
+.schedule-interval-row > select {
+  width: auto;
+  flex: 0 0 92px;
 }
 .app .composer-session-permissions .composer-setting-row > .visually-hidden {
   /* Specific row styles cannot turn a screen-reader status into layout. */

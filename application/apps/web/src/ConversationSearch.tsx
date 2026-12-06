@@ -8,6 +8,23 @@ import type {
 import { searchPreview } from "./document-presentation.js";
 import { Button, Dialog, Input } from "./components/ui/index.js";
 
+function renderHighlightedPreview(text: string, term: string) {
+  const needle = term.trim();
+  if (!needle || needle.length > 200) return text;
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const parts = text.split(new RegExp(`(${escaped})`, "giu"));
+  if (parts.length <= 1) return text;
+  return parts.map((part, index) =>
+    part.toLowerCase() === needle.toLowerCase() ? (
+      <mark className="conversation-search-highlight" key={index}>
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+}
+
 /** Disposable, identity-bound read task. Does not write a draft, select a
  * Session, subscribe to output, or treat a bounded page as all history. */
 export function ConversationSearch({
@@ -234,11 +251,14 @@ export function ConversationSearch({
                   )}
                   <span>
                     <span className="conversation-search-preview">
-                      {hit.kind === "input" || /[*_`#]/u.test(term)
-                        ? hit.preview
-                        : searchPreview(hit.preview, "", term, {
-                            kind: "message",
-                          })}
+                      {renderHighlightedPreview(
+                        hit.kind === "input" || /[*_`#]/u.test(term)
+                          ? hit.preview
+                          : searchPreview(hit.preview, "", term, {
+                              kind: "message",
+                            }),
+                        term,
+                      )}
                     </span>
                     <small>
                       {hit.kind === "input"
@@ -275,7 +295,7 @@ export function ConversationSearch({
             继续查找更早消息
           </Button>
         )}
-        {error && (
+        {error && term.length <= 200 && (
           <Button
             variant="link"
             className="text-button"

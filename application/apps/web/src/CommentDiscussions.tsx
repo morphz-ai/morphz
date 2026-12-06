@@ -753,12 +753,12 @@ export function CommentDiscussionPanel({
         !panel.current?.contains(event.target)
       ) {
         setDirectoryOpen(false);
-        controller.close();
+        if (!view.draft.trim() && !view.sending) controller.close();
       }
     };
     document.addEventListener("pointerdown", outside, true);
     return () => document.removeEventListener("pointerdown", outside, true);
-  }, [controller, view?.id]);
+  }, [controller, view?.id, view?.draft, view?.sending]);
   if (!view) return null;
   const known = new Map(
     view.directory.map((item) => [item.id, item.title || item.preview]),

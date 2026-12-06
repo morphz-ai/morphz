@@ -28,6 +28,7 @@ import { subjectStatus, type SubjectView } from "./subject-sidebar-model.js";
 import { ProfileEditor } from "./ProfileEditor.js";
 import { PersistentDetails } from "./PersistentDetails.js";
 import { ProfileAvatar } from "./ProfileAvatar.js";
+import { Tooltip } from "./ui/Tooltip.js";
 import type { ProfileController } from "./useProfile.js";
 import { projectDisplayLabel } from "./project-display-label.js";
 import {
@@ -66,6 +67,7 @@ export function SubjectSidebar({
   directoryScope,
   directoryAvailable,
   directorySupported = directoryAvailable,
+  directoryManager,
   onDirectories,
   profile,
   allowMotion = true,
@@ -91,6 +93,7 @@ export function SubjectSidebar({
   directoryScope: string;
   directoryAvailable: boolean;
   directorySupported?: boolean;
+  directoryManager?: ReactNode;
   onDirectories(): void;
   profile?: ProfileController;
   allowMotion?: boolean;
@@ -101,7 +104,11 @@ export function SubjectSidebar({
   const [approvalPageLoading, setApprovalPageLoading] = useState(false);
   const [approvalPageError, setApprovalPageError] = useState("");
   const [approvalNotice, setApprovalNotice] = useState("");
+  const [managingDirectories, setManagingDirectories] = useState(false);
   const pendingApprovalFocus = useRef<string | null>(null);
+  useEffect(() => {
+    setManagingDirectories(false);
+  }, [directoryScope, view]);
   const permissionsPanel = useRef<HTMLElement>(null);
   const bar = useRef<HTMLDivElement>(null),
     boot = client.boot!,
@@ -199,49 +206,51 @@ export function SubjectSidebar({
               ?.focus();
           }}
         >
-          {tabs.map(({ id, label, icon: Icon }) => (
-            <TabsTrigger
-              unstyled
-              key={id}
-              data-view={id}
-              id={`subject-tab-${id}`}
-              active={view === id}
-              aria-label={label}
-              aria-description={
-                id === "permissions" ? approvalHint || undefined : undefined
-              }
-              title={
-                id === "activity"
-                  ? `${label} · ${subjectStatus(runtime, client.online)}`
-                  : id === "permissions" && approvalHint
-                    ? `${label} · ${approvalHint}`
-                    : label
-              }
-              aria-controls={`subject-view-${id}`}
-              onClick={() => onView(id)}
-            >
-              {id === "settings" && profile ? (
-                <ProfileAvatar
-                  name={name}
-                  size={18}
-                  src={profile.media.agent?.poster}
-                  state="idle"
-                  allowMotion={false}
-                />
-              ) : (
-                <Icon />
-              )}
-              {id === "permissions" && pendingApprovals > 0 && (
-                <Badge
+          {tabs.map(({ id, label, icon: Icon }) => {
+            const tabTitle =
+              id === "activity"
+                ? `${label} · ${subjectStatus(runtime, client.online)}`
+                : id === "permissions" && approvalHint
+                  ? `${label} · ${approvalHint}`
+                  : label;
+            return (
+              <Tooltip key={id} label={tabTitle}>
+                <TabsTrigger
                   unstyled
-                  className="subject-approval-count"
-                  aria-hidden="true"
+                  data-view={id}
+                  id={`subject-tab-${id}`}
+                  active={view === id}
+                  aria-label={label}
+                  aria-description={
+                    id === "permissions" ? approvalHint || undefined : undefined
+                  }
+                  aria-controls={`subject-view-${id}`}
+                  onClick={() => onView(id)}
                 >
-                  {pendingApprovals > 99 ? "99+" : pendingApprovals}
-                </Badge>
-              )}
-            </TabsTrigger>
-          ))}
+                  {id === "settings" && profile ? (
+                    <ProfileAvatar
+                      name={name}
+                      size={18}
+                      src={profile.media.agent?.poster}
+                      state="idle"
+                      allowMotion={false}
+                    />
+                  ) : (
+                    <Icon />
+                  )}
+                  {id === "permissions" && pendingApprovals > 0 && (
+                    <Badge
+                      unstyled
+                      className="subject-approval-count"
+                      aria-hidden="true"
+                    >
+                      {pendingApprovals > 99 ? "99+" : pendingApprovals}
+                    </Badge>
+                  )}
+                </TabsTrigger>
+              </Tooltip>
+            );
+          })}
         </TabsList>
       }
     >
@@ -409,9 +418,24 @@ export function SubjectSidebar({
                     ) : (
                       <p className="muted">正在核对目录权限…</p>
                     )}
-                    <Button unstyled onClick={onDirectories}>
-                      查看和管理目录授权
+                    <Button
+                      unstyled
+                      aria-expanded={directoryManager ? managingDirectories : undefined}
+                      onClick={() => {
+                        if (directoryManager)
+                          setManagingDirectories((open) => !open);
+                        else onDirectories();
+                      }}
+                    >
+                      {directoryManager && managingDirectories
+                        ? "收起目录管理"
+                        : "查看和管理目录授权"}
                     </Button>
+                    {directoryManager && managingDirectories && (
+                      <div className="subject-directory-manager">
+                        {directoryManager}
+                      </div>
+                    )}
                   </>
                 ) : (
                   <p className="muted">

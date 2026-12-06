@@ -180,6 +180,10 @@ export function ApprovalCard({
         return;
       }
       if (result.approval.fingerprint === approval.fingerprint) {
+        if (!previouslySubmitted) {
+          setLocked(false);
+          submitted.current = false;
+        }
         setRechecked(
           approval === initialApproval
             ? null
@@ -256,6 +260,13 @@ export function ApprovalCard({
       {!reconciled && <ApprovalDetails approval={approval} />}
       {!reconciled && !available && <p role="status">审批状态待确认，暂不能操作。</p>}
       {notice && <p role="status">{notice}</p>}
+      {!reconciled &&
+        previouslySubmitted &&
+        notice === "审批仍在等待处理，状态未变更。" && (
+          <small className="muted">
+            当前页面不会重复提交同一授权；如需重新处理，请点击「查看执行」核对最新记录或刷新后操作。
+          </small>
+        )}
       {!reconciled && !notice && previouslySubmitted && (
         <p role="status">已提交本次决定，等待最新状态确认。</p>
       )}

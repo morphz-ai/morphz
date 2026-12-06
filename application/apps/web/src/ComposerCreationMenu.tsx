@@ -125,16 +125,18 @@ export function ComposerCreationMenu({
             <h3>添加资料</h3>
             {attachments}
           </section>
-          <Button
-            unstyled
-            ref={moreButton}
-            className="composer-creation-more"
-            aria-label="更多应用新建能力"
-            onClick={() => setMore(true)}
-          >
-            <span>更多应用</span>
-            <ChevronRight />
-          </Button>
+          {additional.length > 0 && (
+            <Button
+              unstyled
+              ref={moreButton}
+              className="composer-creation-more"
+              aria-label="更多应用新建能力"
+              onClick={() => setMore(true)}
+            >
+              <span>更多应用</span>
+              <ChevronRight />
+            </Button>
+          )}
         </>
       )}
     </div>

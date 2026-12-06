@@ -122,12 +122,49 @@ export function UserInputDialog({
         } else if (
           event.target instanceof HTMLTextAreaElement &&
           event.key === "Enter" &&
-          !event.shiftKey &&
+          (!event.shiftKey || event.metaKey || event.ctrlKey) &&
           !event.nativeEvent.isComposing &&
           event.nativeEvent.keyCode !== 229
         ) {
           event.preventDefault();
           if (canSend) onSubmit();
+        } else if (
+          singleQuestion &&
+          !busy &&
+          !frozen &&
+          available &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !event.shiftKey &&
+          !(
+            event.target instanceof HTMLInputElement ||
+            event.target instanceof HTMLTextAreaElement ||
+            event.target instanceof HTMLSelectElement
+          ) &&
+          /^[1-9]$/.test(event.key)
+        ) {
+          const question = request.questions[0];
+          const option = question?.options?.[Number(event.key) - 1];
+          if (!question || !option) return;
+          event.preventDefault();
+          const current =
+            answers.find((item) => item.question_id === question.id)
+              ?.selected_option_ids ?? [];
+          if (question.multi_select) {
+            const exists = current.includes(option.id);
+            change(
+              question.id,
+              {
+                selected_option_ids: exists
+                  ? current.filter((item) => item !== option.id)
+                  : [...current, option.id],
+              },
+              false,
+            );
+          } else {
+            change(question.id, { selected_option_ids: [option.id] }, true);
+          }
         }
       }}
     >

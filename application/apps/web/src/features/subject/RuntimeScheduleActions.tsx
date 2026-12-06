@@ -19,7 +19,45 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  Select,
 } from "../../components/ui/index.js";
+
+const intervalUnits = [
+  { value: "1", label: "秒", seconds: 1 },
+  { value: "60", label: "分钟", seconds: 60 },
+  { value: "3600", label: "小时", seconds: 3600 },
+  { value: "86400", label: "天", seconds: 86400 },
+  { value: "604800", label: "周", seconds: 604800 },
+] as const;
+
+function splitScheduleInterval(seconds: number | null | undefined) {
+  if (!seconds || !Number.isSafeInteger(seconds) || seconds <= 0) {
+    return { count: "", unit: "60" };
+  }
+  for (const unit of [...intervalUnits].reverse()) {
+    if (seconds % unit.seconds === 0) {
+      return { count: String(seconds / unit.seconds), unit: unit.value };
+    }
+  }
+  return { count: String(seconds), unit: "1" };
+}
+
+function combineScheduleInterval(countText: string, unitValue: string) {
+  const trimmed = countText.trim();
+  if (!trimmed) return null;
+  const count = Number(trimmed);
+  const multiplier = Number(unitValue);
+  if (
+    !Number.isSafeInteger(count) ||
+    count <= 0 ||
+    !Number.isSafeInteger(multiplier) ||
+    multiplier <= 0
+  ) {
+    return "invalid" as const;
+  }
+  const total = count * multiplier;
+  return Number.isSafeInteger(total) && total > 0 ? total : ("invalid" as const);
+}
 
 type Schedule = NonNullable<ExecutionActivity["schedules"]>[number];
 export function RuntimeScheduleActions({
@@ -163,13 +201,12 @@ function ScheduleEditor({
       .toISOString()
       .slice(0, 19),
   );
-  const [interval, setInterval] = useState(
-    row.intervalSeconds?.toString() ?? "",
-  );
+  const initialInterval = splitScheduleInterval(row.intervalSeconds);
+  const [intervalCount, setIntervalCount] = useState(initialInterval.count);
+  const [intervalUnit, setIntervalUnit] = useState(initialInterval.unit);
+  const resolvedInterval = combineScheduleInterval(intervalCount, intervalUnit);
   const valid =
-    Number.isFinite(Date.parse(time)) &&
-    (!interval ||
-      (Number.isSafeInteger(Number(interval)) && Number(interval) > 0));
+    Number.isFinite(Date.parse(time)) && resolvedInterval !== "invalid";
   return (
     <Dialog
       className="execution-control-dialog"
@@ -205,16 +242,31 @@ function ScheduleEditor({
             />
           </label>
           <label className="field">
-            重复间隔（秒，留空为单次）
-            <Input
-              type="number"
-              min="1"
-              step="1"
-              aria-label="重复间隔（秒）"
-              value={interval}
-              onChange={(event) => setInterval(event.target.value)}
-              disabled={busy}
-            />
+            重复间隔（留空为单次）
+            <div className="schedule-interval-row flex items-center gap-2">
+              <Input
+                type="number"
+                min="1"
+                step="1"
+                aria-label="重复间隔数值"
+                placeholder="单次"
+                value={intervalCount}
+                onChange={(event) => setIntervalCount(event.target.value)}
+                disabled={busy}
+              />
+              <Select
+                aria-label="重复间隔单位"
+                value={intervalUnit}
+                onChange={(event) => setIntervalUnit(event.target.value)}
+                disabled={busy}
+              >
+                {intervalUnits.map((item) => (
+                  <option key={item.value} value={item.value}>
+                    {item.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
           </label>
         </div>
       )}
@@ -233,11 +285,11 @@ function ScheduleEditor({
           disabled={disabled || (!cancel && !valid)}
           onClick={() =>
             void onSave(
-              cancel
+              cancel || resolvedInterval === "invalid"
                 ? undefined
                 : {
                     notBefore: new Date(time).toISOString(),
-                    intervalSeconds: interval ? Number(interval) : null,
+                    intervalSeconds: resolvedInterval,
                   },
             )
           }

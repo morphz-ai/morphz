@@ -459,6 +459,20 @@ export function ComposerContextCapacity({
                   ? ` · 总容量 ${formatContextCapacity(actual.windowTokens)}`
                   : ""}
               </p>
+              {!draft.automatic && !valid && !(blocked || state.error) && (
+                <p className="composer-capacity-hint" aria-live="polite">
+                  请输入有效数值：需高于保留长度（
+                  {formatContextCapacity(capacity.reservedTokens)}）且不超过{" "}
+                  {formatContextCapacity(
+                    Math.min(
+                      maxTokens,
+                      capacity.reservedTokens +
+                        (actual?.physicalInputTokens ?? maxTokens),
+                    ),
+                  )}
+                  。
+                </p>
+              )}
               {(blocked || state.error) && (
                 <p className="composer-capacity-error" role="alert">
                   {blocked ? writeFailure.message : state.error}

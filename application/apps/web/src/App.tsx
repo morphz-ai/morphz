@@ -4425,7 +4425,17 @@ function WorkspaceApp({
                         shortcut={shortcut}
                         state={collapsedState!}
                         unseenReply={unseenReply}
-                        onOpen={showInput}
+                        onOpen={() => {
+                          showInput();
+                          if (
+                            collapsedState &&
+                            collapsedState.kind !== "idle" &&
+                            collapsedState.kind !== "offline" &&
+                            !conversationVisible
+                          ) {
+                            setInteraction("recent");
+                          }
+                        }}
                         allowMotion={prefs.motion !== "reduce"}
                       />
                       {draft.textQuotes?.some((quote) =>
@@ -4470,22 +4480,27 @@ function WorkspaceApp({
               directoryScope={directoryScope}
               directorySupported={directorySupported}
               directoryAvailable={canAuthorizeDirectories}
+              directoryManager={
+                canAuthorizeDirectories ? (
+                  <AgentDirectories
+                    variant="settings"
+                    key={`inspector:${client.boot!.csrfToken}:${directoryScope}`}
+                    projectId={project.id}
+                    conversationId={conversationId}
+                    identity={client.boot!.csrfToken}
+                    previewTarget={null}
+                    disabled={
+                      sending || !client.online || !!draft.continuation
+                    }
+                    onSelecting={inputTools.directorySelectingChanged}
+                    onState={setDirectoryState}
+                    onError={inputTools.attachmentError}
+                  />
+                ) : undefined
+              }
               onDirectories={() => {
                 if (rightInspector.mode === "overlay") closeInspector();
                 showInput();
-                requestAnimationFrame(() => {
-                  document
-                    .querySelector<HTMLButtonElement>(
-                      ".composer-settings-trigger",
-                    )
-                    ?.click();
-                  requestAnimationFrame(() => {
-                    const dir = document.querySelector<HTMLDetailsElement>(
-                      ".composer-directory-settings",
-                    );
-                    if (dir) dir.open = true;
-                  });
-                });
               }}
               activity={(navigation, openApproval) => (
                 <ExecutionSidebar

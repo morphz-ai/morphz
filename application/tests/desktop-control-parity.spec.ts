@@ -535,7 +535,10 @@ test("Objective shortcut and native Schedule actions operate on original objects
     .getByRole("button", { name: "调整时间…", exact: true })
     .click();
   await editor.getByLabel("执行时间", { exact: true }).fill("2099-02-01T12:30");
-  await editor.getByLabel("重复间隔（秒）", { exact: true }).fill("3600");
+  await editor.getByLabel("重复间隔数值", { exact: true }).fill("1");
+  await editor
+    .getByLabel("重复间隔单位", { exact: true })
+    .selectOption("3600");
   await editor.getByRole("button", { name: "保存", exact: true }).click();
   await expect(editor).not.toBeVisible();
   expect(x.calls[3]!.command).toMatchObject({

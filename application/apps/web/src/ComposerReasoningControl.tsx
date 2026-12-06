@@ -41,7 +41,7 @@ export function ComposerReasoningControl({
     ? `${reasoningLabels[value!]} · 不支持`
     : value
       ? reasoningLabels[value]
-      : "default";
+      : "默认";
   const choose = (next: number) => {
     if (!disabled && stops.length)
       onChange(stops[Math.max(0, Math.min(stops.length - 1, next))]);

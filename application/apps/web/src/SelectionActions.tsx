@@ -10,7 +10,12 @@ import {
   positionTextPopover,
 } from "../../../packages/core/src/text-popover-layout.js";
 import { createPortal } from "react-dom";
-import { MessageCircle, Highlighter, Volume2 } from "lucide-react";
+import {
+  MessageCircle,
+  MessageSquarePlus,
+  Highlighter,
+  Volume2,
+} from "lucide-react";
 import { Button, PopoverSurface } from "./components/ui/index.js";
 import { useTextQuotes } from "./TextQuotes.js";
 import { captureTextQuote, type QuoteSelection } from "./text-quote-dom.js";
@@ -50,11 +55,18 @@ export function SelectionActions({
         y: Math.max(8, Math.min(innerHeight - 50, rect.bottom + 8)),
       });
     };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSelection(null);
+    };
     document.addEventListener("selectionchange", refresh);
     document.addEventListener("scroll", refresh, true);
+    document.addEventListener("keydown", escape);
+    window.addEventListener("resize", refresh);
     return () => {
       document.removeEventListener("selectionchange", refresh);
       document.removeEventListener("scroll", refresh, true);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("resize", refresh);
     };
   }, [root]);
   useLayoutEffect(() => {
@@ -94,7 +106,7 @@ export function SelectionActions({
         )}
         {(
           [
-            ["ask", "加入对话", "将选文加入对话", MessageCircle],
+            ["ask", "加入对话", "将选文加入对话", MessageSquarePlus],
             ["annotate", "批注", "批注", Highlighter],
             ["read", "朗读", "朗读", Volume2],
           ] as const
@@ -102,6 +114,7 @@ export function SelectionActions({
           <Button
             unstyled
             key={action}
+            disabled={action === "ask" && !quotes?.comment}
             aria-label={name}
             title={name}
             onClick={() => {

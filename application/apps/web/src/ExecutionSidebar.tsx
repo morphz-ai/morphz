@@ -155,7 +155,9 @@ export function ExecutionSidebar({
   const threadNeedsInput =
     !!thread && (threadStatus?.replies?.includes(thread) ?? false);
   const childrenInDetail = thread
-    ? executionActivityChildren(thread, activityThreads)
+    ? executionActivityChildren(thread, activityThreads).filter(
+        (child) => !!child.delegation,
+      )
     : [];
   const summaryRef = useRef<HTMLParagraphElement>(null);
   const [summaryVisible, setSummaryVisible] = useState(true);
