@@ -1569,6 +1569,10 @@ impl MorphzRuntimeBuilder {
             event_store: &(Arc::clone(&store) as Arc<dyn EventStore>),
             capability_binding_store: Arc::clone(&store)
                 as Arc<dyn crate::memory::ContextCapabilityBindingStore>,
+            thread_store: Arc::clone(&store) as Arc<dyn crate::memory::ThreadStore>,
+            target_store: Arc::clone(&store) as Arc<dyn ExecutionTargetStore>,
+            target_authorizations: Arc::clone(&store)
+                as Arc<dyn crate::memory::ExecutionTargetAuthorizationStore>,
             permissions: &permissions,
             bus: &bus,
             thread_scheduler: &thread_scheduler,
@@ -1956,6 +1960,9 @@ struct DefaultToolDependencies<'a> {
     harness_registry: &'a Arc<DomainHarnessRegistry>,
     event_store: &'a Arc<dyn EventStore>,
     capability_binding_store: Arc<dyn crate::memory::ContextCapabilityBindingStore>,
+    thread_store: Arc<dyn crate::memory::ThreadStore>,
+    target_store: Arc<dyn ExecutionTargetStore>,
+    target_authorizations: Arc<dyn crate::memory::ExecutionTargetAuthorizationStore>,
     permissions: &'a Arc<PermissionBroker>,
     bus: &'a Arc<InMemoryEventBus>,
     thread_scheduler: &'a Arc<ThreadScheduler>,
@@ -1981,6 +1988,9 @@ fn register_default_tools(dependencies: DefaultToolDependencies<'_>) {
         harness_registry,
         event_store,
         capability_binding_store,
+        thread_store,
+        target_store,
+        target_authorizations,
         permissions,
         bus,
         thread_scheduler,
@@ -2074,7 +2084,16 @@ fn register_default_tools(dependencies: DefaultToolDependencies<'_>) {
             .session_store()
             .expect("Runtime ContextEngine requires a SessionStore"),
     )));
-    registry.register(Arc::new(ListSecretsTool::new(Arc::clone(secret_store))));
+    registry.register(Arc::new(
+        ListSecretsTool::new(Arc::clone(secret_store)).with_target_scope(
+            context_engine
+                .session_store()
+                .expect("Runtime ContextEngine requires a SessionStore"),
+            thread_store,
+            target_store,
+            target_authorizations,
+        ),
+    ));
     if policy.context_only {
         return;
     }
@@ -2130,7 +2149,9 @@ fn register_default_tools(dependencies: DefaultToolDependencies<'_>) {
             DelegateTool::new(Arc::clone(bus))
                 .with_evaluation_model_policy(Arc::clone(context_engine)),
         ));
-        registry.register(Arc::new(ListSkillsTool));
+        registry.register(Arc::new(ListSkillsTool::new_with_permissions(Arc::clone(
+            permissions,
+        ))));
     }
 }
 
@@ -4876,6 +4897,7 @@ impl MorphzRuntime {
         }
         let node_scope = command.provider_node_id.clone();
         let target_scope = command.target_id.clone();
+        let execution_target_scope = Some(command.target_id.clone());
         let job_scope = command.job_id.clone();
         let principal_scope = Some(self.inner.identity.principal_id.clone());
         let artifact_transfer =
@@ -4922,18 +4944,25 @@ impl MorphzRuntime {
                                                                         "edge-session:{target_scope}"
                                                                     ),
                                                                     async move {
-                                                                        if artifact_transfer {
-                                                                            runtime
-                                                                                .execute_edge_artifact_transfer(
-                                                                                    command,
-                                                                                )
-                                                                                .await
-                                                                        } else {
-                                                                            tool.execute(
-                                                                                &command.arguments,
+                                                                        crate::tool::CURRENT_EXECUTION_TARGET_ID
+                                                                            .scope(
+                                                                                execution_target_scope,
+                                                                                async move {
+                                                                                    if artifact_transfer {
+                                                                                        runtime
+                                                                                            .execute_edge_artifact_transfer(
+                                                                                                command,
+                                                                                            )
+                                                                                            .await
+                                                                                    } else {
+                                                                                        tool.execute(
+                                                                                            &command.arguments,
+                                                                                        )
+                                                                                        .await
+                                                                                    }
+                                                                                },
                                                                             )
                                                                             .await
-                                                                        }
                                                                     },
                                                                 )
                                                                 .await
@@ -18056,7 +18085,7 @@ mod tests {
         assert_eq!(local.capabilities, vec!["transfer".to_string()]);
         assert_eq!(local.metadata["availability"], "artifact_transfer_only");
         let dispatcher = &runtime.inner.execution_targets;
-        for tool in ["exec", "read", "write", "edit", "list_files", "search"] {
+        for tool in ["exec", "read", "write", "edit", "list_files", "search", "list_skills"] {
             let error = dispatcher
                 .validate_for_tool(
                     &local.id,

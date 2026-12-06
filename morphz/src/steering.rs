@@ -267,6 +267,11 @@ impl crate::tool::Tool for SteerTool {
     fn name(&self) -> &str {
         "steer"
     }
+
+    fn execution_class(&self) -> crate::tool::ToolExecutionClass {
+        crate::tool::ToolExecutionClass::LogicalInline
+    }
+
     fn definition(&self) -> crate::llm::ToolDefinition {
         crate::llm::ToolDefinition {
             name: "steer".into(),
@@ -1443,5 +1448,43 @@ mod tests {
                 .lifecycle,
             ThreadLifecycle::Open
         );
+    }
+
+    #[tokio::test]
+    async fn steer_is_logical_inline_and_excludes_target_schema_injection() {
+        use crate::tool::Tool as _;
+        use std::sync::Arc;
+        let (_file, store, _thread, _event) = fixture().await;
+        let store = Arc::new(store);
+        let bus = Arc::new(crate::event::InMemoryEventBus::new());
+        let engine = Arc::new(
+            crate::orchestrator::context::ContextEngine::new(
+                store.clone() as Arc<dyn EventStore>,
+                crate::config::AppConfig::default().orchestrator,
+            )
+            .with_session_store(store as Arc<dyn SessionStore>),
+        );
+        let tool = Arc::new(SteerTool {
+            context: engine,
+            bus,
+        });
+        assert_eq!(
+            tool.execution_class(),
+            crate::tool::ToolExecutionClass::LogicalInline
+        );
+
+        let registry = crate::tool::Registry::new();
+        registry.register(tool);
+        assert!(registry.physical_tool_names().is_empty());
+        let def = registry
+            .definitions()
+            .into_iter()
+            .find(|entry| entry.name == "steer")
+            .unwrap();
+        assert!(
+            def.parameters["properties"].get("target").is_none(),
+            "LogicalInline steer must not receive physical target routing schema"
+        );
+        assert_eq!(def.parameters["additionalProperties"], false);
     }
 }

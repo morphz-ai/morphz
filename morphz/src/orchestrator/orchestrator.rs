@@ -19482,30 +19482,39 @@ impl Orchestrator {
             }
             .into_new_job();
         }
+        let routing = tool.execution_routing();
         let effective_target_id = if invocation.explicit_target {
             invocation.target_id.clone()
-        } else {
-            thread
-                .target_id
-                .clone()
+        } else if let Some(bound_target_id) = thread.target_id.clone() {
+            bound_target_id
+        } else if routing == crate::tool::ToolExecutionRouting::TargetInspection {
+            session_store
+                .get_session(&plan.session_id)
+                .await?
+                .and_then(|session| session.default_target_id)
                 .unwrap_or_else(|| crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string())
+        } else {
+            crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string()
         };
-        if let Some(bound_target_id) = thread.target_id.as_deref() {
-            if bound_target_id != effective_target_id {
-                return Err(format!(
-                    "Thread '{}' is already bound to Execution Target '{}'; the Yao Plan cannot switch it to '{}'",
-                    thread.id, bound_target_id, effective_target_id
-                )
-                .into());
+        if routing == crate::tool::ToolExecutionRouting::ThreadTarget {
+            if let Some(bound_target_id) = thread.target_id.as_deref() {
+                if bound_target_id != effective_target_id {
+                    return Err(format!(
+                        "Thread '{}' is already bound to Execution Target '{}'; the Yao Plan cannot switch it to '{}'",
+                        thread.id, bound_target_id, effective_target_id
+                    )
+                    .into());
+                }
             }
         }
         let target = self
             .execution_targets
             .as_ref()
             .ok_or("Yao Plan Physical Execution is missing ExecutionTargetDispatcher")?
-            .validate_for_tool(
+            .validate_for_tool_with_routing(
                 &effective_target_id,
                 tool.name(),
+                routing,
                 &invocation.tool_arguments,
                 plan.initiating_principal_id.as_deref(),
                 &plan.agent_id,
@@ -19513,7 +19522,7 @@ impl Orchestrator {
                 &plan.thread_id,
             )
             .await?;
-        if thread.target_id.is_none() {
+        if routing == crate::tool::ToolExecutionRouting::ThreadTarget && thread.target_id.is_none() {
             match session_store
                 .bind_thread_target(&thread.id, thread.revision, &effective_target_id)
                 .await?
@@ -20271,8 +20280,9 @@ impl Orchestrator {
             active_objective_scope_id(self.plan_store.as_deref(), &thread).await?;
         let deterministic_job_id =
             crate::execution::deterministic_job_id(&route.activation_id, &call.id)?;
+        let routing = tool.execution_routing();
         let artifact_transfer =
-            if tool.execution_routing() == crate::tool::ToolExecutionRouting::ArtifactTransfer {
+            if routing == crate::tool::ToolExecutionRouting::ArtifactTransfer {
                 match crate::artifact::transfer_request_from_tool_arguments(
                     &invocation.tool_arguments,
                     format!("transfer:{deterministic_job_id}"),
@@ -20300,11 +20310,16 @@ impl Orchestrator {
             transfer.destination.target_id.clone()
         } else if invocation.explicit_target {
             invocation.target_id.clone()
-        } else {
-            thread
-                .target_id
-                .clone()
+        } else if let Some(bound_target_id) = thread.target_id.clone() {
+            bound_target_id
+        } else if routing == crate::tool::ToolExecutionRouting::TargetInspection {
+            session_store
+                .get_session(session_id)
+                .await?
+                .and_then(|session| session.default_target_id)
                 .unwrap_or_else(|| crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string())
+        } else {
+            crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string()
         };
         if artifact_transfer.is_none() {
             if let Err(error) = crate::execution_target::reject_unmanaged_ssh_invocation(
@@ -20328,31 +20343,33 @@ impl Orchestrator {
                 self.stamp_objective_activation_route(attempt_id, &mut output.payload);
                 return Ok(PreparedPhysicalExecution::Rejected(output));
             }
-            if let Some(bound_target_id) = thread.target_id.as_deref() {
-                if bound_target_id != effective_target_id {
-                    let reason = format!(
-                        "Thread '{}' is already bound to Execution Target '{}' and cannot switch implicitly to '{}'; use schedule_tx.spawn to create an Execution Thread bound to the new Target",
-                        thread.id, bound_target_id, effective_target_id
-                    );
-                    let rejection = std::io::Error::other(reason);
-                    let mut output = physical_execution_preflight_rejected_tool_output(
-                        output_id,
-                        context_id,
-                        session_id,
-                        attempt_id,
-                        call,
-                        route,
-                        action_group_id,
-                        &rejection,
-                    );
-                    output
-                        .payload
-                        .insert("target_id".to_string(), json!(effective_target_id));
-                    output
-                        .payload
-                        .insert("bound_target_id".to_string(), json!(bound_target_id));
-                    self.stamp_objective_activation_route(attempt_id, &mut output.payload);
-                    return Ok(PreparedPhysicalExecution::Rejected(output));
+            if routing == crate::tool::ToolExecutionRouting::ThreadTarget {
+                if let Some(bound_target_id) = thread.target_id.as_deref() {
+                    if bound_target_id != effective_target_id {
+                        let reason = format!(
+                            "Thread '{}' is already bound to Execution Target '{}' and cannot switch implicitly to '{}'; use schedule_tx.spawn to create an Execution Thread bound to the new Target",
+                            thread.id, bound_target_id, effective_target_id
+                        );
+                        let rejection = std::io::Error::other(reason);
+                        let mut output = physical_execution_preflight_rejected_tool_output(
+                            output_id,
+                            context_id,
+                            session_id,
+                            attempt_id,
+                            call,
+                            route,
+                            action_group_id,
+                            &rejection,
+                        );
+                        output
+                            .payload
+                            .insert("target_id".to_string(), json!(effective_target_id));
+                        output
+                            .payload
+                            .insert("bound_target_id".to_string(), json!(bound_target_id));
+                        self.stamp_objective_activation_route(attempt_id, &mut output.payload);
+                        return Ok(PreparedPhysicalExecution::Rejected(output));
+                    }
                 }
             }
         }
@@ -20383,9 +20400,10 @@ impl Orchestrator {
                 .map(|(source, destination)| (destination, Some(source)))
         } else {
             dispatcher
-                .validate_for_tool(
+                .validate_for_tool_with_routing(
                     &effective_target_id,
                     tool.name(),
+                    routing,
                     &invocation.tool_arguments,
                     route.initiating_principal_id.as_deref(),
                     agent_id,
@@ -20402,6 +20420,32 @@ impl Orchestrator {
                     .downcast_ref::<crate::execution_target::ExecutionTargetRequired>()
                     .is_some()
                 {
+                    if routing == crate::tool::ToolExecutionRouting::TargetInspection {
+                        let reason = if invocation.explicit_target {
+                            format!(
+                                "Execution Target '{}' is disabled on the Runtime host; specify an online Edge/SSH Target ID (via list_targets) to inspect",
+                                effective_target_id
+                            )
+                        } else {
+                            "Runtime local Execution Target 'target-default' is disabled and this Thread/Session has no Execution Target selected; use list_targets or pass an explicit target ID".to_string()
+                        };
+                        let rejection = std::io::Error::other(reason);
+                        let mut output = physical_execution_preflight_rejected_tool_output(
+                            output_id,
+                            context_id,
+                            session_id,
+                            attempt_id,
+                            call,
+                            route,
+                            action_group_id,
+                            &rejection,
+                        );
+                        output
+                            .payload
+                            .insert("target_id".to_string(), json!(effective_target_id));
+                        self.stamp_objective_activation_route(attempt_id, &mut output.payload);
+                        return Ok(PreparedPhysicalExecution::Rejected(output));
+                    }
                     // This is a deployment dependency, not model feedback.
                     // No Job or side effect exists yet. Bubble it to the
                     // Activation boundary so clients receive a typed,
@@ -20425,7 +20469,7 @@ impl Orchestrator {
                 return Ok(PreparedPhysicalExecution::Rejected(output));
             }
         };
-        if artifact_transfer.is_none() && thread.target_id.is_none() {
+        if routing == crate::tool::ToolExecutionRouting::ThreadTarget && thread.target_id.is_none() {
             match session_store
                 .bind_thread_target(&thread.id, thread.revision, &effective_target_id)
                 .await?

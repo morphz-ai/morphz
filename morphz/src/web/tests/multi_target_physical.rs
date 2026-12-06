@@ -920,3 +920,516 @@ async fn postgres_two_targets_execute_physical_jobs_and_transfer_actual_bytes_wh
         std::panic::resume_unwind(panic);
     }
 }
+
+struct BuiltinToolRoutingClient {
+    turn: Mutex<usize>,
+}
+
+#[async_trait::async_trait]
+impl Client for BuiltinToolRoutingClient {
+    async fn create_completion(
+        &self,
+        _messages: Vec<Message>,
+        _tools: Vec<ToolDefinition>,
+    ) -> Result<Response, crate::runtime::RuntimeError> {
+        Err("builtin tool target routing test requires session-bound completions".into())
+    }
+
+    async fn create_completion_bound_stream(
+        &self,
+        _binding: &ModelAttemptBinding,
+        messages: Vec<Message>,
+        tools: Vec<ToolDefinition>,
+        _measurement: Option<PromptTokenCount>,
+        _stream: ModelStreamSender,
+    ) -> Result<Response, crate::runtime::RuntimeError> {
+        let recall_tool = tools
+            .iter()
+            .find(|tool| tool.name == "recall")
+            .expect("recall must be advertised when coding_eval is false");
+        assert!(
+            recall_tool.parameters["properties"].get("target").is_none(),
+            "LogicalInline recall must not advertise physical target param"
+        );
+        let steer_tool = tools
+            .iter()
+            .find(|tool| tool.name == "steer")
+            .expect("steer must be advertised");
+        assert!(
+            steer_tool.parameters["properties"].get("target").is_none(),
+            "LogicalInline steer must not advertise physical target param"
+        );
+        let list_skills_tool = tools
+            .iter()
+            .find(|tool| tool.name == "list_skills")
+            .expect("list_skills must be advertised when coding_eval is false");
+        assert!(
+            list_skills_tool.parameters["properties"]
+                .get("target")
+                .is_some(),
+            "Physical TargetInspection list_skills must advertise target param"
+        );
+
+        let tool_envelope = |call_id: &str| -> Value {
+            let message = messages
+                .iter()
+                .rev()
+                .find(|message| {
+                    message.role == "tool" && message.tool_call_id.as_deref() == Some(call_id)
+                })
+                .unwrap_or_else(|| panic!("missing tool receipt for {call_id}"));
+            serde_json::from_str::<Value>(&message.content).unwrap_or_else(|error| {
+                panic!("tool receipt for {call_id} was not valid JSON ({error}): {}", message.content)
+            })
+        };
+
+        let step = {
+            let mut guard = self.turn.lock().unwrap();
+            let current = *guard;
+            *guard += 1;
+            current
+        };
+        match step {
+            0 => Ok(Response {
+                content: String::new(),
+                tool_calls: vec![ToolCallRepr {
+                    id: "call-list-default-edge".into(),
+                    r#type: "function".into(),
+                    func_name: "list_skills".into(),
+                    arguments: "{}".into(),
+                }],
+            }),
+            1 => {
+                let envelope = tool_envelope("call-list-default-edge");
+                assert_eq!(envelope["status"], "success", "envelope={envelope:?}");
+                let parsed: Value =
+                    serde_json::from_str(envelope["result"].as_str().unwrap()).unwrap();
+                assert_eq!(parsed["status"], "ok");
+                assert_eq!(parsed["target_id"], "edge-skill-1");
+                assert_eq!(parsed["skills"][0]["name"], "pdf");
+                assert_eq!(parsed["skills"][0]["target_id"], "edge-skill-1");
+                assert!(parsed["scanned_roots"]
+                    .as_array()
+                    .is_some_and(|r| !r.is_empty()));
+
+                Ok(Response {
+                    content: String::new(),
+                    tool_calls: vec![
+                        ToolCallRepr {
+                            id: "call-list-other-edge".into(),
+                            r#type: "function".into(),
+                            func_name: "list_skills".into(),
+                            arguments: json!({"target": "edge-skill-2"}).to_string(),
+                        },
+                        ToolCallRepr {
+                            id: "call-list-cloud-local".into(),
+                            r#type: "function".into(),
+                            func_name: "list_skills".into(),
+                            arguments: json!({"target": "target-default"}).to_string(),
+                        },
+                        ToolCallRepr {
+                            id: "call-inline-recall".into(),
+                            r#type: "function".into(),
+                            func_name: "recall".into(),
+                            arguments: json!({"event_id": "evt-edge-recall-seed"}).to_string(),
+                        },
+                    ],
+                })
+            }
+            2 => {
+                let other_env = tool_envelope("call-list-other-edge");
+                assert_eq!(other_env["status"], "success", "other_env={other_env:?}");
+                let other_edge_out: Value =
+                    serde_json::from_str(other_env["result"].as_str().unwrap()).unwrap();
+                assert_eq!(other_edge_out["target_id"], "edge-skill-2");
+                assert_eq!(other_edge_out["status"], "ok");
+                assert_eq!(other_edge_out["skills"][0]["name"], "ocr");
+                assert_eq!(other_edge_out["skills"][0]["target_id"], "edge-skill-2");
+
+                let local_env = tool_envelope("call-list-cloud-local");
+                assert_ne!(local_env["status"], "success", "local_env={local_env:?}");
+                let local_result = local_env["result"].as_str().unwrap();
+                assert!(
+                    local_result.contains("target-default") && local_result.contains("disabled"),
+                    "explicit target-default inspection while Cloud local is disabled must return explicit rejection, got: {local_env:?}"
+                );
+
+                let recall_env = tool_envelope("call-inline-recall");
+                assert_eq!(recall_env["status"], "success", "recall_env={recall_env:?}");
+                assert!(
+                    recall_env["result"]
+                        .as_str()
+                        .unwrap()
+                        .contains("EDGE_MEMORY_NEEDLE"),
+                    "inline recall on an Edge-bound Session must find EDGE_MEMORY_NEEDLE with Runtime Context View manifest, got: {recall_env:?}"
+                );
+                Ok(Response {
+                    content: "turn-1-verified".into(),
+                    tool_calls: Vec::new(),
+                })
+            }
+            3 => Ok(Response {
+                content: String::new(),
+                tool_calls: vec![ToolCallRepr {
+                    id: "call-list-offline-edge".into(),
+                    r#type: "function".into(),
+                    func_name: "list_skills".into(),
+                    arguments: json!({"target": "edge-skill-2"}).to_string(),
+                }],
+            }),
+            4 => {
+                let offline_env = tool_envelope("call-list-offline-edge");
+                assert_ne!(
+                    offline_env["status"], "success",
+                    "offline_env={offline_env:?}"
+                );
+                assert!(
+                    offline_env["result"].as_str().unwrap().contains("offline"),
+                    "offline Edge list_skills must reject immediately, got: {offline_env:?}"
+                );
+                Ok(Response {
+                    content: "turn-2-offline-verified".into(),
+                    tool_calls: Vec::new(),
+                })
+            }
+            _ => Err(format!("unexpected completion step {step}").into()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn edge_session_routes_list_skills_by_target_and_keeps_recall_inline() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let cloud_empty_skills = root.join("cloud-empty-skills");
+    let edge1_workspace = root.join("edge1");
+    let edge1_skills = root.join("edge1-skills");
+    let edge2_workspace = root.join("edge2");
+    let edge2_skills = root.join("edge2-skills");
+    tokio::fs::create_dir_all(&cloud_empty_skills).await.unwrap();
+    tokio::fs::create_dir_all(edge1_skills.join("pdf")).await.unwrap();
+    tokio::fs::create_dir_all(edge2_skills.join("ocr")).await.unwrap();
+    tokio::fs::create_dir_all(&edge1_workspace).await.unwrap();
+    tokio::fs::create_dir_all(&edge2_workspace).await.unwrap();
+    tokio::fs::write(
+        edge1_skills.join("pdf").join("SKILL.md"),
+        "---\nname: pdf\ndescription: PDF Skill on Edge 1\n---\n",
+    )
+    .await
+    .unwrap();
+    tokio::fs::write(
+        edge2_skills.join("ocr").join("SKILL.md"),
+        "---\nname: ocr\ndescription: OCR Skill on Edge 2\n---\n",
+    )
+    .await
+    .unwrap();
+
+    let store = Arc::new(
+        SqliteStore::new(root.join("central.sqlite").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let client = Arc::new(BuiltinToolRoutingClient {
+        turn: Mutex::new(0),
+    });
+    let mut config = AppConfig::default();
+    config.permissions.mode = PermissionMode::FullAccess;
+    config.permissions.workspace_root = root.to_string_lossy().into_owned();
+    config.execution_targets.local_enabled = false;
+    config.edge_execution.reconcile_interval = crate::config::HumanDuration::from_secs(1);
+    config.edge_execution.node_stale_after = crate::config::HumanDuration::from_secs(2);
+    config.background_task.artifact_dir = root.join("relay").to_string_lossy().into_owned();
+
+    let runtime = MorphzRuntime::builder(config, client)
+        .store("builtin-routing-e2e", Arc::clone(&store) as Arc<dyn RuntimeStore>)
+        .secret_store(Arc::new(
+            SecretStore::new(
+                root.join("central-secrets.json"),
+                Arc::new(WebTestSecretBackend::default()),
+            )
+            .unwrap(),
+        ))
+        .extra_tool(Arc::new(
+            crate::tool::ListSkillsTool::new().with_roots_for_test(vec![cloud_empty_skills]),
+        ))
+        .build()
+        .await
+        .unwrap();
+    runtime.start().await.unwrap();
+    let principal_id = runtime.identity().principal_id.clone();
+    let sdk = MorphzSdk::new(runtime.clone());
+    let (broadcast_tx, _) = broadcast::channel(16);
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: sdk.clone(),
+        broadcast_tx,
+        auth_token: Some(api_id("routing-operator")),
+        gateway_token: Some(api_id("routing-gateway")),
+        default_agent_id: runtime.identity().agent_id.clone(),
+        default_context_id: runtime.identity().context_id.clone(),
+        identity: ServerIdentityConfig {
+            mode: ServerIdentityMode::TrustedGateway,
+            provider_id: "routing-fixture".into(),
+            service_token_env: "MORPHZ_API_TOKEN".into(),
+        },
+        core_config_path: None,
+        managed_config_path: None,
+        auth_tickets: Arc::new(AuthTicketStore::default()),
+        shutting_down: Arc::new(AtomicBool::new(false)),
+    });
+    let router = Router::new()
+        .route("/api/edge/pair", post(handle_pair_execution_node))
+        .route("/api/edge/nodes/:node_id/challenge", post(handle_create_execution_node_challenge))
+        .route("/api/edge/nodes/:node_id/connect", post(handle_connect_execution_node))
+        .route("/api/edge/nodes/:node_id/heartbeat", post(handle_heartbeat_execution_node))
+        .route("/api/edge/nodes/:node_id/jobs/claim", post(handle_claim_edge_command))
+        .route("/api/edge/nodes/:node_id/jobs/:job_id/heartbeat", post(handle_heartbeat_edge_command))
+        .route("/api/edge/nodes/:node_id/jobs/:job_id/output", post(handle_append_edge_command_output))
+        .route("/api/edge/nodes/:node_id/jobs/:job_id/finish", post(handle_finish_edge_command))
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut tasks = AbortFixtureTasks(vec![server.abort_handle()]);
+
+    let mut _worker1_shutdown = None;
+    let mut worker2_shutdown = None;
+    for (idx, workspace, skills_root) in [
+        (1usize, &edge1_workspace, edge1_skills),
+        (2usize, &edge2_workspace, edge2_skills),
+    ] {
+        let target_id = format!("edge-skill-{idx}");
+        let device = generate_device_identity().unwrap();
+        let gateway = EdgeGatewayClient::new(format!("http://{address}")).unwrap();
+        let code = sdk
+            .create_node_pairing_code(
+                &principal_id,
+                CreateNodePairingCodeCommand {
+                    expires_in_seconds: 60,
+                },
+            )
+            .await
+            .unwrap();
+        let node = gateway
+            .pair(PairExecutionNodeCommand {
+                code: code.code,
+                node_id: None,
+                name: format!("Skill Edge {idx}"),
+                device_key_fingerprint: device.fingerprint.clone(),
+                device_public_key: device.public_key.clone(),
+                protocol_version: 1,
+                platform: Some("linux-x86_64".into()),
+                capabilities: vec!["list_skills".into(), "read".into(), "exec".into()],
+                metadata: json!({"test": "list-skills-routing"}),
+            })
+            .await
+            .unwrap()
+            .node;
+        let credentials = EdgeNodeCredentials {
+            server_url: format!("http://{address}"),
+            node_id: node.id.clone(),
+            device_key_fingerprint: device.fingerprint,
+            device_public_key: device.public_key,
+            device_private_key_pkcs8: device.private_key_pkcs8,
+        };
+        let mut node_config = AppConfig::default();
+        node_config.permissions.mode = PermissionMode::FullAccess;
+        node_config.permissions.workspace_root = workspace.to_string_lossy().into_owned();
+        node_config.background_task.artifact_dir =
+            workspace.join("artifacts").to_string_lossy().into_owned();
+        let node_runtime = MorphzRuntime::builder(node_config, Arc::new(ReplyClient::default()))
+            .database_path(workspace.join("edge.sqlite").to_string_lossy())
+            .secret_store(Arc::new(
+                SecretStore::new(
+                    workspace.join("secrets.json"),
+                    Arc::new(WebTestSecretBackend::default()),
+                )
+                .unwrap(),
+            ))
+            .extra_tool(Arc::new(
+                crate::tool::ListSkillsTool::new().with_roots_for_test(vec![skills_root]),
+            ))
+            .build()
+            .await
+            .unwrap();
+        let advertisement = EdgeNodeAdvertisement {
+            platform: Some("linux-x86_64".into()),
+            capabilities: node_runtime.physical_tool_names(),
+            metadata: json!({"test": "list-skills-routing"}),
+            targets: vec![ExecutionTargetRegistration {
+                id: target_id.clone(),
+                owner_principal_id: Some(principal_id.clone()),
+                provider_node_id: Some(node.id.clone()),
+                kind: ExecutionTargetKind::EdgeNode,
+                name: format!("Edge Target {idx}"),
+                status: ExecutionTargetStatus::Online,
+                platform: Some("linux-x86_64".into()),
+                workspace_root: Some(workspace.to_string_lossy().into_owned()),
+                capabilities: node_runtime.physical_tool_names(),
+                metadata: json!({"test": "list-skills-routing"}),
+                policy_digest: node_runtime.execution_policy_digest(),
+                last_seen_at: Some(Utc::now()),
+            }],
+        };
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let worker = EdgeNodeWorker::new(
+            gateway,
+            credentials,
+            advertisement,
+            node_runtime,
+            EdgeWorkerConfig {
+                worker_id: format!("skill-worker-{idx}"),
+                lease_seconds: 30,
+                claim_wait_seconds: 1,
+                heartbeat_interval: Duration::from_millis(50),
+            },
+        );
+        worker.advertise().await.unwrap();
+        let handle = tokio::spawn(async move { worker.run_until_shutdown(rx).await.unwrap() });
+        tasks.0.push(handle.abort_handle());
+        if idx == 2 {
+            worker2_shutdown = Some(tx);
+        } else {
+            _worker1_shutdown = Some(tx);
+        }
+    }
+
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "session-skill-routing".into(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "Skill Routing Session".into(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+
+    use crate::memory::EventStore as _;
+    // Seed an earlier Event so inline recall can find it under an Edge-bound Session.
+    store
+        .append(Event::new(
+            "evt-edge-recall-seed".into(),
+            "Human".into(),
+            crate::event::TYPE_USER_MESSAGE.into(),
+            "chat/input".into(),
+            serde_json::from_value(json!({
+                "context_id": runtime.identity().context_id,
+                "session_id": "session-skill-routing",
+                "text": "Historical note containing EDGE_MEMORY_NEEDLE."
+            }))
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+
+    let receipt1 = session
+        .send_as_principal_with_options(
+            "Check skills and recall note",
+            "Test-Human",
+            principal_id.clone(),
+            Some("skill-msg-1".into()),
+            SessionMessageOptions {
+                target_id: Some("edge-skill-1".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let events = runtime.query_events(QueryFilter::default()).await.unwrap();
+            if events.iter().any(|event| {
+                event.topic == "chat/reply"
+                    && event.payload.get("text").and_then(Value::as_str) == Some("turn-1-verified")
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("turn 1 did not complete in time");
+
+    let bound_thread = store
+        .get_thread_by_root(&receipt1.event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        bound_thread.target_id.as_deref(),
+        Some("edge-skill-1"),
+        "inspecting edge-skill-2 must never rebind Thread away from edge-skill-1"
+    );
+
+    let all_jobs = runtime
+        .list_execution_jobs(ExecutionJobFilter {
+            include_terminal: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        all_jobs.iter().all(|job| job.tool_name != "recall"),
+        "recall must execute as LogicalInline, never as an ExecutionJob"
+    );
+    assert!(
+        all_jobs
+            .iter()
+            .any(|job| job.tool_name == "list_skills" && job.target_id == "edge-skill-1")
+            && all_jobs
+                .iter()
+                .any(|job| job.tool_name == "list_skills" && job.target_id == "edge-skill-2"),
+        "expected list_skills ExecutionJobs routed to edge-skill-1 and edge-skill-2"
+    );
+
+    // Stop Worker 2 and wait until edge-skill-2 transitions to offline.
+    worker2_shutdown.unwrap().send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let target = runtime
+                .get_execution_target("edge-skill-2")
+                .await
+                .unwrap()
+                .unwrap();
+            if target.status == ExecutionTargetStatus::Offline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("stopped edge-skill-2 did not become offline");
+
+    session
+        .send_as_principal_with_options(
+            "Inspect offline edge",
+            "Test-Human",
+            principal_id,
+            Some("skill-msg-2".into()),
+            SessionMessageOptions {
+                target_id: Some("edge-skill-1".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let events = runtime.query_events(QueryFilter::default()).await.unwrap();
+            if events.iter().any(|event| {
+                event.topic == "chat/reply"
+                    && event.payload.get("text").and_then(Value::as_str)
+                        == Some("turn-2-offline-verified")
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("turn 2 offline inspection did not fail fast");
+}

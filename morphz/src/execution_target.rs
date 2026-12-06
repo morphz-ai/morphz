@@ -1747,7 +1747,7 @@ pub fn remote_target_approval_requirement(
         .map(std::path::PathBuf::from);
     let mut requested = CapabilityDelta::default();
     match tool_name {
-        "read" | "list_files" | "search" => {
+        "read" | "list_files" | "search" | "list_skills" => {
             if let Some(path) = path.clone() {
                 requested.read_roots.push(path);
             }
@@ -2005,7 +2005,9 @@ impl ExecutionTargetBackend for InProcessLocalBackend {
             )
             .into());
         }
-        tool.execute_result(arguments).await
+        crate::tool::CURRENT_EXECUTION_TARGET_ID
+            .scope(Some(context.target.id.clone()), tool.execute_result(arguments))
+            .await
     }
 }
 
@@ -3927,7 +3929,7 @@ impl ExecutionTargetBackend for ManagedSshBackend {
         }
         if !matches!(
             tool.name(),
-            "exec" | "read" | "write" | "edit" | "list_files" | "search"
+            "exec" | "read" | "write" | "edit" | "list_files" | "search" | "list_skills"
         ) {
             return Err(format!(
                 "Managed SSH Target '{}' does not implement the remote execution protocol for tool '{}'",
@@ -4011,11 +4013,12 @@ impl ExecutionTargetBackend for ManagedSshBackend {
                 }
                 result
             }
-            "read" | "write" | "edit" | "list_files" | "search" => {
+            "read" | "write" | "edit" | "list_files" | "search" | "list_skills" => {
                 execute_managed_ssh_file_tool(
                     &endpoint,
                     &authentication,
                     context.target.workspace_root.as_deref(),
+                    Some(context.target.id.as_str()),
                     tool.name(),
                     arguments,
                     tool.max_model_input_attachment_bytes(),
@@ -5722,6 +5725,140 @@ def search_tool(args, workspace_root):
             break
     return json.dumps({"query": args["query"], "count": len(matches), "visited": visited, "scanned_bytes": scanned_bytes, "truncated": truncated, "matches": matches}, ensure_ascii=False, indent=2)
 
+def unquote_frontmatter_value(value):
+    trimmed = value.strip()
+    if len(trimmed) >= 2 and (
+        (trimmed.startswith('"') and trimmed.endswith('"'))
+        or (trimmed.startswith("'") and trimmed.endswith("'"))
+    ):
+        return trimmed[1:-1]
+    return trimmed
+
+def parse_skill_frontmatter(default_name, content):
+    name = default_name
+    description = "No detailed description"
+    if not content.startswith("---"):
+        return (name, description)
+    stripped = content[3:]
+    end_idx = stripped.find("---")
+    if end_idx < 0:
+        return (name, description)
+    lines = stripped[:end_idx].splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if ":" not in line:
+            index += 1
+            continue
+        raw_key, raw_value = line.split(":", 1)
+        key = raw_key.strip()
+        value = raw_value.strip()
+        if key == "name":
+            parsed = unquote_frontmatter_value(value)
+            if parsed:
+                name = parsed
+        elif key == "description":
+            if value in (">", "|-", "|", ">-"):
+                literal = value.startswith("|")
+                parts = []
+                index += 1
+                while index < len(lines):
+                    continuation = lines[index]
+                    if not continuation.strip():
+                        index += 1
+                        continue
+                    if not continuation.startswith(" ") and not continuation.startswith("\t"):
+                        index -= 1
+                        break
+                    parts.append(continuation.strip())
+                    index += 1
+                parsed = ("\n" if literal else " ").join(parts)
+                if parsed:
+                    description = parsed
+            else:
+                parsed = unquote_frontmatter_value(value)
+                if parsed:
+                    description = parsed
+        index += 1
+    return (name, description)
+
+def list_skills_tool(args, target_id):
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        raise ValueError("list_skills arguments must be a JSON object")
+    if args:
+        raise ValueError("unknown argument(s) for list_skills: {}".format(", ".join(sorted(args.keys()))))
+    resolved_target_id = target_id or "managed-ssh"
+    home = os.environ.get("HOME") or (os.environ.get("USERPROFILE") if os.name == "nt" else None)
+    roots = []
+    if home:
+        roots.append(os.path.join(home, ".agents", "skills"))
+        roots.append(os.path.join(home, ".morphz", "skills"))
+    scanned_roots = []
+    skills = []
+    for skills_dir in roots:
+        if not os.path.exists(skills_dir):
+            scanned_roots.append({"path": skills_dir, "exists": False, "readable": False})
+            continue
+        try:
+            names = sorted(os.listdir(skills_dir))
+        except OSError as error:
+            scanned_roots.append({
+                "path": skills_dir,
+                "exists": True,
+                "readable": False,
+                "error": str(error),
+            })
+            continue
+        root_entry = {"path": skills_dir, "exists": True, "readable": True}
+        for entry in names:
+            entry_path = os.path.join(skills_dir, entry)
+            if not os.path.isdir(entry_path):
+                continue
+            skill_md = os.path.join(entry_path, "SKILL.md")
+            if not os.path.exists(skill_md):
+                continue
+            try:
+                with open(skill_md, "r", encoding="utf-8") as handle:
+                    content = handle.read()
+            except (OSError, UnicodeError) as error:
+                if "error" not in root_entry:
+                    root_entry["error"] = "failed to read '{}': {}".format(skill_md, error)
+                continue
+            name, description = parse_skill_frontmatter(entry, content)
+            skills.append({
+                "name": name,
+                "description": description,
+                "path": skill_md,
+                "target_id": resolved_target_id,
+            })
+        scanned_roots.append(root_entry)
+    skills.sort(key=lambda item: (item["name"], item["path"]))
+    has_root_error = any("error" in root for root in scanned_roots)
+    if not roots:
+        status = "home_unavailable"
+        guidance = "HOME is not configured on Target '{}', so Skill directories cannot be located.".format(resolved_target_id)
+    elif skills and has_root_error:
+        status = "partial"
+        guidance = "Some Skill directories on Target '{}' were unreadable, while {} Skill(s) were discovered. Use read with target='{}' on SKILL.md and keep execution on the same Target.".format(resolved_target_id, len(skills), resolved_target_id)
+    elif skills:
+        status = "ok"
+        guidance = "Select the item most relevant to the current intent and use read with target='{}' on its SKILL.md path. Keep discovery, reading, and execution on Target '{}'. Do not preload every Skill.".format(resolved_target_id, resolved_target_id)
+    elif has_root_error:
+        status = "unreadable"
+        guidance = "Skill directories on Target '{}' could not be scanned due to filesystem errors (see scanned_roots); this does not prove no Skills are installed.".format(resolved_target_id)
+    else:
+        status = "empty"
+        guidance = "No Skills were found in scanned_roots on Target '{}'. Claim that a capability is missing only if the direct tools in this turn also cannot satisfy the intent.".format(resolved_target_id)
+    return json.dumps({
+        "status": status,
+        "target_id": resolved_target_id,
+        "scanned_roots": scanned_roots,
+        "skills": skills,
+        "guidance": guidance,
+    }, ensure_ascii=False)
+
 try:
     request = json.load(sys.stdin)
     operation = request["operation"]
@@ -5737,6 +5874,8 @@ try:
         result = list_files_tool(arguments, workspace_root)
     elif operation == "search":
         result = search_tool(arguments, workspace_root)
+    elif operation == "list_skills":
+        result = list_skills_tool(arguments, request.get("target_id"))
     else:
         raise ValueError("unsupported Managed SSH core tool '{}'".format(operation))
     emit(True, output=result)
@@ -5748,6 +5887,7 @@ async fn execute_managed_ssh_file_tool(
     endpoint: &ManagedSshEndpoint,
     authentication: &ManagedSshAuthentication,
     workspace_root: Option<&str>,
+    target_id: Option<&str>,
     operation: &str,
     arguments: &str,
     max_model_input_attachment_bytes: Option<usize>,
@@ -5757,6 +5897,7 @@ async fn execute_managed_ssh_file_tool(
         "operation": operation,
         "arguments": arguments,
         "workspace_root": workspace_root,
+        "target_id": target_id,
         "max_model_input_attachment_bytes": max_model_input_attachment_bytes,
     }))?;
     let command = managed_ssh_file_tool_command();
@@ -5976,6 +6117,17 @@ impl ExecutionTargetDispatcher {
         {
             return Err(Box::new(ExecutionTargetRequired));
         }
+        if tool.execution_routing() == ToolExecutionRouting::TargetInspection
+            && !target.status.accepts_jobs()
+        {
+            return Err(format!(
+                "Execution Target '{}' is currently {} and cannot execute '{}'",
+                target.id,
+                target.status.as_str(),
+                tool.name()
+            )
+            .into());
+        }
         self.ensure_target_authorized(
             &target,
             job.initiating_principal_id.as_deref(),
@@ -6040,6 +6192,31 @@ impl ExecutionTargetDispatcher {
         context_id: &str,
         thread_id: &str,
     ) -> Result<ExecutionTargetRecord, TargetExecutionError> {
+        self.validate_for_tool_with_routing(
+            target_id,
+            tool_name,
+            ToolExecutionRouting::ThreadTarget,
+            arguments,
+            principal_id,
+            agent_id,
+            context_id,
+            thread_id,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn validate_for_tool_with_routing(
+        &self,
+        target_id: &str,
+        tool_name: &str,
+        routing: ToolExecutionRouting,
+        arguments: &str,
+        principal_id: Option<&str>,
+        agent_id: &str,
+        context_id: &str,
+        thread_id: &str,
+    ) -> Result<ExecutionTargetRecord, TargetExecutionError> {
         let target = self
             .targets
             .get_execution_target(target_id)
@@ -6053,7 +6230,8 @@ impl ExecutionTargetDispatcher {
             })?;
         self.ensure_target_authorized(&target, principal_id, agent_id, context_id, thread_id)
             .await?;
-        let durable_offline_queue = target.status == ExecutionTargetStatus::Offline
+        let durable_offline_queue = routing != ToolExecutionRouting::TargetInspection
+            && target.status == ExecutionTargetStatus::Offline
             && (target.kind == ExecutionTargetKind::EdgeNode
                 || (target.kind == ExecutionTargetKind::ManagedSsh
                     && target.provider_node_id.is_some()));
@@ -6389,7 +6567,7 @@ fn shell_command_programs(command: &str) -> Vec<String> {
     programs
 }
 
-fn ensure_target_authorized_for_principal(
+pub(crate) fn ensure_target_authorized_for_principal(
     target: &ExecutionTargetRecord,
     principal_id: Option<&str>,
 ) -> Result<(), TargetExecutionError> {
@@ -6578,6 +6756,7 @@ fn runtime_managed_ssh_registration_for_host(
             "edit".to_string(),
             "list_files".to_string(),
             "search".to_string(),
+            "list_skills".to_string(),
             crate::artifact::ARTIFACT_TRANSFER_TOOL_NAME.to_string(),
         ],
         metadata: serde_json::json!({
@@ -8051,6 +8230,7 @@ mod tests {
                 "edit",
                 "list_files",
                 "search",
+                "list_skills",
                 "transfer"
             ]
         );
@@ -9427,5 +9607,136 @@ mod tests {
         assert!(validate_archive_relative_path(Path::new("/absolute")).is_err());
         assert!(validate_archive_link_target(Path::new("../../secret")).is_err());
         assert!(validate_archive_link_target(Path::new("nested/file")).is_ok());
+    }
+
+    #[test]
+    fn managed_ssh_protocol_supports_list_skills() {
+        let python = std::process::Command::new("python3")
+            .arg("--version")
+            .output();
+        if !python.is_ok_and(|output| output.status.success()) {
+            return;
+        }
+        let fake_home = tempfile::TempDir::new().unwrap();
+        let pdf_dir = fake_home.path().join(".agents").join("skills").join("pdf");
+        std::fs::create_dir_all(&pdf_dir).unwrap();
+        std::fs::write(
+            pdf_dir.join("SKILL.md"),
+            "---\nname: pdf\ndescription: >\n  Read and edit PDF documents.\n---\n# PDF\n",
+        )
+        .unwrap();
+
+        let request = serde_json::json!({
+            "operation": "list_skills",
+            "target_id": "target-ssh-prod",
+            "arguments": {}
+        });
+        let mut child = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(MANAGED_SSH_FILE_TOOL_SCRIPT)
+            .env("HOME", fake_home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(
+            child.stdin.as_mut().unwrap(),
+            serde_json::to_string(&request).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(envelope["ok"], true);
+        let payload: serde_json::Value =
+            serde_json::from_str(envelope["output"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["status"], "ok");
+        assert_eq!(payload["target_id"], "target-ssh-prod");
+        assert_eq!(payload["skills"].as_array().unwrap().len(), 1);
+        assert_eq!(payload["skills"][0]["name"], "pdf");
+        assert_eq!(
+            payload["skills"][0]["description"],
+            "Read and edit PDF documents."
+        );
+        assert_eq!(payload["skills"][0]["target_id"], "target-ssh-prod");
+        let roots = payload["scanned_roots"].as_array().unwrap();
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots[0]["exists"], true);
+        assert_eq!(roots[0]["readable"], true);
+        assert_eq!(roots[1]["exists"], false);
+    }
+
+    #[tokio::test]
+    async fn validate_for_tool_with_routing_rejects_offline_edge_for_target_inspection() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(
+            crate::memory::sqlite::SqliteStore::new(
+                temp.path().join("target-inspection.sqlite").to_str().unwrap(),
+            )
+            .await
+            .unwrap(),
+        );
+        store
+            .register_execution_target(ExecutionTargetRegistration {
+                id: "edge-offline".to_string(),
+                owner_principal_id: Some("principal-1".to_string()),
+                provider_node_id: Some("node-1".to_string()),
+                kind: ExecutionTargetKind::EdgeNode,
+                name: "Offline Edge".to_string(),
+                status: ExecutionTargetStatus::Offline,
+                platform: Some("linux-x86_64".to_string()),
+                workspace_root: Some("/workspace".to_string()),
+                capabilities: vec!["exec".to_string(), "list_skills".to_string()],
+                metadata: serde_json::json!({}),
+                policy_digest: "digest".to_string(),
+                last_seen_at: None,
+            })
+            .await
+            .unwrap();
+        let dispatcher = ExecutionTargetDispatcher::new(
+            store.clone() as Arc<dyn ExecutionTargetStore>,
+            store.clone() as Arc<dyn ExecutionTargetAuthorizationStore>,
+        );
+        dispatcher.register_backend(Arc::new(InProcessLocalBackend));
+        dispatcher.register_backend(Arc::new(EdgeNodeBackend::new(
+            store as Arc<dyn EdgeExecutionStore>,
+        )));
+
+        dispatcher
+            .validate_for_tool(
+                "edge-offline",
+                "exec",
+                "{}",
+                Some("principal-1"),
+                "agent-1",
+                "ctx-1",
+                "thread-1",
+            )
+            .await
+            .expect("ThreadTarget durable exec may still queue on an offline Edge Node");
+
+        let err = dispatcher
+            .validate_for_tool_with_routing(
+                "edge-offline",
+                "list_skills",
+                ToolExecutionRouting::TargetInspection,
+                "{}",
+                Some("principal-1"),
+                "agent-1",
+                "ctx-1",
+                "thread-1",
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("offline"),
+            "TargetInspection on an offline Edge Node must reject immediately, got: {err}"
+        );
     }
 }
