@@ -30,6 +30,8 @@ import {
   StickyNote,
   Trash2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import {
   readable,
@@ -45,7 +47,7 @@ import {
   type ReadingMark,
 } from "../../../packages/core/src/reader.js";
 import type { Artifact } from "../../../packages/core/src/model.js";
-import type { WorkspaceClient } from "./client.js";
+import { scopedStorage, type WorkspaceClient } from "./client.js";
 import { RequestError } from "./application-transport.js";
 import { projectDisplayLabel } from "./project-display-label.js";
 import { useContentDirectory } from "./useContentDirectory.js";
@@ -380,6 +382,24 @@ export function Reader(props: ReaderProps) {
   );
 }
 
+const READER_PDF_ZOOM_LEVELS = [0.75, 1, 1.25, 1.5, 2] as const;
+
+function bookmarkExcerpt(text: string, offset: number) {
+  const forward = text
+    .slice(offset, offset + 240)
+    .replace(/\s+/gu, " ")
+    .trim();
+  const raw =
+    forward.length >= 8
+      ? forward
+      : text
+          .slice(Math.max(0, offset - 120), offset + 120)
+          .replace(/\s+/gu, " ")
+          .trim();
+  if (!raw) return "";
+  return raw.length > 90 ? raw.slice(0, 89) + "…" : raw;
+}
+
 function ReadingBook({
   client,
   artifact,
@@ -490,6 +510,46 @@ function ReadingBook({
   const consumedTarget = useRef<string | undefined>(undefined);
   const [ocrLine, setOcrLine] = useState(0);
   const [feedback, setFeedback] = useState("");
+  const [defaultColor, setDefaultColor] = useState<ReadingMark["color"]>(() => {
+    const saved = scopedStorage().readLocal<string>(
+      "reader-highlight-color",
+      "yellow",
+    );
+    return saved === "green" || saved === "blue" || saved === "pink"
+      ? saved
+      : "yellow";
+  });
+  function setHighlightColor(color: ReadingMark["color"]) {
+    setDefaultColor(color);
+    try {
+      scopedStorage().writeLocal("reader-highlight-color", color);
+    } catch {
+      /* Preference still updates in memory. */
+    }
+  }
+  const [pdfZoom, setPdfZoom] = useState<number>(() => {
+    const saved = scopedStorage().readLocal<number>(
+      "reader-pdf-zoom:" + artifact.id,
+      1,
+    );
+    return READER_PDF_ZOOM_LEVELS.includes(
+      saved as (typeof READER_PDF_ZOOM_LEVELS)[number],
+    )
+      ? saved
+      : 1;
+  });
+  function updatePdfZoom(next: number) {
+    setPdfZoom(next);
+    try {
+      scopedStorage().writeLocal("reader-pdf-zoom:" + artifact.id, next);
+    } catch {
+      /* Zoom still applies for the open session. */
+    }
+  }
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findIndex, setFindIndex] = useState(0);
+  const findInputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (!feedback) return;
     if (removed) return; // Keep the undo action available until dismissed.
@@ -1375,10 +1435,115 @@ function ReadingBook({
     view.addEventListener("wheel", wheel, { passive: false });
     return () => view.removeEventListener("wheel", wheel);
   }, [paginated, active, section]);
+  const findNeedle = findOpen ? findQuery.trim().toLocaleLowerCase() : "";
+  const findMatches: { start: number; end: number }[] = [];
+  if (findNeedle && section?.text) {
+    const hay = section.text.toLocaleLowerCase();
+    let from = 0;
+    while (findMatches.length < 500) {
+      const hit = hay.indexOf(findNeedle, from);
+      if (hit < 0) break;
+      findMatches.push({ start: hit, end: hit + findNeedle.length });
+      from = hit + findNeedle.length;
+    }
+  }
+  const activeFindIndex =
+    findMatches.length > 0 ? findIndex % findMatches.length : 0;
+  function revealFindMatch(targetIndex: number) {
+    const match = findMatches[targetIndex];
+    if (!match || !section || !article.current || !viewport.current) return;
+    const offsets = readerOffsets(article.current.textContent ?? "", section.text);
+    if (!offsets) return;
+    const range = readerRange(
+      article.current,
+      offsets.sourceToDom[match.start]!,
+      offsets.sourceToDom[match.end]!,
+    );
+    if (!range) return;
+    if (paginated) pages.reveal(range, false);
+    else {
+      const rect = range.getBoundingClientRect();
+      const viewRect = viewport.current.getBoundingClientRect();
+      viewport.current.scrollTop += rect.top - viewRect.top - viewRect.height / 3;
+    }
+  }
+  function stepFindMatch(delta: number) {
+    if (!findMatches.length) return;
+    const next =
+      (activeFindIndex + delta + findMatches.length) % findMatches.length;
+    setFindIndex(next);
+    revealFindMatch(next);
+  }
+  useEffect(() => {
+    setFindIndex(0);
+    if (findMatches.length > 0) revealFindMatch(0);
+  }, [findNeedle, section?.id]);
+  useEffect(() => {
+    const registry = (CSS as unknown as { highlights?: Map<string, unknown> })
+      .highlights;
+    const HighlightCtor = (
+      window as unknown as { Highlight?: new (...ranges: Range[]) => unknown }
+    ).Highlight;
+    if (!registry || !HighlightCtor) return;
+    if (!active || !findOpen || !findNeedle || !section || !article.current) {
+      registry.delete(`${markClass}-search`);
+      registry.delete(`${markClass}-search-current`);
+      return;
+    }
+    const offsets = readerOffsets(article.current.textContent ?? "", section.text);
+    if (!offsets) return;
+    const allRanges: Range[] = [];
+    let currentRange: Range | null = null;
+    for (let i = 0; i < findMatches.length; i++) {
+      const m = findMatches[i]!;
+      const r = readerRange(
+        article.current,
+        offsets.sourceToDom[m.start]!,
+        offsets.sourceToDom[m.end]!,
+      );
+      if (r) {
+        allRanges.push(r);
+        if (i === activeFindIndex) currentRange = r;
+      }
+    }
+    if (allRanges.length)
+      registry.set(`${markClass}-search`, new HighlightCtor(...allRanges));
+    else registry.delete(`${markClass}-search`);
+    if (currentRange)
+      registry.set(
+        `${markClass}-search-current`,
+        new HighlightCtor(currentRange),
+      );
+    else registry.delete(`${markClass}-search-current`);
+    return () => {
+      registry.delete(`${markClass}-search`);
+      registry.delete(`${markClass}-search-current`);
+    };
+  }, [active, findOpen, findNeedle, activeFindIndex, section, loadedAttempt]);
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "f" &&
+        !event.altKey &&
+        !event.shiftKey
+      ) {
+        event.preventDefault();
+        setFindOpen(true);
+        requestAnimationFrame(() => findInputRef.current?.focus());
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active]);
+
   async function addMark(
     location: ReadingLocation,
     kind: ReadingMark["kind"],
     body = "",
+    color: ReadingMark["color"] = defaultColor,
+    customQuote?: string,
   ) {
     if (!section) return;
     setBusy(true);
@@ -1388,10 +1553,10 @@ function ReadingBook({
         artifactId: artifact.id,
         artifactRevision: version.revision,
         location,
-        quote: section.text.slice(location.start, location.end),
+        quote: customQuote ?? section.text.slice(location.start, location.end),
         kind,
         note: body,
-        color: "yellow",
+        color,
       });
       refreshMarks();
       if (currentSelection.current === selected) {
@@ -1569,6 +1734,7 @@ function ReadingBook({
               `::highlight(${markClass}-note-${c}){text-decoration:underline 2px ${["#b99421", "#66b38c", "#5d9dc7", "#cd77a7"][i]};color:inherit;}`,
           )
           .join("")}
+        {`::highlight(${markClass}-search){background:#e3b72c44;color:inherit;}::highlight(${markClass}-search-current){background:#56d0de88;color:inherit;}`}
       </style>
       <header className="reader-toolbar">
         {onLibrary && (
@@ -1601,6 +1767,20 @@ function ReadingBook({
         <Button
           unstyled
           className="icon-button"
+          title="章内查找 · ⌘F / Ctrl+F"
+          aria-label="章内查找"
+          aria-pressed={findOpen}
+          onClick={() => {
+            const next = !findOpen;
+            setFindOpen(next);
+            if (next) requestAnimationFrame(() => findInputRef.current?.focus());
+          }}
+        >
+          <Search />
+        </Button>
+        <Button
+          unstyled
+          className="icon-button"
           title="书签与批注"
           aria-label="书签与批注"
           aria-expanded={panel === "marks"}
@@ -1619,6 +1799,60 @@ function ReadingBook({
           <Settings2 />
         </Button>
       </header>
+      {findOpen && (
+        <div className="reader-find-bar" role="search" aria-label="章内查找">
+          <Input
+            unstyled
+            ref={findInputRef}
+            aria-label="章内查找输入框"
+            placeholder="查找本章内容…"
+            value={findQuery}
+            onChange={(e) => setFindQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setFindOpen(false);
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                stepFindMatch(e.shiftKey ? -1 : 1);
+              }
+            }}
+          />
+          <span className="muted">
+            {findNeedle
+              ? findMatches.length
+                ? `${activeFindIndex + 1} / ${findMatches.length}`
+                : "0 / 0"
+              : ""}
+          </span>
+          <Button
+            unstyled
+            className="icon-button"
+            aria-label="上一处匹配"
+            disabled={!findMatches.length}
+            onClick={() => stepFindMatch(-1)}
+          >
+            <ChevronLeft />
+          </Button>
+          <Button
+            unstyled
+            className="icon-button"
+            aria-label="下一处匹配"
+            disabled={!findMatches.length}
+            onClick={() => stepFindMatch(1)}
+          >
+            <ChevronRight />
+          </Button>
+          <Button
+            unstyled
+            className="icon-button"
+            aria-label="关闭查找"
+            onClick={() => setFindOpen(false)}
+          >
+            <X />
+          </Button>
+        </div>
+      )}
       {version.content.kind === "publication" &&
         ["doc", "rtf"].includes(version.content.format) && (
           <p className="reader-format-note">
@@ -1698,6 +1932,9 @@ function ReadingBook({
                           end: p.start,
                         },
                         "bookmark",
+                        "",
+                        defaultColor,
+                        bookmarkExcerpt(section.text, p.start),
                       );
                     }
                   }}
@@ -1839,6 +2076,57 @@ function ReadingBook({
                     <option value="night">夜读</option>
                   </Select>
                 </label>
+                {isPdf && (
+                  <div className="reader-pdf-zoom" role="group" aria-label="页面缩放">
+                    <span>页面缩放</span>
+                    <div className="reader-pdf-zoom-actions">
+                      <Button
+                        unstyled
+                        aria-label="缩小页面"
+                        disabled={
+                          READER_PDF_ZOOM_LEVELS.indexOf(
+                            pdfZoom as (typeof READER_PDF_ZOOM_LEVELS)[number],
+                          ) <= 0
+                        }
+                        onClick={() => {
+                          const idx = READER_PDF_ZOOM_LEVELS.indexOf(
+                            pdfZoom as (typeof READER_PDF_ZOOM_LEVELS)[number],
+                          );
+                          if (idx > 0)
+                            updatePdfZoom(READER_PDF_ZOOM_LEVELS[idx - 1]!);
+                        }}
+                      >
+                        <ZoomOut />
+                      </Button>
+                      <Button
+                        unstyled
+                        aria-label="重置页面缩放"
+                        onClick={() => updatePdfZoom(1)}
+                      >
+                        {Math.round(pdfZoom * 100)}%
+                      </Button>
+                      <Button
+                        unstyled
+                        aria-label="放大页面"
+                        disabled={
+                          READER_PDF_ZOOM_LEVELS.indexOf(
+                            pdfZoom as (typeof READER_PDF_ZOOM_LEVELS)[number],
+                          ) >=
+                          READER_PDF_ZOOM_LEVELS.length - 1
+                        }
+                        onClick={() => {
+                          const idx = READER_PDF_ZOOM_LEVELS.indexOf(
+                            pdfZoom as (typeof READER_PDF_ZOOM_LEVELS)[number],
+                          );
+                          if (idx < READER_PDF_ZOOM_LEVELS.length - 1)
+                            updatePdfZoom(READER_PDF_ZOOM_LEVELS[idx + 1]!);
+                        }}
+                      >
+                        <ZoomIn />
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </aside>
@@ -1992,6 +2280,7 @@ function ReadingBook({
                           page={readingPage(section.id)}
                           ocr={section.ocr}
                           line={ocrLine}
+                          zoom={pdfZoom}
                         />
                       </Suspense>
                     </aside>
@@ -2067,6 +2356,7 @@ function ReadingBook({
                           assetId={pdfAssetId}
                           url={pdfUrl}
                           page={readingPage(section.id)}
+                          zoom={pdfZoom}
                         />
                       </Suspense>
                     ) : (
@@ -2220,22 +2510,65 @@ function ReadingBook({
             ))}
             <div className="reader-selection-row">
               {!selectedMarks.some((m) => m.kind === "highlight") && (
-                <Button
-                  unstyled
-                  disabled={busy}
-                  title="高亮"
-                  aria-label="高亮选文"
-                  onClick={() => {
-                    const { sourceId, sectionId, start, end } = selected;
-                    void addMark(
-                      { sourceId, sectionId, start, end },
-                      "highlight",
-                    );
-                  }}
-                >
-                  <Highlighter />
-                  高亮
-                </Button>
+                <>
+                  <Button
+                    unstyled
+                    disabled={busy}
+                    title="高亮"
+                    aria-label="高亮选文"
+                    onClick={() => {
+                      const { sourceId, sectionId, start, end } = selected;
+                      void addMark(
+                        { sourceId, sectionId, start, end },
+                        "highlight",
+                        "",
+                        defaultColor,
+                      );
+                    }}
+                  >
+                    <Highlighter />
+                    高亮
+                  </Button>
+                  {selectedMarks.length === 0 && (
+                    <span
+                      className="reader-mark-colors reader-quick-colors"
+                      role="group"
+                      aria-label="快速选色高亮"
+                    >
+                      {(
+                        [
+                          ["yellow", "黄色"],
+                          ["green", "绿色"],
+                          ["blue", "蓝色"],
+                          ["pink", "粉色"],
+                        ] as const
+                      ).map(([color, label]) => (
+                        <Button
+                          unstyled
+                          key={color}
+                          aria-label={`以${label}高亮`}
+                          title={`以${label}高亮`}
+                          aria-pressed={defaultColor === color}
+                          data-color={color}
+                          disabled={busy}
+                          onClick={() => {
+                            setHighlightColor(color);
+                            const { sourceId, sectionId, start, end } =
+                              selected;
+                            void addMark(
+                              { sourceId, sectionId, start, end },
+                              "highlight",
+                              "",
+                              color,
+                            );
+                          }}
+                        >
+                          <span />
+                        </Button>
+                      ))}
+                    </span>
+                  )}
+                </>
               )}
               {!selectedMarks.some((m) => m.kind === "note" || m.note) && (
                 <Button
@@ -2303,9 +2636,13 @@ function ReadingBook({
       {note && section && (
         <NoteDialog
           quote={section.text.slice(note.start, note.end)}
+          initialColor={defaultColor}
           busy={busy}
           onClose={() => setNote(null)}
-          onSave={(body) => void addMark(note, "note", body)}
+          onSave={(body, color) => {
+            if (color) setHighlightColor(color);
+            void addMark(note, "note", body, color ?? defaultColor);
+          }}
         />
       )}
       {editing && (
@@ -2385,18 +2722,21 @@ function ReadingSelection({
 function NoteDialog({
   quote,
   initial = "",
+  initialColor = "yellow",
   busy,
   onClose,
   onSave,
 }: {
   quote: string;
   initial?: string;
+  initialColor?: ReadingMark["color"];
   busy: boolean;
   onClose: () => void;
-  onSave: (body: string) => void;
+  onSave: (body: string, color?: ReadingMark["color"]) => void;
 }) {
   const input = useRef<HTMLTextAreaElement>(null),
-    [body, setBody] = useState(initial);
+    [body, setBody] = useState(initial),
+    [color, setColor] = useState<ReadingMark["color"]>(initialColor);
   return (
     <Dialog
       className="reader-note-dialog"
@@ -2410,7 +2750,7 @@ function NoteDialog({
         className="flex flex-col gap-3"
         onSubmit={(e) => {
           e.preventDefault();
-          if (body.trim()) onSave(body);
+          if (body.trim()) onSave(body, initial ? undefined : color);
         }}
       >
         <DialogHeader className="items-center">
@@ -2418,6 +2758,31 @@ function NoteDialog({
           <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
         </DialogHeader>
         <blockquote className="rounded-control border-l-2 border-brand bg-surface-subtle px-3 py-2 text-xs text-ink-secondary">{quote}</blockquote>
+        {!initial && (
+          <div className="reader-mark-colors" role="group" aria-label="批注颜色">
+            {(
+              [
+                ["yellow", "黄色"],
+                ["green", "绿色"],
+                ["blue", "蓝色"],
+                ["pink", "粉色"],
+              ] as const
+            ).map(([c, label]) => (
+              <Button
+                unstyled
+                key={c}
+                type="button"
+                aria-label={`批注颜色：${label}`}
+                aria-pressed={color === c}
+                data-color={c}
+                disabled={busy}
+                onClick={() => setColor(c)}
+              >
+                <span />
+              </Button>
+            ))}
+          </div>
+        )}
         <Textarea
           ref={input}
           aria-label="批注内容"

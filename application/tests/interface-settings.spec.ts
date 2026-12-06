@@ -21,6 +21,11 @@ test("外观快捷按钮保留原位置和选择行为，并与统一设置同�
     "light",
   );
   await menu.getByRole("button", { name: "鸢尾紫", exact: true }).click();
+  await expect(menu).toBeVisible();
+  await expect(
+    menu.getByRole("button", { name: "鸢尾紫", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   await expect(trigger).toBeFocused();
   const settings = await openSettings(page, "外观");

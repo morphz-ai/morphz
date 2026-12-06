@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Search, MessageSquareQuote, X } from "lucide-react";
+import {
+  CheckSquare,
+  Clapperboard,
+  MessageSquareQuote,
+  Search,
+  X,
+} from "lucide-react";
 import type { SearchResult } from "../../../packages/core/src/retrieval.js";
 import type { WorkspaceClient } from "./client.js";
 import { ObjectIcon } from "./ui/ObjectIcon.js";
@@ -16,7 +22,7 @@ export function SearchDocuments({
 }: {
   client: WorkspaceClient;
   onClose: () => void;
-  onOpen: (id: string, revision: number, page?: number) => void;
+  onOpen: (id: string, revision?: number, page?: number) => void;
   onQuote: (
     id: string,
     projectId: string,
@@ -42,6 +48,15 @@ export function SearchDocuments({
   const [query, setQuery] = useState(""),
     [projectId, setProjectId] = useState("");
   const [result, setResult] = useState<SearchResult | null>(null);
+  const [scriptHits, setScriptHits] = useState<
+    Array<{
+      id: string;
+      projectId: string;
+      title: string;
+      updatedAt: string;
+      kind: "script";
+    }>
+  >([]);
   const [recent, setRecent] = useState<
     Array<{
       id: string;
@@ -69,7 +84,7 @@ export function SearchDocuments({
     setRecent([]);
     setRecentError("");
     void Promise.all(
-      ["morphz.objects", "morphz.reader"].map((appId) =>
+      ["morphz.objects", "morphz.reader", "morphz.script-studio"].map((appId) =>
         listContentPage.current(
           {
             appId,
@@ -114,6 +129,7 @@ export function SearchDocuments({
   useEffect(() => {
     setSelected(0);
     setResult(null);
+    setScriptHits([]);
     setError("");
     if (!query.trim()) {
       setLoading(false);
@@ -122,13 +138,39 @@ export function SearchDocuments({
     const abort = new AbortController();
     setLoading(true);
     const timer = setTimeout(() => {
-      void search
-        .current(
-          { query, ...(projectId ? { projectId } : {}), offset },
-          abort.signal,
-        )
-        .then((value) => {
-          if (!abort.signal.aborted) setResult(value);
+      const contentSearch = search.current(
+        { query, ...(projectId ? { projectId } : {}), offset },
+        abort.signal,
+      );
+      const scriptSearch =
+        offset === 0
+          ? listContentPage
+              .current(
+                {
+                  appId: "morphz.script-studio",
+                  ...(projectId ? { projectId } : {}),
+                  query: query.trim(),
+                  limit: 5,
+                },
+                abort.signal,
+              )
+              .then((page) =>
+                page.items.map((item) => ({
+                  id: item.id,
+                  projectId: item.projectId,
+                  title: item.title,
+                  updatedAt: item.updatedAt,
+                  kind: "script" as const,
+                })),
+              )
+              .catch(() => [])
+          : Promise.resolve([]);
+      void Promise.all([contentSearch, scriptSearch])
+        .then(([value, scripts]) => {
+          if (!abort.signal.aborted) {
+            setResult(value);
+            setScriptHits(scripts);
+          }
         })
         .catch((e) => {
           if (!abort.signal.aborted)
@@ -146,13 +188,41 @@ export function SearchDocuments({
   useEffect(() => {
     if (resultsContainer.current) resultsContainer.current.scrollTop = 0;
   }, [offset, query]);
-  const choices = query.trim() ? (result?.hits ?? []) : recent;
+  const hitIds = new Set((result?.hits ?? []).map((h) => h.artifactId));
+  const visibleScriptHits = scriptHits.filter((s) => !hitIds.has(s.id));
+  const taskWords = query
+    .trim()
+    .toLocaleLowerCase()
+    .split(/\s+/u)
+    .filter(Boolean);
+  const taskHits =
+    taskWords.length > 0 && offset === 0
+      ? (client.boot?.workspace.artifacts ?? [])
+          .filter((a) => {
+            if (a.content.kind !== "task" || hitIds.has(a.id)) return false;
+            if (projectId && a.projectId !== projectId) return false;
+            const proj = client.boot?.workspace.projects.find(
+              (p) => p.id === a.projectId,
+            );
+            if (!proj || proj.deletedAt || proj.archivedAt) return false;
+            const haystack =
+              `${a.title}\n${a.content.description}\n${proj.title}`.toLocaleLowerCase();
+            return taskWords.every((w) => haystack.includes(w));
+          })
+          .slice(0, 5)
+      : [];
+  const choices = query.trim()
+    ? [...(result?.hits ?? []), ...visibleScriptHits, ...taskHits]
+    : recent;
   const openSelected = () => {
     const item = choices[selected];
     if (!item) return;
     onClose();
     if ("artifactId" in item) onOpen(item.artifactId, item.revision, item.page);
-    else onOpen(item.id, item.revision);
+    else if ("content" in item) onOpen(item.id);
+    else if ("revision" in item && item.kind !== "script")
+      onOpen(item.id, item.revision);
+    else onOpen(item.id);
   };
   return (
     <Dialog
@@ -313,7 +383,8 @@ export function SearchDocuments({
                 className="search-result-open"
                 onClick={() => {
                   onClose();
-                  onOpen(item.id, item.revision);
+                  if (item.kind === "script") onOpen(item.id);
+                  else onOpen(item.id, item.revision);
                 }}
               >
                 <ObjectIcon
@@ -404,6 +475,77 @@ export function SearchDocuments({
               )}
           </article>
         ))}
+        {query.trim() && (visibleScriptHits.length > 0 || taskHits.length > 0) && (
+          <div className="workspace-search-extra" aria-label="剧本与事项匹配">
+            {visibleScriptHits.map((script, idx) => {
+              const searchIdx = (result?.hits.length ?? 0) + idx;
+              return (
+                <article
+                  key={`script:${script.id}`}
+                  data-search-index={searchIdx}
+                  data-selected={searchIdx === selected}
+                  onPointerEnter={() => setSelected(searchIdx)}
+                  onFocus={() => setSelected(searchIdx)}
+                >
+                  <Button
+                    unstyled
+                    className="search-result-open"
+                    onClick={() => {
+                      onClose();
+                      onOpen(script.id);
+                    }}
+                  >
+                    <Clapperboard size={16} aria-hidden="true" />
+                    <span>
+                      <SearchResultHeading
+                        title={script.title}
+                        projectTitle={`剧本 · ${
+                          client.boot?.workspace.projects.find(
+                            (p) => p.id === script.projectId,
+                          )?.title ?? ""
+                        }`}
+                      />
+                    </span>
+                  </Button>
+                </article>
+              );
+            })}
+            {taskHits.map((task, idx) => {
+              const searchIdx =
+                (result?.hits.length ?? 0) + visibleScriptHits.length + idx;
+              return (
+                <article
+                  key={`task:${task.id}`}
+                  data-search-index={searchIdx}
+                  data-selected={searchIdx === selected}
+                  onPointerEnter={() => setSelected(searchIdx)}
+                  onFocus={() => setSelected(searchIdx)}
+                >
+                  <Button
+                    unstyled
+                    className="search-result-open"
+                    onClick={() => {
+                      onClose();
+                      onOpen(task.id);
+                    }}
+                  >
+                    <CheckSquare size={16} aria-hidden="true" />
+                    <span>
+                      <SearchResultHeading
+                        title={task.title}
+                        projectTitle={`事项 · ${
+                          client.boot?.workspace.projects.find(
+                            (p) => p.id === task.projectId,
+                          )?.title ?? ""
+                        }`}
+                      />
+                    </span>
+                  </Button>
+                </article>
+              );
+            })}
+          </div>
+        )}
         {!loading && !error && choices.length === 0 && (
           <p className="search-empty">
             {query.trim() ? "没有找到匹配内容" : "暂无内容"}

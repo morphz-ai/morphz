@@ -64,6 +64,7 @@ export function ArtifactEditor({
   initialPage,
   toolbarTarget,
   onTaskInput,
+  onReadAloud,
   titleInToolbar = false,
   autoOpenWebsite = false,
 }: {
@@ -82,6 +83,11 @@ export function ArtifactEditor({
   initialPage?: number | null;
   toolbarTarget: HTMLElement | null;
   onTaskInput: (result: boolean) => void;
+  onReadAloud?: (request: {
+    scope: { projectId: string; artifactId: string; revision: number };
+    text: string;
+    title: string;
+  }) => void;
   titleInToolbar?: boolean;
   autoOpenWebsite?: boolean;
 }) {
@@ -118,6 +124,21 @@ export function ArtifactEditor({
     revision: number;
     title: string;
   } | null>(null);
+  function startReading(next: { text: string; revision: number; title: string }) {
+    if (onReadAloud) {
+      onReadAloud({
+        scope: {
+          projectId: artifact.projectId,
+          artifactId: artifact.id,
+          revision: next.revision,
+        },
+        text: next.text,
+        title: next.title,
+      });
+    } else {
+      setReading(next);
+    }
+  }
   const [versionPage, setVersionPage] = useState<{
     versions: ArtifactVersionMetadata[];
     nextCursor: number | null;
@@ -441,7 +462,7 @@ export function ArtifactEditor({
               onClick={() => {
                 const full = contentText(shown.content),
                   selected = window.getSelection()?.toString().trim() ?? "";
-                setReading({
+                startReading({
                   text: selected && full.includes(selected) ? selected : full,
                   revision: shown.revision,
                   title: shown.title,
@@ -582,7 +603,7 @@ export function ArtifactEditor({
     <>
       {toolbarTarget && createPortal(toolbar, toolbarTarget)}
       {!toolbarTarget && toolbar}
-      {reading && (
+      {!onReadAloud && reading && (
         <ReadAloudDialog
           client={client}
           scope={{
@@ -829,7 +850,7 @@ export function ArtifactEditor({
               root={selectionRoot}
               onAction={(action, text) => {
                 if (action === "read")
-                  setReading({
+                  startReading({
                     text,
                     revision: shown.revision,
                     title: shown.title,
@@ -957,7 +978,7 @@ export function ArtifactEditor({
                 title: shown.title,
               }}
               onRead={(text) =>
-                setReading({
+                startReading({
                   text,
                   title: shown.title,
                   revision: shown.revision,

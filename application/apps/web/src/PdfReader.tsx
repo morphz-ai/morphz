@@ -8,13 +8,20 @@ import {
   type RenderTask,
 } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Search,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import type { Content } from "../../../packages/core/src/model.js";
 import { scopedStorage } from "./client.js";
 import { SelectionActions } from "./SelectionActions.js";
 import { quoteSource as quoteAttributes } from "./text-quote-dom.js";
 import type { TextQuoteSource } from "../../../packages/core/src/text-quotes.js";
-import { Button, Select } from "./components/ui/index.js";
+import { Button, Input, Select } from "./components/ui/index.js";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 type Pdf = Extract<Content, { kind: "pdf" }>;
@@ -110,10 +117,12 @@ export function PdfPage({
   pdf,
   number,
   width,
+  zoom = 1,
 }: {
   pdf: PDFDocumentProxy;
   number: number;
   width: number;
+  zoom?: number;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null),
     layer = useRef<HTMLDivElement>(null);
@@ -129,9 +138,19 @@ export function PdfPage({
     void (async () => {
       const page = await pdf.getPage(number);
       if (stopped || !canvas.current || !layer.current) return;
-      const scale = width / page.getViewport({ scale: 1 }).width;
-      const viewport = page.getViewport({ scale });
+      const base = page.getViewport({ scale: 1 });
       const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      const desiredScale = (width * zoom) / Math.max(1, base.width);
+      const maxScaleHeight = 10000 / Math.max(1, base.height);
+      const maxScalePixels = Math.sqrt(
+        12_000_000 /
+          Math.max(1, base.width * base.height * ratio * ratio),
+      );
+      const scale = Math.max(
+        0.1,
+        Math.min(desiredScale, maxScaleHeight, maxScalePixels),
+      );
+      const viewport = page.getViewport({ scale });
       if (
         !Number.isFinite(viewport.height) ||
         viewport.height <= 0 ||
@@ -172,7 +191,7 @@ export function PdfPage({
       render?.cancel();
       text?.cancel();
     };
-  }, [pdf, number, width]);
+  }, [pdf, number, width, zoom]);
   return (
     <>
       {error && <p role="alert">{error}</p>}
@@ -189,6 +208,8 @@ export function PdfPage({
     </>
   );
 }
+const PDF_ZOOM_LEVELS = [0.75, 1, 1.25, 1.5, 2] as const;
+
 export default function PdfReader({
   content,
   onSelect,
@@ -217,6 +238,19 @@ export default function PdfReader({
       ? saved
       : 1;
   });
+  const [zoom, setZoom] = useState<number>(() => {
+    const saved = readLocal<number>("pdf-zoom:" + content.assetId, 1);
+    return PDF_ZOOM_LEVELS.includes(saved as (typeof PDF_ZOOM_LEVELS)[number])
+      ? saved
+      : 1;
+  });
+  const [continuous, setContinuous] = useState<boolean>(() =>
+    readLocal<boolean>("pdf-layout:" + content.assetId, false),
+  );
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findIndex, setFindIndex] = useState(0);
+  const findInputRef = useRef<HTMLInputElement>(null);
   const [width, setWidth] = useState(600);
   useEffect(() => {
     const task = getDocument({
@@ -250,7 +284,87 @@ export default function PdfReader({
   function go(page: number) {
     setNumber(page);
     writeLocal("pdf-page:" + content.assetId, page);
+    if (continuous) {
+      root.current
+        ?.querySelector<HTMLElement>(`[data-pdf-page="${page}"]`)
+        ?.scrollIntoView({ block: "start", behavior: "smooth" });
+    }
   }
+  function updateZoom(next: number) {
+    setZoom(next);
+    writeLocal("pdf-zoom:" + content.assetId, next);
+  }
+  const zoomIndex = PDF_ZOOM_LEVELS.indexOf(
+    zoom as (typeof PDF_ZOOM_LEVELS)[number],
+  );
+  const findMatches: { page: number; start: number }[] = [];
+  const needle = findOpen ? findQuery.trim().toLocaleLowerCase() : "";
+  if (needle) {
+    for (let p = 0; p < content.pages.length; p++) {
+      const hay = content.pages[p]!.toLocaleLowerCase();
+      let from = 0;
+      while (findMatches.length < 500) {
+        const hit = hay.indexOf(needle, from);
+        if (hit < 0) break;
+        findMatches.push({ page: p + 1, start: hit });
+        from = hit + needle.length;
+      }
+      if (findMatches.length >= 500) break;
+    }
+  }
+  const activeMatchIndex =
+    findMatches.length > 0 ? findIndex % findMatches.length : 0;
+  function jumpMatch(delta: number) {
+    if (!findMatches.length) return;
+    const next =
+      (activeMatchIndex + delta + findMatches.length) % findMatches.length;
+    setFindIndex(next);
+    go(findMatches[next]!.page);
+  }
+  useEffect(() => {
+    setFindIndex(0);
+    if (findMatches.length > 0) go(findMatches[0]!.page);
+  }, [needle]);
+  useEffect(() => {
+    if (!continuous || !pdf) return;
+    const elements = Array.from(
+      root.current?.querySelectorAll<HTMLElement>("[data-pdf-page]") ?? [],
+    );
+    if (!elements.length) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const top = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+        if (!top) return;
+        const p = Number((top.target as HTMLElement).dataset.pdfPage);
+        if (Number.isInteger(p) && p >= 1 && p <= content.pages.length) {
+          setNumber(p);
+          writeLocal("pdf-page:" + content.assetId, p);
+        }
+      },
+      { threshold: [0.35, 0.7] },
+    );
+    for (const el of elements) observer.observe(el);
+    return () => observer.disconnect();
+  }, [continuous, pdf, content.pages.length, number]);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "f" &&
+        !event.altKey &&
+        !event.shiftKey
+      ) {
+        if (!root.current?.checkVisibility()) return;
+        event.preventDefault();
+        setFindOpen(true);
+        requestAnimationFrame(() => findInputRef.current?.focus());
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   function exactQuote(raw: string) {
     const source = content.pages[number - 1]!;
     // PDF visual runs may insert line breaks/spaces differently. Map back to the exact stored page slice.
@@ -306,8 +420,69 @@ export default function PdfReader({
       >
         <ChevronRight />
       </Button>
+      <Button
+        unstyled
+        aria-label="缩小"
+        title="缩小"
+        disabled={zoomIndex <= 0}
+        onClick={() =>
+          zoomIndex > 0 && updateZoom(PDF_ZOOM_LEVELS[zoomIndex - 1]!)
+        }
+      >
+        <ZoomOut />
+      </Button>
+      <Button
+        unstyled
+        className="pdf-zoom-reset"
+        aria-label="重置缩放"
+        title="点击恢复 100%"
+        onClick={() => updateZoom(1)}
+      >
+        {Math.round(zoom * 100)}%
+      </Button>
+      <Button
+        unstyled
+        aria-label="放大"
+        title="放大"
+        disabled={zoomIndex >= PDF_ZOOM_LEVELS.length - 1}
+        onClick={() =>
+          zoomIndex < PDF_ZOOM_LEVELS.length - 1 &&
+          updateZoom(PDF_ZOOM_LEVELS[zoomIndex + 1]!)
+        }
+      >
+        <ZoomIn />
+      </Button>
+      <Button
+        unstyled
+        className="pdf-continuous-toggle"
+        aria-label="连续滚动"
+        title="切换单页 / 连续滚动"
+        aria-pressed={continuous}
+        onClick={() => {
+          const next = !continuous;
+          setContinuous(next);
+          writeLocal("pdf-layout:" + content.assetId, next);
+        }}
+      >
+        连续
+      </Button>
+      <Button
+        unstyled
+        aria-label="查找 PDF 文字"
+        title="查找 PDF 文字 · ⌘F / Ctrl+F"
+        aria-pressed={findOpen}
+        onClick={() => {
+          const next = !findOpen;
+          setFindOpen(next);
+          if (next) requestAnimationFrame(() => findInputRef.current?.focus());
+        }}
+      >
+        <Search />
+      </Button>
     </div>
   );
+  const windowStart = Math.max(1, number - 2);
+  const windowEnd = Math.min(content.pages.length, number + 2);
   return (
     <div
       className="pdf-reader"
@@ -327,17 +502,105 @@ export default function PdfReader({
         }}
       />
       {toolbarTarget ? createPortal(controls, toolbarTarget) : controls}
+      {findOpen && (
+        <div className="pdf-find-bar" role="search" aria-label="PDF 页内查找">
+          <Input
+            unstyled
+            ref={findInputRef}
+            aria-label="查找 PDF 关键词"
+            placeholder="查找全文关键词…"
+            value={findQuery}
+            onChange={(e) => setFindQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setFindOpen(false);
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                jumpMatch(e.shiftKey ? -1 : 1);
+              }
+            }}
+          />
+          <span className="muted">
+            {needle
+              ? findMatches.length
+                ? `${activeMatchIndex + 1} / ${findMatches.length}`
+                : "0 / 0"
+              : ""}
+          </span>
+          <Button
+            unstyled
+            className="icon-button"
+            aria-label="上一个匹配"
+            disabled={!findMatches.length}
+            onClick={() => jumpMatch(-1)}
+          >
+            <ChevronLeft />
+          </Button>
+          <Button
+            unstyled
+            className="icon-button"
+            aria-label="下一个匹配"
+            disabled={!findMatches.length}
+            onClick={() => jumpMatch(1)}
+          >
+            <ChevronRight />
+          </Button>
+          <Button
+            unstyled
+            className="icon-button"
+            aria-label="关闭 PDF 查找"
+            onClick={() => setFindOpen(false)}
+          >
+            <X />
+          </Button>
+        </div>
+      )}
       {error ? (
         <p role="alert" className="error-banner">
           {error}
         </p>
       ) : pdf ? (
-        <PdfPage
-          key={`${number}:${width}`}
-          pdf={pdf}
-          number={number}
-          width={width}
-        />
+        continuous ? (
+          <div className="pdf-continuous-list">
+            {content.pages.map((_, idx) => {
+              const p = idx + 1;
+              const inWindow = p >= windowStart && p <= windowEnd;
+              return (
+                <div
+                  key={p}
+                  className="pdf-continuous-page"
+                  data-pdf-page={p}
+                >
+                  {inWindow ? (
+                    <PdfPage
+                      key={`${p}:${width}:${zoom}`}
+                      pdf={pdf}
+                      number={p}
+                      width={width}
+                      zoom={zoom}
+                    />
+                  ) : (
+                    <div
+                      className="pdf-page-placeholder"
+                      style={{ minHeight: Math.round(width * zoom * 1.3) }}
+                    >
+                      第 {p} 页
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <PdfPage
+            key={`${number}:${width}:${zoom}`}
+            pdf={pdf}
+            number={number}
+            width={width}
+            zoom={zoom}
+          />
+        )
       ) : (
         <p role="status">正在打开 PDF…</p>
       )}

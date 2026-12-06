@@ -76,7 +76,6 @@ export function AppearanceMenu({
           <AppearanceChoices
             prefs={prefs}
             onPreference={onPreference}
-            onAccent={close}
           />
           <Separator className="my-2" />
           <Button

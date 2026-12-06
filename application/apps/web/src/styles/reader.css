@@ -864,6 +864,7 @@
 /* PDF pages use document white independently of the application theme. Text spans
    mirror PDF.js geometry; no PDF scripts, forms, links or embedded attachments run. */
 .pdf-reader {
+  position: relative;
   margin-top: 24px;
   min-width: 0;
 }
@@ -989,6 +990,94 @@
 }
 .app .pdf-file-info p {
   margin: 6px 0;
+}
+
+.reader-find-bar,
+.pdf-find-bar {
+  position: absolute;
+  top: 52px;
+  right: 16px;
+  z-index: var(--z-floating, 40);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  max-width: calc(100vw - 32px);
+  background: var(--studio-popup-solid);
+  color: var(--studio-ink);
+  border: 1px solid var(--studio-border-strong);
+  border-radius: var(--radius-control, 8px);
+  box-shadow: var(--studio-elevation-popover);
+}
+.reader-find-bar input,
+.pdf-find-bar input {
+  width: 180px;
+  max-width: 45vw;
+  min-width: 0;
+  height: 28px;
+  padding: 2px 8px;
+  font-size: 13px;
+  border: 1px solid var(--studio-control-border);
+  border-radius: var(--radius-xs, 5px);
+  background: var(--studio-control-fill);
+  color: var(--studio-ink);
+}
+.reader-find-bar .muted,
+.pdf-find-bar .muted {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.reader-pdf-zoom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.reader-pdf-zoom-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.reader-pdf-zoom-actions button,
+.pdf-controls .pdf-zoom-reset,
+.pdf-controls .pdf-continuous-toggle {
+  width: auto;
+  min-width: 28px;
+  padding: 3px 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  border-radius: var(--radius-xs, 5px);
+}
+.pdf-controls .pdf-continuous-toggle[aria-pressed="true"] {
+  background: var(--studio-accent-soft);
+  color: var(--studio-ink);
+}
+.pdf-continuous-list {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+.pdf-continuous-page {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+.pdf-page-placeholder {
+  width: 100%;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--studio-border);
+  background: var(--studio-surface-subtle);
+  color: var(--studio-muted);
+  font-size: 13px;
+}
+.reader-quick-colors {
+  padding-right: 4px;
+  border-right: 1px solid var(--studio-border);
+  margin-right: 2px;
 }
 
 }

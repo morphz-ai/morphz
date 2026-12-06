@@ -69,8 +69,8 @@ export function SettingsDialog({
   const [modelBusy, setModelBusy] = useState(false);
   const [connectionBusy, setConnectionBusy] = useState(false);
   const [notificationBusy, setNotificationBusy] = useState(false);
-  const [profileBusy, setProfileBusy] = useState(false);
-  const busy = modelBusy || connectionBusy || notificationBusy || profileBusy;
+  const [, setProfileBusy] = useState(false);
+  const busy = modelBusy || connectionBusy || notificationBusy;
   const content = useRef<HTMLDivElement>(null),
     closeButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {

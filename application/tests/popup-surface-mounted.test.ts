@@ -531,8 +531,10 @@ test(
           '[aria-label="外观设置面板"] button:has-text("鸢尾紫")',
         );
         assert.equal(accent.prefs?.accent, "iris");
-        assert.equal(panel(accent, "外观设置面板").open, false);
-        assert.equal(accent.active.label, "外观设置");
+        assert.equal(panel(accent, "外观设置面板").open, true);
+        const closed = await p.key("Escape");
+        assert.equal(panel(closed, "外观设置面板").open, false);
+        assert.equal(closed.active.label, "外观设置");
         await p.run("open", "用户菜单");
         for (const page of p.pages) {
           const widths = await page.evaluate(() => {

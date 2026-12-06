@@ -9,12 +9,14 @@ export default function ReaderPdf({
   page,
   ocr,
   line,
+  zoom = 1,
 }: {
   assetId: string;
   url?: string;
   page: number;
   ocr?: import("../../../packages/core/src/reader-ocr.js").ReadingOcr;
   line?: number;
+  zoom?: number;
 }) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null),
     [error, setError] = useState("");
@@ -58,10 +60,11 @@ export default function ReaderPdf({
         <p role="alert">{error}</p>
       ) : pdf ? (
         <PdfPage
-          key={`${assetId}:${page}:${width}`}
+          key={`${assetId}:${page}:${width}:${zoom}`}
           pdf={pdf}
           number={page}
           width={width}
+          zoom={zoom}
         />
       ) : (
         <p role="status">正在渲染原页…</p>

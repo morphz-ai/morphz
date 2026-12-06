@@ -232,18 +232,33 @@ export function ScriptStudio({
           </Button>
         )}
         <div className="script-location">
-          <h2
-            aria-label={library ? "剧本列表" : "当前剧本"}
-            title={
-              library
-                ? "剧本"
-                : `${production?.title ?? ""} · 归属项目：${contentOwnershipTitle(space)}`
-            }
-            tabIndex={-1}
-            data-script-focus-anchor={!item || library || undefined}
-          >
-            {library ? "剧本" : production?.title}
-          </h2>
+          {!library && production && item ? (
+            <h2>
+              <Button
+                unstyled
+                type="button"
+                className="script-title-link"
+                aria-label="当前剧本"
+                title={`${production.title} · 归属项目：${contentOwnershipTitle(space)}`}
+                onClick={() => choose(production.id)}
+              >
+                {production.title}
+              </Button>
+            </h2>
+          ) : (
+            <h2
+              aria-label={library ? "剧本列表" : "当前剧本"}
+              title={
+                library
+                  ? "剧本"
+                  : `${production?.title ?? ""} · 归属项目：${contentOwnershipTitle(space)}`
+              }
+              tabIndex={-1}
+              data-script-focus-anchor={!item || library || undefined}
+            >
+              {library ? "剧本" : production?.title}
+            </h2>
+          )}
           {!library && item && (
             <span
               className="script-item-location"
@@ -780,6 +795,35 @@ function ExportDialog({
         </p>
         <fieldset className="script-export-items">
           <legend>导出内容</legend>
+          {items.length > 0 && (
+            <div className="script-export-toolbar">
+              <span>
+                已选 {selected.size} / {eligible.size} 项
+              </span>
+              <div className="script-export-toolbar-actions">
+                <Button
+                  unstyled
+                  type="button"
+                  className="text-button"
+                  disabled={
+                    eligible.size === 0 || selected.size === eligible.size
+                  }
+                  onClick={() => setSelected(new Set(eligible))}
+                >
+                  全选
+                </Button>
+                <Button
+                  unstyled
+                  type="button"
+                  className="text-button"
+                  disabled={selected.size === 0}
+                  onClick={() => setSelected(new Set())}
+                >
+                  清空选择
+                </Button>
+              </div>
+            </div>
+          )}
           {items.map((item) => (
             <label key={item.id} className="script-checkbox">
               <Checkbox

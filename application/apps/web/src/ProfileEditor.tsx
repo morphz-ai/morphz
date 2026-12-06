@@ -869,7 +869,7 @@ export function ProfileEditor({
         </div>
       )}
       <span
-        className="personality-save-state profile-visually-hidden"
+        className="personality-save-state"
         role="status"
         aria-live="polite"
       >

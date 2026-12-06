@@ -14378,4 +14378,95 @@ button.needs-input::before,
   flex: 1 1 160px;
   min-width: 0;
 }
+.personality-save-state {
+  display: block;
+  margin-top: 4px;
+  min-height: 16px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+.app .personality-name-display:not(:disabled),
+.app .personality-detail-display:not(:disabled) {
+  position: relative;
+  border-radius: 6px;
+  transition: background-color 140ms ease;
+}
+@media (hover: hover) {
+  .app .personality-name-display:not(:disabled):hover,
+  .app .personality-detail-display:not(:disabled):hover {
+    background: color-mix(in srgb, var(--ink) 5%, transparent);
+  }
+  .app .personality-name-display:not(:disabled):hover::after,
+  .app .personality-detail-display:not(:disabled):hover::after {
+    content: "编辑";
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    color: var(--muted);
+    pointer-events: none;
+  }
+}
+.model-unsaved-hint {
+  display: block;
+  color: var(--studio-accent);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.model-discovered-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+.model-discovered-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.app .model-discovered-list button {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.app .model-discovered-list button:hover {
+  border-color: var(--studio-accent);
+  background: color-mix(in srgb, var(--studio-accent) 10%, transparent);
+}
+.app .primary-panel > .read-aloud-player {
+  margin-top: 8px;
+  margin-bottom: 4px;
+}
+.app .read-aloud-source-link {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--studio-accent);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  box-shadow: none;
+}
+.app .read-aloud-source-link:hover {
+  text-decoration: underline;
+}
+.workspace-search-extra {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hairline);
+}
 }

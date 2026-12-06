@@ -811,12 +811,16 @@ export function ReadAloudDialog({
   scope,
   title,
   source,
+  detached = false,
+  onOpenSource,
   onClose,
 }: {
   client: WorkspaceClient;
   scope: SpeechScope;
   title: string;
   source: string;
+  detached?: boolean;
+  onOpenSource?: () => void;
   onClose(): void;
 }) {
   const player = useRef<ReadAloud | null>(null);
@@ -956,6 +960,17 @@ export function ReadAloudDialog({
               {single && ` / ${state.duration ? time(state.duration) : "—:—"}`}
             </span>
           </div>
+          {detached && onOpenSource && (
+            <Button
+              unstyled
+              type="button"
+              className="read-aloud-source-link"
+              title={`回到《${title}》`}
+              onClick={onOpenSource}
+            >
+              正在朗读：{title}
+            </Button>
+          )}
           <Slider
             unstyled
             aria-label="朗读进度"

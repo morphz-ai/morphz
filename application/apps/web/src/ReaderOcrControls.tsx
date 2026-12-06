@@ -63,6 +63,8 @@ export function ReaderOcrControls({
     mounted = useRef(true);
   const currentScope = useRef(scope);
   currentScope.current = scope;
+  const currentIdentity = useRef(identityGeneration);
+  currentIdentity.current = identityGeneration;
   const running = !!status && ["loading", "recognizing"].includes(status.state);
   useObservedRead({
     scope: JSON.stringify([scope, status?.jobId ?? null]),
@@ -83,7 +85,7 @@ export function ReaderOcrControls({
       if (["complete", "cancelled", "failed"].includes(next.state)) {
         const owned =
           job.current?.scope === scope && job.current.id === next.jobId;
-        job.current = null;
+        if (job.current?.scope === scope) job.current = null;
         if (owned && next.state === "complete" && next.sectionId)
           onOpen(next.sectionId);
       }
@@ -102,27 +104,13 @@ export function ReaderOcrControls({
     );
     return () => {
       mounted.current = false;
-      if (job.current?.scope === scope) {
-        const jobId = job.current.id;
-        job.current = null;
-        void readOcr({ operation: "cancel", ...binding, jobId }).catch(
-          () => {},
-        );
-      }
     };
   }, [scope]);
-  useEffect(() => {
-    if (!active && job.current?.scope === scope)
-      void readOcr({
-        operation: "cancel",
-        ...binding,
-        jobId: job.current.id,
-      }).catch(() => {});
-  }, [active, scope]);
   async function start() {
     setBusy(true);
     setError("");
     const jobId = crypto.randomUUID();
+    const startIdentity = identityGeneration;
     job.current = { id: jobId, scope };
     try {
       const next = await readOcr({
@@ -133,10 +121,13 @@ export function ReaderOcrControls({
         download: !status?.installed,
         force: !!section.ocr,
       });
-      if (!mounted.current || currentScope.current !== scope) {
+      if (startIdentity !== currentIdentity.current) {
         void readOcr({ operation: "cancel", ...binding, jobId }).catch(
           () => {},
         );
+        return;
+      }
+      if (!mounted.current || currentScope.current !== scope) {
         return;
       }
       setStatus(next);
@@ -214,15 +205,18 @@ export function ReaderOcrControls({
             </span>
             <Button
               unstyled
-              onClick={() =>
+              onClick={() => {
+                const targetJobId = job.current?.id ?? status?.jobId;
+                if (!targetJobId) return;
+                job.current = null;
                 void readOcr({
                   operation: "cancel",
                   ...binding,
-                  jobId: status!.jobId!,
+                  jobId: targetJobId,
                 })
                   .then(setStatus)
-                  .catch((e) => setError(e.message))
-              }
+                  .catch((e) => setError(e.message));
+              }}
             >
               <Square />
               取消识别

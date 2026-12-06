@@ -47,6 +47,13 @@ import type { ScriptRun, ScriptComposeResult } from "./ScriptStudio.js";
 import {
   Button,
   Checkbox,
+  Dialog,
+  DialogBody,
+  DialogClose,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   Input,
   Select,
   TabsList,
@@ -371,8 +378,11 @@ function ScriptItemEditorView({
       setError((e as Error).message);
     }
   }
-  async function save() {
-    if (!editable || !dirty || saving.current) return;
+  const [pendingGenAfterSave, setPendingGenAfterSave] = useState<
+    ScriptGeneration["purpose"] | null
+  >(null);
+  async function save(): Promise<boolean> {
+    if (!editable || !dirty || saving.current) return false;
     const pinnedEditEpoch = editEpoch.current;
     const restoreFocus = captureFocusReturn();
     saving.current = true;
@@ -406,10 +416,11 @@ function ScriptItemEditorView({
       setConfirmedBase(next);
       if (editEpoch.current !== pinnedEditEpoch) {
         setNotice(`已保存 v${saved.revision}；本机新改动已保留，请核对版本。`);
-        return;
+        return true;
       }
       persist(next);
       setNotice(`已保存 v${saved.revision}`);
+      return true;
     } finally {
       saving.current = false;
       // This operation includes its exact-version reads, not only the command.
@@ -539,9 +550,21 @@ function ScriptItemEditorView({
         type="button"
         className="script-guide"
         aria-label={item.hasText ? "指导修改" : "生成正文"}
-        title={item.hasText ? "指导修改" : "生成正文"}
-        disabled={generationBlocked || item.status === "locked"}
-        onClick={() => setGeneration(item.hasText ? "rewrite" : "draft")}
+        title={
+          item.status === "locked"
+            ? "已锁稿，解锁后可修改"
+            : dirty && canWrite && !stale
+              ? "有未保存修改；点击可先保存再继续"
+              : item.hasText
+                ? "指导修改"
+                : "生成正文"
+        }
+        disabled={!canWrite || stale || item.status === "locked"}
+        onClick={() => {
+          const purpose = item.hasText ? "rewrite" : "draft";
+          if (dirty) setPendingGenAfterSave(purpose);
+          else setGeneration(purpose);
+        }}
       >
         <Sparkles />
         <span>{item.hasText ? "指导修改" : "生成正文"}</span>
@@ -613,7 +636,10 @@ function ScriptItemEditorView({
           ...studioOptions,
         ]}
       />
-      <small role="status" className="script-edit-status visually-hidden">
+      <small
+        role="status"
+        className={`script-edit-status${dirty || notice ? " is-visible" : " visually-hidden"}`}
+      >
         {item.status !== "draft" && <>{scriptStatusLabels[item.status]} · </>}v
         {item.revision}
         {dirty ? " · 本机未保存" : ""}
@@ -1372,6 +1398,57 @@ function ScriptItemEditorView({
           }}
         />
       )}
+      {pendingGenAfterSave && (
+        <Dialog
+          open
+          size="sm"
+          busy={savePending}
+          onClose={() => setPendingGenAfterSave(null)}
+          aria-labelledby="script-save-before-gen-title"
+        >
+          <DialogHeader>
+            <DialogTitle id="script-save-before-gen-title">
+              先保存当前修改再继续？
+            </DialogTitle>
+            <DialogClose
+              disabled={savePending}
+              onClick={() => setPendingGenAfterSave(null)}
+            />
+          </DialogHeader>
+          <DialogBody>
+            <DialogDescription>
+              AI 指导修改需要基于已保存版本。确认后将先保存当前文稿，再打开生成要求设置。
+            </DialogDescription>
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={savePending}
+              onClick={() => setPendingGenAfterSave(null)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={savePending}
+              onClick={() => {
+                const purpose = pendingGenAfterSave;
+                void action(async () => {
+                  const ok = await save();
+                  if (ok) {
+                    setPendingGenAfterSave(null);
+                    setGeneration(purpose);
+                  }
+                });
+              }}
+            >
+              {savePending ? "保存中…" : "保存并继续"}
+            </Button>
+          </DialogFooter>
+        </Dialog>
+      )}
       {sourceOpen && (
         <SourceDialog
           client={client}
@@ -1711,8 +1788,8 @@ function GenerationDialog({
         }}
       >
         <p>
-          固定「{target.title}」v{target.revision} · 剧本规范 v{p.revision}
-          ；全部上游依赖自动纳入并核对版本。
+          将基于已保存的「{target.title}」（v{target.revision}）与剧本设定（v
+          {p.revision}）进行{names[purpose]}，相关前文与设定会自动带上。
         </p>
         <label>
           本次要求
@@ -1766,8 +1843,8 @@ function GenerationDialog({
           </label>
         </div>
         <p className="script-hint">
-          材料上限 200 项 / 120000
-          字符；每个目标保存一份结果，最多执行一轮语义自审。可继续指导修改或回退版本；暂不支持单次费用硬限额。
+          单次参考材料上限 200 项（120000
+          字符）；生成结果会直接保存为新版本（最多执行一轮语义自审），不满意可继续修改或回退历史版本。提示：暂不支持单次费用硬限额。
         </p>
         {error && <p role="alert">{error}</p>}
         <footer>

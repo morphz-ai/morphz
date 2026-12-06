@@ -176,7 +176,7 @@ import {
 } from "./ReadingContext.js";
 import { SearchDocuments } from "./LibraryDialogs.js";
 import { UnderstandingPanel } from "./UnderstandingPanel.js";
-import { SpeechDialog } from "./SpeechDialog.js";
+import { ReadAloudDialog, SpeechDialog } from "./SpeechDialog.js";
 import { CaptureDialog } from "./CaptureDialog.js";
 import { MessageAttachments } from "./MessageAttachments.js";
 import type { BrowserView } from "./desktop.js";
@@ -476,7 +476,17 @@ function WorkspaceApp({
       null,
     ),
     [creating, setCreating] = useState<"document" | "project" | null>(null),
-    [sending, setSending] = useState(false);
+    [sending, setSending] = useState(false),
+    [readAloud, setReadAloud] = useState<{
+      scope: { projectId: string; artifactId: string; revision: number };
+      text: string;
+      title: string;
+      requestId: number;
+    } | null>(null);
+  const readAloudSeq = useRef(0);
+  useEffect(() => {
+    setReadAloud(null);
+  }, [client.boot?.csrfToken]);
   const notice = host.persistenceNotice || privateNotice;
   function setNotice(message: string) {
     if (!origin.isActive()) return;
@@ -3137,6 +3147,28 @@ function WorkspaceApp({
             data-input-pinned={inputPinned || undefined}
             data-dialogue-canvas={dialogueCanvas || undefined}
           >
+            {readAloud && (
+              <ReadAloudDialog
+                key={`${readAloud.scope.artifactId}:${readAloud.scope.revision}:${readAloud.requestId}`}
+                client={client}
+                scope={readAloud.scope}
+                title={readAloud.title}
+                source={readAloud.text}
+                detached={
+                  applicationWorkspaceOpen ||
+                  cognitiveView.requested ||
+                  !artifact ||
+                  artifact.id !== readAloud.scope.artifactId
+                }
+                onOpenSource={() => {
+                  void openUser(
+                    readAloud.scope.artifactId,
+                    readAloud.scope.revision,
+                  );
+                }}
+                onClose={() => setReadAloud(null)}
+              />
+            )}
             <main
               ref={main}
               className={
@@ -3333,6 +3365,12 @@ function WorkspaceApp({
                       }}
                       initialRevision={prefs.artifactRevision}
                       initialPage={prefs.artifactPage}
+                      onReadAloud={(req) =>
+                        setReadAloud({
+                          ...req,
+                          requestId: ++readAloudSeq.current,
+                        })
+                      }
                       onSelect={selectArtifactQuote}
                     />
                   ) : prefs.view === "inbox" ? (

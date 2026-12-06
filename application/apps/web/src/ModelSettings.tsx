@@ -72,6 +72,9 @@ export function ModelSettings({
   const [polling, setPolling] = useState(true);
   const [callback, setCallback] = useState("");
   const [discovered, setDiscovered] = useState<string[]>([]);
+  const [defaultFilter, setDefaultFilter] = useState("");
+  const [accountModelFilter, setAccountModelFilter] = useState("");
+  const [discoveredFilter, setDiscoveredFilter] = useState("");
   const [api, setApi] = useState({
     requestId: crypto.randomUUID(),
     label: "",
@@ -213,6 +216,7 @@ export function ModelSettings({
   function editAccount(next: ModelSettingsSnapshot, id: string) {
     const found = next.accounts.find((a) => a.id === id);
     setAccountId(id);
+    setAccountModelFilter("");
     setSelected(found?.models.filter((m) => m.enabled).map((m) => m.id) ?? []);
     setView("models");
   }
@@ -252,16 +256,20 @@ export function ModelSettings({
         return;
       }
       let seconds = login!.pollSeconds;
-      const result = await run(async (signal) => {
-        const result = await update(
-          { action: "oauth-poll", loginId: login!.loginId },
-          signal,
-        );
-        if (result.kind === "saved" && result.accountId)
-          await finishLogin(result.accountId, signal);
-        if (result.kind === "pending") seconds = result.retrySeconds;
-        return result;
-      }, false);
+      const result = await run(
+        async (signal) => {
+          const result = await update(
+            { action: "oauth-poll", loginId: login!.loginId },
+            signal,
+          );
+          if (result.kind === "saved" && result.accountId)
+            await finishLogin(result.accountId, signal);
+          if (result.kind === "pending") seconds = result.retrySeconds;
+          return result;
+        },
+        false,
+        false,
+      );
       if (stopped) return;
       if (!result) {
         setPolling(false);
@@ -299,6 +307,7 @@ export function ModelSettings({
       model: "",
     });
     setDiscovered([]);
+    setDiscoveredFilter("");
   };
   const readConnection = (id: string) =>
     run(
@@ -396,6 +405,16 @@ export function ModelSettings({
               }}
               className="model-default-form"
             >
+              {snapshot.catalog.options.length > 8 && (
+                <Input
+                  type="search"
+                  aria-label="筛选默认模型"
+                  placeholder="按名称或 ID 筛选模型…"
+                  value={defaultFilter}
+                  disabled={busy}
+                  onChange={(e) => setDefaultFilter(e.target.value)}
+                />
+              )}
               <label>
                 默认模型
                 <Select
@@ -410,11 +429,20 @@ export function ModelSettings({
                       {model ? "当前模型不可用" : "尚无可用模型"}
                     </option>
                   )}
-                  {snapshot.catalog.options.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {modelLabel(m)}
-                    </option>
-                  ))}
+                  {snapshot.catalog.options
+                    .filter((m) => {
+                      const q = defaultFilter.trim().toLocaleLowerCase();
+                      if (!q || m.id === model) return true;
+                      return (
+                        m.id.toLocaleLowerCase().includes(q) ||
+                        modelLabel(m).toLocaleLowerCase().includes(q)
+                      );
+                    })
+                    .map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {modelLabel(m)}
+                      </option>
+                    ))}
                 </Select>
               </label>
               <Button
@@ -425,6 +453,11 @@ export function ModelSettings({
               >
                 设为默认
               </Button>
+              {model && model !== snapshot.catalog.current && (
+                <small className="model-unsaved-hint">
+                  已选新默认模型，点击「设为默认」后生效。
+                </small>
+              )}
               <small className="muted">
                 新消息默认使用此模型，也可在输入框中单独选择。
               </small>
@@ -476,7 +509,7 @@ export function ModelSettings({
                   ref={refreshButton}
                   className="icon-button"
                   disabled={busy}
-                  onClick={() => void run(load)}
+                  onClick={() => void run(load, true, false)}
                   aria-label="刷新模型设置"
                   title="刷新模型设置"
                 >
@@ -659,7 +692,7 @@ export function ModelSettings({
                       unstyled
                       className="secondary-action"
                       disabled={busy}
-                      onClick={() => void run(load)}
+                      onClick={() => void run(load, true, false)}
                     >
                       重试
                     </Button>
@@ -821,6 +854,49 @@ export function ModelSettings({
                     <option key={m} value={m} />
                   ))}
                 </datalist>
+                {discovered.length > 0 && (
+                  <div className="model-discovered-box">
+                    {discovered.length > 8 && (
+                      <Input
+                        type="search"
+                        aria-label="筛选读取到的模型"
+                        placeholder="筛选读取到的模型…"
+                        value={discoveredFilter}
+                        disabled={busy}
+                        onChange={(e) => setDiscoveredFilter(e.target.value)}
+                      />
+                    )}
+                    <div
+                      className="model-discovered-list"
+                      role="group"
+                      aria-label="已读取到的模型"
+                    >
+                      {discovered
+                        .filter((m) =>
+                          discoveredFilter.trim()
+                            ? m
+                                .toLocaleLowerCase()
+                                .includes(
+                                  discoveredFilter.trim().toLocaleLowerCase(),
+                                )
+                            : true,
+                        )
+                        .slice(0, 40)
+                        .map((m) => (
+                          <Button
+                            unstyled
+                            type="button"
+                            key={m}
+                            aria-pressed={api.model === m}
+                            disabled={busy}
+                            onClick={() => setApi({ ...api, model: m })}
+                          >
+                            {m}
+                          </Button>
+                        ))}
+                    </div>
+                  </div>
+                )}
                 <small className="muted">
                   凭据由运行服务保存，不会放进对话。保存配置不会发起模型推理。
                 </small>
@@ -831,25 +907,30 @@ export function ModelSettings({
                     className="secondary-action"
                     disabled={busy || !api.baseUrl.trim() || !api.apiKey.trim()}
                     onClick={() =>
-                      void run(async (signal) => {
-                        const result = await update(
-                          {
-                            action: "discover",
-                            protocol: api.protocol,
-                            baseUrl: api.baseUrl,
-                            apiKey: api.apiKey,
-                          },
-                          signal,
-                        );
-                        if (result.kind === "discovered") {
-                          setDiscovered(result.models);
-                          setNotice(
-                            result.models.length
-                              ? `已读取 ${result.models.length} 个模型，请在模型框中选择。`
-                              : "服务未返回模型列表，可以直接填写模型 ID。",
+                      void run(
+                        async (signal) => {
+                          const result = await update(
+                            {
+                              action: "discover",
+                              protocol: api.protocol,
+                              baseUrl: api.baseUrl,
+                              apiKey: api.apiKey,
+                            },
+                            signal,
                           );
-                        }
-                      })
+                          if (result.kind === "discovered") {
+                            setDiscovered(result.models);
+                            setDiscoveredFilter("");
+                            setNotice(
+                              result.models.length
+                                ? `已读取 ${result.models.length} 个模型，可在下方点选或输入。`
+                                : "服务未返回模型列表，可以直接填写模型 ID。",
+                            );
+                          }
+                        },
+                        true,
+                        false,
+                      )
                     }
                   >
                     读取模型
@@ -1043,24 +1124,39 @@ export function ModelSettings({
             {!account.models.length && (
               <p>尚未读取模型，请点击「读取并测试」。</p>
             )}
+            {account.models.length > 8 && (
+              <Input
+                type="search"
+                aria-label="筛选账号模型"
+                placeholder="筛选模型名称或 ID…"
+                value={accountModelFilter}
+                disabled={busy}
+                onChange={(e) => setAccountModelFilter(e.target.value)}
+              />
+            )}
             <div className="model-enabled-list">
-              {account.models.map((m) => (
-                <label key={m.id}>
-                  <Checkbox
-                    unstyled
-                    disabled={busy}
-                    checked={selected.includes(m.id)}
-                    onChange={(e) =>
-                      setSelected(
-                        e.target.checked
-                          ? [...selected, m.id]
-                          : selected.filter((id) => id !== m.id),
-                      )
-                    }
-                  />
-                  <span title={m.id}>{m.id}</span>
-                </label>
-              ))}
+              {account.models
+                .filter((m) => {
+                  const q = accountModelFilter.trim().toLocaleLowerCase();
+                  return !q || m.id.toLocaleLowerCase().includes(q);
+                })
+                .map((m) => (
+                  <label key={m.id}>
+                    <Checkbox
+                      unstyled
+                      disabled={busy}
+                      checked={selected.includes(m.id)}
+                      onChange={(e) =>
+                        setSelected(
+                          e.target.checked
+                            ? [...selected, m.id]
+                            : selected.filter((id) => id !== m.id),
+                        )
+                      }
+                    />
+                    <span title={m.id}>{m.id}</span>
+                  </label>
+                ))}
             </div>
             <div className="dialog-actions">
               <Button
