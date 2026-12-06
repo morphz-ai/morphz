@@ -4,7 +4,9 @@ import "./globals.css";
 import "./clean-theme.css";
 import "./motion.css";
 import "./brand-motion.css";
+import { LocaleLangSync } from "./components/LocaleLangSync";
 import { SiteMotion } from "./components/SiteMotion";
+import { DEFAULT_OG_IMAGE, SITE_ORIGIN } from "@/lib/seo";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -16,36 +18,34 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-const canonicalOrigin = new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "https://morphz.ai");
-const themeInitScript = `try{const t=localStorage.getItem("morphz-theme");if(t==="light"||t==="dark"){document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t}}catch{}`;
+const canonicalOrigin = new URL(SITE_ORIGIN);
+const themeInitScript = `try{const t=localStorage.getItem("morphz-theme");if(t==="light"||t==="dark"){document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t}const p=location.pathname;if(p==="/en"||p.startsWith("/en/"))document.documentElement.lang="en"}catch{}`;
 
 export const metadata: Metadata = {
   metadataBase: canonicalOrigin,
-  title: { default: "Morphz — One Agent. Many Objectives. Advancing in Parallel.", template: "%s · Morphz" },
-  description: "Morphz is an open-source agent for long-running, concurrent work, built on persistent cognitive state, multiplexed Session I/O, durable scheduling, and governed execution.",
+  title: { default: "Morphz — Structured Context Runtime for Durable Agents", template: "%s · Morphz" },
+  description: "Morphz is an open-source Rust Structured Context Runtime for durable agents: context transactions, concurrent scheduling, native OS sandboxes, and pluggable model routing.",
   icons: {
     icon: [
       { url: "/brand/morphz-favicon-cyan-32.png", type: "image/png", sizes: "32x32" },
       { url: "/brand/morphz-favicon-cyan.svg", type: "image/svg+xml", sizes: "any" },
     ],
+    apple: [
+      { url: "/brand/morphz-mark-cyan-256.png", type: "image/png", sizes: "256x256" },
+    ],
   },
   openGraph: {
     type: "website",
     siteName: "Morphz",
-    title: "Morphz — One Agent. Many Objectives. Advancing in Parallel.",
-    description: "An open-source agent for long-running, concurrent work, built on persistent cognitive state, multiplexed Session I/O, durable scheduling, and governed execution.",
-    images: [{
-      url: "/brand/og-cyan-v2.png",
-      width: 1731,
-      height: 909,
-      alt: "Morphz — Autonomous context maintenance. Concurrent scheduling. Governed execution.",
-    }],
+    title: "Morphz — Structured Context Runtime for Durable Agents",
+    description: "Open-source Rust Structured Context Runtime for durable agents: context transactions, concurrent scheduling, native OS sandboxes, and pluggable model routing.",
+    images: [DEFAULT_OG_IMAGE],
   },
   twitter: {
     card: "summary_large_image",
-    title: "Morphz — One Agent. Many Objectives. Advancing in Parallel.",
-    description: "An open-source agent for long-running, concurrent work, built on persistent cognitive state, multiplexed Session I/O, durable scheduling, and governed execution.",
-    images: ["/brand/og-cyan-v2.png"],
+    title: "Morphz — Structured Context Runtime for Durable Agents",
+    description: "Open-source Rust Structured Context Runtime for durable agents: context transactions, concurrent scheduling, native OS sandboxes, and pluggable model routing.",
+    images: [DEFAULT_OG_IMAGE.url],
   },
 };
 
@@ -57,11 +57,13 @@ export default function RootLayout({
   return (
     <html lang="zh-CN" suppressHydrationWarning>
       <head>
+        <link rel="alternate" type="text/plain" href="/llms.txt" title="LLMs.txt" />
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
       <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased`}
+        className={`${geistSans.variable} ${geistMono.variable}`}
       >
+        <LocaleLangSync />
         <SiteMotion />
         {children}
       </body>

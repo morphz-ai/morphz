@@ -3,23 +3,6 @@
 import { useEffect } from "react";
 
 const revealSelector = [
-  ".home-hero__copy > *",
-  ".home-hero__preview",
-  ".home-demo__copy > *",
-  ".home-demo__frame",
-  ".home-section-heading > *",
-  ".home-capability-domain",
-  ".home-capability-domain__intro > *",
-  ".home-capability-domain__points > section",
-  ".home-mechanism__copy > *",
-  ".home-mechanism__steps > article",
-  ".home-cognitive-os > *",
-  ".home-cognitive-os__conclusion > *",
-  ".home-run__copy > *",
-  ".home-run__command",
-  ".home-evidence__links > a",
-  ".home-docs > h2",
-  ".home-docs > div > a",
   ".blog-index__header > *",
   ".blog-card",
   ".blog-article__header > *",
@@ -50,15 +33,6 @@ const revealSelector = [
   ".site-footer > *",
 ].join(",");
 
-const parallaxSelector = [
-  ".home-hero__preview",
-  ".home-capability-domain__signature",
-  ".home-capability-domain__points > section",
-  ".home-mechanism__steps",
-  ".home-cognitive-os__proof",
-  ".project-page__statement",
-].join(",");
-
 function siblingOrder(element: HTMLElement): number {
   const parent = element.parentElement;
   if (!parent) return 0;
@@ -79,8 +53,14 @@ export function SiteMotion() {
     if (typeof IntersectionObserver === "undefined" || typeof MutationObserver === "undefined") return;
 
     const observed = new WeakSet<Element>();
-    const parallaxElements = new Set<HTMLElement>();
     let frame = 0;
+    let registerFrame = 0;
+    let cachedScrollable = 1;
+
+    const measureViewport = () => {
+      const viewportHeight = window.innerHeight || 1;
+      cachedScrollable = Math.max((document.documentElement.scrollHeight || viewportHeight) - viewportHeight, 1);
+    };
 
     const intersection = new IntersectionObserver((entries) => {
       for (const entry of entries) {
@@ -94,49 +74,9 @@ export function SiteMotion() {
 
     const updateMotion = () => {
       frame = 0;
-      const viewportHeight = window.innerHeight || 1;
-      const scrollable = Math.max(document.documentElement.scrollHeight - viewportHeight, 1);
-      root.style.setProperty("--page-scroll-progress", String(Math.min(window.scrollY / scrollable, 1)));
-      root.classList.toggle("site-has-scrolled", window.scrollY > 12);
-
-      for (const element of parallaxElements) {
-        if (!element.isConnected) {
-          parallaxElements.delete(element);
-          continue;
-        }
-        const bounds = element.getBoundingClientRect();
-        const progress = Math.max(0, Math.min(1, (viewportHeight - bounds.top) / (viewportHeight + bounds.height)));
-        const visibleProgress = Math.max(0, Math.min(1, (viewportHeight - bounds.top) / Math.max(bounds.height * 0.8, 1)));
-        const motionProgress = element.matches(".home-mechanism__steps") ? visibleProgress : progress;
-        const shift = (1 - progress) * 54;
-        const signatureSpread = (1 - progress) * Math.min(72, window.innerWidth * 0.075);
-        element.style.setProperty("--motion-progress", motionProgress.toFixed(4));
-        element.style.setProperty("--motion-shift", `${shift.toFixed(2)}px`);
-        element.style.setProperty("--motion-y", `${((progress - 0.5) * -18).toFixed(2)}px`);
-
-        if (element.matches(".home-capability-domain__signature")) {
-          const domain = element.closest<HTMLElement>(".home-capability-domain");
-          const rawSignatureProgress = Math.max(0, Math.min(1, (progress - 0.03) / 0.44));
-          const signatureProgress = rawSignatureProgress * rawSignatureProgress * (3 - 2 * rawSignatureProgress);
-          element.style.setProperty("--signature-progress", signatureProgress.toFixed(4));
-
-          if (domain?.classList.contains("home-capability-domain--maintenance")) {
-            element.style.setProperty("--signature-left-x", `${(-signatureSpread).toFixed(2)}px`);
-            element.style.setProperty("--signature-right-x", `${signatureSpread.toFixed(2)}px`);
-            element.style.setProperty("--signature-left-y", "0px");
-            element.style.setProperty("--signature-right-y", "0px");
-          }
-        }
-
-        if (element.matches(".home-capability-domain__points > section")) {
-          const order = siblingOrder(element);
-          const direction = order % 2 === 0 ? -1 : 1;
-          const drift = (progress - 0.5) * 14 * direction;
-          const accentScale = Math.min(progress * 1.8, 1);
-          element.style.setProperty("--card-drift", `${drift.toFixed(2)}px`);
-          element.style.setProperty("--card-accent-scale", accentScale.toFixed(4));
-        }
-      }
+      const scrollY = window.scrollY || 0;
+      root.style.setProperty("--page-scroll-progress", String(Math.min(scrollY / cachedScrollable, 1)));
+      root.classList.toggle("site-has-scrolled", scrollY > 12);
     };
 
     const requestUpdate = () => {
@@ -144,7 +84,14 @@ export function SiteMotion() {
       frame = window.requestAnimationFrame(updateMotion);
     };
 
+    const onResize = () => {
+      measureViewport();
+      requestUpdate();
+    };
+
     const register = () => {
+      registerFrame = 0;
+      measureViewport();
       document.querySelectorAll<HTMLElement>(revealSelector).forEach((element) => {
         // Reading content must remain available without any animation callback.
         if (element.closest(".blog-article__layout, .doc-prose")) return;
@@ -155,32 +102,26 @@ export function SiteMotion() {
         intersection.observe(element);
       });
 
-      document.querySelectorAll<HTMLElement>(".home-capability-domain__signature").forEach((element) => {
-        if (observed.has(element)) return;
-        observed.add(element);
-        intersection.observe(element);
-      });
-
-      document.querySelectorAll<HTMLElement>(parallaxSelector).forEach((element) => {
-        parallaxElements.add(element);
-      });
-
       root.classList.add("motion-ready");
       requestUpdate();
     };
 
-    const mutations = new MutationObserver(() => window.requestAnimationFrame(register));
+    const mutations = new MutationObserver(() => {
+      if (registerFrame) return;
+      registerFrame = window.requestAnimationFrame(register);
+    });
     mutations.observe(document.body, { childList: true, subtree: true });
     register();
     window.addEventListener("scroll", requestUpdate, { passive: true });
-    window.addEventListener("resize", requestUpdate);
+    window.addEventListener("resize", onResize);
 
     return () => {
       intersection.disconnect();
       mutations.disconnect();
       window.removeEventListener("scroll", requestUpdate);
-      window.removeEventListener("resize", requestUpdate);
+      window.removeEventListener("resize", onResize);
       if (frame) window.cancelAnimationFrame(frame);
+      if (registerFrame) window.cancelAnimationFrame(registerFrame);
       root.classList.remove("motion-ready", "site-has-scrolled");
       root.style.removeProperty("--page-scroll-progress");
     };

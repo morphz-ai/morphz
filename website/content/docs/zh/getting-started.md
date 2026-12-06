@@ -14,7 +14,7 @@ Morphz 以预编译的原生二进制交付，控制台嵌入在主程序中。�
 - 可访问至少一个模型服务；
 - 对当前工作目录具有读写权限。
 
-Linux 上的本地命令执行还需要 Bubblewrap，并且系统需要允许非特权用户命名空间。安装器会检查这项边界，并在环境未就绪时给出处理提示。安装操作系统软件包可能需要管理员权限；Morphz 程序本身不需要。
+Linux 上执行受隔离的本地命令需要由管理员安装 Morphz 隔离服务（基于 Bubblewrap 与 AppArmor 策略，详见校验归档中的 `linux-sandbox/INSTALL.md`）；仅安装 Bubblewrap 本身并不足够。Morphz 主程序本身安装到用户目录，不要求管理员权限。
 
 ## 一条命令安装
 
@@ -28,6 +28,7 @@ Windows PowerShell：
 
 ```powershell
 irm https://morphz.ai/install.ps1 | iex
+morphz setup
 ```
 
 安装器会显示检测、下载、校验、安装与命令路径配置的进度，从 GitHub Releases 下载对应归档并校验 SHA-256，然后安装到用户目录，不要求 root 权限。`setup` 参数会让安装器直接进入设置向导；后续新终端可直接运行 `morphz`。
@@ -73,9 +74,9 @@ morphz doctor
 
 然后在控制台的“模型服务”页面对已添加账号执行实测。登录状态确认凭证已经保存；账号实测会进一步确认所用账号、物理模型和真实请求路径，并显示耗时或错误。
 
-## 开始第一次对话
+## 开始第一次对话或启动服务
 
-直接启动交互界面：
+直接在终端界面（TUI）中开始交互：
 
 ```bash
 morphz
@@ -87,7 +88,15 @@ morphz
 morphz 请检查当前项目并说明你能访问哪些内容
 ```
 
-控制台显示模型正文后，模型链路验证完成，Morphz 已准备好开始工作。若页面只有用户消息，请保留当前会话并按照[运维与故障排查](/docs/operations)定位模型请求路径。
+若希望通过内置 Web 控制台查看认知上下文、线程与模型实测，或对外提供 HTTP / WebSocket 契约（默认监听 `http://127.0.0.1:18804`），可运行：
+
+```bash
+morphz dashboard
+# 或启动常驻 HTTP / WebSocket 服务
+morphz serve
+```
+
+终端或控制台显示模型正文后，模型链路验证完成，Morphz 已准备好开始工作。若会话中只有用户消息，请保留当前会话并按照[运维与故障排查](/docs/operations)定位模型请求路径。
 
 ## 从源码构建
 
@@ -101,6 +110,7 @@ cargo build --release
 
 ## 下一步
 
+- 阅读[HTTP / WebSocket 与 SDK 集成](/docs/api-and-sdk)，通过标准接口、TypeScript / Rust SDK 或宿主工具清单接入现有系统；
 - 阅读[核心概念](/docs/core-concepts)，理解认知上下文与会话的区别；
 - 阅读[会话与并发工作](/docs/sessions-and-concurrency)，理解共享认知上的多条工作线；
 - 阅读[认知应用、领域程序与 Yao](/docs/cognitive-applications)，为目标绑定领域工作方法；

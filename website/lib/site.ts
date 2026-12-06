@@ -7,6 +7,9 @@ export const SITE_LINKS = {
   standards: "https://github.com/morphz-ai/morphz/tree/main/docs/standards",
   research:
     "https://github.com/morphz-ai/morphz/tree/main/docs/research/paper_evaluation",
+  me07Report:
+    "https://github.com/morphz-ai/morphz/blob/main/docs/research/paper_evaluation/artifacts/me07_public_agent_systems_formal_one_run_20260827/README.md",
+  newvar: "https://newvar.ai",
 } as const;
 
 export function sitePath(locale: Locale, path: string): string {

@@ -2,8 +2,9 @@ import Link from "next/link";
 import type { Locale } from "@/lib/docs";
 import { onlineExperiencePublished } from "@/lib/public-experience";
 import { sitePath, SITE_LINKS } from "@/lib/site";
-import { ThemeToggle } from "./ThemeToggle";
 import { BrandMark } from "./BrandMark";
+import { MobileMenuController } from "./MobileMenuController";
+import { ThemeToggle } from "./ThemeToggle";
 
 const copy = {
   zh: {
@@ -18,8 +19,10 @@ const copy = {
     languageShort: "EN",
     home: "Morphz 首页",
     navigation: "主要导航",
+    mobileNav: "移动端导航",
     menu: "导航",
     theme: "切换明暗主题",
+    skip: "跳至正文",
   },
   en: {
     experience: "Product",
@@ -33,19 +36,25 @@ const copy = {
     languageShort: "CN",
     home: "Morphz home",
     navigation: "Primary navigation",
+    mobileNav: "Mobile navigation",
     menu: "Menu",
     theme: "Toggle color theme",
+    skip: "Skip to main content",
   },
 } as const;
+
+export type HeaderSection = "product" | "blog" | "paper" | "standards" | "docs" | "download";
 
 export function SiteHeader({
   locale,
   otherLanguageHref,
   immersive = false,
+  activeSection,
 }: {
   locale: Locale;
   otherLanguageHref?: string;
   immersive?: boolean;
+  activeSection?: HeaderSection;
 }) {
   const t = copy[locale];
   const home = sitePath(locale, "/");
@@ -56,44 +65,66 @@ export function SiteHeader({
   const docs = sitePath(locale, "/docs");
   const download = sitePath(locale, "/download");
   const otherLanguage = otherLanguageHref ?? (locale === "zh" ? "/en" : "/");
-  const navigation = [
-    ...(onlineExperiencePublished() ? [[experience, t.experience] as const] : []),
-    [essay, t.essay],
-    [paper, t.paper],
-    [standards, t.standards],
-    [docs, t.docs],
-    [download, t.download],
-  ] as const;
+  const navigation: readonly (readonly [HeaderSection, string, string])[] = [
+    ...(onlineExperiencePublished() ? [["product", experience, t.experience] as const] : []),
+    ["blog", essay, t.essay],
+    ["paper", paper, t.paper],
+    ["standards", standards, t.standards],
+    ["docs", docs, t.docs],
+    ["download", download, t.download],
+  ];
 
   return (
-    <header className={`site-header${immersive ? " site-header--immersive" : ""}`}>
-      <div className="site-header__inner">
-        <Link className="brand" href={home} aria-label={t.home}>
-          <BrandMark />
-          <span className="brand__name">Morphz</span>
-        </Link>
+    <>
+      <a className="skip-link" href="#main-content">{t.skip}</a>
+      <header className={`site-header${immersive ? " site-header--immersive" : ""}`}>
+        <div className="site-header__inner">
+          <Link className="brand" href={home} aria-label={t.home}>
+            <BrandMark />
+            <span className="brand__name">Morphz</span>
+          </Link>
 
-        <nav className="site-nav" aria-label={t.navigation}>
-          {navigation.map(([href, label]) => <Link href={href} key={href}>{label}</Link>)}
-          <a href={SITE_LINKS.source}>{t.source}</a>
-        </nav>
-
-        <details className="site-menu">
-          <summary aria-label={t.menu}>
-            <span className="site-menu__label">{t.menu}</span>
-            <span className="site-menu__icon" aria-hidden="true"><i /><i /><i /></span>
-          </summary>
-          <nav className="site-menu__panel" aria-label={t.navigation}>
-            {navigation.map(([href, label]) => <Link href={href} key={href}>{label}</Link>)}
-            <a href={SITE_LINKS.source}>{t.source}<span aria-hidden="true">↗</span></a>
+          <nav className="site-nav" aria-label={t.navigation}>
+            {navigation.map(([key, href, label]) => (
+              <Link
+                aria-current={activeSection === key ? "page" : undefined}
+                data-active={activeSection === key ? "true" : undefined}
+                href={href}
+                key={href}
+              >
+                {label}
+              </Link>
+            ))}
+            <a href={SITE_LINKS.source}>{t.source}</a>
           </nav>
-        </details>
 
-        <div className="site-header__meta">
-          <ThemeToggle label={t.theme} />
-          <Link className="language-switch" href={otherLanguage} aria-label={t.language}>{t.languageShort}</Link>
+          <details className="site-menu">
+            <summary aria-label={t.menu}>
+              <span className="site-menu__label">{t.menu}</span>
+              <span className="site-menu__icon" aria-hidden="true"><i /><i /><i /></span>
+            </summary>
+            <nav className="site-menu__panel" aria-label={t.mobileNav}>
+              {navigation.map(([key, href, label]) => (
+                <Link
+                  aria-current={activeSection === key ? "page" : undefined}
+                  data-active={activeSection === key ? "true" : undefined}
+                  href={href}
+                  key={href}
+                >
+                  {label}
+                </Link>
+              ))}
+              <a href={SITE_LINKS.source}>{t.source}<span aria-hidden="true">↗</span></a>
+            </nav>
+          </details>
+
+          <div className="site-header__meta">
+            <ThemeToggle label={t.theme} />
+            <Link className="language-switch" href={otherLanguage} aria-label={t.language}>{t.languageShort}</Link>
+          </div>
         </div>
-      </div>
-    </header>
+      </header>
+      <MobileMenuController />
+    </>
   );
 }

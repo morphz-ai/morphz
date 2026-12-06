@@ -9,6 +9,7 @@ const labels = {
 } as const;
 
 function copyWithSelection(value: string) {
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const input = document.createElement("textarea");
   input.value = value;
   input.setAttribute("readonly", "");
@@ -18,12 +19,13 @@ function copyWithSelection(value: string) {
   input.select();
   const copied = document.execCommand("copy");
   input.remove();
+  previousFocus?.focus({ preventScroll: true });
   return copied;
 }
 
 export function CopyCommand({ command, locale, platform }: { command: string; locale: Locale; platform: string }) {
   const text = labels[locale];
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const [feedback, setFeedback] = useState<{ kind: "copied" | "failed"; command: string } | null>(null);
   const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => () => {
@@ -44,23 +46,30 @@ export function CopyCommand({ command, locale, platform }: { command: string; lo
       copied = copyWithSelection(command);
     }
 
-    setState(copied ? "copied" : "failed");
+    setFeedback({ kind: copied ? "copied" : "failed", command });
     if (resetTimer.current) clearTimeout(resetTimer.current);
-    resetTimer.current = setTimeout(() => setState("idle"), 1800);
+    resetTimer.current = setTimeout(() => setFeedback(null), 1800);
   };
 
+  const state: "idle" | "copied" | "failed" =
+    feedback && feedback.command === command ? feedback.kind : "idle";
   const label = state === "copied" ? text.copied : state === "failed" ? text.failed : text.copy;
 
   return (
-    <button
-      className="platform-command__copy"
-      type="button"
-      onClick={copy}
-      aria-label={`${text.copy} ${platform} ${locale === "zh" ? "安装命令" : "installation command"}`}
-      data-state={state}
-    >
-      <span className="platform-command__copy-icon" aria-hidden="true" />
-      <span aria-live="polite">{label}</span>
-    </button>
+    <>
+      <button
+        className="platform-command__copy"
+        type="button"
+        onClick={copy}
+        aria-label={state === "idle" ? `${text.copy} ${platform}` : `${label} ${platform}`}
+        data-state={state}
+      >
+        <span className="platform-command__copy-icon" aria-hidden="true" />
+        <span>{label}</span>
+      </button>
+      <span className="sr-only" role="status" aria-live="polite">
+        {state === "idle" ? "" : `${label} ${platform}`}
+      </span>
+    </>
   );
 }

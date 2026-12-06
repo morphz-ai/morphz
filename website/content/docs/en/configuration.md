@@ -90,7 +90,7 @@ url_env = "MORPHZ_POSTGRES_URL"
 max_connections = 16
 ```
 
-Merely setting `MORPHZ_POSTGRES_URL` does not switch the physical store. ContextDB is the default cognitive authority. `legacy` is available only as an explicit migration-compatibility fallback. Startup never migrates cognitive authority implicitly; an operator must request migration.
+Merely setting `MORPHZ_POSTGRES_URL` does not switch the physical store. ContextDB (`context_db`) is the only supported cognitive store; `legacy` has been retired. Migrate any legacy database offline before starting Morphz, as startup never migrates legacy cognitive stores implicitly.
 
 Full background-command output is archived under `~/.morphz/artifacts` by default, independently of the directory from which Morphz starts. A trusted user configuration may select another absolute location:
 

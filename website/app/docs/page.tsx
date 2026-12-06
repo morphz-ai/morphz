@@ -1,9 +1,14 @@
 import type { Metadata } from "next";
+import { buildPageMetadata } from "@/lib/seo";
 import { DocsIndex } from "../components/DocsShell";
 
-export const metadata: Metadata = {
-  title: "文档",
-  description: "Morphz 中文文档：入门、概念、指南、运维与参考。",
-  alternates: { canonical: "/docs", languages: { "zh-CN": "/docs", en: "/en/docs" } },
-};
-export default function DocsPage() { return <DocsIndex locale="zh" />; }
+export const metadata: Metadata = buildPageMetadata({
+  locale: "zh",
+  basePath: "/docs",
+  title: "产品文档",
+  description: "Morphz 中文产品文档：快速开始、核心概念、集成接入、运维排障与 CLI 参考。",
+});
+
+export default function DocsPage() {
+  return <DocsIndex locale="zh" />;
+}

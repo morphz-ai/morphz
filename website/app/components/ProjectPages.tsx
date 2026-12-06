@@ -1,9 +1,11 @@
 import Link from "next/link";
 import type { Locale } from "@/lib/docs";
+import { downloadJsonLd, paperJsonLd } from "@/lib/seo";
 import { paperPdf, sitePath, SITE_LINKS } from "@/lib/site";
+import { CopyCommand } from "./CopyCommand";
+import { JsonLd } from "./JsonLd";
 import { SiteFooter } from "./SiteFooter";
 import { SiteHeader } from "./SiteHeader";
-import { CopyCommand } from "./CopyCommand";
 
 const paperCopy = {
   zh: {
@@ -23,8 +25,9 @@ const paperCopy = {
       ["03", "权威提交", "候选认知与现实状态分离，运行时负责校验、权限、版本、事务、调度和可恢复执行。"],
     ],
     evidenceLabel: "实验与结果",
-    evidence: "分层实验覆盖机制可执行性、跨模型适用性、经验迁移和复杂终端任务中的系统级外部效度。实验协议、运行数据与失败样本随研究材料公开。",
+    evidence: "分层实验涵盖 9 个主流基座模型的通用性验证、STATE-Bench 跨任务经验复用对照（Morphz 122/150 vs Mem0 96/150、Letta 93/150）及复杂终端任务的系统外部效度。全部实验协议、配置与失败样本随研究材料公开。",
     related: "阅读计算模型的技术介绍",
+    evalReport: "查看 STATE-Bench 完整评测报告",
   },
   en: {
     eyebrow: "MORPHZ / PREPRINT / 2026",
@@ -43,8 +46,9 @@ const paperCopy = {
       ["03", "Authoritative commit", "Candidate cognition is separated from reality. The runtime owns validation, capabilities, versions, transactions, scheduling, and recoverable execution."],
     ],
     evidenceLabel: "Experiments and results",
-    evidence: "Layered experiments cover mechanism executability, cross-model applicability, experience transfer, and system-level external validity on complex terminal tasks. Protocols, run data, and failure samples are published with the research materials.",
+    evidence: "Layered experiments cover 9-model generality, STATE-Bench cross-task experience reuse (Morphz 122/150 vs Mem0 96/150 and Letta 93/150), and system-level external validity on complex terminal tasks. Protocols, configurations, and failure logs are published with the research materials.",
     related: "Read the technical introduction to the computational model",
+    evalReport: "Read full STATE-Bench report",
   },
 } as const;
 
@@ -60,7 +64,7 @@ const downloadCopy = {
     platformsLabel: "原生平台",
     platforms: [
       ["macOS", "Apple Silicon · Intel · macOS 11+", "curl -fsSL https://morphz.ai/install.sh | sh -s -- setup", "原生沙箱与系统钥匙串"],
-      ["Linux", "x86_64 · ARM64 · GLIBC 2.35+", "curl -fsSL https://morphz.ai/install.sh | sh -s -- setup", "Bubblewrap 原生隔离"],
+      ["Linux", "x86_64 · ARM64 · GLIBC 2.35+", "curl -fsSL https://morphz.ai/install.sh | sh -s -- setup", "Linux 沙箱服务（Bubblewrap / AppArmor）"],
       ["Windows", "x86_64 · Native", "irm https://morphz.ai/install.ps1 | iex\nmorphz setup", "ConPTY 与 Windows 原生沙箱"],
     ],
     afterLabel: "安装之后",
@@ -69,7 +73,10 @@ const downloadCopy = {
       ["02", "验证真实响应", "先运行诊断，再完成一次真正到达模型服务的请求。"],
       ["03", "选择使用界面", "在终端界面中直接工作，或通过控制台检查认知上下文、线程、任务与执行节点。"],
     ],
+    guideLabel: "完整指南与系统集成",
+    guideBody: "既可本地直接运行与排查模型/沙箱链路，也可通过 morphz serve（127.0.0.1:18804）以 HTTP / WebSocket 与 SDK 嵌入现有智能体系统。",
     guide: "打开完整安装指南",
+    apiGuide: "HTTP / WS 与 SDK 集成",
   },
   en: {
     eyebrow: "MORPHZ / NATIVE RUNTIME",
@@ -82,7 +89,7 @@ const downloadCopy = {
     platformsLabel: "Native platforms",
     platforms: [
       ["macOS", "Apple Silicon · Intel · macOS 11+", "curl -fsSL https://morphz.ai/install.sh | sh -s -- setup", "Native sandbox and system keychain"],
-      ["Linux", "x86_64 · ARM64 · GLIBC 2.35+", "curl -fsSL https://morphz.ai/install.sh | sh -s -- setup", "Native Bubblewrap isolation"],
+      ["Linux", "x86_64 · ARM64 · GLIBC 2.35+", "curl -fsSL https://morphz.ai/install.sh | sh -s -- setup", "Linux sandbox service (Bubblewrap / AppArmor)"],
       ["Windows", "x86_64 · Native", "irm https://morphz.ai/install.ps1 | iex\nmorphz setup", "ConPTY and native Windows sandbox"],
     ],
     afterLabel: "After installation",
@@ -91,7 +98,10 @@ const downloadCopy = {
       ["02", "Verify a real response", "Run diagnostics, then complete one request that reaches a real model service."],
       ["03", "Choose an interface", "Work in the TUI or use the Dashboard to inspect Context, Threads, jobs, and Execution Targets."],
     ],
+    guideLabel: "Full guide & integration",
+    guideBody: "Run locally with full model/sandbox diagnostics, or embed into your agent stack over HTTP / WebSocket and SDKs via morphz serve (127.0.0.1:18804).",
     guide: "Open the full installation guide",
+    apiGuide: "HTTP / WS & SDK integration",
   },
 } as const;
 
@@ -99,8 +109,10 @@ export function PaperPage({ locale }: { locale: Locale }) {
   const t = paperCopy[locale];
   const otherLocale = locale === "zh" ? "en" : "zh";
   return (
-    <main className="content-site">
-      <SiteHeader locale={locale} otherLanguageHref={sitePath(otherLocale, "/paper")} />
+    <div className="content-site">
+      <JsonLd data={paperJsonLd(locale)} />
+      <SiteHeader locale={locale} otherLanguageHref={sitePath(otherLocale, "/paper")} activeSection="paper" />
+      <main id="main-content" tabIndex={-1}>
       <article className={`project-page paper-page paper-page--${locale}`}>
         <header className="project-page__header">
           <div>
@@ -134,11 +146,15 @@ export function PaperPage({ locale }: { locale: Locale }) {
 
         <section className="project-page__closing">
           <div><span>{t.evidenceLabel}</span><p>{t.evidence}</p></div>
-          <Link href={sitePath(locale, "/blog/from-chat-completion-to-structured-context-evaluation")}>{t.related} <span aria-hidden="true">→</span></Link>
+          <div className="project-page__closing-links">
+            <Link href={sitePath(locale, "/blog/from-chat-completion-to-structured-context-evaluation")}>{t.related} <span aria-hidden="true">→</span></Link>
+            <a href={SITE_LINKS.me07Report} target="_blank" rel="noopener noreferrer">{t.evalReport} <span aria-hidden="true">↗</span></a>
+          </div>
         </section>
       </article>
+      </main>
       <SiteFooter locale={locale} />
-    </main>
+    </div>
   );
 }
 
@@ -146,8 +162,10 @@ export function DownloadPage({ locale }: { locale: Locale }) {
   const t = downloadCopy[locale];
   const otherLocale = locale === "zh" ? "en" : "zh";
   return (
-    <main className="content-site">
-      <SiteHeader locale={locale} otherLanguageHref={sitePath(otherLocale, "/download")} />
+    <div className="content-site">
+      <JsonLd data={downloadJsonLd(locale)} />
+      <SiteHeader locale={locale} otherLanguageHref={sitePath(otherLocale, "/download")} activeSection="download" />
+      <main id="main-content" tabIndex={-1}>
       <article className="project-page download-page">
         <header className="project-page__header">
           <div><p className="eyebrow">{t.eyebrow}</p><h1>{t.title.map((line) => <span key={line}>{line}</span>)}</h1></div>
@@ -160,11 +178,7 @@ export function DownloadPage({ locale }: { locale: Locale }) {
           </div>
         </header>
 
-        <section className="project-page__statement project-page__statement--compact">
-          <span>{t.current}</span><p>{t.currentBody}</p>
-        </section>
-
-        <section className="project-page__section">
+        <section className="project-page__section download-page__platforms">
           <p className="project-page__label">{t.platformsLabel}</p>
           <div className="platform-grid">
             {t.platforms.map(([name, architecture, command, capability]) => (
@@ -180,6 +194,10 @@ export function DownloadPage({ locale }: { locale: Locale }) {
           </div>
         </section>
 
+        <section className="project-page__statement project-page__statement--compact">
+          <span>{t.current}</span><p>{t.currentBody}</p>
+        </section>
+
         <section className="project-page__section">
           <p className="project-page__label">{t.afterLabel}</p>
           <div className="project-page__rows project-page__rows--compact">
@@ -189,11 +207,16 @@ export function DownloadPage({ locale }: { locale: Locale }) {
           </div>
         </section>
 
-        <section className="project-page__closing project-page__closing--action">
-          <Link href={sitePath(locale, "/docs/getting-started")}>{t.guide} <span aria-hidden="true">→</span></Link>
+        <section className="project-page__closing">
+          <div><span>{t.guideLabel}</span><p>{t.guideBody}</p></div>
+          <div className="project-page__closing-links">
+            <Link href={sitePath(locale, "/docs/getting-started")}>{t.guide} <span aria-hidden="true">→</span></Link>
+            <Link href={sitePath(locale, "/docs/api-and-sdk")}>{t.apiGuide} <span aria-hidden="true">→</span></Link>
+          </div>
         </section>
       </article>
+      </main>
       <SiteFooter locale={locale} />
-    </main>
+    </div>
   );
 }

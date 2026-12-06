@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { StandardsArticle } from "../../../components/StandardsArticle";
+import { buildPageMetadata } from "@/lib/seo";
 import { standardFor, standardsFor } from "@/lib/standards";
+import { StandardsArticle } from "../../../components/StandardsArticle";
 
 export function generateStaticParams() {
   return standardsFor("en").map(({ slug }) => ({ slug }));
@@ -10,14 +11,14 @@ export function generateStaticParams() {
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
   const standard = standardFor("en", slug);
-  return standard ? {
+  if (!standard) return {};
+  return buildPageMetadata({
+    locale: "en",
+    basePath: `/standards/${slug}`,
     title: standard.title,
-    description: `${standard.title}: a Morphz Open Standards draft.`,
-    alternates: {
-      canonical: `/en/standards/${slug}`,
-      languages: { "zh-CN": `/standards/${slug}`, en: `/en/standards/${slug}` },
-    },
-  } : {};
+    description: standard.description,
+    type: "article",
+  });
 }
 
 export default async function EnglishStandardPage({ params }: { params: Promise<{ slug: string }> }) {

@@ -1,7 +1,9 @@
 import Link from "next/link";
 import type { Locale } from "@/lib/docs";
+import { breadcrumbJsonLd } from "@/lib/seo";
 import { sitePath, SITE_LINKS } from "@/lib/site";
 import { standardHref } from "@/lib/standards";
+import { JsonLd } from "./JsonLd";
 import { SiteFooter } from "./SiteFooter";
 import { SiteHeader } from "./SiteHeader";
 
@@ -53,6 +55,8 @@ const copy = {
           ["HNS 包格式", "hns_package_format_specification_v0_1.md"],
           ["Yao 核心语言", "yao_core_language_specification_v0_1.md"],
           ["Yao 求值语义", "yao_evaluation_semantics_v0_1.md"],
+          ["Yao Morphz 运行时配置", "yao_morphz_runtime_profile_v0_1.md"],
+          ["Yao 参考实现验证", "yao_reference_implementation_verification_v0_1.md"],
         ],
       },
       {
@@ -123,6 +127,8 @@ const copy = {
           ["HNS Package Format", "hns_package_format_specification_v0_1.md"],
           ["Yao Core Language", "yao_core_language_specification_v0_1.md"],
           ["Yao Evaluation Semantics", "yao_evaluation_semantics_v0_1.md"],
+          ["Yao Morphz Runtime Profile", "yao_morphz_runtime_profile_v0_1.md"],
+          ["Yao Reference Implementation Verification", "yao_reference_implementation_verification_v0_1.md"],
         ],
       },
       {
@@ -156,8 +162,18 @@ export function StandardsPage({ locale }: { locale: Locale }) {
     : "https://github.com/morphz-ai/morphz/blob/main/GOVERNANCE.md";
 
   return (
-    <main className="content-site standards-site">
-      <SiteHeader locale={locale} otherLanguageHref={sitePath(otherLocale, "/standards")} />
+    <div className="content-site standards-site">
+      <JsonLd
+        data={{
+          "@context": "https://schema.org",
+          ...breadcrumbJsonLd([
+            { name: "Morphz", path: sitePath(locale, "/") },
+            { name: locale === "zh" ? "开放规范" : "Open Technical Standards", path: sitePath(locale, "/standards") },
+          ]),
+        }}
+      />
+      <SiteHeader locale={locale} otherLanguageHref={sitePath(otherLocale, "/standards")} activeSection="standards" />
+      <main id="main-content" tabIndex={-1}>
       <article className={`standards-page standards-page--${locale}`}>
         <header className="standards-hero">
           <div className="standards-hero__copy">
@@ -172,14 +188,14 @@ export function StandardsPage({ locale }: { locale: Locale }) {
               {t.status.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
             </dl>
           </div>
-          <div className="standards-stack" aria-label={t.familiesLabel}>
+          <section className="standards-stack" aria-label={t.familiesLabel}>
             {t.stack.map(([index, name, description]) => (
               <article key={index}>
                 <span>{index}</span>
                 <div><strong>{name}</strong><small>{description}</small></div>
               </article>
             ))}
-          </div>
+          </section>
         </header>
 
         <section className="standards-thesis">
@@ -219,7 +235,8 @@ export function StandardsPage({ locale }: { locale: Locale }) {
           <div><p>{t.maturityBody}</p><nav><a href={SITE_LINKS.standards}>{t.workspace} <span aria-hidden="true">↗</span></a><a href={governanceHref}>{t.governance} <span aria-hidden="true">↗</span></a></nav></div>
         </section>
       </article>
+      </main>
       <SiteFooter locale={locale} />
-    </main>
+    </div>
   );
 }

@@ -1,4 +1,4 @@
-# Yao Morphz Runtime Profile v0.1
+# Yao Morphz 运行时配置 v0.1
 
 > 状态：草案
 >

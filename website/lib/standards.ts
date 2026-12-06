@@ -7,6 +7,8 @@ export interface StandardRecord {
   locale: Locale;
   slug: string;
   title: string;
+  description: string;
+  updated: string;
   sourcePath: string;
   body: string;
   family: StandardFamily;

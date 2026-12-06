@@ -11,6 +11,7 @@ export interface DocRecord {
   section: DocSection;
   order: number;
   status: "current" | "preview";
+  updated: string;
   body: string;
 }
 

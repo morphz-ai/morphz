@@ -81,7 +81,7 @@ Cognitive Application、可移植 Harness 执行、Yao 与 Mind Frame Exchange �
    定义与实现无关的类型语言、Effect、结构化并发和 Program Value。
 2. [《Yao 求值语义 v0.1》](yao_evaluation_semantics_v0_1.md)
    定义模型与 Runtime 所有的求值、持久 Lowering、恢复和失败语义。
-3. [《Yao Morphz Runtime Profile v0.1》](yao_morphz_runtime_profile_v0_1.md)
+3. [《Yao Morphz 运行时配置 v0.1》](yao_morphz_runtime_profile_v0_1.md)
    定义 Morphz Host Object、Effect、Capability Settlement、Lowering Target 与资源限制。
 4. [《Yao 参考实现验证记录 v0.1》](yao_reference_implementation_verification_v0_1.md)
    把 Draft 要求映射到可执行证据，并记录仍待补齐的实现缺口。

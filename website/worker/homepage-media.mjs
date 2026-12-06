@@ -20,14 +20,18 @@ function byteRange(value, size) {
   return { offset: first, length: end - first + 1 };
 }
 
-/** Serve only the two published homepage assets, never arbitrary bucket keys.
+/** Serve only the published homepage media allowlist, never arbitrary bucket keys.
  * @param {Request} request
  * @param {MediaBucket | undefined} bucket
  * @returns {Promise<Response | null>}
  */
 export async function serveHomepageVideo(request, bucket) {
   const path = new URL(request.url).pathname;
-  const asset = Object.values(media.videos).find((video) => video.src === path);
+  const published = [
+    ...Object.values(media.videos),
+    ...Object.values(media.explainers ?? {}),
+  ];
+  const asset = published.find((video) => video.src === path);
   if (!asset) return null;
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });

@@ -40,6 +40,38 @@ test("published media stays outside static assets and records immutable versions
     assert.match(captions, /^WEBVTT/);
     assert.match(captions, /01:17\.333/);
   }
+  for (const [locale, video] of Object.entries(media.explainers ?? {})) {
+    assert.match(video.src, new RegExp(`^/video/morphz-structured-context-${locale}-20261026-v6\\.mp4$`));
+    assert.match(video.sha256, /^[0-9a-f]{64}$/);
+    assert.ok(video.bytes > 0);
+    await assert.rejects(stat(new URL(`../public${video.src}`, import.meta.url)), { code: "ENOENT" });
+    assert.ok((await stat(new URL(`../public${video.poster}`, import.meta.url))).size > 0);
+    const captions = await readFile(new URL(`../public${video.captions}`, import.meta.url), "utf8");
+    assert.match(captions, /^WEBVTT/);
+    assert.match(captions, /03:04\.833/);
+  }
+});
+
+test("streams the technical explainer video through the same allowlisted R2 handler", async () => {
+  for (const explainer of Object.values(media.explainers)) {
+    const { bucket } = fixture();
+    bucket.head = async (key) => {
+      assert.equal(key, explainer.key);
+      return {
+        size: 10,
+        httpEtag: '"explainer-etag"',
+        uploaded: new Date("2026-10-26T00:00:00Z"),
+        writeHttpMetadata(headers) { headers.set("Content-Type", "video/mp4"); },
+      };
+    };
+    const response = await serveHomepageVideo(
+      new Request(`https://morphz.ai${explainer.src}`, { headers: { Range: "bytes=0-3" } }),
+      bucket,
+    );
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get("Content-Range"), "bytes 0-3/10");
+    assert.equal(await response.text(), "abcd");
+  }
 });
 
 test("full requests stream the published object with type, caching, and range metadata", async () => {

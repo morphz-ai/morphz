@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { Locale } from "@/lib/docs";
 import { renderMarkdown } from "@/lib/markdown";
+import { articleJsonLd } from "@/lib/seo";
 import {
   standardBodyForWeb,
   standardFamilyLabels,
@@ -12,6 +13,7 @@ import {
   type StandardFamily,
   type StandardRecord,
 } from "@/lib/standards";
+import { JsonLd } from "./JsonLd";
 import { SiteFooter } from "./SiteFooter";
 import { SiteHeader } from "./SiteHeader";
 
@@ -26,8 +28,21 @@ export function StandardsArticle({ locale, standard }: { locale: Locale; standar
     : standardsIndexHref(otherLocale);
 
   return (
-    <main className="content-site standards-site standards-reader-site">
-      <SiteHeader locale={locale} otherLanguageHref={otherLanguageHref} />
+    <div className="content-site standards-site standards-reader-site">
+      <JsonLd
+        data={articleJsonLd({
+          locale,
+          kind: "TechArticle",
+          path: standardHref(locale, standard.slug),
+          indexPath: standardsIndexHref(locale),
+          indexName: locale === "zh" ? "开放规范" : "Open Technical Standards",
+          title: standard.title,
+          description: standard.description,
+          published: standard.updated,
+          section: standardFamilyLabels[locale][standard.family],
+        })}
+      />
+      <SiteHeader locale={locale} otherLanguageHref={otherLanguageHref} activeSection="standards" />
       <div className="standards-reader">
         <aside className="standards-reader__sidebar" aria-label={locale === "zh" ? "规范导航" : "Standards navigation"}>
           <Link className="standards-reader__home" href={standardsIndexHref(locale)}>
@@ -52,6 +67,7 @@ export function StandardsArticle({ locale, standard }: { locale: Locale; standar
           })}
         </aside>
 
+        <main id="main-content" tabIndex={-1}>
         <article className="standards-article">
           <header className="standards-article__header">
             <p>{standardFamilyLabels[locale][standard.family]} · Draft</p>
@@ -67,6 +83,7 @@ export function StandardsArticle({ locale, standard }: { locale: Locale; standar
             <Link href={standardsIndexHref(locale)}>{locale === "zh" ? "继续浏览规范体系" : "Continue exploring the standards"} <span aria-hidden="true">→</span></Link>
           </footer>
         </article>
+        </main>
 
         <aside className="standards-reader__toc" aria-label={locale === "zh" ? "本页目录" : "On this page"}>
           <strong>{locale === "zh" ? "本页内容" : "On this page"}</strong>
@@ -76,6 +93,6 @@ export function StandardsArticle({ locale, standard }: { locale: Locale; standar
         </aside>
       </div>
       <SiteFooter locale={locale} />
-    </main>
+    </div>
   );
 }

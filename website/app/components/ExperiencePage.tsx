@@ -68,10 +68,11 @@ export function ExperiencePage({ locale }: { locale: Locale }) {
   if (!onlineExperiencePublished()) notFound();
   const t = copy[locale];
   const surfaces = productSurfaces();
+  const otherLocale = locale === "zh" ? "en" : "zh";
   return (
-    <main className="experience-site">
-      <SiteHeader locale={locale} />
-      <div className="experience-page">
+    <div className="content-site experience-site">
+      <SiteHeader locale={locale} otherLanguageHref={sitePath(otherLocale, "/product")} activeSection="product" />
+      <main id="main-content" tabIndex={-1} className="experience-page">
         <header className="experience-hero">
           <p>{t.eyebrow}</p>
           <h1>{t.title}</h1>
@@ -105,8 +106,8 @@ export function ExperiencePage({ locale }: { locale: Locale }) {
           <Link href={sitePath(locale, "/download")}>{t.buildAction}<b aria-hidden="true">→</b></Link>
         </section>
         <p className="experience-note">{t.note}</p>
-      </div>
+      </main>
       <SiteFooter locale={locale} />
-    </main>
+    </div>
   );
 }

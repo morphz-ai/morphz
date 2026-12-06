@@ -57,8 +57,8 @@ test("renders the bilingual standards narrative and primary navigation", async (
 
   assert.match(zh, new RegExp(`href="/standards/${slug}"`));
   assert.match(en, new RegExp(`href="/en/standards/${slug}"`));
-  assert.match(zhHome, /href="\/standards"[^>]*>探索 Morphz 开放规范/);
-  assert.match(enHome, /href="\/en\/standards"[^>]*>Explore the Morphz open standards/);
+  assert.match(zhHome, /href="\/standards"[^>]*>[\s\S]*?Morphz 开放标准工作区/);
+  assert.match(enHome, /href="\/en\/standards"[^>]*>[\s\S]*?Morphz open specifications/);
   assert.match(zhDetail, /本规范定义 Morphz 结构化上下文的规范性数据模型/);
   assert.match(enDetail, /This specification defines the normative data model/);
   assert.match(zhDetail, new RegExp(`href="/en/standards/${slug}"[^>]*class="language-switch"`));

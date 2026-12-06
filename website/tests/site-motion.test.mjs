@@ -32,7 +32,7 @@ function mount({ reduced = false, missingObserver } = {}) {
   const layout = element([".blog-article__layout"], true);
   const paragraph = element([".doc-prose > *"], true);
   const table = element([".doc-prose > *"], true);
-  const hero = element([".home-hero__preview"]);
+  const hero = element([".standards-stack > article"]);
   const elements = [heading, layout, paragraph, table, hero];
   const observed = new Set();
   const listeners = new Map();

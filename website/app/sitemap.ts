@@ -10,109 +10,108 @@ function absolute(path: string): string {
   return new URL(path, origin).toString();
 }
 
+function bilingualAlternates(basePath: string) {
+  const zhUrl = absolute(basePath || "/");
+  const enUrl = absolute(`/en${basePath}`);
+  return {
+    languages: {
+      "zh-CN": zhUrl,
+      en: enUrl,
+      "x-default": enUrl,
+    },
+  };
+}
+
 export default function sitemap(): MetadataRoute.Sitemap {
+  const zhDocs = docsFor("zh");
+  const zhBlogs = blogsFor("zh");
+  const zhStandards = standardsFor("zh");
+  const latestSiteDate = [
+    ...zhBlogs.map((item) => item.published),
+    ...zhDocs.map((item) => item.updated),
+    ...zhStandards.map((item) => item.updated),
+  ].sort().at(-1) ?? "2026-10-26";
+
   const bilingualPages = ["", ...(onlineExperiencePublished() ? ["/product"] : []), "/blog", "/paper", "/standards", "/docs", "/download"];
-  const staticPages: MetadataRoute.Sitemap = bilingualPages.flatMap((path) => [
-    {
-      url: absolute(path || "/"),
-      changeFrequency: path === "" ? "weekly" : "monthly",
-      priority: path === "" ? 1 : 0.8,
-      alternates: {
-        languages: {
-          "zh-CN": absolute(path || "/"),
-          en: absolute(`/en${path}`),
-        },
+  const staticPages: MetadataRoute.Sitemap = bilingualPages.flatMap((path) => {
+    const alternates = bilingualAlternates(path);
+    return [
+      {
+        url: absolute(path || "/"),
+        lastModified: latestSiteDate,
+        changeFrequency: path === "" ? "weekly" : "monthly",
+        priority: path === "" ? 1 : 0.8,
+        alternates,
       },
-    },
-    {
-      url: absolute(`/en${path}`),
-      changeFrequency: path === "" ? "weekly" : "monthly",
-      priority: path === "" ? 1 : 0.8,
-      alternates: {
-        languages: {
-          "zh-CN": absolute(path || "/"),
-          en: absolute(`/en${path}`),
-        },
+      {
+        url: absolute(`/en${path}`),
+        lastModified: latestSiteDate,
+        changeFrequency: path === "" ? "weekly" : "monthly",
+        priority: path === "" ? 1 : 0.8,
+        alternates,
       },
-    },
-  ]);
+    ];
+  });
 
-  const docPages: MetadataRoute.Sitemap = docsFor("zh").flatMap(({ slug }) => [
-    {
-      url: absolute(`/docs/${slug}`),
-      changeFrequency: "monthly",
-      priority: 0.7,
-      alternates: {
-        languages: {
-          "zh-CN": absolute(`/docs/${slug}`),
-          en: absolute(`/en/docs/${slug}`),
-        },
+  const docPages: MetadataRoute.Sitemap = zhDocs.flatMap(({ slug, updated }) => {
+    const alternates = bilingualAlternates(`/docs/${slug}`);
+    return [
+      {
+        url: absolute(`/docs/${slug}`),
+        lastModified: updated,
+        changeFrequency: "monthly",
+        priority: 0.7,
+        alternates,
       },
-    },
-    {
-      url: absolute(`/en/docs/${slug}`),
-      changeFrequency: "monthly",
-      priority: 0.7,
-      alternates: {
-        languages: {
-          "zh-CN": absolute(`/docs/${slug}`),
-          en: absolute(`/en/docs/${slug}`),
-        },
+      {
+        url: absolute(`/en/docs/${slug}`),
+        lastModified: updated,
+        changeFrequency: "monthly",
+        priority: 0.7,
+        alternates,
       },
-    },
-  ]);
+    ];
+  });
 
-  const blogPages: MetadataRoute.Sitemap = blogsFor("zh").flatMap(({ slug, published }) => [
-    {
-      url: absolute(`/blog/${slug}`),
-      lastModified: published,
-      changeFrequency: "yearly",
-      priority: 0.7,
-      alternates: {
-        languages: {
-          "zh-CN": absolute(`/blog/${slug}`),
-          en: absolute(`/en/blog/${slug}`),
-        },
+  const blogPages: MetadataRoute.Sitemap = zhBlogs.flatMap(({ slug, published }) => {
+    const alternates = bilingualAlternates(`/blog/${slug}`);
+    return [
+      {
+        url: absolute(`/blog/${slug}`),
+        lastModified: published,
+        changeFrequency: "yearly",
+        priority: 0.7,
+        alternates,
       },
-    },
-    {
-      url: absolute(`/en/blog/${slug}`),
-      lastModified: published,
-      changeFrequency: "yearly",
-      priority: 0.7,
-      alternates: {
-        languages: {
-          "zh-CN": absolute(`/blog/${slug}`),
-          en: absolute(`/en/blog/${slug}`),
-        },
+      {
+        url: absolute(`/en/blog/${slug}`),
+        lastModified: published,
+        changeFrequency: "yearly",
+        priority: 0.7,
+        alternates,
       },
-    },
-  ]);
+    ];
+  });
 
-  const standardPages: MetadataRoute.Sitemap = standardsFor("zh").flatMap(({ slug }) => [
-    {
-      url: absolute(`/standards/${slug}`),
-      changeFrequency: "monthly",
-      priority: 0.7,
-      alternates: {
-        languages: {
-          "zh-CN": absolute(`/standards/${slug}`),
-          en: absolute(`/en/standards/${slug}`),
-        },
+  const standardPages: MetadataRoute.Sitemap = zhStandards.flatMap(({ slug, updated }) => {
+    const alternates = bilingualAlternates(`/standards/${slug}`);
+    return [
+      {
+        url: absolute(`/standards/${slug}`),
+        lastModified: updated,
+        changeFrequency: "monthly",
+        priority: 0.7,
+        alternates,
       },
-    },
-    {
-      url: absolute(`/en/standards/${slug}`),
-      changeFrequency: "monthly",
-      priority: 0.7,
-      alternates: {
-        languages: {
-          "zh-CN": absolute(`/standards/${slug}`),
-          en: absolute(`/en/standards/${slug}`),
-        },
+      {
+        url: absolute(`/en/standards/${slug}`),
+        lastModified: updated,
+        changeFrequency: "monthly",
+        priority: 0.7,
+        alternates,
       },
-    },
-  ]);
+    ];
+  });
 
   return [...staticPages, ...docPages, ...blogPages, ...standardPages];
 }

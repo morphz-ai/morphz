@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { BlogArticle } from "../../components/BlogShell";
 import { blogFor, blogsFor } from "@/lib/blog";
+import { buildPageMetadata } from "@/lib/seo";
+import { BlogArticle } from "../../components/BlogShell";
 
 export function generateStaticParams() {
   return blogsFor("zh").map(({ slug }) => ({ slug }));
@@ -11,21 +12,15 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   const { slug } = await params;
   const post = blogFor("zh", slug);
   if (!post) return {};
-  return {
+  return buildPageMetadata({
+    locale: "zh",
+    basePath: `/blog/${slug}`,
     title: post.title,
     description: post.description,
-    authors: [{ name: post.author }],
-    alternates: { canonical: `/blog/${slug}`, languages: { "zh-CN": `/blog/${slug}`, en: `/en/blog/${slug}` } },
-    openGraph: {
-      type: "article",
-      title: post.title,
-      description: post.description,
-      publishedTime: post.published,
-      authors: [post.author],
-      images: [],
-    },
-    twitter: { card: "summary", title: post.title, description: post.description, images: [] },
-  };
+    type: "article",
+    publishedTime: post.published,
+    authors: [post.author],
+  });
 }
 
 export default async function ChineseBlogPost({ params }: { params: Promise<{ slug: string }> }) {

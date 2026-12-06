@@ -90,7 +90,7 @@ url_env = "MORPHZ_POSTGRES_URL"
 max_connections = 16
 ```
 
-仅设置 `MORPHZ_POSTGRES_URL` 不会自动切换物理存储。认知存储默认使用上下文数据库；`legacy` 仅用于显式迁移兼容回退。启动不会隐式迁移认知权威，迁移必须由运维者明确执行。
+仅设置 `MORPHZ_POSTGRES_URL` 不会自动切换物理存储。上下文数据库（`context_db`）是唯一支持的认知存储，`legacy` 选项已退役；历史遗留数据库必须在启动 Morphz 前完成离线迁移，运行时启动不会隐式迁移遗留认知存储。
 
 后台命令的完整输出默认归档在 `~/.morphz/artifacts`，不会随 Morphz 的启动目录改变。可信的用户配置可以选择其他绝对位置：
 

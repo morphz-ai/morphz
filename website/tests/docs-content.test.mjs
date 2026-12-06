@@ -138,7 +138,7 @@ test("publishes the generated bilingual CLI reference", async () => {
     "morphz target authorize",
     "morphz harness install",
     "morphz trajectory verify",
-    "morphz storage migrate-cognitive-store",
+    "morphz storage session-io-fence",
     "morphz update",
   ];
 

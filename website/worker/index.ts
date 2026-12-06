@@ -28,6 +28,48 @@ interface ExecutionContext {
 // dangerouslyAllowSVG: true in next.config.js and uncomment below:
 // const imageConfig: ImageConfig = { dangerouslyAllowSVG: true };
 
+function isEnglishPath(pathname: string): boolean {
+  return pathname === "/en" || pathname.startsWith("/en/");
+}
+
+function ensureUserAgent(request: Request): Request {
+  if (request.headers.get("user-agent")) return request;
+  const headers = new Headers(request.headers);
+  // Vinext's streaming-metadata helper treats missing User-Agent as streaming;
+  // supplying a non-empty value ensures htmlLimitedBots matches consistently.
+  headers.set("user-agent", "morphz-ssr");
+  return new Request(request, { headers });
+}
+
+async function localizeHtmlResponse(response: Response, pathname: string): Promise<Response> {
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().includes("text/html")) return response;
+
+  const english = isEnglishPath(pathname);
+  const headers = new Headers(response.headers);
+  headers.set("content-language", english ? "en" : "zh-CN");
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("referrer-policy", "strict-origin-when-cross-origin");
+  headers.set("x-frame-options", "SAMEORIGIN");
+
+  if (!english) {
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+
+  const html = await response.text();
+  const localized = html.replace(/<html\b([^>]*?)\blang="zh-CN"/i, '<html$1lang="en"');
+  headers.delete("content-length");
+  return new Response(localized, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -46,7 +88,8 @@ const worker = {
       }, allowedWidths);
     }
 
-    return handler.fetch(request, env, ctx);
+    const response = await handler.fetch(ensureUserAgent(request), env, ctx);
+    return localizeHtmlResponse(response, url.pathname);
   },
 };
 

@@ -3,6 +3,9 @@ import type { BlogRecord } from "@/lib/blog";
 import { blogHref, blogsFor, otherBlogLocaleHref } from "@/lib/blog";
 import type { Locale } from "@/lib/docs";
 import { renderMarkdown } from "@/lib/markdown";
+import { articleJsonLd, breadcrumbJsonLd } from "@/lib/seo";
+import { sitePath } from "@/lib/site";
+import { JsonLd } from "./JsonLd";
 import { SiteFooter } from "./SiteFooter";
 import { SiteHeader } from "./SiteHeader";
 
@@ -51,8 +54,18 @@ export function BlogIndex({ locale }: { locale: Locale }) {
   const t = copy[locale];
   const posts = blogsFor(locale);
   return (
-    <main className="content-site">
-      <SiteHeader locale={locale} otherLanguageHref={otherBlogLocaleHref(locale)} />
+    <div className="content-site">
+      <JsonLd
+        data={{
+          "@context": "https://schema.org",
+          ...breadcrumbJsonLd([
+            { name: "Morphz", path: sitePath(locale, "/") },
+            { name: locale === "zh" ? "技术文章" : "Technical Articles", path: blogHref(locale) },
+          ]),
+        }}
+      />
+      <SiteHeader locale={locale} otherLanguageHref={otherBlogLocaleHref(locale)} activeSection="blog" />
+      <main id="main-content" tabIndex={-1}>
       <section className="blog-index">
         <header className="blog-index__header">
           <p className="eyebrow">{t.eyebrow}</p>
@@ -73,8 +86,9 @@ export function BlogIndex({ locale }: { locale: Locale }) {
           ))}
         </div>
       </section>
+      </main>
       <SiteFooter locale={locale} />
-    </main>
+    </div>
   );
 }
 
@@ -82,8 +96,23 @@ export function BlogArticle({ locale, post }: { locale: Locale; post: BlogRecord
   const t = copy[locale];
   const { html, headings } = renderMarkdown(post.body);
   return (
-    <main className="content-site">
-      <SiteHeader locale={locale} otherLanguageHref={otherBlogLocaleHref(locale, post.slug)} />
+    <div className="content-site">
+      <JsonLd
+        data={articleJsonLd({
+          locale,
+          kind: "BlogPosting",
+          path: blogHref(locale, post.slug),
+          indexPath: blogHref(locale),
+          indexName: locale === "zh" ? "技术文章" : "Technical Articles",
+          title: post.title,
+          description: post.description,
+          published: post.published,
+          author: post.author,
+          section: post.category,
+        })}
+      />
+      <SiteHeader locale={locale} otherLanguageHref={otherBlogLocaleHref(locale, post.slug)} activeSection="blog" />
+      <main id="main-content" tabIndex={-1}>
       <article className="blog-article">
         <header className="blog-article__header">
           <Link className="blog-article__back" href={blogHref(locale)}>← {t.back}</Link>
@@ -106,7 +135,8 @@ export function BlogArticle({ locale, post }: { locale: Locale; post: BlogRecord
           <div className="doc-prose blog-prose" dangerouslySetInnerHTML={{ __html: html }} />
         </div>
       </article>
+      </main>
       <SiteFooter locale={locale} />
-    </main>
+    </div>
   );
 }

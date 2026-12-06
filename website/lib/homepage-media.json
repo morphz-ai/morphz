@@ -20,5 +20,25 @@
       "sha256": "b7a2b0ea575f258519fa9a7baf1522bace78545ed4154a2652a0e3f8782749eb",
       "durationSeconds": 77.333333
     }
+  },
+  "explainers": {
+    "zh": {
+      "src": "/video/morphz-structured-context-zh-20261026-v6.mp4",
+      "key": "homepage/20261026-v6/morphz-structured-context-zh.mp4",
+      "poster": "/video/morphz-structured-context-zh-20261026-v6.jpg",
+      "captions": "/video/morphz-structured-context-zh-20261026-v6.vtt",
+      "bytes": 122941708,
+      "sha256": "7f7c5dc49ae3bec87c36679c54fb75e4f615ea4551ea436fa9ea2500e60994c7",
+      "durationSeconds": 184.833333
+    },
+    "en": {
+      "src": "/video/morphz-structured-context-en-20261026-v6.mp4",
+      "key": "homepage/20261026-v6/morphz-structured-context-en.mp4",
+      "poster": "/video/morphz-structured-context-en-20261026-v6.jpg",
+      "captions": "/video/morphz-structured-context-en-20261026-v6.vtt",
+      "bytes": 122284273,
+      "sha256": "c49eaa7ca6743037aa7adbfdfeaa5f000e438edbe7dc33ea8f9acd392af5eb10",
+      "durationSeconds": 184.833333
+    }
   }
 }

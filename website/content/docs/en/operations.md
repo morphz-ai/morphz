@@ -96,17 +96,13 @@ Edge Nodes use outbound connections. A Gateway that cannot initiate a connection
 
 SQLite is the default physical store. The presence of a PostgreSQL URL environment variable never switches the Runtime automatically. Before changing physical backends, ensure every instance uses the same configuration and migration version.
 
-ContextDB is the default cognitive authority. The explicit migration command synchronizes cognitive state into the selected authority and returns an auditable result:
+ContextDB (`context_db`) is the only supported cognitive store; the `legacy` cognitive store and its online migration command have been retired. Migrate any legacy database offline before starting Morphz.
 
-```bash
-morphz storage migrate-cognitive-store --to context_db --format=json
-```
-
-Runtime startup never migrates cognitive state implicitly. Do not allow instances using different cognitive authorities to write the same logical deployment concurrently.
+Runtime startup never migrates legacy cognitive stores implicitly. All instances in a multi-instance deployment must share the same configuration and schema migration version.
 
 ## Dashboard and network
 
-`morphz serve` listens on `127.0.0.1:8080` by default. Non-loopback binding requires `MORPHZ_DASHBOARD_TOKEN`; the deployment environment must also provide TLS, access control, firewalling, and correct long-lived connection forwarding.
+`morphz serve` listens on `127.0.0.1:18804` by default. Non-loopback binding requires a service access token — `MORPHZ_DASHBOARD_TOKEN` in `default` mode, or the gateway service token (default `MORPHZ_API_TOKEN`) in `trusted-gateway` mode; when both are configured, they must be distinct credentials. The deployment environment must also provide TLS, access control, firewalling, and correct long-lived connection forwarding.
 
 When model, authorization, or Cognitive Coordination traffic crosses a proxy, use `config explain` to verify the effective proxy policy and `NO_PROXY`. Do not change model routing merely because one coordination path is unavailable.
 

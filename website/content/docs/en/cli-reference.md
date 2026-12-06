@@ -100,6 +100,8 @@ source: generated-cli-schema
 | `morphz agent show` | Show one Agent |
 | `morphz agent create` | Create an Agent with a Root Context and initial Session |
 | `morphz harness` | Install and inspect versioned Harness packages |
+| `morphz harness check` | Check a Harness offline without installing or executing it |
+| `morphz harness format` | Format one Yao/Harness source; prints without writing by default |
 | `morphz harness list` | List installed Harness versions |
 | `morphz harness show` | Show one exact installed Harness version |
 | `morphz harness install` | Validate and install a .hns file or directory |
@@ -116,7 +118,7 @@ source: generated-cli-schema
 | `morphz trajectory verify` | Validate an untrusted Agent Trajectory Bundle |
 | `morphz trajectory episode` | Derive a permission-checked training Episode |
 | `morphz storage` | Inspect and migrate Runtime storage authority |
-| `morphz storage migrate-cognitive-store` | Explicitly synchronize cognitive state into the selected Store |
+| `morphz storage session-io-fence` | Inspect or explicitly install the experimental Session IO writer fence |
 | `morphz experiment` | Inspect and verify explicitly gated experimental features |
 | `morphz experiment list` | List compiled and enabled experimental features |
 | `morphz experiment check` | Require one experiment to be compiled and enabled |
@@ -225,7 +227,7 @@ Options:
       --reasoning-effort <LEVEL>
           Set model reasoning effort
 
-          [possible values: default, auto, none, off, low, medium, high, max]
+          [possible values: default, auto, none, off, low, medium, high, xhigh, max]
 
       --agent <ID>
           Select an Agent
@@ -326,7 +328,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -404,7 +406,7 @@ Options:
       --reasoning-effort <LEVEL>
           Set model reasoning effort
 
-          [possible values: default, auto, none, off, low, medium, high, max]
+          [possible values: default, auto, none, off, low, medium, high, xhigh, max]
 
       --agent <ID>
           Select an Agent
@@ -513,7 +515,7 @@ Options:
       --reasoning-effort <LEVEL>
           Set model reasoning effort
 
-          [possible values: default, auto, none, off, low, medium, high, max]
+          [possible values: default, auto, none, off, low, medium, high, xhigh, max]
 
       --agent <ID>
           Select an Agent
@@ -623,7 +625,7 @@ Options:
       --reasoning-effort <LEVEL>
           Set model reasoning effort
 
-          [possible values: default, auto, none, off, low, medium, high, max]
+          [possible values: default, auto, none, off, low, medium, high, xhigh, max]
 
       --agent <ID>
           Select an Agent
@@ -740,7 +742,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -818,7 +820,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -886,7 +888,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -958,7 +960,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -1031,7 +1033,7 @@ Options:
       --reasoning-effort <LEVEL>
           Set model reasoning effort
 
-          [possible values: default, auto, none, off, low, medium, high, max]
+          [possible values: default, auto, none, off, low, medium, high, xhigh, max]
 
       --agent <ID>
           Select an Agent
@@ -1140,7 +1142,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -1214,7 +1216,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -1286,7 +1288,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -1364,7 +1366,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -1434,7 +1436,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -1508,7 +1510,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -1580,7 +1582,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -1631,6 +1633,10 @@ Install and inspect versioned Harness packages
 Usage: morphz harness [OPTIONS] [COMMAND]
 
 Commands:
+  check
+          Check a Harness offline without installing or executing it
+  format
+          Format one Yao/Harness source; prints without writing by default
   list
           List installed Harness versions
   show
@@ -1652,7 +1658,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -1732,7 +1738,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -1804,7 +1810,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -1853,8 +1859,8 @@ Inspect and migrate Runtime storage authority
 Usage: morphz storage [OPTIONS] [COMMAND]
 
 Commands:
-  migrate-cognitive-store
-          Explicitly synchronize cognitive state into the selected Store
+  session-io-fence
+          Inspect or explicitly install the experimental Session IO writer fence
   help
           Print this message or the help of the given subcommand(s)
 
@@ -1870,7 +1876,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -1908,7 +1914,7 @@ Options:
   -V, --version
           Print version
 
-Runtime startup never migrates cognitive state implicitly.
+Runtime startup never migrates legacy cognitive stores implicitly.
 ```
 
 ### `morphz experiment`
@@ -1940,7 +1946,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -2010,7 +2016,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -2084,7 +2090,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -2158,7 +2164,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -2224,7 +2230,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -2291,7 +2297,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>
@@ -2354,7 +2360,7 @@ Options:
   -m, --model <MODEL>
           Override the configured model
       --reasoning-effort <LEVEL>
-          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, max]
+          Set model reasoning effort [possible values: default, auto, none, off, low, medium, high, xhigh, max]
       --agent <ID>
           Select an Agent
       --context <ID>

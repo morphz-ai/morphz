@@ -5,32 +5,36 @@ import { sitePath, SITE_LINKS } from "@/lib/site";
 
 const copy = {
   zh: {
-    statement: "让一个智能体在同一认知上下文中维护认知，并发推进多个目标。",
-    maintained: "由新变元创造并维护。",
-    technical: "产品与研究",
+    statement: "面向持久智能体的结构化上下文运行时：内核采用 Rust 实现，提供版本化认知状态、并发调度与原生沙箱。",
+    maintained: "由新变元（Newvar）开源并维护 · Apache-2.0",
+    technical: "文档与研究",
     experience: "产品",
     experiences: "认识官方 Morphz · 我的 Agent",
-    ecosystem: "开源项目",
+    ecosystem: "源码与商业支持",
     essay: "技术文章",
     paper: "研究论文",
     standards: "开放规范",
-    docs: "公开文档",
+    docs: "产品文档",
     download: "下载与运行",
     source: "GitHub 源码",
+    releases: "GitHub Releases",
+    enterprise: "企业方案与 FDE 支持（newvar.ai）",
   },
   en: {
-    statement: "One Agent maintains cognition and advances concurrent objectives inside one Context.",
-    maintained: "Created and maintained by Newvar.",
-    technical: "Product and research",
+    statement: "A Structured Context Runtime for durable agents, implemented in Rust with versioned cognition, concurrent scheduling, and native sandboxing.",
+    maintained: "Open-sourced and maintained by Newvar · Apache-2.0",
+    technical: "Docs & Research",
     experience: "Product",
     experiences: "Meet Morphz · My Agent",
-    ecosystem: "Open source",
+    ecosystem: "Source & Commercial",
     essay: "Technical articles",
     paper: "Research paper",
     standards: "Open standards",
     docs: "Documentation",
-    download: "Download and run",
+    download: "Download & run",
     source: "GitHub source",
+    releases: "GitHub Releases",
+    enterprise: "Enterprise & FDE support (newvar.ai)",
   },
 } as const;
 
@@ -58,10 +62,10 @@ export function SiteFooter({ locale }: { locale: Locale }) {
         <section>
           <span>{t.technical}</span>
           <div className="site-footer__links">
-            <Link href={sitePath(locale, "/blog")}>{t.essay}</Link>
+            <Link href={sitePath(locale, "/docs")}>{t.docs}</Link>
             <Link href={sitePath(locale, "/paper")}>{t.paper}</Link>
             <Link href={sitePath(locale, "/standards")}>{t.standards}</Link>
-            <Link href={sitePath(locale, "/docs")}>{t.docs}</Link>
+            <Link href={sitePath(locale, "/blog")}>{t.essay}</Link>
             <Link href={sitePath(locale, "/download")}>{t.download}</Link>
           </div>
         </section>
@@ -69,6 +73,8 @@ export function SiteFooter({ locale }: { locale: Locale }) {
           <span>{t.ecosystem}</span>
           <div className="site-footer__links">
             <a href={SITE_LINKS.source}>{t.source}<span aria-hidden="true">↗</span></a>
+            <a href={SITE_LINKS.releases}>{t.releases}<span aria-hidden="true">↗</span></a>
+            <a href={SITE_LINKS.newvar} target="_blank" rel="noopener noreferrer">{t.enterprise}<span aria-hidden="true">↗</span></a>
           </div>
         </section>
       </div>

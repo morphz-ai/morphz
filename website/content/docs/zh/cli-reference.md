@@ -100,6 +100,8 @@ source: generated-cli-schema
 | `morphz agent show` | 显示一个智能体 |
 | `morphz agent create` | 创建带根上下文和初始会话的智能体 |
 | `morphz harness` | 安装和查看版本化领域程序包 |
+| `morphz harness check` | 离线校验领域程序包，不安装、不执行 |
+| `morphz harness format` | 格式化单个领域程序包源文件；默认只输出、不写入 |
 | `morphz harness list` | 列出已安装的领域程序包版本 |
 | `morphz harness show` | 显示一个已安装领域程序包的精确版本 |
 | `morphz harness install` | 校验并安装 .hns 文件或目录 |
@@ -116,7 +118,7 @@ source: generated-cli-schema
 | `morphz trajectory verify` | 校验不可信的智能体执行轨迹包 |
 | `morphz trajectory episode` | 派生经过权限校验的训练片段 |
 | `morphz storage` | 检查并迁移运行时存储权威 |
-| `morphz storage migrate-cognitive-store` | 将认知状态显式同步到选定存储引擎 |
+| `morphz storage session-io-fence` | 检查或显式安装实验性会话 IO 写入围栏 |
 | `morphz experiment` | 检查并验证显式门控的实验功能 |
 | `morphz experiment list` | 列出实验功能的编译与启用状态 |
 | `morphz experiment check` | 确认一个实验功能已经编译并启用 |
@@ -1522,6 +1524,10 @@ Morphz 是一台具有持久上下文、会话、目标和全屏终端界面的 
 用法：morphz harness [OPTIONS] [COMMAND]
 
 命令：
+  check
+          离线校验 Harness，不安装、不执行
+  format
+          格式化单个 Yao/Harness 文件；默认只输出、不写入
   list
           列出已安装的领域程序包版本
   show
@@ -1535,12 +1541,12 @@ Morphz 是一台具有持久上下文、会话、目标和全屏终端界面的 
           加载指定的可信配置文件
   -p, --profile <NAME>
           加载具名配置方案
-  -h, --help
-          显示帮助
       --provider <ID>
           覆盖已配置的模型服务商
   -m, --model <MODEL>
           覆盖已配置的模型
+  -h, --help
+          显示帮助
       --reasoning-effort <LEVEL>
           设置模型推理强度
       --agent <ID>
@@ -1735,8 +1741,8 @@ Morphz 是一台具有持久上下文、会话、目标和全屏终端界面的 
 用法：morphz storage [OPTIONS] [COMMAND]
 
 命令：
-  migrate-cognitive-store
-          将认知状态显式同步到选定存储引擎
+  session-io-fence
+          检查或显式安装实验性会话 IO 写入围栏
 选项：
   -C, --cwd <DIR>
           在加载配置前更改工作目录
@@ -1787,7 +1793,7 @@ Morphz 是一台具有持久上下文、会话、目标和全屏终端界面的 
   -V, --version
           显示版本
 
-运行时启动不会隐式迁移认知状态。
+运行时启动不会隐式迁移遗留认知存储。
 ```
 
 ### `morphz experiment`
