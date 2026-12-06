@@ -1,5 +1,10 @@
 const UNZOOMED_WIDTH_TOLERANCE_PX = 2
 const KEYBOARD_SETTLE_DELAYS_MS = [120, 360]
+const KEYBOARD_SHRINK_THRESHOLD_PX = 80
+const OSCILLATION_WINDOW_MS = 500
+const OSCILLATION_LIMIT = 4
+const OSCILLATION_DEBOUNCE_MS = 150
+const SCROLL_SUPPRESS_MS = 300
 
 function usableVisualViewport(target: Window): VisualViewport | undefined {
   const viewport = target.visualViewport
@@ -11,6 +16,22 @@ function usableVisualViewport(target: Window): VisualViewport | undefined {
   return viewport.width + UNZOOMED_WIDTH_TOLERANCE_PX >= target.innerWidth
     ? viewport
     : undefined
+}
+
+function isEditableElement(node: Element | null | undefined): boolean {
+  if (!node) return false
+  const tag = node.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  return Boolean((node as { isContentEditable?: boolean }).isContentEditable)
+}
+
+/** Avoid popping up the soft keyboard uninvited when opening or switching views on touch phones. */
+export function shouldAutoFocusTextInput(target: Window = window): boolean {
+  try {
+    return !(target.matchMedia?.('(hover: none) and (pointer: coarse)')?.matches)
+  } catch {
+    return true
+  }
 }
 
 export interface DashboardViewportMetrics {
@@ -39,58 +60,142 @@ export function installDashboardViewportGuard(
 ): () => void {
   const viewport = target.visualViewport
   let animationFrame: number | undefined
+  let debounceTimer: number | undefined
   const settleTimers = new Set<number>()
+  let lastApplied: DashboardViewportMetrics | null = null
+  const recentWrites: number[] = []
+  let suppressScrollUntilMs = 0
+  let pendingRestoreOrigin = false
 
-  const sync = () => {
+  const applyMetrics = () => {
+    const raw = dashboardViewportMetrics(target)
+    const editableFocused = isEditableElement(target.document?.activeElement)
+    const keyboardOpen = target.innerHeight - raw.height > KEYBOARD_SHRINK_THRESHOLD_PX
+    const next: DashboardViewportMetrics = {
+      // Only follow visual viewport offsets while editing or when the soft
+      // keyboard noticeably shrinks the viewport; otherwise iOS Safari's
+      // collapsing URL bar can feed non-zero offsets back into `position: fixed`.
+      top: editableFocused || keyboardOpen ? Math.round(raw.top) : 0,
+      left: editableFocused || keyboardOpen ? Math.round(raw.left) : 0,
+      width: Math.round(raw.width),
+      height: Math.round(raw.height),
+    }
+
+    if (
+      lastApplied
+      && lastApplied.top === next.top
+      && lastApplied.left === next.left
+      && lastApplied.width === next.width
+      && lastApplied.height === next.height
+    ) {
+      return
+    }
+
+    if (!lastApplied || lastApplied.top !== next.top) {
+      root.style.setProperty('--morphz-visual-top', `${next.top}px`)
+    }
+    if (!lastApplied || lastApplied.left !== next.left) {
+      root.style.setProperty('--morphz-visual-left', `${next.left}px`)
+    }
+    if (!lastApplied || lastApplied.width !== next.width) {
+      root.style.setProperty('--morphz-visual-width', `${next.width}px`)
+    }
+    if (!lastApplied || lastApplied.height !== next.height) {
+      root.style.setProperty('--morphz-visual-height', `${next.height}px`)
+    }
+    lastApplied = next
+
+    const now = Date.now()
+    recentWrites.push(now)
+    while (recentWrites.length > 0 && now - recentWrites[0]! > OSCILLATION_WINDOW_MS) {
+      recentWrites.shift()
+    }
+  }
+
+  const restoreOrigin = () => {
+    // Only snap stale scroll back to (0, 0) once editing has finished. Calling
+    // `scrollTo(0, 0)` from resize/scroll handlers triggers an infinite layout
+    // & visualViewport resize flicker loop in mobile Safari.
+    if (
+      !isEditableElement(target.document?.activeElement)
+      && usableVisualViewport(target)
+      && (target.scrollX !== 0 || target.scrollY !== 0)
+    ) {
+      suppressScrollUntilMs = Date.now() + SCROLL_SUPPRESS_MS
+      target.scrollTo(0, 0)
+    }
+  }
+
+  const flush = () => {
+    const shouldRestoreOrigin = pendingRestoreOrigin
+    pendingRestoreOrigin = false
+    applyMetrics()
+    if (shouldRestoreOrigin) restoreOrigin()
+  }
+
+  const scheduleSync = (shouldRestoreOrigin: boolean) => {
+    pendingRestoreOrigin = pendingRestoreOrigin || shouldRestoreOrigin
+    const now = Date.now()
+    while (recentWrites.length > 0 && now - recentWrites[0]! > OSCILLATION_WINDOW_MS) {
+      recentWrites.shift()
+    }
+    if (recentWrites.length >= OSCILLATION_LIMIT || debounceTimer !== undefined) {
+      if (animationFrame !== undefined) {
+        target.cancelAnimationFrame(animationFrame)
+        animationFrame = undefined
+      }
+      if (debounceTimer !== undefined) target.clearTimeout(debounceTimer)
+      debounceTimer = target.setTimeout(() => {
+        debounceTimer = undefined
+        flush()
+      }, OSCILLATION_DEBOUNCE_MS)
+      return
+    }
     if (animationFrame !== undefined) target.cancelAnimationFrame(animationFrame)
     animationFrame = target.requestAnimationFrame(() => {
       animationFrame = undefined
-      const metrics = dashboardViewportMetrics(target)
-      root.style.setProperty('--morphz-visual-top', `${metrics.top.toFixed(2)}px`)
-      root.style.setProperty('--morphz-visual-left', `${metrics.left.toFixed(2)}px`)
-      root.style.setProperty('--morphz-visual-width', `${metrics.width.toFixed(2)}px`)
-      root.style.setProperty('--morphz-visual-height', `${metrics.height.toFixed(2)}px`)
-
-      // Every intended scroll container lives inside the Dashboard shell. Any
-      // document scroll is therefore stale iOS keyboard/browser-chrome state.
-      // Restoring the origin keeps the header and composer inside their safe
-      // areas after the keyboard closes.
-      if (usableVisualViewport(target) && (target.scrollX !== 0 || target.scrollY !== 0)) {
-        target.scrollTo(0, 0)
-      }
+      flush()
     })
   }
 
+  const onViewportChange = () => scheduleSync(false)
+  const onScrollChange = () => {
+    if (Date.now() < suppressScrollUntilMs) return
+    scheduleSync(false)
+  }
+
   const settleAfterFocus = () => {
-    sync()
+    scheduleSync(true)
     for (const delay of KEYBOARD_SETTLE_DELAYS_MS) {
       const timer = target.setTimeout(() => {
         settleTimers.delete(timer)
-        sync()
+        scheduleSync(true)
       }, delay)
       settleTimers.add(timer)
     }
   }
 
-  target.addEventListener('resize', sync)
+  target.addEventListener('resize', onViewportChange)
   target.addEventListener('orientationchange', settleAfterFocus)
-  target.addEventListener('scroll', sync)
-  target.document.addEventListener('focusin', sync)
+  target.addEventListener('scroll', onScrollChange)
+  target.document.addEventListener('focusin', onViewportChange)
   target.document.addEventListener('focusout', settleAfterFocus)
-  viewport?.addEventListener('resize', sync)
-  viewport?.addEventListener('scroll', sync)
-  sync()
+  viewport?.addEventListener('resize', onViewportChange)
+  viewport?.addEventListener('scroll', onScrollChange)
+  flush()
 
   return () => {
+    pendingRestoreOrigin = false
     if (animationFrame !== undefined) target.cancelAnimationFrame(animationFrame)
+    if (debounceTimer !== undefined) target.clearTimeout(debounceTimer)
     for (const timer of settleTimers) target.clearTimeout(timer)
-    target.removeEventListener('resize', sync)
+    target.removeEventListener('resize', onViewportChange)
     target.removeEventListener('orientationchange', settleAfterFocus)
-    target.removeEventListener('scroll', sync)
-    target.document.removeEventListener('focusin', sync)
+    target.removeEventListener('scroll', onScrollChange)
+    target.document.removeEventListener('focusin', onViewportChange)
     target.document.removeEventListener('focusout', settleAfterFocus)
-    viewport?.removeEventListener('resize', sync)
-    viewport?.removeEventListener('scroll', sync)
+    viewport?.removeEventListener('resize', onViewportChange)
+    viewport?.removeEventListener('scroll', onScrollChange)
     root.style.removeProperty('--morphz-visual-top')
     root.style.removeProperty('--morphz-visual-left')
     root.style.removeProperty('--morphz-visual-width')

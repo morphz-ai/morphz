@@ -4,6 +4,7 @@ import { StreamStatus } from './components/StreamStatus'
 import { useCommentDiscussions } from './components/useCommentDiscussions'
 import {observeTextPopover,positionTextPopover} from '../../application/packages/core/src/text-popover-layout'
 import { sessionReadPlan } from './app/sessionReadPlan'
+import { shouldAutoFocusTextInput } from './app/dashboardViewport'
 import { readDirectoryPage, readNavigationHead, mergeDirectoryPage } from './app/directoryPage'
 import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { CSSProperties, RefObject } from 'react'
@@ -30,6 +31,7 @@ import {
   ChevronRight,
   CircleDot,
   Clock3,
+  Cloud,
   Columns2,
   Copy,
   Database,
@@ -172,7 +174,7 @@ import {
   type RuntimeOverviewThread,
 } from './pages/RuntimeOverviewPage'
 import { RuntimePage } from './pages/RuntimePage'
-import type { CapabilityDeltaSummary, CapabilityLeaseSummary } from './pages/RuntimePage'
+import type { CapabilityDeltaSummary, CapabilityLeaseSummary, CloudSandboxStatus, EdgePairingCommandReceipt } from './pages/RuntimePage'
 import { ThreadCausalCard } from './pages/ThreadCausalCard'
 import { CORE_HTTP_URL, CORE_WS_URL } from './api/deployment'
 import { DashboardApiError } from './api/client'
@@ -216,9 +218,17 @@ import {
   type ConversationWindowLane,
 } from './app/presentation'
 import {
+  buildExecutionTargetLabelMap,
   buildToolTimeline,
   executionTargetIds,
   executionTargetLabel,
+  filterRevokedEdgeTargets,
+  isCloudSandboxTarget,
+  isLocalExecutionTargetReady,
+  nextCloudSandboxSleepCheckAtMs,
+  resolveCloudSandboxPhase,
+  resolveExecutionTargetStatus,
+  type ExecutionTargetPresentationStatus,
   type ToolTimelineItem,
 } from './app/executionTools'
 import { prettyPrintSExpression } from './app/sexpr'
@@ -2838,6 +2848,7 @@ export const Composer = memo(function Composer({
     dispatchMode?: MessageDispatchMode,
     clientMessageId?: string,
     inputDestination?: InputDestination,
+    onEnqueued?: () => void,
   ) => Promise<boolean>
   onError: (message: string) => void
   modelInputPolicy?: RuntimeStatus['model_input']
@@ -2948,6 +2959,19 @@ export const Composer = memo(function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [principalId, selectedSessionId])
 
+  const clearDraft = useCallback(() => {
+    clearSessionDraft(dashboardDraftStorage(), principalId, selectedSessionId)
+    setMessage('')
+    setSessionReferences([])
+    setMentionRange(null)
+    setInputSelection(undefined)
+    setAttachments(current => {
+      current.forEach(attachment => attachment.previewUrl && URL.revokeObjectURL(attachment.previewUrl))
+      return []
+    })
+    setDraftClientMessageId(createDraftClientMessageId())
+  }, [principalId, selectedSessionId])
+
   const submit = useCallback(async (dispatchMode?: MessageDispatchMode) => {
     if (readOnly) return
     setSendMenuOpen(false)
@@ -2955,19 +2979,24 @@ export const Composer = memo(function Composer({
       onError(t('composer.attachments.notReady'))
       return
     }
-    if (await onSend(message, attachments, sessionReferences, inputSelection ? 'parallel' : dispatchMode, draftClientMessageId, inputSelection?.destination)) {
-      clearSessionDraft(dashboardDraftStorage(), principalId, selectedSessionId)
-      setMessage('')
-      setSessionReferences([])
-      setMentionRange(null)
-      setInputSelection(undefined)
-      setAttachments(current => {
-        current.forEach(attachment => attachment.previewUrl && URL.revokeObjectURL(attachment.previewUrl))
-        return []
-      })
-      setDraftClientMessageId(createDraftClientMessageId())
+    let cleared = false
+    const clearOnce = () => {
+      if (cleared) return
+      cleared = true
+      clearDraft()
     }
-  }, [attachments, draftClientMessageId, inputSelection, message, onError, onSend, principalId, readOnly, selectedSessionId, sessionReferences, t])
+    if (await onSend(
+      message,
+      attachments,
+      sessionReferences,
+      inputSelection ? 'parallel' : dispatchMode,
+      draftClientMessageId,
+      inputSelection?.destination,
+      clearOnce,
+    )) {
+      clearOnce()
+    }
+  }, [attachments, clearDraft, draftClientMessageId, inputSelection, message, onError, onSend, readOnly, sessionReferences, t])
 
   const mentionCandidates = useMemo<Array<SessionReferenceCandidate & { selection?: InputSelection }>>(() => {
     if (!mentionRange) return []
@@ -3402,6 +3431,10 @@ export default function App() {
   const [executionNodes, setExecutionNodes] = useState<ExecutionNodeSummary[]>([])
   const [capabilityLeases, setCapabilityLeases] = useState<CapabilityLeaseSummary[]>([])
   const [executionJobs, setExecutionJobs] = useState<ExecutionJobSummary[]>([])
+  const [cloudSandbox, setCloudSandbox] = useState<CloudSandboxStatus | null>(null)
+  const [sandboxClockNowMs, setSandboxClockNowMs] = useState(() => Date.now())
+  const [cloudSandboxBusy, setCloudSandboxBusy] = useState(false)
+  const [cloudSandboxError, setCloudSandboxError] = useState('')
   const [executionJobScope,setExecutionJobScope]=useState<string | null>(null)
   const executionJobScopeRef=useRef<string | null>(null)
   const executionJobPageScopeRef=useRef<string | null>(null)
@@ -3561,6 +3594,18 @@ export default function App() {
   const appDialogSequence = useRef(0)
   const principalSearchRequestSequence = useRef(0)
   const executionTargetCatalogRequestRef = useRef('')
+  const targetCatalogFetchRef = useRef<{ scopeKey: string; fetchedAtMs: number; inFlight: boolean }>({
+    scopeKey: '',
+    fetchedAtMs: 0,
+    inFlight: false,
+  })
+  const targetCatalogEpochRef = useRef(0)
+  const cloudSandboxSupportRef = useRef<'unknown' | 'available' | 'unsupported'>('unknown')
+  const cloudSandboxRef = useRef<CloudSandboxStatus | null>(null)
+  const sessionsRef = useRef<SessionRecord[]>([])
+  const selectedExecutionTargetIdRef = useRef<string | null>(null)
+  const sandboxWakeSyncTimerRef = useRef<number | undefined>(undefined)
+  const sandboxWakeFollowUpTimerRef = useRef<number | undefined>(undefined)
   const catalogSequence = useRef(0)
   const catalogScopeRef = useRef('')
   const catalogRequestScopeRef = useRef('')
@@ -3816,19 +3861,60 @@ export default function App() {
     } finally {setDirectoryBusy(false)}
   }, [directoryBusy, directoryCursors, selectedAgentId])
 
+  const fetchCloudSandboxStatus = useCallback(async (
+    options?: { forceProbe?: boolean },
+  ): Promise<CloudSandboxStatus | null | undefined> => {
+    if (!options?.forceProbe && cloudSandboxSupportRef.current === 'unsupported') {
+      return null
+    }
+    try {
+      const status = await DASHBOARD_API.get<CloudSandboxStatus>('/api/admin/cloud-sandbox')
+      if (status?.available) {
+        cloudSandboxSupportRef.current = 'available'
+        return status
+      }
+      cloudSandboxSupportRef.current = 'unsupported'
+      return null
+    } catch (reason) {
+      if (reason instanceof DashboardApiError) {
+        if (reason.status === 404 || reason.status === 501) {
+          cloudSandboxSupportRef.current = 'unsupported'
+          return null
+        }
+        if (reason.status === 403) {
+          return null
+        }
+      }
+      return undefined
+    }
+  }, [])
+
   const loadRuntimeCatalog = useCallback(async () => {
     if(activeViewRef.current!=='runtime') return
     const readEpoch=runtimeReadEpoch.current
+    const catalogEpoch = ++targetCatalogEpochRef.current
     const principalId = principalScopeRef.current?.principal.id
     const prefix = principalId ? `principal_id=${encodeURIComponent(principalId)}&` : ''
-    const [targets, nodes, leases, jobs] = await Promise.all([
+    const [targets, nodes, leases, jobs, sandboxStatus] = await Promise.all([
       DASHBOARD_API.get<{targets: ExecutionTargetSummary[]; next_cursor: string | null}>(`/api/execution-targets?${prefix}limit=50`),
       DASHBOARD_API.get<{nodes: ExecutionNodeSummary[]; next_cursor: string | null}>(`/api/edge/nodes?${prefix}limit=50`),
       DASHBOARD_API.get<{leases: CapabilityLeaseSummary[]; next_cursor: string | null}>(`/api/capability-leases?${prefix}active_only=true&limit=50`),
       DASHBOARD_API.get<{jobs: ExecutionJobSummary[]; next_cursor: string | null}>(`/api/execution-jobs?${prefix}include_terminal=true&newest_first=true&limit=100`),
+      fetchCloudSandboxStatus({ forceProbe: true }),
     ])
     if (readEpoch!==runtimeReadEpoch.current || activeViewRef.current !== 'runtime' || principalId !== principalScopeRef.current?.principal.id) return
-    setExecutionTargets(targets.targets); setExecutionNodes(nodes.nodes)
+    if (catalogEpoch === targetCatalogEpochRef.current) {
+      setExecutionTargets(targets.targets); setExecutionNodes(nodes.nodes)
+      if (sandboxStatus !== undefined) {
+        setCloudSandbox(sandboxStatus?.available ? sandboxStatus : null)
+        setSandboxClockNowMs(Date.now())
+      }
+      targetCatalogFetchRef.current = {
+        scopeKey: principalId ?? '__operator__',
+        fetchedAtMs: Date.now(),
+        inFlight: false,
+      }
+    }
     setCapabilityLeases(leases.leases)
     const sameOwner=executionJobScopeRef.current===(principalId ?? '')
     executionJobScopeRef.current=principalId ?? '';setExecutionJobScope(principalId ?? '')
@@ -4035,19 +4121,176 @@ export default function App() {
     return () => window.clearTimeout(timer)
   }, [principalMenuOpen, principalSearchQuery, searchPrincipalDirectory])
 
+  const refreshExecutionTargetCatalog = useCallback(async (options?: { force?: boolean; minAgeMs?: number }) => {
+    const principalId = principalScopeRef.current?.principal.id
+    const scopeKey = principalId ?? '__operator__'
+    const current = targetCatalogFetchRef.current
+    const now = Date.now()
+    if (!options?.force) {
+      if (current.inFlight && current.scopeKey === scopeKey) return
+      if (current.scopeKey === scopeKey && current.fetchedAtMs > 0) {
+        if (options?.minAgeMs === undefined || now - current.fetchedAtMs < options.minAgeMs) {
+          return
+        }
+      }
+    }
+    const catalogEpoch = ++targetCatalogEpochRef.current
+    targetCatalogFetchRef.current = { scopeKey, fetchedAtMs: current.scopeKey === scopeKey ? current.fetchedAtMs : 0, inFlight: true }
+    const prefix = principalId ? `principal_id=${encodeURIComponent(principalId)}&` : ''
+    try {
+      const [targetsRes, nodesRes, sandboxStatus] = await Promise.all([
+        DASHBOARD_API.tryGet<{ targets?: ExecutionTargetSummary[] }>(`/api/execution-targets?${prefix}limit=50`),
+        DASHBOARD_API.tryGet<{ nodes?: ExecutionNodeSummary[] }>(`/api/edge/nodes?${prefix}limit=50`),
+        fetchCloudSandboxStatus(),
+      ])
+      if ((principalScopeRef.current?.principal.id ?? '__operator__') !== scopeKey) return
+      if (catalogEpoch !== targetCatalogEpochRef.current) {
+        if (targetCatalogFetchRef.current.scopeKey === scopeKey) {
+          targetCatalogFetchRef.current = { ...targetCatalogFetchRef.current, inFlight: false }
+        }
+        return
+      }
+      if (!targetsRes && !nodesRes && sandboxStatus === undefined) {
+        if (targetCatalogFetchRef.current.scopeKey === scopeKey) {
+          targetCatalogFetchRef.current = { scopeKey, fetchedAtMs: 0, inFlight: false }
+        }
+        return
+      }
+      targetCatalogFetchRef.current = { scopeKey, fetchedAtMs: Date.now(), inFlight: false }
+      if (targetsRes?.targets) setExecutionTargets(targetsRes.targets)
+      if (nodesRes?.nodes) setExecutionNodes(nodesRes.nodes)
+      if (sandboxStatus !== undefined) {
+        setCloudSandbox(sandboxStatus?.available ? sandboxStatus : null)
+        setSandboxClockNowMs(Date.now())
+      }
+    } catch {
+      if (targetCatalogFetchRef.current.scopeKey === scopeKey) {
+        targetCatalogFetchRef.current = {
+          scopeKey,
+          fetchedAtMs: current.scopeKey === scopeKey ? current.fetchedAtMs : 0,
+          inFlight: false,
+        }
+      }
+    }
+  }, [fetchCloudSandboxStatus])
+
+  const ensureExecutionTargetCatalog = useCallback(() => {
+    void refreshExecutionTargetCatalog({ minAgeMs: 5_000 })
+  }, [refreshExecutionTargetCatalog])
+
+  const touchSandboxActivityLocally = useCallback((nowMs: number, markRunning = false) => {
+    targetCatalogEpochRef.current += 1
+    const nowIso = new Date(nowMs).toISOString()
+    setCloudSandbox(current => (
+      current?.available && current.enabled
+        ? { ...current, ...(markRunning ? { running: true } : {}), lastActivityAt: nowIso }
+        : current
+    ))
+    setSandboxClockNowMs(nowMs)
+  }, [])
+
+  const markSandboxAwakeLocally = useCallback((nodeId: string, nowMs: number) => {
+    touchSandboxActivityLocally(nowMs, true)
+    setExecutionTargets(current => current.map(target => (
+      target.provider_node_id === nodeId && target.status !== 'disabled'
+        ? { ...target, status: 'online' }
+        : target
+    )))
+  }, [touchSandboxActivityLocally])
+
+  const noteCloudSandboxGatewayActivity = useCallback((
+    targetId: string | null | undefined,
+    options: { synchronousWakeGuaranteed: boolean },
+  ) => {
+    const sb = cloudSandboxRef.current
+    if (!sb?.available || !sb.enabled || !sb.nodeId) return
+    const sandboxTargetId = `target-${sb.nodeId}-workspace`
+    if (targetId !== sandboxTargetId) return
+    const nowMs = Date.now()
+    const wasSleeping = resolveCloudSandboxPhase(sb, nowMs) === 'sleeping'
+
+    if (options.synchronousWakeGuaranteed) {
+      markSandboxAwakeLocally(sb.nodeId, nowMs)
+      if (wasSleeping) {
+        void refreshExecutionTargetCatalog({ force: true })
+      }
+      return
+    }
+
+    void refreshExecutionTargetCatalog({ force: true })
+    if (wasSleeping) {
+      if (sandboxWakeSyncTimerRef.current !== undefined) {
+        window.clearTimeout(sandboxWakeSyncTimerRef.current)
+      }
+      if (sandboxWakeFollowUpTimerRef.current !== undefined) {
+        window.clearTimeout(sandboxWakeFollowUpTimerRef.current)
+        sandboxWakeFollowUpTimerRef.current = undefined
+      }
+      sandboxWakeSyncTimerRef.current = window.setTimeout(() => {
+        sandboxWakeSyncTimerRef.current = undefined
+        if (cloudSandboxRef.current?.enabled && !cloudSandboxRef.current.running) {
+          void refreshExecutionTargetCatalog({ force: true })
+          sandboxWakeFollowUpTimerRef.current = window.setTimeout(() => {
+            sandboxWakeFollowUpTimerRef.current = undefined
+            if (cloudSandboxRef.current?.enabled && !cloudSandboxRef.current.running) {
+              void refreshExecutionTargetCatalog({ force: true })
+            }
+          }, 4_000)
+        }
+      }, 3_000)
+    }
+  }, [markSandboxAwakeLocally, refreshExecutionTargetCatalog])
+
   const setExecutionTargetStatus = useCallback(async (targetId: string, revision: number, status: 'online' | 'disabled') => {
     try {
       await DASHBOARD_API.command(`/api/execution-targets/${encodeURIComponent(targetId)}`, 'PATCH', {
         expected_revision: revision,
         status,
       })
-      await loadRuntimeCatalog()
+      void loadRuntimeCatalog().catch(() => {})
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
   }, [loadRuntimeCatalog])
 
-  const revokeExecutionNode = useCallback(async (nodeId: string, revision: number) => {
+  const renameExecutionNode = useCallback(async (nodeId: string, name: string) => {
+    const trimmed = name.trim()
+    if (!trimmed) return
+    let result: { node_id?: string; name?: string }
+    try {
+      result = await DASHBOARD_API.command<{ node_id?: string; name?: string }>(
+        `/api/edge/nodes/${encodeURIComponent(nodeId)}`,
+        'PATCH',
+        { name: trimmed },
+      )
+    } catch (reason) {
+      if (reason instanceof DashboardApiError && (reason.status === 405 || reason.status === 501)) {
+        throw new Error(t('runtime.deviceRenameUnsupported'))
+      }
+      throw reason
+    }
+    const nextName = result?.name?.trim() || trimmed
+    targetCatalogEpochRef.current += 1
+    setExecutionNodes(current => current.map(node => (
+      node.id === nodeId ? { ...node, name: nextName } : node
+    )))
+    setExecutionTargets(current => current.map(target => (
+      target.kind === 'edge_node' && target.provider_node_id === nodeId
+        ? { ...target, name: nextName }
+        : target
+    )))
+    void loadRuntimeCatalog().catch(() => {})
+  }, [loadRuntimeCatalog, t])
+
+  const revokeExecutionNode = useCallback(async (nodeId: string, revision: number, displayName?: string) => {
+    const confirmed = await requestConfirmation({
+      title: t('dialog.revokeExecutionNodeTitle'),
+      description: t('dialog.revokeExecutionNode', { name: displayName || nodeId }),
+      confirmLabel: t('runtime.deviceRemove'),
+      cancelLabel: t('dialog.actions.cancel'),
+      tone: 'danger',
+    })
+    if (!confirmed) return
     try {
       await DASHBOARD_API.command(`/api/edge/nodes/${encodeURIComponent(nodeId)}`, 'DELETE', {
         expected_revision: revision,
@@ -4056,7 +4299,7 @@ export default function App() {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
-  }, [loadRuntimeCatalog])
+  }, [loadRuntimeCatalog, requestConfirmation, t])
 
   const revokeCapabilityLease = useCallback(async (leaseId: string, revision: number) => {
     const confirmed = await requestConfirmation({
@@ -4113,6 +4356,35 @@ export default function App() {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
   }, [])
+
+  const generateEdgePairingCode = useCallback(async (): Promise<EdgePairingCommandReceipt> => {
+    return await DASHBOARD_API.command<EdgePairingCommandReceipt>('/api/edge/pairing-codes', 'POST', {
+      expires_in_seconds: 600,
+    })
+  }, [])
+
+  const controlCloudSandbox = useCallback(async (
+    action: 'enable' | 'wake' | 'checkpoint' | 'disable',
+    instanceType?: string,
+  ) => {
+    setCloudSandboxBusy(true)
+    setCloudSandboxError('')
+    try {
+      const next = await DASHBOARD_API.command<CloudSandboxStatus>(
+        `/api/admin/cloud-sandbox/${action}`,
+        'POST',
+        action === 'enable' && instanceType ? { instance_type: instanceType } : {},
+      )
+      targetCatalogEpochRef.current += 1
+      setCloudSandbox(next.available ? next : null)
+      setSandboxClockNowMs(Date.now())
+      void loadRuntimeCatalog().catch(() => {})
+    } catch (reason) {
+      setCloudSandboxError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setCloudSandboxBusy(false)
+    }
+  }, [loadRuntimeCatalog])
 
   const loadSession = useCallback(async (sessionId: string, contextId: string, invalidated?: readonly AuthoritativeQuery[]) => {
     if (!sessionId || !contextId || !['dialogue', 'scheduler', 'cognition', 'overview'].includes(activeViewRef.current)) return
@@ -4767,6 +5039,33 @@ export default function App() {
   }, [loadRuntimeCatalog, view, principalScope])
 
   useEffect(() => {
+    if (view !== 'dialogue' || !selectedSessionId || !catalogReady) return
+    const timer = window.setTimeout(() => {
+      void refreshExecutionTargetCatalog()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [catalogReady, principalScope?.principal.id, refreshExecutionTargetCatalog, selectedSessionId, view])
+
+  useEffect(() => {
+    const nextCheckAtMs = nextCloudSandboxSleepCheckAtMs(cloudSandbox, sandboxClockNowMs)
+    if (nextCheckAtMs === null) return
+    const delayMs = Math.max(250, nextCheckAtMs - Date.now())
+    const timer = window.setTimeout(() => setSandboxClockNowMs(Date.now()), delayMs)
+    return () => window.clearTimeout(timer)
+  }, [cloudSandbox, sandboxClockNowMs])
+
+  useEffect(() => () => {
+    if (sandboxWakeSyncTimerRef.current !== undefined) {
+      window.clearTimeout(sandboxWakeSyncTimerRef.current)
+      sandboxWakeSyncTimerRef.current = undefined
+    }
+    if (sandboxWakeFollowUpTimerRef.current !== undefined) {
+      window.clearTimeout(sandboxWakeFollowUpTimerRef.current)
+      sandboxWakeFollowUpTimerRef.current = undefined
+    }
+  }, [])
+
+  useEffect(() => {
     if (
       initialProviderSetupHandled.current
       || !catalogReady
@@ -5121,10 +5420,28 @@ export default function App() {
     let reconnectTimer: number | undefined
     let refreshTimer: number | undefined
     let streamTimer: number | undefined
+    let connectedOnce = false
     let pendingStreamEvents: ModelStreamBatchItem[] = []
     const pendingAuthoritativeQueries = new Set<AuthoritativeQuery>()
     const metadataOnly = !sessionStreamNeedsBodies(view,cognitionView)
     let disposed = false
+    const observeSandboxExecutionEvent = (event: MorphzEvent) => {
+      if (event.topic !== 'chat/tool_output' && !event.topic.startsWith('runtime/execution')) return
+      const sb = cloudSandboxRef.current
+      if (!sb?.available || !sb.enabled || !sb.nodeId) return
+      const sandboxTargetId = `target-${sb.nodeId}-workspace`
+      const eventTargetId = typeof event.payload.target_id === 'string'
+        ? event.payload.target_id
+        : undefined
+      if (eventTargetId !== sandboxTargetId) return
+      const nowMs = Date.now()
+      if (resolveCloudSandboxPhase(sb, nowMs) === 'sleeping') {
+        markSandboxAwakeLocally(sb.nodeId, nowMs)
+        void refreshExecutionTargetCatalog({ minAgeMs: 5_000 })
+      } else if (!sb.lastActivityAt || nowMs - Date.parse(sb.lastActivityAt) >= 30_000) {
+        touchSandboxActivityLocally(nowMs)
+      }
+    }
     const scheduleAuthoritativeRefresh = (topic: string) => {
       if (['chat/reply', 'chat/no_reply', 'chat/cancelled', 'chat/runtime_error',
         'runtime/thread_completed', 'runtime/thread_cancelled', 'runtime/thread_failed'].includes(topic) || topic.startsWith('objective/'))
@@ -5191,15 +5508,21 @@ export default function App() {
         socket = nextSocket
         nextSocket.onopen = () => {
           if (disposed || socket !== nextSocket) return
+          const isReconnect = connectedOnce
+          connectedOnce = true
           setWsStatus('connected')
           schedulerHistoryVersionRef.current++
           void loadSession(selectedSessionId, selectedContextId)
+          if (isReconnect && activeViewRef.current === 'dialogue') {
+            void refreshExecutionTargetCatalog({ minAgeMs: 5_000 })
+          }
         }
         nextSocket.onmessage = messageEvent => {
         if (disposed || socket !== nextSocket) return
         try {
           const event = JSON.parse(messageEvent.data) as MorphzEvent
           if (metadataOnly) {
+            observeSandboxExecutionEvent(event)
             scheduleAuthoritativeRefresh(event.topic)
             return
           }
@@ -5364,6 +5687,7 @@ export default function App() {
               nowMs: Date.now(),
             })
           }
+          observeSandboxExecutionEvent(event)
           scheduleAuthoritativeRefresh(event.topic)
         } catch {
           setError(t('errors.websocketParse'))
@@ -5399,7 +5723,7 @@ export default function App() {
       pendingStreamEvents = []
       socket?.close()
     }
-  }, [cognitionView, loadSession, route.contextId, selectedContextId, selectedSessionId, t, view])
+  }, [cognitionView, loadSession, markSandboxAwakeLocally, refreshExecutionTargetCatalog, route.contextId, selectedContextId, selectedSessionId, t, touchSandboxActivityLocally, view])
 
   useEffect(() => {
     const handleKey = (event: KeyboardEvent) => {
@@ -5581,9 +5905,16 @@ export default function App() {
   const visibleSessions = sessions
     .filter(item => item.context_id === selectedContextId && item.status === 'active')
     .sort((left, right) => right.last_activity_at.localeCompare(left.last_activity_at))
+  const executionNodeNamesById = useMemo(
+    () => new Map(executionNodes.map(node => [node.id, node.name] as const)),
+    [executionNodes],
+  )
   const executionTargetLabels = useMemo(
-    () => new Map(executionTargets.map(target => [target.id, executionTargetLabel(target)] as const)),
-    [executionTargets],
+    () => buildExecutionTargetLabelMap(executionTargets, {
+      nodeNamesById: executionNodeNamesById,
+      cloudSandboxNodeId: cloudSandbox?.nodeId,
+    }),
+    [cloudSandbox?.nodeId, executionNodeNamesById, executionTargets],
   )
   const sessionEvents = useMemo(
     () => eventsSessionId === selectedSessionId ? events : [],
@@ -5933,19 +6264,8 @@ export default function App() {
     const requestKey = `${principalScope?.principal.id ?? ''}:${missingTargetIds.join(',')}`
     if (executionTargetCatalogRequestRef.current === requestKey) return
     executionTargetCatalogRequestRef.current = requestKey
-    const path = principalScope?.principal.id
-      ? `/api/execution-targets?principal_id=${encodeURIComponent(principalScope.principal.id)}`
-      : '/api/execution-targets'
-    void DASHBOARD_API.tryGet<{ targets?: ExecutionTargetSummary[] }>(path)
-      .then(result => {
-        if (executionTargetCatalogRequestRef.current !== requestKey) return
-        if (!result) {
-          executionTargetCatalogRequestRef.current = ''
-          return
-        }
-        setExecutionTargets(result.targets ?? [])
-      })
-  }, [executionTargets, principalScope?.principal.id, toolTimeline])
+    void refreshExecutionTargetCatalog({ minAgeMs: 5_000 })
+  }, [executionTargets, principalScope?.principal.id, refreshExecutionTargetCatalog, toolTimeline])
 
   const toolTimelineById = useMemo(
     () => new Map(toolTimeline.map(call => [call.id, call])),
@@ -6601,7 +6921,7 @@ export default function App() {
     setSessionMenuOpen(false)
     const nextView = destination ?? (nextSession ? 'dialogue' : 'overview')
     navigate(dashboardPath(nextView, context.id, nextSession?.id, nextView === 'cognition' ? 'mind' : undefined))
-    window.setTimeout(() => composerInputRef.current?.focus(), 0)
+    if (shouldAutoFocusTextInput()) window.setTimeout(() => composerInputRef.current?.focus(), 0)
   }, [navigate, sessions])
 
   const createContext = useCallback(async (): Promise<ContextRecord | null> => {
@@ -6659,7 +6979,7 @@ export default function App() {
       setSessionMenuOpen(false)
       navigate(dashboardPath('dialogue', session.context_id, session.id))
       setError('')
-      window.setTimeout(() => composerInputRef.current?.focus(), 0)
+      if (shouldAutoFocusTextInput()) window.setTimeout(() => composerInputRef.current?.focus(), 0)
       return session
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -6912,6 +7232,9 @@ export default function App() {
       setPendingTurn(current => current?.startedAt === startedAt
         ? { ...current, rootTurnId: receipt.event_id ?? null }
         : current)
+      const targetId = sessionsRef.current.find(session => session.id === message.sessionId)?.default_target_id
+        ?? selectedExecutionTargetIdRef.current
+      noteCloudSandboxGatewayActivity(targetId, { synchronousWakeGuaranteed: true })
       setError('')
       window.setTimeout(() => void loadSession(message.sessionId, message.contextId), 120)
       return true
@@ -6926,7 +7249,7 @@ export default function App() {
     } finally {
       setSending(false)
     }
-  }, [loadSession])
+  }, [loadSession, noteCloudSandboxGatewayActivity])
 
   const sendMessage = useCallback(async (
     draftMessage: string,
@@ -6935,6 +7258,7 @@ export default function App() {
     dispatchMode?: MessageDispatchMode,
     clientMessageId?: string,
     inputDestination?: InputDestination,
+    onEnqueued?: () => void,
   ): Promise<boolean> => {
     const hasQuotes = quotes.length > 0
     const text = draftMessage.trim()
@@ -6984,10 +7308,10 @@ export default function App() {
         status: 'sending',
       }
       setOptimisticMessages(current => [...current, optimisticMessage])
+      setQuotes([])
       setError('')
-      const accepted = await deliverOptimisticMessage(optimisticMessage)
-      if (accepted) setQuotes([])
-      return accepted
+      onEnqueued?.()
+      return await deliverOptimisticMessage(optimisticMessage)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
       setSending(false)
@@ -7200,6 +7524,7 @@ export default function App() {
           )),
         })),
       } : current)
+      noteCloudSandboxGatewayActivity(updated.default_target_id ?? null, { synchronousWakeGuaranteed: false })
       setError('')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -8131,14 +8456,39 @@ export default function App() {
   const selectedExecutionTarget = selectedExecutionTargetId
     ? executionTargets.find(target => target.id === selectedExecutionTargetId)
     : undefined
-  const selectableExecutionTargets = executionTargets
+  useLayoutEffect(() => {
+    cloudSandboxRef.current = cloudSandbox
+    sessionsRef.current = sessions
+    selectedExecutionTargetIdRef.current = selectedExecutionTargetId
+  }, [cloudSandbox, selectedExecutionTargetId, sessions])
+  const revokedExecutionNodeIds = useMemo(
+    () => new Set(executionNodes.filter(node => node.status === 'revoked').map(node => node.id)),
+    [executionNodes],
+  )
+  const selectableExecutionTargets = filterRevokedEdgeTargets(
+    executionTargets,
+    revokedExecutionNodeIds,
+    selectedExecutionTargetId,
+  )
     .filter(target => target.id !== 'target-default')
     .sort((left, right) => {
-      const statusDelta = Number(right.status === 'online') - Number(left.status === 'online')
-      return statusDelta || executionTargetLabel(left).localeCompare(executionTargetLabel(right))
+      const leftStatus = resolveExecutionTargetStatus(left, cloudSandbox, sandboxClockNowMs)
+      const rightStatus = resolveExecutionTargetStatus(right, cloudSandbox, sandboxClockNowMs)
+      const leftReady = leftStatus === 'online' ? 2 : leftStatus === 'sleeping' ? 1 : 0
+      const rightReady = rightStatus === 'online' ? 2 : rightStatus === 'sleeping' ? 1 : 0
+      const leftLabel = executionTargetLabels.get(left.id) ?? executionTargetLabel(left)
+      const rightLabel = executionTargetLabels.get(right.id) ?? executionTargetLabel(right)
+      return (rightReady - leftReady) || leftLabel.localeCompare(rightLabel)
     })
-  const inheritedExecutionTargetReady = localExecutionTarget?.status === 'online'
-  const hasConnectedUserExecutionTarget = selectableExecutionTargets.some(target => target.status === 'online')
+  const inheritedExecutionTargetReady = isLocalExecutionTargetReady(localExecutionTarget)
+  const selectedExecutionTargetStatus: ExecutionTargetPresentationStatus = selectedExecutionTarget
+    ? resolveExecutionTargetStatus(selectedExecutionTarget, cloudSandbox, sandboxClockNowMs)
+    : (!selectedExecutionTargetId && inheritedExecutionTargetReady ? 'online' : 'offline')
+  const selectedExecutionTargetWaking = sending && selectedExecutionTargetStatus === 'sleeping'
+  const sandboxIdleMinutes = Math.max(1, Math.round((cloudSandbox?.idleSleepMs ?? 600_000) / 60_000))
+  const hasConnectedUserExecutionTarget = selectableExecutionTargets.some(
+    target => resolveExecutionTargetStatus(target, cloudSandbox, sandboxClockNowMs) !== 'offline',
+  )
   const executionTargetNeedsOnboarding = !selectedExecutionTargetId
     && !inheritedExecutionTargetReady
     && !hasConnectedUserExecutionTarget
@@ -9749,6 +10099,7 @@ export default function App() {
               modelProvider={schedulerSnapshot?.model_provider ?? {}}
               contextCapacity={schedulerSnapshot?.context_capacity ?? {}}
               executionTargets={executionTargets}
+              executionTargetLabels={executionTargetLabels}
               executionNodes={executionNodes}
               capabilityLeases={capabilityLeases}
               inventoryCursors={runtimeCursors}
@@ -9775,10 +10126,17 @@ export default function App() {
               onOpenCredentials={() => setView('credentials')}
               onAuditProjection={() => void auditMindProjection()}
               onSetTargetStatus={(targetId, revision, nextStatus) => void setExecutionTargetStatus(targetId, revision, nextStatus)}
-              onRevokeNode={(nodeId, revision) => void revokeExecutionNode(nodeId, revision)}
+              onRevokeNode={(nodeId, revision, displayName) => void revokeExecutionNode(nodeId, revision, displayName)}
+              onRenameExecutionNode={renameExecutionNode}
               onRevokeLease={(leaseId, revision) => void revokeCapabilityLease(leaseId, revision)}
               onRestrictLease={(leaseId, revision, requested, expiresAt) => restrictCapabilityLease(leaseId, revision, requested, expiresAt)}
               onCancelJob={(jobId, revision) => void cancelExecutionJob(jobId, revision)}
+              onGeneratePairingCode={generateEdgePairingCode}
+              cloudSandbox={cloudSandbox}
+              cloudSandboxNowMs={sandboxClockNowMs}
+              cloudSandboxBusy={cloudSandboxBusy}
+              cloudSandboxError={cloudSandboxError}
+              onControlCloudSandbox={controlCloudSandbox}
             />
           )}
 
@@ -10223,14 +10581,24 @@ export default function App() {
                 </select>
               </label>
               <label
-                className={`composer-reasoning-control composer-target-control ${selectedExecutionTarget?.status === 'online' || (!selectedExecutionTargetId && inheritedExecutionTargetReady) ? 'is-ready' : 'is-unavailable'}`}
-                title={t('executionTarget.title')}
+                className={`composer-reasoning-control composer-target-control ${
+                  selectedExecutionTargetStatus === 'online'
+                    ? 'is-ready'
+                    : selectedExecutionTargetStatus === 'sleeping'
+                      ? 'is-sleeping'
+                      : 'is-unavailable'
+                }`}
+                title={selectedExecutionTargetStatus === 'sleeping'
+                  ? t('executionTarget.sleepingTitle', { minutes: sandboxIdleMinutes })
+                  : t('executionTarget.title')}
               >
-                <Monitor size={11} />
+                {isCloudSandboxTarget(selectedExecutionTarget, cloudSandbox) ? <Cloud size={11} /> : <Monitor size={11} />}
                 <select
                   aria-label={t('executionTarget.label')}
                   disabled={changingExecutionTarget || !selectedSessionId}
                   value={selectedExecutionTargetId ?? '__runtime__'}
+                  onFocus={ensureExecutionTargetCatalog}
+                  onPointerDown={ensureExecutionTargetCatalog}
                   onChange={event => void changeExecutionTarget(event.target.value)}
                 >
                   <option value="__runtime__">
@@ -10243,13 +10611,22 @@ export default function App() {
                       {t('executionTarget.missing', { id: selectedExecutionTargetId })}
                     </option>
                   )}
-                  {selectableExecutionTargets.map(target => (
-                    <option key={target.id} value={target.id} disabled={target.status !== 'online'}>
-                      {target.status === 'online'
-                        ? executionTargetLabel(target)
-                        : t('executionTarget.offline', { target: executionTargetLabel(target) })}
-                    </option>
-                  ))}
+                  {selectableExecutionTargets.map(target => {
+                    const label = executionTargetLabels.get(target.id) ?? executionTargetLabel(target)
+                    const targetStatus = resolveExecutionTargetStatus(target, cloudSandbox, sandboxClockNowMs)
+                    const isWaking = target.id === selectedExecutionTargetId && selectedExecutionTargetWaking
+                    return (
+                      <option key={target.id} value={target.id} disabled={targetStatus === 'offline'}>
+                        {targetStatus === 'online'
+                          ? label
+                          : targetStatus === 'sleeping'
+                            ? (isWaking
+                              ? t('executionTarget.waking', { target: label })
+                              : t('executionTarget.sleepingAutoWake', { target: label }))
+                            : t('executionTarget.offline', { target: label })}
+                      </option>
+                    )
+                  })}
                 </select>
               </label>
               {executionTargetNeedsOnboarding && (

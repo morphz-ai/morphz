@@ -2,9 +2,16 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  buildExecutionTargetLabelMap,
   buildToolTimeline,
   executionTargetIds,
   executionTargetLabel,
+  filterRevokedEdgeTargets,
+  isCloudSandboxTarget,
+  isLocalExecutionTargetReady,
+  nextCloudSandboxSleepCheckAtMs,
+  resolveCloudSandboxPhase,
+  resolveExecutionTargetStatus,
   type ToolTimelineEvent,
 } from '../src/app/executionTools.ts'
 import { assistantToolCalls } from '../src/app/presentation.ts'
@@ -402,4 +409,214 @@ test('managed SSH target labels retain a readable legacy fallback', () => {
     kind: 'managed_ssh',
     name: 'SSH root@39.102.208.61:22',
   }), 'root@39.102.208.61')
+})
+
+test('hosted artifact-transfer-only target-default is never treated as ready local execution', () => {
+  assert.equal(isLocalExecutionTargetReady(undefined), false)
+  assert.equal(isLocalExecutionTargetReady({
+    id: 'target-default',
+    status: 'online',
+    capabilities: ['transfer'],
+    metadata: { availability: 'artifact_transfer_only' },
+  }), false)
+  assert.equal(isLocalExecutionTargetReady({
+    id: 'target-default',
+    status: 'online',
+    capabilities: ['transfer'],
+  }), false)
+  assert.equal(isLocalExecutionTargetReady({
+    id: 'target-default',
+    status: 'online',
+    capabilities: [],
+  }), false)
+  assert.equal(isLocalExecutionTargetReady({
+    id: 'target-default',
+    status: 'online',
+    capabilities: ['exec', 'read', 'write', 'transfer'],
+    metadata: { availability: 'disabled_by_configuration' },
+  }), false)
+  assert.equal(isLocalExecutionTargetReady({
+    id: 'target-default',
+    status: 'offline',
+    capabilities: ['exec', 'read', 'write', 'transfer'],
+  }), false)
+  assert.equal(isLocalExecutionTargetReady({
+    id: 'target-default',
+    status: 'disabled',
+    capabilities: ['exec', 'read', 'write', 'transfer'],
+  }), false)
+  assert.equal(isLocalExecutionTargetReady({
+    id: 'target-default',
+    status: 'online',
+    capabilities: ['exec', 'read', 'write', 'transfer'],
+  }), true)
+})
+
+test('edge execution target labels differentiate Cloud Sandbox, named hosts, and same-named computers', () => {
+  const targets = [
+    {
+      id: 'target-node_mac1-workspace',
+      kind: 'edge_node',
+      name: 'Edge Workspace',
+      platform: 'macos-aarch64',
+      provider_node_id: 'node_mac1',
+    },
+    {
+      id: 'target-node_sb1-workspace',
+      kind: 'edge_node',
+      name: 'Edge Workspace',
+      platform: 'linux-x86_64',
+      provider_node_id: 'node_sb1',
+    },
+    {
+      id: 'target-node_mac2-workspace',
+      kind: 'edge_node',
+      name: 'mini-m4',
+      platform: 'macos-aarch64',
+      provider_node_id: 'node_a1b2',
+    },
+    {
+      id: 'target-node_mac3-workspace',
+      kind: 'edge_node',
+      name: 'mini-m4',
+      platform: 'macos-aarch64',
+      provider_node_id: 'node_c3d4',
+    },
+    {
+      id: 'target-node_lin1-workspace',
+      kind: 'edge_node',
+      name: 'build-box',
+      platform: 'linux-x86_64',
+      provider_node_id: 'node_e5f6',
+    },
+    {
+      id: 'target-node_lin2-workspace',
+      kind: 'edge_node',
+      name: 'build-box',
+      platform: 'macos-aarch64',
+      provider_node_id: 'node_9988',
+    },
+  ]
+
+  const nodeNamesById = new Map([
+    ['node_mac1', 'Morphz Edge Node'],
+    ['node_sb1', 'Cloud Sandbox'],
+  ])
+  const labels = buildExecutionTargetLabelMap(targets, {
+    nodeNamesById,
+    cloudSandboxNodeId: 'node_sb1',
+  })
+
+  assert.equal(labels.get('target-node_mac1-workspace'), 'Edge · mac1')
+  assert.equal(labels.get('target-node_sb1-workspace'), 'Cloud Sandbox')
+  assert.equal(labels.get('target-node_mac2-workspace'), 'mini-m4 · a1b2')
+  assert.equal(labels.get('target-node_mac3-workspace'), 'mini-m4 · c3d4')
+  assert.equal(labels.get('target-node_lin1-workspace'), 'build-box · Linux')
+  assert.equal(labels.get('target-node_lin2-workspace'), 'build-box · macOS')
+  assert.equal(
+    executionTargetLabel(
+      { id: 't-sb', kind: 'edge_node', name: 'Edge Workspace', platform: 'linux-x86_64', provider_node_id: 'node_sb_only' },
+      { cloudSandboxNodeId: 'node_sb_only' },
+    ),
+    'Cloud Sandbox',
+  )
+})
+
+test('resolveCloudSandboxPhase and nextCloudSandboxSleepCheckAtMs model idle-sleep locally without polling', () => {
+  const baseTimeMs = Date.parse('2026-12-07T03:00:00.000Z')
+  const idleSleepMs = 600_000
+
+  assert.equal(resolveCloudSandboxPhase(null, baseTimeMs), 'disabled')
+  assert.equal(resolveCloudSandboxPhase({ available: true, enabled: false, running: false }, baseTimeMs), 'disabled')
+  assert.equal(
+    resolveCloudSandboxPhase({
+      available: true,
+      enabled: true,
+      running: false,
+      lastActivityAt: '2026-12-07T03:00:00.000Z',
+      idleSleepMs,
+    }, baseTimeMs),
+    'sleeping',
+  )
+
+  const runningSandbox = {
+    available: true,
+    enabled: true,
+    running: true,
+    nodeId: 'node_sb1',
+    lastActivityAt: '2026-12-07T03:00:00.000Z',
+    idleSleepMs,
+  }
+  assert.equal(resolveCloudSandboxPhase(runningSandbox, baseTimeMs + 599_000), 'running')
+  assert.equal(resolveCloudSandboxPhase(runningSandbox, baseTimeMs + idleSleepMs + 1_999), 'running')
+  assert.equal(resolveCloudSandboxPhase(runningSandbox, baseTimeMs + idleSleepMs + 2_000), 'sleeping')
+
+  // Missing idleSleepMs or lastActivityAt never prematurely flips a running sandbox to sleeping.
+  assert.equal(resolveCloudSandboxPhase({ available: true, enabled: true, running: true }, baseTimeMs + 9_999_999), 'running')
+
+  assert.equal(nextCloudSandboxSleepCheckAtMs(runningSandbox, baseTimeMs + 10_000), baseTimeMs + idleSleepMs + 2_000)
+  assert.equal(nextCloudSandboxSleepCheckAtMs(runningSandbox, baseTimeMs + idleSleepMs + 2_000), null)
+  assert.equal(nextCloudSandboxSleepCheckAtMs({ ...runningSandbox, running: false }, baseTimeMs), null)
+  assert.equal(nextCloudSandboxSleepCheckAtMs({ ...runningSandbox, enabled: false }, baseTimeMs), null)
+})
+
+test('resolveExecutionTargetStatus distinguishes online, sleeping Cloud Sandbox, disabled, and offline devices', () => {
+  const baseTimeMs = Date.parse('2026-12-07T03:00:00.000Z')
+  const sandboxTarget = {
+    id: 'target-node_sb1-workspace',
+    kind: 'edge_node',
+    status: 'offline',
+    provider_node_id: 'node_sb1',
+  }
+  const macTarget = {
+    id: 'target-node_mac1-workspace',
+    kind: 'edge_node',
+    status: 'offline',
+    provider_node_id: 'node_mac1',
+  }
+
+  const runningSandbox = {
+    available: true,
+    enabled: true,
+    running: true,
+    nodeId: 'node_sb1',
+    lastActivityAt: '2026-12-07T03:00:00.000Z',
+    idleSleepMs: 600_000,
+  }
+  const sleepingSandbox = { ...runningSandbox, running: false }
+
+  assert.equal(isCloudSandboxTarget(sandboxTarget, runningSandbox), true)
+  assert.equal(isCloudSandboxTarget(macTarget, runningSandbox), false)
+
+  // Enabled running sandbox overrides stale target status until target list catches up.
+  assert.equal(resolveExecutionTargetStatus(sandboxTarget, runningSandbox, baseTimeMs + 5_000), 'online')
+  // Sleeping sandbox or elapsed local idle window resolves cleanly to 'sleeping'.
+  assert.equal(resolveExecutionTargetStatus({ ...sandboxTarget, status: 'online' }, sleepingSandbox, baseTimeMs + 5_000), 'sleeping')
+  assert.equal(resolveExecutionTargetStatus({ ...sandboxTarget, status: 'online' }, runningSandbox, baseTimeMs + 602_000), 'sleeping')
+  // Explicitly disabled by operator remains offline even if sandbox is enabled.
+  assert.equal(resolveExecutionTargetStatus({ ...sandboxTarget, status: 'disabled' }, runningSandbox, baseTimeMs + 5_000), 'offline')
+  // Non-sandbox targets follow Runtime status directly.
+  assert.equal(resolveExecutionTargetStatus(macTarget, runningSandbox, baseTimeMs + 5_000), 'offline')
+  assert.equal(resolveExecutionTargetStatus({ ...macTarget, status: 'online' }, runningSandbox, baseTimeMs + 5_000), 'online')
+  assert.equal(resolveExecutionTargetStatus(undefined, runningSandbox, baseTimeMs), 'offline')
+})
+
+test('filterRevokedEdgeTargets removes orphaned offline targets for revoked nodes while keeping explicit session selection', () => {
+  const targets = [
+    { id: 'target-default', kind: 'local' },
+    { id: 'target-node_live-workspace', kind: 'edge_node', provider_node_id: 'node_live' },
+    { id: 'target-node_revoked-workspace', kind: 'edge_node', provider_node_id: 'node_revoked' },
+    { id: 'target-node_selected_revoked-workspace', kind: 'edge_node', provider_node_id: 'node_selected_revoked' },
+    { id: 'target-ssh-1', kind: 'managed_ssh' },
+  ]
+  const revokedNodeIds = new Set(['node_revoked', 'node_selected_revoked'])
+
+  assert.deepEqual(
+    filterRevokedEdgeTargets(targets, revokedNodeIds).map(item => item.id),
+    ['target-default', 'target-node_live-workspace', 'target-ssh-1'],
+  )
+  assert.deepEqual(
+    filterRevokedEdgeTargets(targets, revokedNodeIds, 'target-node_selected_revoked-workspace').map(item => item.id),
+    ['target-default', 'target-node_live-workspace', 'target-node_selected_revoked-workspace', 'target-ssh-1'],
+  )
 })

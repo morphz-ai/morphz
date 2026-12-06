@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import {
   buildOptimisticMessageRequest,
@@ -191,4 +192,17 @@ test('authoritative acknowledgement replaces the local row without duplicating o
   const pending = reconcileOptimisticMessages([failed], 'one', events)
   assert.deepEqual(timelineIds(mergeConversationTimeline(events, pending)), ['before', 'accepted', 'later'])
   assert.deepEqual(timelineIds(mergeConversationTimeline([event('new-page', 4)], pending)), ['new-page'])
+})
+
+test('composer clears its input synchronously as soon as an optimistic message is enqueued', () => {
+  const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  const enqueueIndex = appSource.indexOf('setOptimisticMessages(current => [...current, optimisticMessage])')
+  const clearIndex = appSource.indexOf('onEnqueued?.()', enqueueIndex)
+  const deliverIndex = appSource.indexOf('await deliverOptimisticMessage(optimisticMessage)', enqueueIndex)
+
+  assert.notEqual(enqueueIndex, -1)
+  assert.notEqual(clearIndex, -1)
+  assert.notEqual(deliverIndex, -1)
+  assert.equal(enqueueIndex < clearIndex && clearIndex < deliverIndex, true)
+  assert.match(appSource, /onSend\([\s\S]*clearOnce,/)
 })

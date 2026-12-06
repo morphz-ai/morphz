@@ -1,10 +1,40 @@
-import { useState } from 'react'
-import { Brain, CheckCircle2, ChevronDown, Clock3, Database, GitBranch, KeyRound, Layers3, Pencil, Radio, RefreshCw, Save, Server, ShieldCheck, Terminal, Trash2, TriangleAlert, X } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Brain, Check, CheckCircle2, ChevronDown, Clock3, Cloud, Copy, Database, GitBranch, KeyRound, Layers3, Monitor, Pause, Pencil, Play, Power, Radio, RefreshCw, Save, Server, ShieldCheck, Terminal, Trash2, TriangleAlert, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import {
+  executionTargetLabel,
+  filterRevokedEdgeTargets,
+  formatEdgePlatformShort,
+  resolveCloudSandboxPhase,
+  resolveExecutionTargetStatus,
+} from '../app/executionTools'
 import { statusLabel } from '../app/presentation'
+import { copyTextToClipboard } from '../utils/clipboard'
 import { RuntimeMonitor } from './RuntimeMonitor'
 import type { RuntimeOverview, RuntimeOverviewObjective, RuntimeOverviewThread } from './RuntimeOverviewPage'
+
+export interface EdgePairingCommandReceipt {
+  code: string
+  expires_at: string
+  server_url?: string
+  cli_command?: string
+  shell_command?: string
+}
+
+export interface CloudSandboxStatus {
+  available: boolean
+  enabled: boolean
+  running: boolean
+  nodeId?: string | null
+  instanceType?: 'lite' | 'basic' | 'standard-1' | 'standard-2'
+  dirty?: boolean
+  snapshot?: { id: string; size: number; name?: string; createdAtMs: number } | null
+  lastActivityAt?: string | null
+  lastCheckpointAt?: string | null
+  lastCheckpointError?: string | null
+  idleSleepMs?: number | null
+}
 
 export interface CapabilityDeltaSummary {
   network: boolean
@@ -80,6 +110,7 @@ interface RuntimePageProps {
   modelProvider: Record<string, unknown>
   contextCapacity: Record<string, unknown>
   executionTargets: Array<{ id: string; revision: number; name: string; kind: string; status: string; platform?: string; workspace_root?: string; provider_node_id?: string; capabilities: string[] }>
+  executionTargetLabels?: ReadonlyMap<string, string>
   executionNodes: Array<{ id: string; revision: number; name: string; status: string; platform?: string; protocol_version: number; capabilities: string[]; last_seen_at?: string }>
   capabilityLeases: CapabilityLeaseSummary[]
   inventoryCursors: Record<'targets' | 'nodes' | 'leases' | 'jobs', string | null>
@@ -100,10 +131,17 @@ interface RuntimePageProps {
   onOpenCredentials: () => void
   onAuditProjection: () => void
   onSetTargetStatus: (targetId: string, revision: number, status: 'online' | 'disabled') => void
-  onRevokeNode: (nodeId: string, revision: number) => void
+  onRevokeNode: (nodeId: string, revision: number, displayName?: string) => void
+  onRenameExecutionNode?: (nodeId: string, name: string) => Promise<void>
   onRevokeLease: (leaseId: string, revision: number) => void
   onRestrictLease: (leaseId: string, revision: number, requested: CapabilityDeltaSummary, expiresAt: string) => Promise<boolean>
   onCancelJob: (jobId: string, revision: number) => void
+  onGeneratePairingCode: () => Promise<EdgePairingCommandReceipt>
+  cloudSandbox: CloudSandboxStatus | null
+  cloudSandboxNowMs?: number
+  cloudSandboxBusy: boolean
+  cloudSandboxError: string
+  onControlCloudSandbox: (action: 'enable' | 'wake' | 'checkpoint' | 'disable', instanceType?: string) => Promise<void>
 }
 
 interface ArtifactProgress {
@@ -225,6 +263,197 @@ function AuthorizationRule({
 
 export function RuntimePage(props: RuntimePageProps) {
   const { t } = useTranslation()
+  const [pairingBusy, setPairingBusy] = useState(false)
+  const [pairingError, setPairingError] = useState('')
+  const [pairingReceipt, setPairingReceipt] = useState<EdgePairingCommandReceipt | null>(null)
+  const [copiedKind, setCopiedKind] = useState<'cli' | 'shell' | ''>('')
+  const [editingNodeId, setEditingNodeId] = useState('')
+  const [editingNodeName, setEditingNodeName] = useState('')
+  const [renamingNodeBusy, setRenamingNodeBusy] = useState(false)
+  const [deviceActionError, setDeviceActionError] = useState('')
+  const renameInputRef = useRef<HTMLInputElement>(null)
+  const [sandboxInstance, setSandboxInstance] = useState<'lite' | 'basic' | 'standard-1' | 'standard-2'>(
+    props.cloudSandbox?.instanceType ?? 'basic',
+  )
+  const [sandboxInstanceTouched, setSandboxInstanceTouched] = useState(false)
+
+  useEffect(() => {
+    if (!sandboxInstanceTouched && props.cloudSandbox?.instanceType) {
+      setSandboxInstance(props.cloudSandbox.instanceType)
+    }
+  }, [props.cloudSandbox?.instanceType, sandboxInstanceTouched])
+
+  useEffect(() => {
+    if (!editingNodeId) return
+    renameInputRef.current?.focus()
+    renameInputRef.current?.select()
+  }, [editingNodeId])
+
+  const handleGeneratePairing = async () => {
+    setPairingBusy(true)
+    setPairingError('')
+    setCopiedKind('')
+    try {
+      const receipt = await props.onGeneratePairingCode()
+      setPairingReceipt(receipt)
+    } catch (reason) {
+      setPairingError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setPairingBusy(false)
+    }
+  }
+
+  const effectiveCliCommand = pairingReceipt
+    ? (pairingReceipt.cli_command
+      || `morphz-edge pair --server-url '${(pairingReceipt.server_url || (typeof window !== 'undefined' ? window.location.origin : '')).replaceAll("'", "'\\''")}' --pairing-code '${pairingReceipt.code.replaceAll("'", "'\\''")}' --node-name "$(hostname -s)" && morphz-edge run --target-name "$(hostname -s)"`)
+    : ''
+
+  const copyCommandText = async (value: string, kind: 'cli' | 'shell') => {
+    try {
+      await copyTextToClipboard(value)
+      setCopiedKind(kind)
+      window.setTimeout(() => setCopiedKind(current => current === kind ? '' : current), 1600)
+    } catch {
+      setPairingError(t('errors.copyFailed'))
+    }
+  }
+
+  const sandbox = props.cloudSandbox
+  const sandboxNowMs = props.cloudSandboxNowMs ?? Date.now()
+  const sandboxPhase = resolveCloudSandboxPhase(sandbox, sandboxNowMs)
+  const sandboxIdleMinutes = Math.max(1, Math.round((sandbox?.idleSleepMs ?? 600_000) / 60_000))
+  const activeSandboxInstance = sandbox?.enabled && sandbox.instanceType ? sandbox.instanceType : sandboxInstance
+
+  const nodeNamesById = new Map(props.executionNodes.map(node => [node.id, node.name]))
+  const targetsByNodeId = new Map(
+    props.executionTargets
+      .filter(target => target.kind === 'edge_node' && target.provider_node_id)
+      .map(target => [target.provider_node_id!, target]),
+  )
+  const visibleNodes = props.executionNodes.filter(node => node.status !== 'revoked')
+  const revokedNodeIds = new Set(
+    props.executionNodes.filter(node => node.status === 'revoked').map(node => node.id),
+  )
+  const activeTargets = filterRevokedEdgeTargets(props.executionTargets, revokedNodeIds)
+  const seenNodeIds = new Set<string>()
+  type ManagedDeviceEntry = {
+    key: string
+    node?: RuntimePageProps['executionNodes'][number]
+    target?: RuntimePageProps['executionTargets'][number]
+    isSandbox: boolean
+    displayName: string
+    status: 'online' | 'sleeping' | 'disabled' | 'offline'
+    platform?: string
+    workspaceRoot?: string
+    capabilityCount: number
+    lastSeenAt?: string
+  }
+  const managedDevices: ManagedDeviceEntry[] = []
+
+  for (const node of visibleNodes) {
+    seenNodeIds.add(node.id)
+    const target = targetsByNodeId.get(node.id)
+    const isSandbox = Boolean(sandbox?.nodeId && sandbox.nodeId === node.id)
+    const labelContext = { nodeNamesById, cloudSandboxNodeId: sandbox?.nodeId }
+    const displayName = (target && props.executionTargetLabels?.get(target.id))
+      || (target ? executionTargetLabel(target, labelContext) : undefined)
+      || (isSandbox ? 'Cloud Sandbox' : undefined)
+      || (node.name && !['Edge Workspace', 'Morphz Edge Node'].includes(node.name.trim()) ? node.name.trim() : `Edge · ${node.id.replace(/[^a-zA-Z0-9]/g, '').slice(-4).toLowerCase()}`)
+    let status: ManagedDeviceEntry['status']
+    if (target?.status === 'disabled') {
+      status = 'disabled'
+    } else if (target) {
+      status = resolveExecutionTargetStatus(target, sandbox, sandboxNowMs)
+    } else if (isSandbox && sandbox?.enabled) {
+      status = sandboxPhase === 'running' ? 'online' : 'sleeping'
+    } else {
+      status = node.status === 'connected' ? 'online' : 'offline'
+    }
+    managedDevices.push({
+      key: node.id,
+      node,
+      target,
+      isSandbox,
+      displayName,
+      status,
+      platform: target?.platform ?? node.platform,
+      workspaceRoot: target?.workspace_root,
+      capabilityCount: target?.capabilities.length ?? node.capabilities.length,
+      lastSeenAt: node.last_seen_at,
+    })
+  }
+
+  for (const target of activeTargets) {
+    if (target.kind !== 'edge_node') continue
+    if (target.provider_node_id && seenNodeIds.has(target.provider_node_id)) continue
+    const isSandbox = Boolean(sandbox?.nodeId && sandbox.nodeId === target.provider_node_id)
+    const displayName = props.executionTargetLabels?.get(target.id)
+      ?? executionTargetLabel(target, { nodeNamesById, cloudSandboxNodeId: sandbox?.nodeId })
+    const status: ManagedDeviceEntry['status'] = target.status === 'disabled'
+      ? 'disabled'
+      : resolveExecutionTargetStatus(target, sandbox, sandboxNowMs)
+    managedDevices.push({
+      key: target.id,
+      target,
+      isSandbox,
+      displayName,
+      status,
+      platform: target.platform,
+      workspaceRoot: target.workspace_root,
+      capabilityCount: target.capabilities.length,
+    })
+  }
+
+  managedDevices.sort((left, right) => {
+    const rank = (s: ManagedDeviceEntry['status']) => (s === 'online' ? 3 : s === 'sleeping' ? 2 : s === 'offline' ? 1 : 0)
+    return (rank(right.status) - rank(left.status)) || left.displayName.localeCompare(right.displayName)
+  })
+
+  const onlineDeviceCount = managedDevices.filter(device => device.status === 'online').length
+  const sleepingDeviceCount = managedDevices.filter(device => device.status === 'sleeping').length
+
+  const startRenameDevice = (nodeId: string, currentName: string) => {
+    setDeviceActionError('')
+    setEditingNodeId(nodeId)
+    setEditingNodeName(currentName)
+  }
+
+  const cancelRenameDevice = () => {
+    setEditingNodeId('')
+    setEditingNodeName('')
+    setDeviceActionError('')
+  }
+
+  const submitRenameDevice = async (event: FormEvent<HTMLFormElement>, nodeId: string) => {
+    event.preventDefault()
+    if (renamingNodeBusy || !props.onRenameExecutionNode) return
+    const trimmed = editingNodeName.trim()
+    if (!trimmed) return
+    setRenamingNodeBusy(true)
+    setDeviceActionError('')
+    try {
+      await props.onRenameExecutionNode(nodeId, trimmed)
+      setEditingNodeId('')
+      setEditingNodeName('')
+    } catch (reason) {
+      setDeviceActionError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setRenamingNodeBusy(false)
+    }
+  }
+  const sandboxSizeOptions: Array<{
+    id: 'lite' | 'basic' | 'standard-1' | 'standard-2'
+    label: string
+    spec: string
+  }> = [
+    { id: 'lite', label: 'Lite', spec: '1/16 vCPU · 256 MiB' },
+    { id: 'basic', label: 'Basic', spec: '1/4 vCPU · 1 GiB' },
+    { id: 'standard-1', label: 'Standard', spec: '1/2 vCPU · 4 GiB' },
+    ...(sandbox?.instanceType === 'standard-2' || sandboxInstance === 'standard-2'
+      ? [{ id: 'standard-2' as const, label: 'Standard 2', spec: '1 vCPU · 6 GiB' }]
+      : []),
+  ]
+
   return (
     <section className="runtime-view">
       <header className="workspace-heading">
@@ -245,6 +474,401 @@ export function RuntimePage(props: RuntimePageProps) {
         mutatingObjectiveId={props.mutatingObjectiveId}
         mutatingDelegationId={props.mutatingDelegationId}
       />
+
+      <section className="runtime-execution-connect" aria-label={t('runtime.devicesSection')}>
+        <header className="runtime-execution-connect-heading">
+          <span>
+            <Terminal size={14} />
+            <strong>{t('runtime.devicesSection').toUpperCase()}</strong>
+          </span>
+          <div className="runtime-heading-actions">
+            <em className={`runtime-online-pill${onlineDeviceCount > 0 ? ' is-online' : sleepingDeviceCount > 0 ? ' is-sleeping' : ''}`}>
+              <i aria-hidden="true" />
+              {onlineDeviceCount > 0 && sleepingDeviceCount > 0
+                ? t('runtime.devicesSummaryReady', { online: onlineDeviceCount, sleeping: sleepingDeviceCount })
+                : onlineDeviceCount > 0
+                  ? t('runtime.devicesOnlineCount', { count: onlineDeviceCount })
+                  : sleepingDeviceCount > 0
+                    ? t('runtime.devicesSummaryReady', { online: 0, sleeping: sleepingDeviceCount })
+                    : t('runtime.devicesNoneOnline')}
+            </em>
+            <button
+              type="button"
+              className="runtime-btn is-icon"
+              aria-label={t('runtime.refresh')}
+              title={t('runtime.refresh')}
+              onClick={props.onRefresh}
+            >
+              <RefreshCw size={12} />
+            </button>
+          </div>
+        </header>
+
+        <section className="runtime-device-list-panel" aria-label={t('runtime.connectedDevicesTitle')}>
+          <header className="runtime-device-list-header">
+            <span>{t('runtime.connectedDevicesTitle')}</span>
+            <b>{managedDevices.length}</b>
+          </header>
+          {deviceActionError && (
+            <p className="runtime-device-error" role="alert">{deviceActionError}</p>
+          )}
+          {managedDevices.length > 0 ? (
+            <ul className="runtime-device-list">
+              {managedDevices.map(device => {
+                const node = device.node
+                const isEditing = Boolean(node && editingNodeId === node.id)
+                const platformLabel = formatEdgePlatformShort(device.platform)
+                const statusText = device.status === 'online'
+                  ? t('runtime.deviceStatusOnline')
+                  : device.status === 'sleeping'
+                    ? t('runtime.deviceStatusSleeping')
+                    : device.status === 'disabled'
+                      ? t('runtime.deviceStatusDisabled')
+                      : t('runtime.deviceStatusOffline')
+                const metaParts = [
+                  device.isSandbox ? t('runtime.deviceManagedSandbox') : platformLabel,
+                  device.workspaceRoot,
+                  device.capabilityCount > 0 ? t('runtime.deviceCapabilitiesCount', { count: device.capabilityCount }) : undefined,
+                  device.lastSeenAt ? new Date(device.lastSeenAt).toLocaleTimeString() : undefined,
+                ].filter((part): part is string => Boolean(part))
+
+                return (
+                  <li key={device.key} className="runtime-device-row">
+                    <div className="runtime-device-identity">
+                      <span className={`runtime-device-icon is-${device.status}`} aria-hidden="true">
+                        {device.isSandbox ? <Cloud size={14} /> : <Monitor size={14} />}
+                      </span>
+                      <div className="runtime-device-info">
+                        {isEditing && node ? (
+                          <form
+                            className="runtime-device-rename-form"
+                            onSubmit={event => void submitRenameDevice(event, node.id)}
+                          >
+                            <input
+                              ref={renameInputRef}
+                              type="text"
+                              maxLength={64}
+                              aria-label={t('runtime.deviceRename')}
+                              placeholder={t('runtime.deviceRenamePlaceholder')}
+                              value={editingNodeName}
+                              disabled={renamingNodeBusy}
+                              onChange={event => setEditingNodeName(event.target.value)}
+                              onKeyDown={event => {
+                                if (event.key === 'Escape') cancelRenameDevice()
+                              }}
+                            />
+                            <button
+                              type="submit"
+                              className="runtime-btn is-compact is-primary"
+                              disabled={renamingNodeBusy || !editingNodeName.trim()}
+                            >
+                              <Check size={12} />
+                              {t('runtime.deviceRenameSave')}
+                            </button>
+                            <button
+                              type="button"
+                              className="runtime-btn is-compact"
+                              disabled={renamingNodeBusy}
+                              onClick={cancelRenameDevice}
+                            >
+                              <X size={12} />
+                              {t('runtime.deviceRenameCancel')}
+                            </button>
+                          </form>
+                        ) : (
+                          <>
+                            <div className="runtime-device-title-row">
+                              <strong title={device.displayName}>{device.displayName}</strong>
+                              <em className={`runtime-device-status is-${device.status}`}>
+                                <i aria-hidden="true" />
+                                {statusText}
+                              </em>
+                            </div>
+                            <small title={node?.id ?? device.target?.id}>
+                              {metaParts.join(' · ') || (node?.id ?? device.key)}
+                            </small>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {!isEditing && (
+                      <div className="runtime-device-actions">
+                        {node && props.onRenameExecutionNode && (
+                          <button
+                            type="button"
+                            className="runtime-btn is-compact"
+                            onClick={() => startRenameDevice(node.id, device.displayName)}
+                          >
+                            <Pencil size={12} />
+                            <span>{t('runtime.deviceRename')}</span>
+                          </button>
+                        )}
+                        {device.isSandbox && device.status === 'sleeping' && (
+                          <button
+                            type="button"
+                            className="runtime-btn is-compact is-primary"
+                            disabled={props.cloudSandboxBusy}
+                            onClick={() => void props.onControlCloudSandbox('wake')}
+                          >
+                            <Play size={12} />
+                            <span>{t('runtime.sandboxWake')}</span>
+                          </button>
+                        )}
+                        {!device.isSandbox && device.target && (
+                          <button
+                            type="button"
+                            className="runtime-btn is-compact"
+                            onClick={() => props.onSetTargetStatus(
+                              device.target!.id,
+                              device.target!.revision,
+                              device.target!.status === 'disabled' ? 'online' : 'disabled',
+                            )}
+                          >
+                            {device.target.status === 'disabled' ? <Play size={12} /> : <Pause size={12} />}
+                            <span>{device.target.status === 'disabled' ? t('runtime.deviceResume') : t('runtime.devicePause')}</span>
+                          </button>
+                        )}
+                        {!device.isSandbox && node && (
+                          <button
+                            type="button"
+                            className="runtime-btn is-compact is-danger-subtle"
+                            onClick={() => props.onRevokeNode(node.id, node.revision, device.displayName)}
+                          >
+                            <Trash2 size={12} />
+                            <span>{t('runtime.deviceRemove')}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          ) : (
+            <p className="runtime-device-empty">{t('runtime.connectedDevicesEmpty')}</p>
+          )}
+        </section>
+
+        <div className={`runtime-connect-grid${sandbox?.available ? '' : ' is-single'}`}>
+          <article className="runtime-connect-pane">
+            <header>
+              <span><Monitor size={14} /><strong>{t('runtime.edgeConnectTitle')}</strong></span>
+              <em className="runtime-connect-tag">morphz-edge</em>
+            </header>
+            <p className="runtime-connect-pane-desc">{t('runtime.edgeConnectHint')}</p>
+
+            {pairingError && <p className="runtime-device-error" role="alert">{pairingError}</p>}
+
+            {pairingReceipt ? (
+              <div className="runtime-pairing-output">
+                <div className="runtime-terminal-block">
+                  <div className="runtime-terminal-bar">
+                    <span>sh · {t('runtime.pairingExpires', { value: new Date(pairingReceipt.expires_at).toLocaleTimeString() })}</span>
+                    <button
+                      type="button"
+                      className="runtime-copy-btn"
+                      onClick={() => void copyCommandText(
+                        pairingReceipt.shell_command || effectiveCliCommand,
+                        pairingReceipt.shell_command ? 'shell' : 'cli',
+                      )}
+                    >
+                      {(copiedKind === 'shell' || (!pairingReceipt.shell_command && copiedKind === 'cli'))
+                        ? <Check size={12} />
+                        : <Copy size={12} />}
+                      {(copiedKind === 'shell' || (!pairingReceipt.shell_command && copiedKind === 'cli'))
+                        ? t('runtime.copiedCommand')
+                        : t('runtime.copyCommand')}
+                    </button>
+                  </div>
+                  <code>{pairingReceipt.shell_command || effectiveCliCommand}</code>
+                </div>
+                {pairingReceipt.shell_command && (
+                  <details className="runtime-alt-command">
+                    <summary><ChevronDown size={12} />{t('runtime.directCliCommand')}</summary>
+                    <div className="runtime-terminal-block is-compact">
+                      <div className="runtime-terminal-bar">
+                        <span>cli</span>
+                        <button
+                          type="button"
+                          className="runtime-copy-btn"
+                          onClick={() => void copyCommandText(effectiveCliCommand, 'cli')}
+                        >
+                          {copiedKind === 'cli' ? <Check size={12} /> : <Copy size={12} />}
+                          {copiedKind === 'cli' ? t('runtime.copiedCommand') : t('runtime.copyCommand')}
+                        </button>
+                      </div>
+                      <code>{effectiveCliCommand}</code>
+                    </div>
+                  </details>
+                )}
+              </div>
+            ) : (
+              <div className="runtime-connect-note">
+                <ShieldCheck size={13} />
+                <span>{t('runtime.edgeConnectPillars')}</span>
+              </div>
+            )}
+
+            <footer className="runtime-connect-footer">
+              <button
+                type="button"
+                className={pairingReceipt ? 'runtime-btn' : 'runtime-btn is-primary'}
+                disabled={pairingBusy}
+                onClick={() => void handleGeneratePairing()}
+              >
+                <Terminal size={13} />
+                {pairingBusy
+                  ? t('runtime.generatingPairingCommand')
+                  : (pairingReceipt ? t('runtime.regeneratePairingCommand') : t('runtime.generatePairingCommand'))}
+              </button>
+              {pairingReceipt && (
+                <button type="button" className="runtime-btn" onClick={props.onRefresh}>
+                  <RefreshCw size={12} />
+                  {t('runtime.refresh')}
+                </button>
+              )}
+            </footer>
+          </article>
+
+          {sandbox?.available && (
+            <article className="runtime-connect-pane">
+              <header>
+                <span><Cloud size={14} /><strong>{t('runtime.cloudSandboxTitle')}</strong></span>
+                <em className={`runtime-sandbox-badge ${sandbox.enabled ? (sandboxPhase === 'running' ? 'is-running' : 'is-sleeping') : 'is-off'}`}>
+                  <i aria-hidden="true" />
+                  {sandbox.enabled
+                    ? (sandboxPhase === 'running' ? t('runtime.sandboxStatusRunning') : t('runtime.sandboxStatusSleeping'))
+                    : t('runtime.sandboxStatusOff')}
+                </em>
+              </header>
+              <p className="runtime-connect-pane-desc">{t('runtime.cloudSandboxHint')}</p>
+
+              {!sandbox.enabled ? (
+                <div className="runtime-sandbox-setup">
+                  <div
+                    className="runtime-size-segmented"
+                    role="radiogroup"
+                    aria-label={t('runtime.sandboxInstanceType')}
+                  >
+                    {sandboxSizeOptions.map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={sandboxInstance === opt.id}
+                        className={sandboxInstance === opt.id ? 'is-active' : undefined}
+                        disabled={props.cloudSandboxBusy}
+                        onClick={() => {
+                          setSandboxInstanceTouched(true)
+                          setSandboxInstance(opt.id)
+                        }}
+                      >
+                        <strong>{opt.label}</strong>
+                        <small>{opt.spec}</small>
+                      </button>
+                    ))}
+                  </div>
+                  {sandbox.snapshot && (
+                    <div className="runtime-connect-note is-snapshot">
+                      <Database size={13} />
+                      <span>
+                        {t('runtime.sandboxSavedSnapshot')} · {formatBytes(sandbox.snapshot.size)}
+                        {sandbox.lastCheckpointAt ? ` · ${new Date(sandbox.lastCheckpointAt).toLocaleString()}` : ''}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="runtime-sandbox-live">
+                  <dl className="runtime-sandbox-metrics">
+                    <div>
+                      <dt>{t('runtime.sandboxInstanceType')}</dt>
+                      <dd>{activeSandboxInstance}</dd>
+                    </div>
+                    <div>
+                      <dt>{t('runtime.sandboxSnapshot')}</dt>
+                      <dd>
+                        {sandbox.snapshot
+                          ? `${formatBytes(sandbox.snapshot.size)} · ${sandbox.dirty ? t('runtime.sandboxSyncDirty') : t('runtime.sandboxSyncClean')}`
+                          : t('runtime.sandboxNoSnapshot')}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>{t('runtime.sandboxNode')}</dt>
+                      <dd title={sandbox.nodeId ?? undefined}>
+                        <code>{sandbox.nodeId ?? '—'}</code>
+                      </dd>
+                    </div>
+                  </dl>
+                  <small className="runtime-sandbox-meta">
+                    <Clock3 size={11} />
+                    {sandboxPhase === 'running'
+                      ? t('runtime.sandboxIdlePolicy', { minutes: sandboxIdleMinutes })
+                      : t('runtime.sandboxSleepingHint')}
+                    {sandbox.lastCheckpointAt
+                      ? ` · ${t('runtime.sandboxSnapshot')} · ${new Date(sandbox.lastCheckpointAt).toLocaleString()}`
+                      : ''}
+                  </small>
+                </div>
+              )}
+
+              {(props.cloudSandboxError || sandbox.lastCheckpointError) && (
+                <p className="runtime-device-error" role="alert">{props.cloudSandboxError || sandbox.lastCheckpointError}</p>
+              )}
+
+              <footer className="runtime-connect-footer">
+                {!sandbox.enabled && (
+                  <button
+                    type="button"
+                    className="runtime-btn is-primary"
+                    disabled={props.cloudSandboxBusy}
+                    onClick={() => void props.onControlCloudSandbox('enable', sandboxInstance)}
+                  >
+                    <Play size={12} />
+                    {props.cloudSandboxBusy
+                      ? t('runtime.sandboxEnabling')
+                      : (sandbox.snapshot ? t('runtime.sandboxResumeFromSnapshot') : t('runtime.sandboxEnable'))}
+                  </button>
+                )}
+                {sandbox.enabled && sandboxPhase === 'sleeping' && (
+                  <button
+                    type="button"
+                    className="runtime-btn is-primary"
+                    disabled={props.cloudSandboxBusy}
+                    onClick={() => void props.onControlCloudSandbox('wake')}
+                  >
+                    <Play size={12} />
+                    {props.cloudSandboxBusy ? t('runtime.sandboxBusy') : t('runtime.sandboxWake')}
+                  </button>
+                )}
+                {sandbox.enabled && sandboxPhase === 'running' && (
+                  <button
+                    type="button"
+                    className="runtime-btn"
+                    disabled={props.cloudSandboxBusy}
+                    onClick={() => void props.onControlCloudSandbox('checkpoint')}
+                  >
+                    <Save size={12} />
+                    {props.cloudSandboxBusy ? t('runtime.sandboxBusy') : t('runtime.sandboxCheckpoint')}
+                  </button>
+                )}
+                {sandbox.enabled && (
+                  <button
+                    type="button"
+                    className="runtime-btn is-danger-subtle"
+                    disabled={props.cloudSandboxBusy}
+                    onClick={() => void props.onControlCloudSandbox('disable')}
+                  >
+                    <Power size={12} />
+                    {t('runtime.sandboxDisable')}
+                  </button>
+                )}
+              </footer>
+            </article>
+          )}
+        </div>
+      </section>
       <details className="runtime-infrastructure">
         <summary><Server size={14} /><span><strong>{t('runtime.infrastructure')}</strong><small>{t('runtime.infrastructureHint')}</small></span><ChevronDown size={14} /></summary>
         <div>
@@ -266,16 +890,24 @@ export function RuntimePage(props: RuntimePageProps) {
           <section>
             <header><span>{t('runtime.executionTargets')}</span><b>{props.executionTargets.length}</b></header>
             <div className="execution-plane-list">
-              {props.executionTargets.map(target => (
-                <article key={target.id}>
-                  <i data-status={target.status} />
-                  <span><strong>{target.name}</strong><small title={target.id}>{target.id} · {target.kind}</small></span>
-                  <em title={target.capabilities.join(', ')}>{target.platform ?? '—'} · {target.capabilities.length}</em>
-                  <button type="button" onClick={() => props.onSetTargetStatus(target.id, target.revision, target.status === 'disabled' ? 'online' : 'disabled')}>
-                    {target.status === 'disabled' ? t('runtime.enable') : t('runtime.disable')}
-                  </button>
-                </article>
-              ))}
+              {props.executionTargets.map(target => {
+                const targetStatus = resolveExecutionTargetStatus(target, sandbox, sandboxNowMs)
+                return (
+                  <article key={target.id}>
+                    <i data-status={targetStatus === 'sleeping' ? 'sleeping' : target.status} />
+                    <span>
+                      <strong>{props.executionTargetLabels?.get(target.id) ?? target.name}</strong>
+                      <small title={target.id}>
+                        {target.id} · {target.kind}{targetStatus === 'sleeping' ? ` · ${t('runtime.sandboxStatusSleeping')}` : ''}
+                      </small>
+                    </span>
+                    <em title={target.capabilities.join(', ')}>{target.platform ?? '—'} · {target.capabilities.length}</em>
+                    <button type="button" onClick={() => props.onSetTargetStatus(target.id, target.revision, target.status === 'disabled' ? 'online' : 'disabled')}>
+                      {target.status === 'disabled' ? t('runtime.enable') : t('runtime.disable')}
+                    </button>
+                  </article>
+                )
+              })}
               {props.inventoryCursors.targets && <button className="history-more" type="button" disabled={props.inventoryBusy} onClick={() => props.onLoadMoreInventory('targets')}>{t('header.loadMorePrincipals')}</button>}
               {props.executionTargets.length === 0 && <p>{t('runtime.noExecutionTargets')}</p>}
             </div>
@@ -283,14 +915,19 @@ export function RuntimePage(props: RuntimePageProps) {
           <section>
             <header><span>{t('runtime.executionNodes')}</span><b>{props.executionNodes.length}</b></header>
             <div className="execution-plane-list">
-              {props.executionNodes.map(node => (
-                <article key={node.id}>
-                  <i data-status={node.status} />
-                  <span><strong>{node.name}</strong><small title={node.id}>{node.id} · protocol v{node.protocol_version}</small></span>
-                  <em>{node.platform ?? '—'} · {node.capabilities.length}</em>
-                  {node.status !== 'revoked' && <button type="button" onClick={() => props.onRevokeNode(node.id, node.revision)}>{t('runtime.revoke')}</button>}
-                </article>
-              ))}
+              {props.executionNodes.map(node => {
+                const isActiveSandboxNode = Boolean(sandbox?.enabled && sandbox.nodeId && sandbox.nodeId === node.id)
+                return (
+                  <article key={node.id}>
+                    <i data-status={node.status} />
+                    <span><strong>{node.name}</strong><small title={node.id}>{node.id} · protocol v{node.protocol_version}</small></span>
+                    <em>{node.platform ?? '—'} · {node.capabilities.length}</em>
+                    {node.status !== 'revoked' && !isActiveSandboxNode && (
+                      <button type="button" onClick={() => props.onRevokeNode(node.id, node.revision, node.name)}>{t('runtime.revoke')}</button>
+                    )}
+                  </article>
+                )
+              })}
               {props.inventoryCursors.nodes && <button className="history-more" type="button" disabled={props.inventoryBusy} onClick={() => props.onLoadMoreInventory('nodes')}>{t('header.loadMorePrincipals')}</button>}
               {props.executionNodes.length === 0 && <p>{t('runtime.noExecutionNodes')}</p>}
             </div>

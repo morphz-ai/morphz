@@ -7,6 +7,7 @@ import { BrandMark } from './BrandMark'
 import { DashboardApiError } from './api/client'
 import { CORE_HTTP_URL } from './api/deployment'
 import { DASHBOARD_API, updateDashboardToken } from './api/runtime'
+import { shouldAutoFocusTextInput } from './app/dashboardViewport'
 import {
   initialAccentTheme,
   initialAppearanceMode,
@@ -64,7 +65,7 @@ export function DashboardAuthGate({ children }: { children: ReactNode }) {
   }, [attempt, requireAuthentication])
 
   useEffect(() => {
-    if (authenticationRequired) tokenInputRef.current?.focus()
+    if (authenticationRequired && shouldAutoFocusTextInput()) tokenInputRef.current?.focus()
   }, [authenticationRequired])
 
   useEffect(() => {

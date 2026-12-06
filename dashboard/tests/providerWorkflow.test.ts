@@ -142,6 +142,41 @@ test('route id stays a control value when the user did not set an alias', () => 
   assert.equal(payload.route.candidates[0].model, 'physical-model-alpha')
 })
 
+test('API setup can omit explicit secret backend so hosted Runtime uses its default backend', () => {
+  const payload = buildProviderCatalogSetupPayload(
+    {
+      providerId: 'cloud-openai',
+      accountId: 'cloud-openai-account',
+      routeId: 'gpt-5.6-sol',
+      alias: '',
+      physicalModel: 'gpt-5.6-sol',
+      adapter: 'openai-compatible',
+      protocol: 'openai-responses',
+      baseUrl: 'https://api.example.com/v1',
+    },
+    'Cloud OpenAI',
+    undefined,
+    undefined,
+    {
+      credentialId: 'cloud-openai-api-key',
+      credentialRef: 'cloud-openai-api-key',
+      credential: { source: 'env', name: 'MORPHZ_PROVIDER_CLOUD_OPENAI_API_KEY' },
+      managedSecret: {
+        name: 'MORPHZ_PROVIDER_CLOUD_OPENAI_API_KEY',
+        value: 'setup-secret',
+        scope_kind: 'runtime',
+      },
+    },
+  )
+
+  const serialized = JSON.parse(JSON.stringify(payload)) as {
+    account: Record<string, unknown>
+    managed_secret: Record<string, unknown>
+  }
+  assert.equal('secret_backend' in serialized.account, false)
+  assert.equal('value_backend' in serialized.managed_secret, false)
+})
+
 test('adding an account preserves route candidates and allocates the next priority', () => {
   const payload = buildProviderCatalogSetupPayload(
     {

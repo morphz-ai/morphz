@@ -558,7 +558,7 @@ test('execution targets share the tool heading row instead of competing with com
   )
   assert.match(
     appSource,
-    /new Map\(executionTargets\.map\(target => \[target\.id, executionTargetLabel\(target\)\]/,
+    /buildExecutionTargetLabelMap\(executionTargets\b/,
     'execution target badges must use the operator-facing target label instead of the persisted display name or id',
   )
   assert.doesNotMatch(

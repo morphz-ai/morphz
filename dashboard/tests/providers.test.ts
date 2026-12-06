@@ -195,9 +195,25 @@ test('conversation execution target is a persistent Session policy with Edge onb
   )
   assert.match(appSource, /value=\{selectedExecutionTargetId \?\? '__runtime__'\}/)
   assert.match(appSource, /target\.id !== 'target-default'/)
-  assert.match(appSource, /target\.status !== 'online'/)
+  assert.match(appSource, /resolveExecutionTargetStatus\(target, cloudSandbox, sandboxClockNowMs\)/)
+  assert.match(appSource, /disabled=\{targetStatus === 'offline'\}/)
+  assert.match(appSource, /inheritedExecutionTargetReady = isLocalExecutionTargetReady\(localExecutionTarget\)/)
   assert.match(appSource, /executionTargetNeedsOnboarding[\s\S]*?setView\('runtime'\)/)
+  assert.match(appSource, /targetCatalogEpochRef/)
+  assert.match(appSource, /runtime\.deviceRenameUnsupported/)
+  assert.match(appSource, /filterRevokedEdgeTargets\(/)
+  assert.match(appSource, /const renameExecutionNode[\s\S]*?void loadRuntimeCatalog\(\)\.catch/)
+  assert.match(appSource, /const controlCloudSandbox[\s\S]*?void loadRuntimeCatalog\(\)\.catch/)
   assert.match(zhCatalog, /"connectHint": "[^"]*morphz-edge[^"]*"/)
+})
+
+test('RuntimePage excludes revoked edge node targets and shields active cloud sandbox node', () => {
+  const runtimePageSource = readFileSync(
+    new URL('../src/pages/RuntimePage.tsx', import.meta.url),
+    'utf8',
+  )
+  assert.match(runtimePageSource, /filterRevokedEdgeTargets\(props\.executionTargets, revokedNodeIds\)/)
+  assert.match(runtimePageSource, /node\.status !== 'revoked' && !isActiveSandboxNode/)
 })
 
 test('global overview exposes and directly persists each Session model policy', () => {

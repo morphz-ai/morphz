@@ -19,7 +19,42 @@ export interface ExecutionTargetLabelSource {
   id: string
   name: string
   kind: string
+  platform?: string
+  workspace_root?: string
+  provider_node_id?: string
   metadata?: Record<string, unknown>
+}
+
+export interface ExecutionTargetLabelContext {
+  nodeNamesById?: ReadonlyMap<string, string>
+  cloudSandboxNodeId?: string | null
+}
+
+export interface ExecutionTargetAvailabilitySource {
+  id: string
+  status: string
+  capabilities?: readonly string[]
+  metadata?: Record<string, unknown>
+}
+
+/**
+ * Reports whether the runtime's local in-process execution target can actually
+ * run physical tools (as opposed to hosted `artifact_transfer_only` or disabled).
+ */
+export function isLocalExecutionTargetReady(
+  target: ExecutionTargetAvailabilitySource | undefined,
+): boolean {
+  if (!target || target.id !== 'target-default' || target.status !== 'online') {
+    return false
+  }
+  const availability = target.metadata?.availability
+  if (availability === 'artifact_transfer_only' || availability === 'disabled_by_configuration') {
+    return false
+  }
+  if (Array.isArray(target.capabilities)) {
+    return target.capabilities.some(capability => capability !== 'transfer')
+  }
+  return true
 }
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -37,9 +72,78 @@ function sshPort(value: unknown): number | undefined {
   return Number.isInteger(port) && port > 0 && port <= 65_535 ? port : undefined
 }
 
+const GENERIC_EDGE_TARGET_NAMES = new Set(['Edge Workspace'])
+const GENERIC_EDGE_NODE_NAMES = new Set(['Edge Workspace', 'Morphz Edge Node'])
+
+/** Concise human-readable platform metadata shown beside connected devices. */
+export function formatEdgePlatformShort(platform: string | undefined): string | undefined {
+  const normalized = platform?.trim()
+  if (!normalized) return undefined
+  switch (normalized) {
+    case 'macos-aarch64':
+      return 'macOS · arm64'
+    case 'macos-x86_64':
+      return 'macOS · x86_64'
+    case 'linux-x86_64':
+      return 'Linux · x86_64'
+    case 'linux-aarch64':
+      return 'Linux · arm64'
+    default:
+      return normalized
+  }
+}
+
+/**
+ * Exclude offline targets left behind by revoked Edge Nodes so removing a device
+ * removes it from device pickers and lists instead of leaving a dead entry.
+ */
+export function filterRevokedEdgeTargets<T extends { id: string; kind: string; provider_node_id?: string }>(
+  targets: ReadonlyArray<T>,
+  revokedNodeIds: ReadonlySet<string>,
+  keepTargetId?: string | null,
+): T[] {
+  return targets.filter(target => (
+    !(target.kind === 'edge_node' && target.provider_node_id && revokedNodeIds.has(target.provider_node_id))
+    || (Boolean(keepTargetId) && target.id === keepTargetId)
+  ))
+}
+
+function shortPlatformBadge(platform: string | undefined): string | undefined {
+  const normalized = platform?.trim()
+  if (!normalized) return undefined
+  if (normalized.startsWith('macos-')) return 'macOS'
+  if (normalized.startsWith('linux-')) return 'Linux'
+  if (normalized.startsWith('windows-')) return 'Windows'
+  return normalized
+}
+
+function shortNodeSuffix(target: ExecutionTargetLabelSource): string {
+  const raw = (target.provider_node_id || target.id).replace(/[^a-zA-Z0-9]/g, '')
+  return (raw.slice(-4) || target.id).toLowerCase()
+}
+
 /** Operator-facing label for a physical execution target. */
-export function executionTargetLabel(target: ExecutionTargetLabelSource): string {
+export function executionTargetLabel(
+  target: ExecutionTargetLabelSource,
+  context?: ExecutionTargetLabelContext,
+): string {
   const name = target.name.trim()
+  if (target.kind === 'edge_node') {
+    if (name && !GENERIC_EDGE_TARGET_NAMES.has(name)) {
+      return name
+    }
+    const nodeId = target.provider_node_id?.trim()
+    if (nodeId && context?.cloudSandboxNodeId && nodeId === context.cloudSandboxNodeId) {
+      return 'Cloud Sandbox'
+    }
+    const nodeName = nodeId ? context?.nodeNamesById?.get(nodeId)?.trim() : undefined
+    if (nodeName && !GENERIC_EDGE_NODE_NAMES.has(nodeName)) {
+      return nodeName
+    }
+    // Use a neutral node identity instead of falling back to OS/arch ("macOS (arm64)")
+    // so device names keep one consistent dimension across all paired machines.
+    return target.provider_node_id || name ? `Edge · ${shortNodeSuffix(target)}` : (formatEdgePlatformShort(target.platform) ?? target.id)
+  }
   if (target.kind !== 'managed_ssh') return name || target.id
 
   const host = nonEmptyString(target.metadata?.host)
@@ -53,6 +157,59 @@ export function executionTargetLabel(target: ExecutionTargetLabelSource): string
 
   const legacyName = name.replace(/^SSH\s+/i, '').replace(/:22$/, '')
   return legacyName || 'SSH'
+}
+
+/**
+ * Resolve unique, human-readable labels for all known execution targets,
+ * automatically disambiguating same-named devices or legacy defaults.
+ */
+export function buildExecutionTargetLabelMap(
+  targets: ReadonlyArray<ExecutionTargetLabelSource>,
+  context?: ExecutionTargetLabelContext,
+): Map<string, string> {
+  const baseById = new Map<string, string>()
+  const badgesByBase = new Map<string, Set<string>>()
+  const counts = new Map<string, number>()
+  for (const target of targets) {
+    const base = executionTargetLabel(target, context)
+    baseById.set(target.id, base)
+    counts.set(base, (counts.get(base) ?? 0) + 1)
+    if (target.kind === 'edge_node') {
+      const badge = shortPlatformBadge(target.platform)
+      if (badge) {
+        const set = badgesByBase.get(base) ?? new Set<string>()
+        set.add(badge)
+        badgesByBase.set(base, set)
+      }
+    }
+  }
+
+  const withPlatform = new Map<string, string>()
+  const platformCounts = new Map<string, number>()
+  for (const target of targets) {
+    const base = baseById.get(target.id)!
+    let candidate = base
+    const distinctBadges = badgesByBase.get(base)?.size ?? 0
+    if ((counts.get(base) ?? 0) > 1 && distinctBadges > 1 && target.kind === 'edge_node') {
+      const badge = shortPlatformBadge(target.platform)
+      if (badge && !base.toLowerCase().includes(badge.toLowerCase())) {
+        candidate = `${base} · ${badge}`
+      }
+    }
+    withPlatform.set(target.id, candidate)
+    platformCounts.set(candidate, (platformCounts.get(candidate) ?? 0) + 1)
+  }
+
+  const resolved = new Map<string, string>()
+  for (const target of targets) {
+    const candidate = withPlatform.get(target.id)!
+    if ((platformCounts.get(candidate) ?? 0) > 1) {
+      resolved.set(target.id, `${candidate} · ${shortNodeSuffix(target)}`)
+    } else {
+      resolved.set(target.id, candidate)
+    }
+  }
+  return resolved
 }
 
 function toolArgumentsQuality(call: PresentedToolCall): number {
@@ -222,4 +379,104 @@ export function buildToolTimeline(events: ReadonlyArray<ToolTimelineEvent>): Too
     })
   }
   return [...calls.values()].sort((left, right) => left.timestamp.localeCompare(right.timestamp))
+}
+
+export interface CloudSandboxStateSource {
+  available?: boolean
+  enabled?: boolean
+  running?: boolean
+  nodeId?: string | null
+  lastActivityAt?: string | null
+  idleSleepMs?: number | null
+}
+
+export type CloudSandboxPhase = 'disabled' | 'running' | 'sleeping'
+export type ExecutionTargetPresentationStatus = 'online' | 'sleeping' | 'offline'
+
+export interface ExecutionTargetPhaseSource {
+  id: string
+  kind: string
+  status: string
+  provider_node_id?: string
+}
+
+const DEFAULT_SANDBOX_SLEEP_GRACE_MS = 2_000
+
+function parseTimestampMs(iso: string | null | undefined): number | null {
+  if (typeof iso !== 'string' || !iso.trim()) return null
+  const parsed = Date.parse(iso)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+/** Reports whether an Execution Target is the Runtime's managed Cloud Sandbox node. */
+export function isCloudSandboxTarget(
+  target: Pick<ExecutionTargetPhaseSource, 'kind' | 'provider_node_id'> | undefined,
+  sandbox: Pick<CloudSandboxStateSource, 'nodeId'> | null | undefined,
+): boolean {
+  return Boolean(
+    target
+    && target.kind === 'edge_node'
+    && sandbox?.nodeId
+    && target.provider_node_id === sandbox.nodeId,
+  )
+}
+
+/**
+ * Derive the current Cloud Sandbox lifecycle phase without network polling:
+ * if the server reported `running: true` at `lastActivityAt` and the host's
+ * idle-sleep window has already elapsed locally, treat it as sleeping until
+ * the next message/activity wakes it or the user inspects Runtime.
+ */
+export function resolveCloudSandboxPhase(
+  sandbox: CloudSandboxStateSource | null | undefined,
+  nowMs: number,
+  graceMs = DEFAULT_SANDBOX_SLEEP_GRACE_MS,
+): CloudSandboxPhase {
+  if (!sandbox?.available || !sandbox.enabled) return 'disabled'
+  if (!sandbox.running) return 'sleeping'
+  const idleSleepMs = typeof sandbox.idleSleepMs === 'number' && sandbox.idleSleepMs > 0
+    ? sandbox.idleSleepMs
+    : 0
+  const lastActivityMs = parseTimestampMs(sandbox.lastActivityAt)
+  if (idleSleepMs > 0 && lastActivityMs !== null && nowMs >= lastActivityMs + idleSleepMs + graceMs) {
+    return 'sleeping'
+  }
+  return 'running'
+}
+
+/**
+ * Next wall-clock timestamp when a presentation-only UI clock should re-check
+ * whether a running Cloud Sandbox has reached its idle-sleep threshold.
+ */
+export function nextCloudSandboxSleepCheckAtMs(
+  sandbox: CloudSandboxStateSource | null | undefined,
+  nowMs: number,
+  graceMs = DEFAULT_SANDBOX_SLEEP_GRACE_MS,
+): number | null {
+  if (!sandbox?.available || !sandbox.enabled || !sandbox.running) return null
+  const idleSleepMs = typeof sandbox.idleSleepMs === 'number' && sandbox.idleSleepMs > 0
+    ? sandbox.idleSleepMs
+    : 0
+  const lastActivityMs = parseTimestampMs(sandbox.lastActivityAt)
+  if (idleSleepMs <= 0 || lastActivityMs === null) return null
+  const targetMs = lastActivityMs + idleSleepMs + graceMs
+  return targetMs > nowMs ? targetMs : null
+}
+
+/** Operator-facing availability of an Execution Target, including Cloud Sandbox sleep state. */
+export function resolveExecutionTargetStatus(
+  target: ExecutionTargetPhaseSource | undefined,
+  sandbox: CloudSandboxStateSource | null | undefined,
+  nowMs: number,
+): ExecutionTargetPresentationStatus {
+  if (!target) return 'offline'
+  if (
+    isCloudSandboxTarget(target, sandbox)
+    && sandbox?.available
+    && sandbox.enabled
+    && target.status !== 'disabled'
+  ) {
+    return resolveCloudSandboxPhase(sandbox, nowMs) === 'running' ? 'online' : 'sleeping'
+  }
+  return target.status === 'online' ? 'online' : 'offline'
 }

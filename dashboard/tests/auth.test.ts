@@ -5,6 +5,8 @@ import test from 'node:test'
 import {
   DASHBOARD_TOKEN_STORAGE_KEY,
   dashboardTokenFromLocation,
+  dashboardTokenStorageKey,
+  persistDashboardToken,
   resolveDashboardToken,
   type DashboardTokenStorage,
 } from '../src/api/auth.ts'
@@ -152,5 +154,43 @@ test('hash token parsing supports direct and routed fragments', () => {
   assert.equal(
     dashboardTokenFromLocation({ search: '', hash: '#/contexts/c1?token=routed-secret' }),
     'routed-secret',
+  )
+})
+
+test('scoped agent dashboard paths isolate persistent credentials on the same origin', () => {
+  assert.equal(dashboardTokenStorageKey('/'), DASHBOARD_TOKEN_STORAGE_KEY)
+  assert.equal(
+    dashboardTokenStorageKey('/newvar/morphz001/dashboard/'),
+    `${DASHBOARD_TOKEN_STORAGE_KEY}:/newvar/morphz001/dashboard`,
+  )
+
+  const sharedLocalStorage = new MemoryStorage()
+  const keyA = resolveDashboardToken(
+    { search: '?token=tok-morphz001', hash: '' },
+    { persistent: sharedLocalStorage },
+    undefined,
+    '/newvar/morphz001/dashboard',
+  )
+  const keyB = resolveDashboardToken(
+    { search: '?token=tok-smoke', hash: '' },
+    { persistent: sharedLocalStorage },
+    undefined,
+    '/newvar/smoke-agent-1/dashboard',
+  )
+  persistDashboardToken('tok-root', { persistent: sharedLocalStorage }, '/')
+
+  assert.equal(keyA, 'tok-morphz001')
+  assert.equal(keyB, 'tok-smoke')
+  assert.equal(
+    resolveDashboardToken({ search: '', hash: '' }, { persistent: sharedLocalStorage }, undefined, '/newvar/morphz001/dashboard'),
+    'tok-morphz001',
+  )
+  assert.equal(
+    resolveDashboardToken({ search: '', hash: '' }, { persistent: sharedLocalStorage }, undefined, '/newvar/smoke-agent-1/dashboard'),
+    'tok-smoke',
+  )
+  assert.equal(
+    resolveDashboardToken({ search: '', hash: '' }, { persistent: sharedLocalStorage }, undefined, '/'),
+    'tok-root',
   )
 })

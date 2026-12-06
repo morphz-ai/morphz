@@ -1,5 +1,15 @@
 export const DASHBOARD_TOKEN_STORAGE_KEY = 'morphz.dashboard.auth-token'
 
+export function dashboardTokenStorageKey(basePath = '/'): string {
+  const trimmed = basePath.trim()
+  if (!trimmed || trimmed === '/' || trimmed === '.' || trimmed === './') {
+    return DASHBOARD_TOKEN_STORAGE_KEY
+  }
+  const prefixed = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  const normalized = prefixed.replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '/'
+  return normalized === '/' ? DASHBOARD_TOKEN_STORAGE_KEY : `${DASHBOARD_TOKEN_STORAGE_KEY}:${normalized}`
+}
+
 export interface DashboardLocationLike {
   search: string
   hash: string
@@ -38,20 +48,28 @@ export function dashboardTokenFromLocation(location: DashboardLocationLike): str
   return nonEmptyToken(new URLSearchParams(hashQuery).get('token'))
 }
 
-function tokenFromStorage(storage: DashboardTokenStorage | undefined): string | undefined {
+function tokenFromStorage(
+  storage: DashboardTokenStorage | undefined,
+  storageKey = DASHBOARD_TOKEN_STORAGE_KEY,
+): string | undefined {
   try {
-    return nonEmptyToken(storage?.getItem(DASHBOARD_TOKEN_STORAGE_KEY))
+    return nonEmptyToken(storage?.getItem(storageKey))
   } catch {
     return undefined
   }
 }
 
-export function persistDashboardToken(token: string, stores: DashboardTokenStores): void {
+export function persistDashboardToken(
+  token: string,
+  stores: DashboardTokenStores,
+  basePath = '/',
+): void {
+  const storageKey = dashboardTokenStorageKey(basePath)
   try {
     if (stores.persistent) {
-      stores.persistent.setItem(DASHBOARD_TOKEN_STORAGE_KEY, token)
+      stores.persistent.setItem(storageKey, token)
       try {
-        stores.session?.removeItem?.(DASHBOARD_TOKEN_STORAGE_KEY)
+        stores.session?.removeItem?.(storageKey)
       } catch {
         // The persistent copy is authoritative; stale session data is harmless.
       }
@@ -62,7 +80,7 @@ export function persistDashboardToken(token: string, stores: DashboardTokenStore
   }
 
   try {
-    stores.session?.setItem(DASHBOARD_TOKEN_STORAGE_KEY, token)
+    stores.session?.setItem(storageKey, token)
   } catch {
     // The current page can still use a token delivered in its URL.
   }
@@ -80,19 +98,21 @@ export function resolveDashboardToken(
   location: DashboardLocationLike,
   stores: DashboardTokenStores,
   configuredToken?: string,
+  basePath = '/',
 ): string | undefined {
+  const storageKey = dashboardTokenStorageKey(basePath)
   const launchToken = dashboardTokenFromLocation(location)
   if (launchToken) {
-    persistDashboardToken(launchToken, stores)
+    persistDashboardToken(launchToken, stores, basePath)
     return launchToken
   }
 
-  const persistentToken = tokenFromStorage(stores.persistent)
+  const persistentToken = tokenFromStorage(stores.persistent, storageKey)
   if (persistentToken) return persistentToken
 
-  const sessionToken = tokenFromStorage(stores.session)
+  const sessionToken = tokenFromStorage(stores.session, storageKey)
   if (sessionToken) {
-    persistDashboardToken(sessionToken, stores)
+    persistDashboardToken(sessionToken, stores, basePath)
     return sessionToken
   }
 

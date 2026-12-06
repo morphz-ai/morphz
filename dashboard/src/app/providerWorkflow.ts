@@ -65,7 +65,7 @@ export interface ProviderSetupCredentialInput {
     name: string
     value: string
     scope_kind: 'runtime'
-    value_backend: string
+    value_backend?: string
   }
 }
 

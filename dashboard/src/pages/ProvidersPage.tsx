@@ -421,6 +421,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     startInSetup ? defaultSetup() : null
   ))
   const [savingSetup, setSavingSetup] = useState(false)
+  const [setupError, setSetupError] = useState('')
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([])
   const [discoveringModels, setDiscoveringModels] = useState(false)
   const [modelDiscoveryError, setModelDiscoveryError] = useState('')
@@ -533,8 +534,21 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     adapter => adapter.id === 'codex-device-oauth' && adapter.flow === 'device_code',
   )
 
+  const openSetupDialog = () => {
+    setSetup(defaultSetup())
+    setSetupError('')
+    setDiscoveredModels([])
+    setModelDiscoveryError('')
+  }
+
+  const closeSetupDialog = () => {
+    setSetup(null)
+    setSetupError('')
+  }
+
   const switchSetupMode = (mode: ProviderSetupMode) => {
     setSetup(setupForProtocol(API_PROTOCOLS[0], mode))
+    setSetupError('')
     setDiscoveredModels([])
     setModelDiscoveryError('')
   }
@@ -585,33 +599,33 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
     const physicalModel = requestedSetup.physicalModel.trim()
     if (!requestedSetup.name.trim() || !providerId || !accountId || !routeId || !physicalModel
       || !requestedSetup.baseUrl.trim() || !requestedSetup.apiKey.trim()) {
-      setError(t('providers.setupRequired'))
+      setSetupError(t('providers.setupRequired'))
       return
     }
     setSavingSetup(true)
+    setSetupError('')
     setError('')
     try {
       let credentialId: string | undefined
       let credential: Record<string, unknown> | undefined
       let credentialRef = ''
-      let secretBackend: string | undefined
       let managedSecret: {
         name: string
         value: string
         scope_kind: 'runtime'
-        value_backend: string
+        value_backend?: string
       } | undefined
       if (requestedSetup.mode === 'api_key' && requestedSetup.apiKey) {
         const envName = `MORPHZ_PROVIDER_${providerId.replace(/[^A-Za-z0-9]/g, '_').toUpperCase()}_API_KEY`
+        // Omit backend selection so the Runtime stores the API key in its
+        // authoritative Secret Store backend (keyring/env locally, encrypted Cell on Cloud).
         managedSecret = {
           name: envName,
           value: requestedSetup.apiKey,
           scope_kind: 'runtime',
-          value_backend: 'morphz_env_file',
         }
         credentialId = `${providerId}-api-key`
         credentialRef = credentialId
-        secretBackend = 'morphz_env_file'
         credential = { source: 'env', name: envName, service: null, command: [] }
       }
       const previousProvider = snapshot.provider_instances[providerId]
@@ -622,7 +636,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
         previousProvider,
         previousRoute,
         credentialId && credential && managedSecret
-          ? { credentialId, credentialRef, secretBackend, credential, managedSecret }
+          ? { credentialId, credentialRef, credential, managedSecret }
           : undefined,
       )
       const receipt = await api.command<CatalogMutationReceipt>(
@@ -632,9 +646,11 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
       )
       setCatalogNotice(t('providers.setupSaved', { path: receipt.managed_config_path }))
       setSetup(null)
+      setSetupError('')
       await Promise.all([refresh(), onModelCatalogChanged?.()])
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason)
+      setSetupError(message)
       setError(message)
     } finally {
       setSavingSetup(false)
@@ -1273,7 +1289,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
           <h1>{t('providers.heading')}</h1>
         </div>
         <nav className="provider-heading-actions">
-          <button className="is-primary" type="button" onClick={() => setSetup(defaultSetup())}><Plus size={14} /> {t('providers.addService')}</button>
+          <button className="is-primary" type="button" onClick={openSetupDialog}><Plus size={14} /> {t('providers.addService')}</button>
           <button type="button" onClick={() => void refresh()} disabled={loading}>
             <RefreshCw className={loading ? 'is-spinning' : ''} size={14} /> {t('providers.refresh')}
           </button>
@@ -1753,12 +1769,12 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
 
       {setup && (
         <div className="provider-oauth-backdrop" role="presentation" onMouseDown={event => {
-          if (event.currentTarget === event.target) setSetup(null)
+          if (event.currentTarget === event.target) closeSetupDialog()
         }}>
           <section className="provider-oauth-dialog provider-setup-dialog" role="dialog" aria-modal="true" aria-labelledby="provider-setup-title">
             <header>
               <span><Settings2 size={16} /><strong id="provider-setup-title">{t('providers.setupTitle')}</strong></span>
-              <button type="button" onClick={() => setSetup(null)} aria-label={t('providers.cancel')}><X size={15} /></button>
+              <button type="button" onClick={closeSetupDialog} aria-label={t('providers.cancel')}><X size={15} /></button>
             </header>
             <p>{t(setup.mode === 'oauth' ? 'providers.setupOAuthHint' : 'providers.setupApiHint')}</p>
             <nav className="provider-setup-modes">
@@ -1816,6 +1832,7 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
                         } : current)
                         setDiscoveredModels([])
                         setModelDiscoveryError('')
+                        setSetupError('')
                       }}
                     >
                       <strong>{t(`providers.protocols.${option.id}.name`)}</strong>
@@ -1827,16 +1844,19 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
               <div className="provider-setup-grid">
                 <label className="is-wide"><span>{t('providers.accountName')}</span><input autoFocus placeholder={t('providers.accountNamePlaceholder')} value={setup.name} onChange={event => {
                   setSetup(current => current ? { ...current, name: event.target.value } : current)
+                  setSetupError('')
                 }} /></label>
                 <label className="is-wide"><span>{t('providers.baseUrl')}</span><input value={setup.baseUrl} onChange={event => {
                   setSetup(current => current ? { ...current, baseUrl: event.target.value, physicalModel: '', alias: '', routeId: '' } : current)
                   setDiscoveredModels([])
                   setModelDiscoveryError('')
+                  setSetupError('')
                 }} /></label>
                 <label className="is-wide"><span>{t('providers.apiKey')}</span><input autoComplete="new-password" type="password" value={setup.apiKey} onChange={event => {
                   setSetup(current => current ? { ...current, apiKey: event.target.value, physicalModel: '', alias: '', routeId: '' } : current)
                   setDiscoveredModels([])
                   setModelDiscoveryError('')
+                  setSetupError('')
                 }} /></label>
               </div>
               <button className="provider-discover-models" type="button" disabled={discoveringModels} onClick={() => void discoverModels()}>
@@ -1861,9 +1881,10 @@ export function ProvidersPage({ api, startInSetup = false, onModelCatalogChanged
                   <small>{t('providers.modelAliasHint')}</small>
                 </label>
               )}
+              {setupError && <p className="provider-oauth-inline-error" role="alert">{setupError}</p>}
             </>}
             <footer>
-              <button type="button" onClick={() => setSetup(null)}>{t('providers.cancel')}</button>
+              <button type="button" onClick={closeSetupDialog}>{t('providers.cancel')}</button>
               {setup.mode === 'api_key' && <button className="is-primary" type="button" disabled={savingSetup || !setup.name.trim() || !setup.physicalModel} onClick={() => void saveProviderSetup()}>
                 <Save size={13} />
                 {savingSetup ? t('providers.busy') : t('providers.addSelectedModel')}
