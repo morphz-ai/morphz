@@ -335,6 +335,7 @@ mod tests {
             "/api/edge/pair",
             "/api/edge/nodes/n/jobs/j/heartbeat",
             "/api/edge/nodes/n/jobs/j/finish",
+            "/api/edge/nodes/n/jobs/j/escalate-approval",
             "/api/edge/nodes/n/rotate-key",
             "/api/edge/nodes/n/heartbeat/",
             "/api/edge/nodes/n%2Fx/heartbeat",

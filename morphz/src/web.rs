@@ -33,8 +33,9 @@ use crate::runtime::{
 use crate::sdk::{
     AppendEdgeOutputCommand, AuthorizeExecutionTargetCommand, CancelEdgeBackgroundExecutionCommand,
     ClaimEdgeCommand, ConnectExecutionNodeCommand, CreateMessageAttachmentStageCommand,
-    CreateNodePairingCodeCommand, CreateObjectiveCommand, ExactHarnessRef, ExecutionJobQuery,
-    ExecutionNodeHeartbeatCommand, FinishEdgeBackgroundExecutionCommand, FinishEdgeCommand,
+    CreateNodePairingCodeCommand, CreateObjectiveCommand, EscalateEdgeCommandApproval,
+    ExactHarnessRef, ExecutionJobQuery, ExecutionNodeHeartbeatCommand,
+    FinishEdgeBackgroundExecutionCommand, FinishEdgeCommand,
     HeartbeatEdgeBackgroundExecutionCommand, HeartbeatEdgeCommand, MessageAttachmentInput,
     MorphzSdk, OAuthProviderSetup, ObjectiveRequestOrigin, PairExecutionNodeCommand,
     ReserveEdgeBackgroundExecutionCommand, RetryDialogueTurnCommand, RotateExecutionNodeKeyCommand,
@@ -1623,6 +1624,10 @@ impl Server {
             .route(
                 "/api/edge/nodes/:node_id/jobs/:job_id/finish",
                 post(handle_finish_edge_command),
+            )
+            .route(
+                "/api/edge/nodes/:node_id/jobs/:job_id/escalate-approval",
+                post(handle_escalate_edge_command_approval),
             )
             .route(
                 "/api/edge/nodes/:node_id/jobs/:job_id/background/reserve",
@@ -6086,6 +6091,26 @@ async fn handle_finish_edge_command(
     match state
         .sdk
         .finish_edge_command(&node_id, device_token, &job_id, command)
+        .await
+    {
+        Ok(job) => Json(job).into_response(),
+        Err(error) => sdk_error_response(error),
+    }
+}
+
+async fn handle_escalate_edge_command_approval(
+    State(state): State<Arc<AppState>>,
+    Path((node_id, job_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(command): Json<EscalateEdgeCommandApproval>,
+) -> impl IntoResponse {
+    let device_token = match node_device_token(&headers) {
+        Ok(token) => token,
+        Err(response) => return response,
+    };
+    match state
+        .sdk
+        .escalate_edge_command_approval(&node_id, device_token, &job_id, command)
         .await
     {
         Ok(job) => Json(job).into_response(),

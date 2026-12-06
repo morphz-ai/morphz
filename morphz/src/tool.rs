@@ -8875,6 +8875,17 @@ impl Tool for ExecuteCommandTool {
         let managed_command = prepare_managed_shell_command(&args.command, args.background)?;
         let command = managed_command.command.as_str();
         let profile = self.permissions.profile();
+        if profile.enforce_protected_paths {
+            let cwd_input = args.cwd.as_deref().unwrap_or(".");
+            let resolved_cwd = profile.resolve_candidate(cwd_input)?;
+            if resolved_cwd.protected {
+                return Err(format!(
+                    "exec.cwd '{}' matches a protected_paths rule that cannot be overridden",
+                    cwd_input
+                )
+                .into());
+            }
+        }
         if profile.sandbox_mode != SandboxMode::WorkspaceWrite {
             return Ok(None);
         }

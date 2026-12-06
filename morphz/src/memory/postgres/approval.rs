@@ -10,9 +10,9 @@ use crate::memory::{
     ApprovalAuditCommit, ApprovalFilter, ApprovalMutation, ApprovalRecord, ApprovalResolution,
     ApprovalStatus, ApprovalStore, CapabilityLeaseFilter, CapabilityLeaseMutation,
     CapabilityLeaseRecord, CapabilityLeaseRestriction, CapabilityLeaseScope, CapabilityLeaseStatus,
-    CapabilityLeaseStore, ExecutionApprovalMutation, ExecutionApprovalStore, ExecutionJobRecord,
-    ExecutionJobStatus, ExecutionJobStore, ExecutionTargetStore, NewApprovalRequest,
-    NewCapabilityLease, NewExecutionJob,
+    CapabilityLeaseStore, ExecutionApprovalMutation, ExecutionApprovalStore,
+    ExecutionJobMutation, ExecutionJobRecord, ExecutionJobStatus, ExecutionJobStore,
+    ExecutionTargetStore, NewApprovalRequest, NewCapabilityLease, NewExecutionJob,
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value as JsonValue;
@@ -1320,9 +1320,14 @@ fn event_payload_str<'a>(event: &'a Event, key: &str) -> Result<&'a str, StoreEr
         .ok_or_else(|| format!("Approval request Event 缺少非空字符串字段 '{key}'").into())
 }
 
-fn validate_request_event(
+fn validate_request_event_fields(
     event: &Event,
-    job: &NewExecutionJob,
+    job_id: &str,
+    activation_id: &str,
+    thread_id: &str,
+    context_id: &str,
+    session_id: &str,
+    tool_call_id: &str,
     approval: &NewApprovalRequest,
 ) -> Result<(), StoreError> {
     if event.id.trim().is_empty() || event.actor.trim().is_empty() {
@@ -1335,14 +1340,14 @@ fn validate_request_event(
     }
     for (key, expected) in [
         ("approval_id", approval.id.as_str()),
-        ("job_id", job.id.as_str()),
+        ("job_id", job_id),
         ("request_digest", approval.request_digest.as_str()),
         ("policy_digest", approval.policy_digest.as_str()),
-        ("activation_id", job.activation_id.as_str()),
-        ("thread_id", job.thread_id.as_str()),
-        ("context_id", job.context_id.as_str()),
-        ("session_id", job.session_id.as_str()),
-        ("tool_call_id", job.tool_call_id.as_str()),
+        ("activation_id", activation_id),
+        ("thread_id", thread_id),
+        ("context_id", context_id),
+        ("session_id", session_id),
+        ("tool_call_id", tool_call_id),
     ] {
         if event_payload_str(event, key)? != expected {
             return Err(format!("Approval request Event 字段 '{key}' 与权威记录不一致").into());
@@ -1359,6 +1364,23 @@ fn validate_request_event(
         return Err("Approval request Event 的 action/requested/justification 与请求不一致".into());
     }
     Ok(())
+}
+
+fn validate_request_event(
+    event: &Event,
+    job: &NewExecutionJob,
+    approval: &NewApprovalRequest,
+) -> Result<(), StoreError> {
+    validate_request_event_fields(
+        event,
+        &job.id,
+        &job.activation_id,
+        &job.thread_id,
+        &job.context_id,
+        &job.session_id,
+        &job.tool_call_id,
+        approval,
+    )
 }
 
 fn validate_persisted_authority(approval: &ApprovalRecord) -> Result<(), StoreError> {
@@ -1600,5 +1622,253 @@ impl ExecutionApprovalStore for PostgresStore {
         let approval = approval_from_row(&approval)?;
         tx.commit().await?;
         Ok(ExecutionApprovalMutation::Updated { job, approval })
+    }
+
+    async fn park_running_job_for_edge_approval(
+        &self,
+        job_id: &str,
+        expected_claim_token: &str,
+        approval: NewApprovalRequest,
+        request_event: &Event,
+    ) -> Result<ExecutionApprovalMutation, StoreError> {
+        if expected_claim_token.trim().is_empty() {
+            return Err("park_running_job_for_edge_approval claim_token 不能为空".into());
+        }
+        if approval.job_id != job_id {
+            return Err("Approval job_id 与 Execution Job id 不一致".into());
+        }
+        validate_new_request(&approval)?;
+        let mut tx = self.pool.begin().await?;
+        let Some(job_row) =
+            sqlx::query("SELECT * FROM execution_jobs WHERE id = $1 FOR UPDATE")
+                .bind(job_id)
+                .fetch_optional(&mut *tx)
+                .await?
+        else {
+            tx.commit().await?;
+            return Ok(ExecutionApprovalMutation::NotFound);
+        };
+        let job = execution_job_from_row(&job_row)?;
+        validate_request_event_fields(
+            request_event,
+            &job.id,
+            &job.activation_id,
+            &job.thread_id,
+            &job.context_id,
+            &job.session_id,
+            &job.tool_call_id,
+            &approval,
+        )?;
+        if job.status == ExecutionJobStatus::WaitingApproval {
+            if let Some(existing_row) =
+                sqlx::query("SELECT * FROM approval_requests WHERE id = $1 FOR UPDATE")
+                    .bind(&approval.id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+            {
+                let existing = approval_from_row(&existing_row)?;
+                let event_created = append_event_in_tx(&mut tx, request_event).await?;
+                tx.commit().await?;
+                if event_created {
+                    return Ok(ExecutionApprovalMutation::Created {
+                        job,
+                        approval: existing,
+                    });
+                }
+                return Ok(ExecutionApprovalMutation::Existing {
+                    job,
+                    approval: existing,
+                });
+            }
+        }
+        if job.status == ExecutionJobStatus::Running
+            && job.claim_token.as_deref() != Some(expected_claim_token)
+        {
+            tx.commit().await?;
+            return Ok(ExecutionApprovalMutation::Conflict {
+                job: Some(job),
+                approval: None,
+                reason: "Execution Job claim token 已失效".to_string(),
+            });
+        }
+        if job.status != ExecutionJobStatus::Running || job.cancel_requested_at.is_some() {
+            tx.commit().await?;
+            return Ok(ExecutionApprovalMutation::Rejected {
+                job: Some(job),
+                approval: None,
+                reason: "Execution Job 不处于可转为等待审批的 running 状态".to_string(),
+            });
+        }
+        let now = now_text();
+        sqlx::query(
+            r#"UPDATE approval_requests
+               SET revision = revision + 1,
+                   status = 'cancelled',
+                   grant_id = NULL,
+                   cancel_reason = 'superseded by Edge canonical capability requirement',
+                   cancelled_at = $1,
+                   updated_at = $1
+               WHERE job_id = $2 AND status IN ('pending_auto', 'pending_human', 'allowed') AND id <> $3"#,
+        )
+        .bind(&now)
+        .bind(job_id)
+        .bind(&approval.id)
+        .execute(&mut *tx)
+        .await?;
+
+        let parked = sqlx::query(
+            r#"UPDATE execution_jobs
+               SET revision = revision + 1,
+                   status = 'waiting_approval',
+                   claimed_by = NULL,
+                   claim_token = NULL,
+                   lease_expires_at = NULL,
+                   approval_ref = NULL,
+                   updated_at = $1
+               WHERE id = $2 AND revision = $3 AND status = 'running'
+                 AND claim_token = $4 AND cancel_requested_at IS NULL"#,
+        )
+        .bind(&now)
+        .bind(job_id)
+        .bind(i64::try_from(job.revision)?)
+        .bind(expected_claim_token)
+        .execute(&mut *tx)
+        .await?;
+        if parked.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Ok(ExecutionApprovalMutation::Conflict {
+                job: self.get_execution_job(job_id).await?,
+                approval: None,
+                reason: "Execution Job 在转入 waiting_approval 时发生并发修改".to_string(),
+            });
+        }
+
+        let (approval_record, approval_created) = match ensure_approval_in_tx(&mut tx, &approval).await? {
+            ApprovalMutation::Created(record) => (record, true),
+            ApprovalMutation::Existing(record) => (record, false),
+            ApprovalMutation::Conflict { current, reason } => {
+                tx.rollback().await?;
+                return Ok(ExecutionApprovalMutation::Conflict {
+                    job: self.get_execution_job(job_id).await?,
+                    approval: Some(current),
+                    reason,
+                });
+            }
+            ApprovalMutation::Rejected { current, reason } => {
+                tx.rollback().await?;
+                return Ok(ExecutionApprovalMutation::Rejected {
+                    job: self.get_execution_job(job_id).await?,
+                    approval: Some(current),
+                    reason,
+                });
+            }
+            ApprovalMutation::Updated(_) | ApprovalMutation::NotFound => {
+                tx.rollback().await?;
+                return Err("Approval ensure 返回了不可能的状态".into());
+            }
+        };
+        let event_created = append_event_in_tx(&mut tx, request_event).await?;
+        let updated_job = execution_job_from_row(
+            &sqlx::query("SELECT * FROM execution_jobs WHERE id = $1")
+                .bind(job_id)
+                .fetch_one(&mut *tx)
+                .await?,
+        )?;
+        tx.commit().await?;
+        if approval_created || event_created {
+            Ok(ExecutionApprovalMutation::Created {
+                job: updated_job,
+                approval: approval_record,
+            })
+        } else {
+            Ok(ExecutionApprovalMutation::Existing {
+                job: updated_job,
+                approval: approval_record,
+            })
+        }
+    }
+
+    async fn restore_waiting_job_claim(
+        &self,
+        job_id: &str,
+        expected_job_revision: u64,
+        worker_id: &str,
+        claim_token: &str,
+        lease_expires_at: DateTime<Utc>,
+    ) -> Result<ExecutionJobMutation, StoreError> {
+        if worker_id.trim().is_empty() || claim_token.trim().is_empty() {
+            return Err("restore_waiting_job_claim worker_id/claim_token 不能为空".into());
+        }
+        let now = Utc::now();
+        if lease_expires_at <= now {
+            return Err("restore_waiting_job_claim lease 必须在未来".into());
+        }
+        let mut tx = self.pool.begin().await?;
+        let Some(row) = sqlx::query("SELECT * FROM execution_jobs WHERE id = $1 FOR UPDATE")
+            .bind(job_id)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
+            tx.commit().await?;
+            return Ok(ExecutionJobMutation::NotFound);
+        };
+        let job = execution_job_from_row(&row)?;
+        if job.status == ExecutionJobStatus::Running
+            && job.claimed_by.as_deref() == Some(worker_id)
+            && job.claim_token.as_deref() == Some(claim_token)
+        {
+            tx.commit().await?;
+            return Ok(ExecutionJobMutation::Existing(job));
+        }
+        if job.revision != expected_job_revision {
+            tx.commit().await?;
+            return Ok(ExecutionJobMutation::Conflict { current: job });
+        }
+        if job.status != ExecutionJobStatus::WaitingApproval {
+            tx.commit().await?;
+            return Ok(ExecutionJobMutation::Rejected {
+                current: job,
+                reason: "Execution Job 不处于 waiting_approval 状态，无法恢复 Claim".to_string(),
+            });
+        }
+        let now_text = now_text();
+        let lease_text = lease_expires_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        let restored = sqlx::query(
+            r#"UPDATE execution_jobs
+               SET revision = revision + 1,
+                   status = 'running',
+                   claimed_by = $1,
+                   claim_token = $2,
+                   lease_expires_at = $3,
+                   heartbeat_at = $4,
+                   updated_at = $4
+               WHERE id = $5 AND revision = $6 AND status = 'waiting_approval'"#,
+        )
+        .bind(worker_id)
+        .bind(claim_token)
+        .bind(lease_text)
+        .bind(&now_text)
+        .bind(job_id)
+        .bind(i64::try_from(expected_job_revision)?)
+        .execute(&mut *tx)
+        .await?;
+        if restored.rows_affected() != 1 {
+            let current = execution_job_from_row(
+                &sqlx::query("SELECT * FROM execution_jobs WHERE id = $1")
+                    .bind(job_id)
+                    .fetch_one(&mut *tx)
+                    .await?,
+            )?;
+            tx.commit().await?;
+            return Ok(ExecutionJobMutation::Conflict { current });
+        }
+        let updated = execution_job_from_row(
+            &sqlx::query("SELECT * FROM execution_jobs WHERE id = $1")
+                .bind(job_id)
+                .fetch_one(&mut *tx)
+                .await?,
+        )?;
+        tx.commit().await?;
+        Ok(ExecutionJobMutation::Updated(updated))
     }
 }

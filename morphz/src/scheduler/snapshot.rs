@@ -67,6 +67,22 @@ pub struct SchedulerResultSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SchedulerPendingApprovalSnapshot {
+    pub approval: ApprovalRecord,
+    pub session_id: String,
+    pub thread_id: String,
+    pub activation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initiating_principal_id: Option<String>,
+    pub allows_reusable_approval: bool,
+    pub has_objective_scope: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SchedulerJobSnapshot {
     pub job: ExecutionJobRecord,
     pub approval: Option<ApprovalRecord>,
@@ -262,6 +278,8 @@ pub struct SchedulerSnapshot {
     pub orphan_signals: Vec<ThreadSignalRecord>,
     pub orphan_jobs: Vec<SchedulerJobSnapshot>,
     pub orphan_approvals: Vec<ApprovalRecord>,
+    #[serde(default)]
+    pub pending_approvals: Vec<SchedulerPendingApprovalSnapshot>,
 }
 
 pub fn job_snapshot(

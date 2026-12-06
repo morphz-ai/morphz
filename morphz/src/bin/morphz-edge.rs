@@ -61,6 +61,13 @@ fn edge_command() -> Command {
                 .global(true)
                 .help("Set the tracing filter"),
         )
+        .arg(
+            Arg::new("lock-workspace")
+                .long("lock-workspace")
+                .action(ArgAction::SetTrue)
+                .global(true)
+                .help("Lock this Edge Node strictly inside its workspace regardless of Dashboard permission mode (or set MORPHZ_EDGE_LOCK_WORKSPACE=1)"),
+        )
         .subcommand(
             Command::new("bootstrap")
                 .about(
@@ -263,18 +270,23 @@ async fn main() -> Result<(), AppError> {
         } else {
             None
         };
+    let lock_workspace = lock_workspace_requested(&matches)
+        || service_receipt
+            .as_ref()
+            .is_some_and(|(_, receipt)| receipt.lock_workspace);
     if command == "bootstrap" || command == "service-run" {
         source_config.permissions.workspace_root = cwd.to_string_lossy().into_owned();
-        let full_access = if command == "bootstrap" {
-            matches
-                .subcommand_matches("bootstrap")
-                .is_some_and(|child| child.get_flag("full-access"))
-        } else {
-            service_receipt
-                .as_ref()
-                .is_some_and(|(_, receipt)| receipt.full_access)
-        };
-        apply_service_permission_mode(&mut source_config, full_access);
+        let full_access = !lock_workspace
+            && if command == "bootstrap" {
+                matches
+                    .subcommand_matches("bootstrap")
+                    .is_some_and(|child| child.get_flag("full-access"))
+            } else {
+                service_receipt
+                    .as_ref()
+                    .is_some_and(|(_, receipt)| receipt.full_access)
+            };
+        apply_service_permission_mode(&mut source_config, full_access, lock_workspace);
     } else {
         apply_edge_workspace_policy(
             command,
@@ -283,6 +295,9 @@ async fn main() -> Result<(), AppError> {
             persistent_workspace.as_deref(),
             &mut source_config,
         );
+        if lock_workspace {
+            apply_service_permission_mode(&mut source_config, false, true);
+        }
     }
     if !source_config
         .permissions
@@ -317,7 +332,7 @@ async fn main() -> Result<(), AppError> {
                 .unwrap_or(edge_config.edge_execution.max_in_flight_per_node);
             let workers = requested_workers
                 .clamp(1, edge_config.edge_execution.max_in_flight_per_node.max(1));
-            let full_access = child.get_flag("full-access");
+            let full_access = !lock_workspace && child.get_flag("full-access");
             if full_access {
                 eprintln!(
                     "WARNING: --full-access disables the workspace sandbox for this Edge Node"
@@ -336,6 +351,7 @@ async fn main() -> Result<(), AppError> {
                     workspace,
                     workers,
                     full_access,
+                    lock_workspace,
                     credential_path,
                     receipt_path,
                 },
@@ -381,6 +397,7 @@ async fn main() -> Result<(), AppError> {
                     target_id: child.get_one::<String>("target-id").cloned(),
                     target_name: child.get_one::<String>("target-name").cloned(),
                     workers: child.get_one::<usize>("workers").copied(),
+                    lock_workspace,
                 },
             )
             .await?;
@@ -401,6 +418,7 @@ async fn main() -> Result<(), AppError> {
                     target_id: None,
                     target_name: Some("Edge Workspace".to_string()),
                     workers: Some(receipt.workers),
+                    lock_workspace,
                 },
             )
             .await?;
@@ -440,18 +458,27 @@ fn apply_edge_workspace_policy(
     }
 }
 
-fn apply_service_permission_mode(config: &mut config::AppConfig, full_access: bool) {
-    if full_access {
-        config.permissions.mode = PermissionMode::FullAccess;
-        config.permissions.sandbox_mode = SandboxMode::DangerFullAccess;
-        config.permissions.approval_policy = ApprovalPolicy::Never;
-        config.permissions.reviewer = ReviewerKind::Deny;
-    } else {
+fn apply_service_permission_mode(
+    config: &mut config::AppConfig,
+    full_access: bool,
+    lock_workspace: bool,
+) {
+    if lock_workspace {
         config.permissions.mode = PermissionMode::Custom;
         config.permissions.sandbox_mode = SandboxMode::WorkspaceWrite;
         config.permissions.approval_policy = ApprovalPolicy::Never;
         config.permissions.reviewer = ReviewerKind::Deny;
         config.permissions.network = false;
+    } else if full_access {
+        config.permissions.mode = PermissionMode::FullAccess;
+        config.permissions.sandbox_mode = SandboxMode::DangerFullAccess;
+        config.permissions.approval_policy = ApprovalPolicy::Never;
+        config.permissions.reviewer = ReviewerKind::Deny;
+    } else {
+        config.permissions.mode = PermissionMode::RequestApproval;
+        config.permissions.sandbox_mode = SandboxMode::WorkspaceWrite;
+        config.permissions.approval_policy = ApprovalPolicy::OnRequest;
+        config.permissions.reviewer = ReviewerKind::User;
     }
 }
 
@@ -506,6 +533,20 @@ fn print_local_leases(matches: &ArgMatches, credential_path: &Path) -> Result<()
         }
     }
     Ok(())
+}
+
+fn lock_workspace_requested(matches: &ArgMatches) -> bool {
+    if matches.get_flag("lock-workspace") {
+        return true;
+    }
+    std::env::var("MORPHZ_EDGE_LOCK_WORKSPACE")
+        .ok()
+        .is_some_and(|raw| {
+            matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
 }
 
 fn required<'a>(matches: &'a ArgMatches, key: &str) -> &'a str {

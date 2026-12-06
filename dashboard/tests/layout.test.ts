@@ -15,6 +15,10 @@ const threadCausalCardSource = readFileSync(
   new URL('../src/pages/ThreadCausalCard.tsx', import.meta.url),
   'utf8',
 )
+const schedulerModelSource = readFileSync(
+  new URL('../src/scheduler/model.ts', import.meta.url),
+  'utf8',
+)
 const schedulerTypesSource = readFileSync(
   new URL('../src/scheduler/types.ts', import.meta.url),
   'utf8',
@@ -167,8 +171,10 @@ test('human approval surfaces expose one-shot plus Thread, Objective, and Sessio
     assert.match(source, /'allow_thread'/)
     assert.match(source, /'allow_objective'/)
     assert.match(source, /'allow_session'/)
-    assert.match(source, /approval_scope[^\n]*!== 'once'/)
   }
+  assert.match(appSource, /allowsReusableApproval/)
+  assert.match(schedulerModelSource, /approval_scope[^\n]*!== 'once'/)
+  assert.match(threadCausalCardSource, /approval_scope[^\n]*!== 'once'/)
   assert.match(zhCatalog, /仅允许这一次/)
   assert.match(zhCatalog, /本线程内始终允许/)
   assert.match(zhCatalog, /本目标内始终允许/)

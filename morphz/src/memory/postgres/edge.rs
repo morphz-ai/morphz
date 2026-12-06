@@ -4,6 +4,8 @@ use crate::memory::{
     EdgeExecutionStore, EdgeOutputStream, EdgeReconciliationReport, ExecutionNodeMutation,
     ExecutionNodeRecord, ExecutionNodeStatus, NewEdgeCommand, NewExecutionNodeChallenge,
     NewNodePairingCode, NodePairingCodeError, NodePairingCodeErrorKind, PairExecutionNode,
+    EDGE_APPROVAL_WAIT_CLAIMED_BY, EDGE_EXECUTION_AUTHORITY_KEY,
+    EDGE_PENDING_APPROVAL_ESCALATION_KEY,
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value as JsonValue;
@@ -683,10 +685,12 @@ impl EdgeExecutionStore for PostgresStore {
                         WHERE provider_node_id = $1 AND status = 'queued') AS has_queued,
                  (SELECT COUNT(*) FROM edge_execution_commands
                   WHERE provider_node_id = $1
-                    AND status IN ('claimed', 'cancel_requested')) AS active"#,
+                    AND status IN ('claimed', 'cancel_requested')
+                    AND COALESCE(claimed_by, '') <> $3) AS active"#,
         )
         .bind(provider_node_id)
         .bind(&now)
+        .bind(EDGE_APPROVAL_WAIT_CLAIMED_BY)
         .fetch_one(&self.pool)
         .await?;
         let has_expired = readiness.get::<bool, _>("has_expired");
@@ -712,9 +716,10 @@ impl EdgeExecutionStore for PostgresStore {
         .execute(&mut *tx)
         .await?;
         let active = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM edge_execution_commands WHERE provider_node_id = $1 AND status IN ('claimed', 'cancel_requested')",
+            "SELECT COUNT(*) FROM edge_execution_commands WHERE provider_node_id = $1 AND status IN ('claimed', 'cancel_requested') AND COALESCE(claimed_by, '') <> $2",
         )
         .bind(provider_node_id)
+        .bind(EDGE_APPROVAL_WAIT_CLAIMED_BY)
         .fetch_one(&mut *tx)
         .await?;
         if usize::try_from(active)? >= max_in_flight {
@@ -1003,5 +1008,221 @@ impl EdgeExecutionStore for PostgresStore {
             commands_requeued: requeued,
             commands_marked_lost: lost,
         })
+    }
+
+    async fn escalate_edge_command_approval(
+        &self,
+        job_id: &str,
+        expected_revision: u64,
+        claim_token: &str,
+        escalation: JsonValue,
+    ) -> Result<EdgeCommandMutation, StoreError> {
+        if claim_token.trim().is_empty() {
+            return Err("escalate Edge Command claim_token 不能为空".into());
+        }
+        let mut tx = self.pool.begin().await?;
+        let Some(row) =
+            sqlx::query("SELECT * FROM edge_execution_commands WHERE job_id = $1 FOR UPDATE")
+                .bind(job_id)
+                .fetch_optional(&mut *tx)
+                .await?
+        else {
+            tx.commit().await?;
+            return Ok(EdgeCommandMutation::NotFound);
+        };
+        let current = command_from_row(&row)?;
+        if current.status == EdgeCommandStatus::Claimed
+            && current.claimed_by.as_deref() == Some(EDGE_APPROVAL_WAIT_CLAIMED_BY)
+            && current.route.get(EDGE_PENDING_APPROVAL_ESCALATION_KEY) == Some(&escalation)
+        {
+            tx.commit().await?;
+            return Ok(EdgeCommandMutation::Updated(current));
+        }
+        if current.revision != expected_revision
+            || current.claim_token.as_deref() != Some(claim_token)
+            || current.status != EdgeCommandStatus::Claimed
+        {
+            tx.commit().await?;
+            return Ok(EdgeCommandMutation::Conflict { current });
+        }
+        if current.side_effect_started_at.is_some() {
+            tx.rollback().await?;
+            return Err("Edge Command 已进入副作用边界，不能再回传控制面审批".into());
+        }
+        let mut route = match current.route {
+            JsonValue::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        route.insert(EDGE_PENDING_APPROVAL_ESCALATION_KEY.to_string(), escalation);
+        let route_value = JsonValue::Object(route);
+        let now = now_text();
+        let updated = sqlx::query(
+            r#"UPDATE edge_execution_commands
+               SET revision = revision + 1,
+                   claimed_by = $1,
+                   claim_token = NULL,
+                   lease_expires_at = NULL,
+                   progress = 'waiting for control-plane approval',
+                   route_json = $2,
+                   updated_at = $3
+               WHERE job_id = $4 AND revision = $5 AND status = 'claimed'
+                 AND claim_token = $6 AND side_effect_started_at IS NULL"#,
+        )
+        .bind(EDGE_APPROVAL_WAIT_CLAIMED_BY)
+        .bind(&route_value)
+        .bind(&now)
+        .bind(job_id)
+        .bind(i64::try_from(expected_revision)?)
+        .bind(claim_token)
+        .execute(&mut *tx)
+        .await?;
+        let row = sqlx::query("SELECT * FROM edge_execution_commands WHERE job_id = $1")
+            .bind(job_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let current = command_from_row(&row)?;
+        tx.commit().await?;
+        if updated.rows_affected() == 1 {
+            self.edge_command_notify.notify_waiters();
+            Ok(EdgeCommandMutation::Updated(current))
+        } else {
+            Ok(EdgeCommandMutation::Conflict { current })
+        }
+    }
+
+    async fn requeue_edge_command_with_authority(
+        &self,
+        job_id: &str,
+        expected_revision: u64,
+        authority: JsonValue,
+    ) -> Result<EdgeCommandMutation, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let Some(row) =
+            sqlx::query("SELECT * FROM edge_execution_commands WHERE job_id = $1 FOR UPDATE")
+                .bind(job_id)
+                .fetch_optional(&mut *tx)
+                .await?
+        else {
+            tx.commit().await?;
+            return Ok(EdgeCommandMutation::NotFound);
+        };
+        let current = command_from_row(&row)?;
+        if current.revision != expected_revision
+            || current.status != EdgeCommandStatus::Claimed
+            || current.claimed_by.as_deref() != Some(EDGE_APPROVAL_WAIT_CLAIMED_BY)
+        {
+            tx.commit().await?;
+            return Ok(EdgeCommandMutation::Conflict { current });
+        }
+        let mut route = match current.route {
+            JsonValue::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        route.remove(EDGE_PENDING_APPROVAL_ESCALATION_KEY);
+        route.insert(EDGE_EXECUTION_AUTHORITY_KEY.to_string(), authority);
+        let route_value = JsonValue::Object(route);
+        let now = now_text();
+        let updated = sqlx::query(
+            r#"UPDATE edge_execution_commands
+               SET revision = revision + 1,
+                   status = 'queued',
+                   claimed_by = NULL,
+                   claim_token = NULL,
+                   lease_expires_at = NULL,
+                   progress = 'control-plane approval granted; queued for Edge execution',
+                   route_json = $1,
+                   updated_at = $2
+               WHERE job_id = $3 AND revision = $4 AND status = 'claimed' AND claimed_by = $5"#,
+        )
+        .bind(&route_value)
+        .bind(&now)
+        .bind(job_id)
+        .bind(i64::try_from(expected_revision)?)
+        .bind(EDGE_APPROVAL_WAIT_CLAIMED_BY)
+        .execute(&mut *tx)
+        .await?;
+        let row = sqlx::query("SELECT * FROM edge_execution_commands WHERE job_id = $1")
+            .bind(job_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let current = command_from_row(&row)?;
+        tx.commit().await?;
+        if updated.rows_affected() == 1 {
+            self.edge_command_notify.notify_waiters();
+            Ok(EdgeCommandMutation::Updated(current))
+        } else {
+            Ok(EdgeCommandMutation::Conflict { current })
+        }
+    }
+
+    async fn cancel_waiting_edge_command(
+        &self,
+        job_id: &str,
+        expected_revision: u64,
+        error: String,
+    ) -> Result<EdgeCommandMutation, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let Some(row) =
+            sqlx::query("SELECT * FROM edge_execution_commands WHERE job_id = $1 FOR UPDATE")
+                .bind(job_id)
+                .fetch_optional(&mut *tx)
+                .await?
+        else {
+            tx.commit().await?;
+            return Ok(EdgeCommandMutation::NotFound);
+        };
+        let current = command_from_row(&row)?;
+        if current.revision != expected_revision
+            || !matches!(
+                current.status,
+                EdgeCommandStatus::Claimed | EdgeCommandStatus::CancelRequested
+            )
+            || current.claimed_by.as_deref() != Some(EDGE_APPROVAL_WAIT_CLAIMED_BY)
+        {
+            tx.commit().await?;
+            return Ok(EdgeCommandMutation::Conflict { current });
+        }
+        let mut route = match current.route {
+            JsonValue::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        route.remove(EDGE_PENDING_APPROVAL_ESCALATION_KEY);
+        let route_value = JsonValue::Object(route);
+        let now = now_text();
+        let updated = sqlx::query(
+            r#"UPDATE edge_execution_commands
+               SET revision = revision + 1,
+                   status = 'cancelled',
+                   claimed_by = NULL,
+                   claim_token = NULL,
+                   lease_expires_at = NULL,
+                   error = $1,
+                   finished_at = $2,
+                   route_json = $3,
+                   updated_at = $2
+               WHERE job_id = $4 AND revision = $5
+                 AND status IN ('claimed', 'cancel_requested')
+                 AND claimed_by = $6"#,
+        )
+        .bind(error)
+        .bind(&now)
+        .bind(&route_value)
+        .bind(job_id)
+        .bind(i64::try_from(expected_revision)?)
+        .bind(EDGE_APPROVAL_WAIT_CLAIMED_BY)
+        .execute(&mut *tx)
+        .await?;
+        let row = sqlx::query("SELECT * FROM edge_execution_commands WHERE job_id = $1")
+            .bind(job_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let current = command_from_row(&row)?;
+        tx.commit().await?;
+        if updated.rows_affected() == 1 {
+            self.edge_command_notify.notify_waiters();
+            Ok(EdgeCommandMutation::Updated(current))
+        } else {
+            Ok(EdgeCommandMutation::Conflict { current })
+        }
     }
 }

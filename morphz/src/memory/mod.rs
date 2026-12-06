@@ -2844,6 +2844,10 @@ impl EdgeCommandStatus {
     }
 }
 
+pub const EDGE_EXECUTION_AUTHORITY_KEY: &str = "__morphz_edge_authority";
+pub const EDGE_PENDING_APPROVAL_ESCALATION_KEY: &str = "__morphz_edge_approval_escalation";
+pub const EDGE_APPROVAL_WAIT_CLAIMED_BY: &str = "__cloud_approval_wait__";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EdgeCommandRecord {
     pub job_id: String,
@@ -3028,6 +3032,25 @@ pub trait EdgeExecutionStore: Send + Sync {
         now: DateTime<Utc>,
         node_stale_before: DateTime<Utc>,
     ) -> Result<EdgeReconciliationReport, Box<dyn std::error::Error + Send + Sync>>;
+    async fn escalate_edge_command_approval(
+        &self,
+        job_id: &str,
+        expected_revision: u64,
+        claim_token: &str,
+        escalation: serde_json::Value,
+    ) -> Result<EdgeCommandMutation, Box<dyn std::error::Error + Send + Sync>>;
+    async fn requeue_edge_command_with_authority(
+        &self,
+        job_id: &str,
+        expected_revision: u64,
+        authority: serde_json::Value,
+    ) -> Result<EdgeCommandMutation, Box<dyn std::error::Error + Send + Sync>>;
+    async fn cancel_waiting_edge_command(
+        &self,
+        job_id: &str,
+        expected_revision: u64,
+        error: String,
+    ) -> Result<EdgeCommandMutation, Box<dyn std::error::Error + Send + Sync>>;
 }
 
 /// Authoritative lifecycle of one physical execution attempt materialized from
@@ -3179,6 +3202,19 @@ impl From<ExecutionJobRecord> for ExecutionJobMonitorRecord {
             checkpoint_due_at: job.checkpoint_due_at,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingApprovalJobScope {
+    pub job_id: String,
+    pub activation_id: String,
+    pub thread_id: String,
+    pub session_id: String,
+    pub target_id: String,
+    pub tool_name: String,
+    pub initiating_principal_id: Option<String>,
+    pub allows_reusable_approval: bool,
+    pub has_objective_scope: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -6396,6 +6432,16 @@ pub trait ExecutionJobStore: Send + Sync {
     ) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
         Err("indexed Job route proofs are not implemented by this store".into())
     }
+    /// Lightweight approval-UI metadata for active `pending_human` / `pending_auto`
+    /// Jobs without hydrating multi-MiB `request_json` bodies.
+    async fn list_pending_approval_job_scopes(
+        &self,
+        context_id: &str,
+        job_ids: &[String],
+    ) -> Result<Vec<PendingApprovalJobScope>, Box<dyn std::error::Error + Send + Sync>> {
+        let _ = (context_id, job_ids);
+        Err("indexed pending approval job scopes are not implemented by this store".into())
+    }
     /// Durably arms one background-task checkpoint as a composite Job+Timer
     /// transaction: validates the Job is nonterminal, increments
     /// `checkpoint_generation`, writes `checkpoint_due_at`, and upserts the
@@ -6874,6 +6920,29 @@ pub trait ExecutionApprovalStore: Send + Sync {
         claim_token: &str,
         lease_expires_at: DateTime<Utc>,
     ) -> Result<ExecutionApprovalMutation, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// Atomically parks a Running ExecutionJob back to `waiting_approval` and
+    /// creates its pending Approval + request Event when an Edge Node escalates
+    /// an uncovered local capability requirement to the Control Plane.
+    async fn park_running_job_for_edge_approval(
+        &self,
+        job_id: &str,
+        expected_claim_token: &str,
+        approval: NewApprovalRequest,
+        request_event: &crate::event::Event,
+    ) -> Result<ExecutionApprovalMutation, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// Restores the original worker ownership on a `waiting_approval` Job when
+    /// an Edge-escalated Approval is denied, cancelled, or superseded by live
+    /// `full_access` without issuing a grant.
+    async fn restore_waiting_job_claim(
+        &self,
+        job_id: &str,
+        expected_job_revision: u64,
+        worker_id: &str,
+        claim_token: &str,
+        lease_expires_at: DateTime<Utc>,
+    ) -> Result<ExecutionJobMutation, Box<dyn std::error::Error + Send + Sync>>;
 }
 
 /// Persistent product-level Session directory. It deliberately owns routing and

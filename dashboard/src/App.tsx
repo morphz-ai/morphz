@@ -97,6 +97,7 @@ import {
   mergeSchedulerCurrentAndHistory,
   appendSchedulerCollectionPage,
   appendSchedulerHistoryPage,
+  pendingHumanApprovalEntries,
   pendingHumanApprovals,
   schedulerApprovalAnomalies,
   schedulerAttentionJobs,
@@ -232,16 +233,6 @@ import {
   type ToolTimelineItem,
 } from './app/executionTools'
 import { prettyPrintSExpression } from './app/sexpr'
-
-function executionJobHasObjectiveApprovalScope(job: { request: unknown } | undefined) {
-  if (!job?.request || typeof job.request !== 'object' || Array.isArray(job.request)) return false
-  return typeof (job.request as Record<string, unknown>)._morphz_capability_lease_objective_id === 'string'
-}
-
-function executionJobAllowsReusableApproval(job: { request: unknown } | undefined) {
-  if (!job?.request || typeof job.request !== 'object' || Array.isArray(job.request)) return true
-  return (job.request as Record<string, unknown>).approval_scope !== 'once'
-}
 
 /**
  * Resolves the colour for one causal id. Slots are allocated per live entity
@@ -6479,9 +6470,12 @@ export default function App() {
       waiting: [],
       recent: [],
     }
+    const pendingApprovalThreadIds = new Set(
+      pendingHumanApprovalEntries(schedulerSnapshot).map(entry => entry.threadId),
+    )
     for (const snapshot of visibleSchedulerThreads) {
       const jobs = snapshot.activations.flatMap(activation => activation.jobs)
-      const needsAttention = jobs.some(job => (
+      const needsAttention = pendingApprovalThreadIds.has(snapshot.thread.id) || jobs.some(job => (
         job.approval?.status === 'pending_human' || (
           job.job.status === 'lost'
           && !acknowledgedAttentionKeys.has(attentionJobKey('execution_job', job))
@@ -6522,11 +6516,10 @@ export default function App() {
   }, [streamingAttempts, threadDetail])
   const schedules = schedulerScheduleInventory(schedulerSnapshot)
   const actionableJobRows = actionableSchedulerJobs(schedulerSnapshot)
+  const pendingApprovalEntries = pendingHumanApprovalEntries(schedulerSnapshot)
   const pendingApprovals = pendingHumanApprovals(schedulerSnapshot)
-  const pendingApprovalJobs = new Map(
-    actionableJobRows.flatMap(snapshot => snapshot.approval?.status === 'pending_human'
-      ? [[snapshot.approval.id, snapshot.job] as const]
-      : []),
+  const pendingApprovalScopes = new Map(
+    pendingApprovalEntries.map(entry => [entry.approval.id, entry] as const),
   )
   const approvalAnomalies = schedulerApprovalAnomalies(schedulerSnapshot)
     .filter(snapshot => !acknowledgedAttentionKeys.has(attentionJobKey('approval_anomaly', snapshot)))
@@ -6584,21 +6577,24 @@ export default function App() {
     .map(item => item.activation)
     .filter(activation => activation.status === 'queued' || activation.status === 'running')
   const composerJobs = actionableJobRows.filter(item => item.job.session_id === selectedSessionId)
-  const composerPendingApprovalJobs = composerJobs
-    .filter(item => item.approval?.status === 'pending_human')
-  const composerPendingApprovals = composerPendingApprovalJobs
-    .flatMap(item => item.approval ? [item.approval] : [])
+  const composerPendingApprovalEntries = pendingApprovalEntries
+    .filter(entry => entry.sessionId === selectedSessionId)
+  const composerPendingApprovals = composerPendingApprovalEntries
+    .map(entry => entry.approval)
   const composerDialogueCount = composerThreads.reduce((count, item) => {
     if (item.phase === 'idle' || item.thread.lifecycle !== 'open' || item.thread.kind !== 'dialogue_turn') return count
     return count + item.activations.filter(activation => (
       activation.activation.status === 'queued' || activation.activation.status === 'running'
     )).length
   }, 0)
-  const composerExecutionCount = composerJobs.filter(item => (
-    item.job.status === 'queued'
-    || item.job.status === 'waiting_approval'
-    || item.job.status === 'running'
-  )).length
+  const composerExecutionCount = Math.max(
+    composerJobs.filter(item => (
+      item.job.status === 'queued'
+      || item.job.status === 'waiting_approval'
+      || item.job.status === 'running'
+    )).length,
+    composerPendingApprovalEntries.length,
+  )
   const composerWaitingCount = composerThreads.filter(item => item.phase === 'waiting').length
   const composerObjectives = activeObjectives.filter(objective => (
     objective.coordinator_session_id === selectedSessionId
@@ -9745,9 +9741,9 @@ export default function App() {
                         {approval.risk_tags.length > 0 && <small>{approval.risk_tags.join(' · ')}</small>}
                         <div className="approval-actions">
                           <button disabled={decidingApprovalId === approval.id} type="button" onClick={() => void decideApproval(approval, 'allow_once')}><Check size={13} /> {t('work.approvals.allowOnce')}</button>
-                          {pendingApprovalJobs.get(approval.id)?.initiating_principal_id && executionJobAllowsReusableApproval(pendingApprovalJobs.get(approval.id)) && <>
+                          {pendingApprovalScopes.get(approval.id)?.initiatingPrincipalId && pendingApprovalScopes.get(approval.id)?.allowsReusableApproval && <>
                             <button disabled={decidingApprovalId === approval.id} type="button" onClick={() => void decideApproval(approval, 'allow_thread')}><GitBranch size={13} /> {t('work.approvals.allowThread')}</button>
-                            {executionJobHasObjectiveApprovalScope(pendingApprovalJobs.get(approval.id)) && <button disabled={decidingApprovalId === approval.id} type="button" onClick={() => void decideApproval(approval, 'allow_objective')}><Layers3 size={13} /> {t('work.approvals.allowObjective')}</button>}
+                            {pendingApprovalScopes.get(approval.id)?.hasObjectiveScope && <button disabled={decidingApprovalId === approval.id} type="button" onClick={() => void decideApproval(approval, 'allow_objective')}><Layers3 size={13} /> {t('work.approvals.allowObjective')}</button>}
                             <button disabled={decidingApprovalId === approval.id} className="session-rule" type="button" onClick={() => void decideApproval(approval, 'allow_session')}><KeyRound size={13} /> {t('work.approvals.allowSession')}</button>
                           </>}
                           <button disabled={decidingApprovalId === approval.id} className="danger" type="button" onClick={() => void decideApproval(approval, 'deny')}><Square size={12} /> {t('work.approvals.deny')}</button>
@@ -10521,7 +10517,7 @@ export default function App() {
                 >
                   <Check size={12} /> {t('work.approvals.allowOnce')}
                 </button>
-                {composerPendingApprovalJobs[0]?.job.initiating_principal_id && executionJobAllowsReusableApproval(composerPendingApprovalJobs[0]?.job) && (
+                {composerPendingApprovalEntries[0]?.initiatingPrincipalId && composerPendingApprovalEntries[0]?.allowsReusableApproval && (
                   <>
                     <button
                       disabled={Boolean(decidingApprovalId)}
@@ -10530,7 +10526,7 @@ export default function App() {
                     >
                       <GitBranch size={12} /> {t('work.approvals.allowThread')}
                     </button>
-                    {executionJobHasObjectiveApprovalScope(composerPendingApprovalJobs[0]?.job) && <button
+                    {composerPendingApprovalEntries[0]?.hasObjectiveScope && <button
                       disabled={Boolean(decidingApprovalId)}
                       type="button"
                       onClick={() => void decideApproval(composerPendingApprovals[0], 'allow_objective')}

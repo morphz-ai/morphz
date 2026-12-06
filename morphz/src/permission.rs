@@ -19,9 +19,19 @@ tokio::task_local! {
     /// profile mutation.
     pub static CURRENT_DURABLE_APPROVAL: Option<DurableApprovalGrant>;
 
+    /// Scoped permission override propagated from the Control Plane into one
+    /// Edge Node command task. Preserves the Edge Node's immutable local
+    /// `protected_paths` floor when `enforce_protected_paths` is true.
+    pub static CURRENT_EDGE_PERMISSION_OVERRIDE: Option<EdgePermissionOverride>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgePermissionOverride {
+    pub mode: PermissionMode,
+    pub enforce_protected_paths: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalRequirement {
     pub action: ApprovalAction,
     pub requested: CapabilityDelta,
@@ -29,7 +39,7 @@ pub struct ApprovalRequirement {
     pub requested_scope: ApprovalScope,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DurableApprovalGrant {
     pub approval_id: String,
     pub grant_id: String,
@@ -290,6 +300,9 @@ pub struct PermissionProfile {
     // A service-host data plane is not a user computer. This invariant is
     // installed by Runtime, not a Session preset or approvable capability.
     workspace_boundary: bool,
+    /// When true, `protected_paths` remains non-overridable even when the
+    /// effective mode is `PermissionMode::FullAccess`.
+    pub enforce_protected_paths: bool,
     /// Operator-configured network policy for the restricted workspace
     /// sandbox. `network` is the effective value and is necessarily true in
     /// full-access mode, so it cannot be used to reconstruct this intent when
@@ -350,6 +363,7 @@ impl PermissionProfile {
             write_roots,
             protected_paths: config.protected_paths.clone(),
             workspace_boundary: false,
+            enforce_protected_paths: false,
             configured_network: config.network,
             network: sandbox_mode == SandboxMode::DangerFullAccess || config.network,
             shell_environment_policy: config.shell_environment_policy,
@@ -362,6 +376,11 @@ impl PermissionProfile {
 
     pub(crate) fn confine_to_workspace(mut self) -> Self {
         self.workspace_boundary = true;
+        self
+    }
+
+    pub fn with_enforce_protected_paths(mut self, enforce: bool) -> Self {
+        self.enforce_protected_paths = enforce;
         self
     }
 
@@ -428,11 +447,12 @@ impl PermissionProfile {
                 "Runtime Artifact path is outside the non-overridable workspace boundary".into(),
             );
         }
-        let protected = (!self.full_access() || self.workspace_boundary)
-            && self
-                .protected_paths
-                .iter()
-                .any(|pattern| path_matches_pattern(&candidate, &resolved_anchor, pattern));
+        let protected =
+            (!self.full_access() || self.workspace_boundary || self.enforce_protected_paths)
+                && self
+                    .protected_paths
+                    .iter()
+                    .any(|pattern| path_matches_pattern(&candidate, &resolved_anchor, pattern));
         Ok(ResolvedPath {
             candidate,
             resolved_anchor,
@@ -446,14 +466,14 @@ impl PermissionProfile {
         access: FilesystemAccess,
     ) -> Result<PathDecision, PermissionError> {
         let resolved = self.resolve_candidate(input)?;
-        if self.full_access() && !self.workspace_boundary {
-            return Ok(PathDecision::Allowed(resolved.candidate));
-        }
         if resolved.protected {
             return Ok(PathDecision::Denied(format!(
                 "path '{}' matches a non-overridable protected_paths rule",
                 resolved.candidate.display()
             )));
+        }
+        if self.full_access() && !self.workspace_boundary {
+            return Ok(PathDecision::Allowed(resolved.candidate));
         }
         let roots = match access {
             FilesystemAccess::Read => &self.read_roots,
@@ -691,6 +711,9 @@ impl PermissionBroker {
     }
 
     pub fn profile(&self) -> Arc<PermissionProfile> {
+        if let Ok(Some(edge_override)) = CURRENT_EDGE_PERMISSION_OVERRIDE.try_with(Clone::clone) {
+            return self.profile_with_edge_override(&edge_override);
+        }
         let requested = crate::tool::CURRENT_SESSION_ID
             .try_with(|session_id| {
                 (
@@ -700,6 +723,25 @@ impl PermissionBroker {
             })
             .unwrap_or((None, None));
         self.profile_with_overrides(requested.0, requested.1)
+    }
+
+    fn profile_with_edge_override(
+        &self,
+        edge_override: &EdgePermissionOverride,
+    ) -> Arc<PermissionProfile> {
+        let mut profile = self.profile.as_ref().clone();
+        profile.enforce_protected_paths |= edge_override.enforce_protected_paths;
+        if let Some((sandbox_mode, approval_policy, reviewer)) = edge_override.mode.preset() {
+            profile.mode = edge_override.mode;
+            profile.sandbox_mode = sandbox_mode;
+            profile.approval_policy = approval_policy;
+            profile.reviewer = reviewer;
+            profile.network = match sandbox_mode {
+                SandboxMode::DangerFullAccess => true,
+                SandboxMode::WorkspaceWrite => self.profile.configured_network,
+            };
+        }
+        Arc::new(profile)
     }
 
     pub fn startup_profile(&self) -> Arc<PermissionProfile> {
@@ -776,6 +818,9 @@ impl PermissionBroker {
         });
         if profile.workspace_boundary {
             material["workspace_boundary"] = serde_json::json!(true);
+        }
+        if profile.enforce_protected_paths {
+            material["enforce_protected_paths"] = serde_json::json!(true);
         }
         let bytes = serde_json::to_vec(&material).unwrap_or_default();
         format!("policy_{:x}", Sha256::digest(bytes))
@@ -1776,5 +1821,102 @@ mod tests {
                 "{mode:?} must retain the configured network baseline"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn edge_permission_override_grants_full_access_while_enforcing_protected_paths() {
+        let root = TempDir::new().unwrap();
+        let workspace = root.path().join("workspace");
+        let outside = root.path().join("outside");
+        let protected = root.path().join("edge-state");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&protected).unwrap();
+        let protected_file = protected.join("credentials.json");
+        std::fs::write(&protected_file, "{}").unwrap();
+        let outside_file = outside.join("note.txt");
+        std::fs::write(&outside_file, "ok").unwrap();
+
+        let restricted_config = PermissionConfig {
+            mode: PermissionMode::RequestApproval,
+            workspace_root: workspace.to_string_lossy().into_owned(),
+            protected_paths: vec![protected.to_string_lossy().into_owned()],
+            ..PermissionConfig::default()
+        };
+        let restricted_broker = PermissionBroker::new(
+            Arc::new(PermissionProfile::from_config(&restricted_config).unwrap()),
+            Arc::new(DenyAllApprovalProvider::new("must not be called")),
+        );
+
+        CURRENT_EDGE_PERMISSION_OVERRIDE
+            .scope(
+                Some(EdgePermissionOverride {
+                    mode: PermissionMode::FullAccess,
+                    enforce_protected_paths: true,
+                }),
+                async {
+                    let profile = restricted_broker.profile();
+                    assert!(profile.full_access());
+                    assert!(profile.enforce_protected_paths);
+                    let (_path, requirement) = restricted_broker
+                        .approval_requirement_for_path(
+                            &outside_file.to_string_lossy(),
+                            FilesystemAccess::Write,
+                            "write",
+                            "write_file",
+                        )
+                        .unwrap();
+                    assert!(requirement.is_none());
+                    let network_req = restricted_broker
+                        .approval_requirement_for_delta(
+                            ApprovalAction::Shell {
+                                command: "curl https://example.com".to_string(),
+                                cwd: outside.clone(),
+                            },
+                            CapabilityDelta {
+                                network: true,
+                                read_roots: vec![outside.clone()],
+                                ..CapabilityDelta::default()
+                            },
+                            "edge full access".to_string(),
+                        )
+                        .unwrap();
+                    assert!(network_req.is_none());
+
+                    for access in [FilesystemAccess::Read, FilesystemAccess::Write] {
+                        let error = restricted_broker
+                            .approval_requirement_for_path(
+                                &protected_file.to_string_lossy(),
+                                access,
+                                "read",
+                                "read_file",
+                            )
+                            .unwrap_err();
+                        assert!(
+                            error.to_string().contains("protected_paths"),
+                            "expected protected_paths denial for {access:?}: {error}"
+                        );
+                    }
+                },
+            )
+            .await;
+
+        // Without Edge override, standard local FullAccess profile remains unchanged.
+        let mut local_full_config = restricted_config;
+        local_full_config.mode = PermissionMode::FullAccess;
+        let local_full_broker = PermissionBroker::new(
+            Arc::new(PermissionProfile::from_config(&local_full_config).unwrap()),
+            Arc::new(DenyAllApprovalProvider::new("must not be called")),
+        );
+        assert!(!local_full_broker.profile().enforce_protected_paths);
+        let (_path, req) = local_full_broker
+            .approval_requirement_for_path(
+                &protected_file.to_string_lossy(),
+                FilesystemAccess::Read,
+                "read",
+                "read_file",
+            )
+            .unwrap();
+        assert!(req.is_none());
     }
 }

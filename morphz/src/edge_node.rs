@@ -19,9 +19,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::approval::{
-    capability_lease_policy_digest, capability_lease_scope, reusable_capabilities,
-    reusable_capabilities_cover, ApprovalDecision, ApprovalRequest, CapabilityDelta,
-    CapabilityLeaseOffer,
+    capability_lease_policy_digest, reusable_capabilities, reusable_capabilities_cover,
+    ApprovalAction, CapabilityDelta,
 };
 use crate::artifact::{
     execution_arguments_from_transfer_request, transfer_request_from_tool_arguments,
@@ -32,20 +31,25 @@ pub use crate::execution_target::ManagedSshEndpoint;
 use crate::execution_target::{
     edge_artifact_data_channel_from_route, edge_execution_scope_from_route,
     materialize_edge_directory_archive, prepare_managed_ssh_exec_arguments,
-    stage_edge_directory_archive, ArtifactTransferRouteSnapshot, EdgeArtifactDataChannel,
-    EdgeArtifactDataDirection, EdgeArtifactPayloadKind, EdgeExecutionScope, ExecutionRouteSnapshot,
-    DEFAULT_EXECUTION_TARGET_ID, EDGE_EXECUTION_SCOPE_KEY,
+    stage_edge_directory_archive, ArtifactTransferRouteSnapshot, EdgeApprovalEscalation,
+    EdgeArtifactDataChannel, EdgeArtifactDataDirection, EdgeArtifactPayloadKind,
+    EdgeExecutionAuthority, EdgeExecutionScope, ExecutionRouteSnapshot,
+    DEFAULT_EXECUTION_TARGET_ID, EDGE_EXECUTION_AUTHORITY_KEY, EDGE_EXECUTION_SCOPE_KEY,
 };
 use crate::memory::{
     CapabilityLeaseScope, EdgeCommandRecord, EdgeCommandStatus, ExecutionJobRecord,
     ExecutionNodeRecord, ExecutionTargetKind, ExecutionTargetRegistration,
 };
+use crate::permission::{
+    ApprovalRequirement, DurableApprovalGrant, EdgePermissionOverride, PermissionMode,
+};
 use crate::runtime::MorphzRuntime;
 use crate::sdk::{
     execution_node_connection_proof_message, AppendEdgeOutputCommand,
     CancelEdgeBackgroundExecutionCommand, ClaimEdgeCommand, ConnectExecutionNodeCommand,
-    EdgeBackgroundExecutionLease, ExecutionNodeConnection, ExecutionNodeHeartbeatCommand,
-    ExecutionNodeIdentityChallenge, FinishEdgeBackgroundExecutionCommand, FinishEdgeCommand,
+    EdgeBackgroundExecutionLease, EscalateEdgeCommandApproval, ExecutionNodeConnection,
+    ExecutionNodeHeartbeatCommand, ExecutionNodeIdentityChallenge,
+    FinishEdgeBackgroundExecutionCommand, FinishEdgeCommand,
     HeartbeatEdgeBackgroundExecutionCommand, HeartbeatEdgeCommand, PairExecutionNodeCommand,
     PairedExecutionNode, ReserveEdgeBackgroundExecutionCommand, RotateExecutionNodeKeyCommand,
 };
@@ -216,6 +220,7 @@ impl EdgeLocalCapabilityLeaseStore {
             })
     }
 
+    #[cfg(test)]
     fn grant(&self, lease: EdgeLocalCapabilityLease) -> Result<(), EdgeNodeError> {
         let mut leases = self
             .leases
@@ -335,6 +340,7 @@ pub struct EdgeWorkerConfig {
     pub lease_seconds: u64,
     pub claim_wait_seconds: u64,
     pub heartbeat_interval: Duration,
+    pub lock_workspace: bool,
 }
 
 impl Default for EdgeWorkerConfig {
@@ -344,6 +350,7 @@ impl Default for EdgeWorkerConfig {
             lease_seconds: 30,
             claim_wait_seconds: 20,
             heartbeat_interval: Duration::from_secs(10),
+            lock_workspace: false,
         }
     }
 }
@@ -525,6 +532,34 @@ impl EdgeGatewayClient {
                 status,
                 output,
                 error,
+            }),
+        )
+        .await
+    }
+
+    pub async fn escalate_command_approval(
+        &self,
+        credentials: &EdgeNodeCredentials,
+        command: &EdgeCommandRecord,
+        escalation: &EdgeApprovalEscalation,
+    ) -> Result<EdgeCommandRecord, EdgeNodeError> {
+        let claim_token = command
+            .claim_token
+            .as_deref()
+            .ok_or("claimed Edge Command is missing claim_token")?;
+        self.send_json(
+            self.authorized(
+                self.http.post(self.url(&format!(
+                    "/api/edge/nodes/{}/jobs/{}/escalate-approval",
+                    credentials.node_id, command.job_id
+                ))),
+                credentials,
+            )
+            .await?
+            .json(&EscalateEdgeCommandApproval {
+                expected_revision: command.revision,
+                claim_token: claim_token.to_string(),
+                escalation: escalation.clone(),
             }),
         )
         .await
@@ -1387,9 +1422,9 @@ impl EdgeNodeWorker {
             return Ok(false);
         };
 
-        // Generic physical tools are at-most-once after first poll. Artifact
-        // Transfer is different: it publishes through deterministic staging,
-        // validates content, and is explicitly reconcile-safe after a crash.
+        // Generic physical tools are at-most-once after execution starts. Keep
+        // preflight non-destructive before side_effect_started_at is recorded so
+        // an uncovered Edge capability can cleanly escalate back to Cloud.
         let reconcile_safe_transfer = command.tool_name == ARTIFACT_TRANSFER_TOOL_NAME;
         let exec_defers_side_effect_until_spawn = command.tool_name == "exec";
         command = self
@@ -1397,12 +1432,8 @@ impl EdgeNodeWorker {
             .heartbeat_command(
                 &self.credentials,
                 &command,
-                !reconcile_safe_transfer && !exec_defers_side_effect_until_spawn,
-                Some(if exec_defers_side_effect_until_spawn {
-                    "local exec preflight started".to_string()
-                } else {
-                    "local sandbox and tool execution started".to_string()
-                }),
+                false,
+                Some("local preflight started".to_string()),
                 self.config.lease_seconds,
             )
             .await?;
@@ -1437,19 +1468,77 @@ impl EdgeNodeWorker {
                 }
             }
         });
-        let local_authority_approved = match crate::artifact::CURRENT_INTERNAL_ARTIFACT_STAGE
-            .scope(
-                internal_stage.clone(),
-                self.authorize_local_capability(&execution_command, provider_local_preauthorized),
-            )
-            .await
-        {
-            Ok(approved) => approved,
-            Err(error) => {
-                self.finish_preflight_failure(&command, &error).await?;
+        let (local_authority_approved, permission_override, delegated_grant) =
+            match crate::artifact::CURRENT_INTERNAL_ARTIFACT_STAGE
+                .scope(
+                    internal_stage.clone(),
+                    self.authorize_local_capability(
+                        &execution_command,
+                        provider_local_preauthorized,
+                    ),
+                )
+                .await
+            {
+                Ok(EdgeAuthorizationOutcome::Allowed {
+                    provider_local_preauthorized,
+                    permission_override,
+                    durable_grant,
+                }) => (
+                    provider_local_preauthorized,
+                    permission_override,
+                    durable_grant,
+                ),
+                Ok(EdgeAuthorizationOutcome::EscalateToControlPlane(escalation)) => {
+                    match self
+                        .gateway
+                        .escalate_command_approval(&self.credentials, &command, &escalation)
+                        .await
+                    {
+                        Ok(_) => {
+                            tracing::info!(
+                                execution_job_id = %command.job_id,
+                                target_id = %command.target_id,
+                                event_code = "edge.approval.escalated_to_control_plane",
+                                "Edge Node escalated uncovered capability requirement to the control plane and released its worker"
+                            );
+                            return Ok(true);
+                        }
+                        Err(error) => {
+                            let msg: EdgeNodeError = format!(
+                                "Control plane rejected Edge approval escalation (upgrade the control plane or allow --full-access on Edge): {error}"
+                            )
+                            .into();
+                            self.finish_preflight_failure(&command, &msg).await?;
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(EdgeAuthorizationOutcome::Denied(reason)) => {
+                    let msg: EdgeNodeError = reason.into();
+                    self.finish_preflight_failure(&command, &msg).await?;
+                    return Ok(true);
+                }
+                Err(error) => {
+                    self.finish_preflight_failure(&command, &error).await?;
+                    return Ok(true);
+                }
+            };
+        if !reconcile_safe_transfer && !exec_defers_side_effect_until_spawn {
+            command = self
+                .gateway
+                .heartbeat_command(
+                    &self.credentials,
+                    &command,
+                    true,
+                    Some("local sandbox and tool execution started".to_string()),
+                    self.config.lease_seconds,
+                )
+                .await?;
+            if command.status == EdgeCommandStatus::CancelRequested {
+                self.finish_cancelled_command(&command).await?;
                 return Ok(true);
             }
-        };
+        }
         let requested_background = if execution_command.tool_name == "exec" {
             match crate::tool::managed_exec_background_request(&execution_command.arguments) {
                 Ok(request) => request,
@@ -1510,9 +1599,11 @@ impl EdgeNodeWorker {
                     side_effect_tx,
                     crate::artifact::CURRENT_INTERNAL_ARTIFACT_STAGE.scope(
                         internal_stage,
-                        self.runtime.execute_edge_tool_streaming(
+                        self.runtime.execute_edge_tool_streaming_with_authority(
                             &execution_command,
                             local_authority_approved,
+                            permission_override,
+                            delegated_grant,
                             Some(output_tx),
                         ),
                     ),
@@ -1952,21 +2043,113 @@ impl EdgeNodeWorker {
         &self,
         command: &EdgeCommandRecord,
         provider_local_preauthorized: bool,
-    ) -> Result<bool, EdgeNodeError> {
+    ) -> Result<EdgeAuthorizationOutcome, EdgeNodeError> {
         if provider_local_preauthorized {
-            return Ok(true);
+            return Ok(EdgeAuthorizationOutcome::Allowed {
+                provider_local_preauthorized: true,
+                permission_override: None,
+                durable_grant: None,
+            });
         }
-        let Some(requirement) = self.runtime.edge_tool_approval_requirement(command)? else {
-            return Ok(false);
-        };
+        let authority: Option<EdgeExecutionAuthority> = command
+            .route
+            .get(EDGE_EXECUTION_AUTHORITY_KEY)
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?;
+
+        if authority.as_ref().is_some_and(|auth| auth.full_access) && !self.config.lock_workspace {
+            let permission_override = Some(EdgePermissionOverride {
+                mode: PermissionMode::FullAccess,
+                enforce_protected_paths: true,
+            });
+            match self
+                .runtime
+                .edge_tool_approval_requirement_with_override(command, permission_override.clone())
+            {
+                Ok(None) => {
+                    return Ok(EdgeAuthorizationOutcome::Allowed {
+                        provider_local_preauthorized: false,
+                        permission_override,
+                        durable_grant: None,
+                    });
+                }
+                Ok(Some(requirement)) => {
+                    let edge_policy_digest = crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE
+                        .sync_scope(permission_override.clone(), || {
+                            self.runtime.execution_policy_digest()
+                        });
+                    return Ok(EdgeAuthorizationOutcome::EscalateToControlPlane(
+                        EdgeApprovalEscalation {
+                            requirement,
+                            edge_policy_digest,
+                            workspace_root: self
+                                .runtime
+                                .execution_workspace_root()
+                                .to_string_lossy()
+                                .into_owned(),
+                            escalated_at: Utc::now(),
+                        },
+                    ));
+                }
+                Err(error) => return Ok(EdgeAuthorizationOutcome::Denied(error.to_string())),
+            }
+        }
+
+        let (requirement, permission_override_for_exec) =
+            match self.runtime.edge_tool_approval_requirement(command) {
+                Ok(None) => {
+                    return Ok(EdgeAuthorizationOutcome::Allowed {
+                        provider_local_preauthorized: false,
+                        permission_override: None,
+                        durable_grant: None,
+                    });
+                }
+                Ok(Some(requirement)) => (requirement, None),
+                Err(error) => {
+                    if self.config.lock_workspace {
+                        return Ok(EdgeAuthorizationOutcome::Denied(error.to_string()));
+                    }
+                    // Even if local config defaulted to `ApprovalPolicy::Never` (e.g.
+                    // an older service receipt), let RequestApproval compute the
+                    // canonical requirement so Cloud grants & escalation still work.
+                    let request_override = EdgePermissionOverride {
+                        mode: PermissionMode::RequestApproval,
+                        enforce_protected_paths: true,
+                    };
+                    match self.runtime.edge_tool_approval_requirement_with_override(
+                        command,
+                        Some(request_override.clone()),
+                    ) {
+                        Ok(None) => {
+                            return Ok(EdgeAuthorizationOutcome::Allowed {
+                                provider_local_preauthorized: false,
+                                permission_override: None,
+                                durable_grant: None,
+                            });
+                        }
+                        Ok(Some(requirement)) => (requirement, Some(request_override)),
+                        Err(_) => return Ok(EdgeAuthorizationOutcome::Denied(error.to_string())),
+                    }
+                }
+            };
+
+        if self.config.lock_workspace {
+            return Ok(EdgeAuthorizationOutcome::Denied(format!(
+                "Edge node is locked to its workspace (--lock-workspace) and refuses out-of-workspace capability: {}",
+                requirement.justification
+            )));
+        }
+
+        let edge_policy_digest = crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE
+            .sync_scope(permission_override_for_exec.clone(), || {
+                self.runtime.execution_policy_digest()
+            });
         let scope = edge_execution_scope_from_route(&command.route)?;
         let route: ExecutionRouteSnapshot = serde_json::from_value(command.route.clone())?;
         let capability = requirement.action.lease_capability();
         let capabilities = reusable_capabilities(&requirement.action, &requirement.requested);
-        let policy_digest = capability_lease_policy_digest(
-            &self.runtime.execution_policy_digest(),
-            &route.policy_digest,
-        );
+        let policy_digest = capability_lease_policy_digest(&edge_policy_digest, &route.policy_digest);
         if self.local_leases.covers(
             &scope,
             &command.target_id,
@@ -1975,148 +2158,42 @@ impl EdgeNodeWorker {
             &requirement.requested,
             &policy_digest,
         ) {
-            return Ok(true);
+            return Ok(EdgeAuthorizationOutcome::Allowed {
+                provider_local_preauthorized: true,
+                permission_override: permission_override_for_exec,
+                durable_grant: None,
+            });
         }
 
-        let ttl = self
-            .runtime
-            .config()
-            .edge_execution
-            .capability_lease_ttl
-            .as_secs();
-        let approval_id = format!(
-            "edge-local-approval:{}:{}",
-            command.job_id, command.revision
-        );
-        let lease_scope = if self
-            .runtime
-            .config()
-            .edge_execution
-            .capability_leases_enabled
-            && ttl > 0
-        {
-            requirement.requested_scope.lease_scope()
-        } else {
-            None
-        };
-        let scope_id =
-            match lease_scope {
-                Some(CapabilityLeaseScope::Thread) => Some(scope.thread_id.clone()),
-                Some(CapabilityLeaseScope::Objective) => Some(scope.objective_id.clone().ok_or(
-                    "approval_scope=objective requires an Objective-supervised Edge Command",
-                )?),
-                Some(CapabilityLeaseScope::Session) => Some(scope.session_id.clone()),
-                None => None,
-            };
-        let lease_offer =
-            lease_scope
-                .zip(scope_id)
-                .map(|(lease_scope, scope_id)| CapabilityLeaseOffer {
-                    principal_id: scope.principal_id.clone(),
-                    agent_id: scope.agent_id.clone(),
-                    session_id: scope.session_id.clone(),
-                    thread_id: scope.thread_id.clone(),
-                    scope: lease_scope,
-                    scope_id,
-                    objective_id: scope.objective_id.clone(),
-                    target_id: command.target_id.clone(),
-                    capability: capability.clone(),
-                    capabilities: capabilities.clone(),
-                    requested: requirement.requested.clone(),
-                    policy_digest: policy_digest.clone(),
-                    duration_secs: ttl,
-                });
-        let decision = self
-            .runtime
-            .review_edge_tool_permission(&ApprovalRequest {
-                approval_id: approval_id.clone(),
-                context_id: scope.context_id.clone(),
-                session_id: scope.session_id.clone(),
-                attempt_id: command.job_id.clone(),
-                thread_id: scope.thread_id.clone(),
-                root_turn_id: command.job_id.clone(),
-                trigger_event_id: command.job_id.clone(),
-                trigger_sequence: 0,
-                model_alias: None,
-                action: requirement.action,
-                requested: requirement.requested.clone(),
-                justification: format!(
-                    "Edge Node '{}' executes tool '{}' on Target '{}' under local policy: {}",
-                    self.credentials.node_id,
-                    command.tool_name,
-                    command.target_id,
-                    requirement.justification
-                ),
-                lease_offer: lease_offer.clone(),
-            })
-            .await?;
-        match decision {
-            ApprovalDecision::AllowOnce { rationale, .. } => {
-                tracing::info!(event_code = "edge.approval.allow_once", %rationale, target_id = %command.target_id, "Edge-local approval allowed one execution");
-                Ok(true)
-            }
-            ApprovalDecision::AllowLease {
-                rationale,
-                risk_tags,
-            } => {
-                let offer = lease_offer.ok_or(
-                    "Edge-local Reviewer approved a Capability Lease when approval_scope=once",
-                )?;
-                let lease_scope = capability_lease_scope(&risk_tags, offer.scope);
-                let issued_at = Utc::now();
-                let duration = i64::try_from(offer.duration_secs).ok()
-                    .and_then(chrono::Duration::try_seconds)
-                    .ok_or("Edge Capability Lease duration is out of range")?;
-                let expires_at = issued_at.checked_add_signed(duration)
-                    .ok_or("Edge Capability Lease expiry is out of range")?;
-                let scope_id = match lease_scope {
-                    CapabilityLeaseScope::Thread => scope.thread_id.clone(),
-                    CapabilityLeaseScope::Objective => scope
-                        .objective_id
-                        .clone()
-                        .ok_or("Objective-scoped Edge lease has no Objective identity")?,
-                    CapabilityLeaseScope::Session => scope.session_id.clone(),
-                };
-                let id_material = format!(
-                    "{}\0{}\0{}\0{}\0{}",
-                    scope.principal_id,
-                    lease_scope.as_str(),
-                    scope_id,
-                    command.target_id,
-                    capabilities.join(",")
-                );
-                let lease = EdgeLocalCapabilityLease {
-                    id: format!(
-                        "edge_local_lease_{:x}",
-                        Sha256::digest(id_material.as_bytes())
-                    ),
-                    principal_id: scope.principal_id,
-                    agent_id: scope.agent_id,
-                    session_id: scope.session_id,
-                    thread_id: scope.thread_id,
-                    scope: lease_scope,
-                    scope_id,
-                    target_id: command.target_id.clone(),
-                    capability,
-                    capabilities,
+        let workspace_root = self.runtime.execution_workspace_root();
+        if authority.as_ref().is_some_and(|auth| {
+            cloud_authority_covers_requirement(auth, &requirement, &workspace_root)
+        }) {
+            let cloud_grant = authority
+                .as_ref()
+                .and_then(|auth| auth.approval_grant.as_ref())
+                .expect("covered grant");
+            return Ok(EdgeAuthorizationOutcome::Allowed {
+                provider_local_preauthorized: false,
+                permission_override: permission_override_for_exec,
+                durable_grant: Some(DurableApprovalGrant {
+                    approval_id: cloud_grant.approval_id.clone(),
+                    grant_id: cloud_grant.grant_id.clone(),
+                    policy_digest: edge_policy_digest,
+                    action: requirement.action,
                     requested: requirement.requested,
-                    policy_digest,
-                    issued_at,
-                    expires_at,
-                    revoked_at: None,
-                };
-                self.local_leases.grant(lease)?;
-                tracing::info!(event_code = "edge.approval.capability_lease_issued", %rationale, target_id = %command.target_id, "Edge-local approval issued a restricted Capability Lease");
-                Ok(true)
-            }
-            ApprovalDecision::Deny { rationale, .. } => {
-                Err(format!("Edge local approval rejected execution: {rationale}").into())
-            }
-            ApprovalDecision::AskHuman { rationale, .. } => Err(format!(
-                "Edge local approval requires human confirmation, but the current local approval channel has not completed a decision: {rationale}"
-            )
-            .into()),
+                }),
+            });
         }
+
+        Ok(EdgeAuthorizationOutcome::EscalateToControlPlane(
+            EdgeApprovalEscalation {
+                requirement,
+                edge_policy_digest,
+                workspace_root: workspace_root.to_string_lossy().into_owned(),
+                escalated_at: Utc::now(),
+            },
+        ))
     }
 
     /// Persistent outbound loop with bounded exponential reconnect backoff.
@@ -2169,6 +2246,150 @@ impl EdgeNodeWorker {
             }
         }
     }
+}
+
+enum EdgeAuthorizationOutcome {
+    Allowed {
+        provider_local_preauthorized: bool,
+        permission_override: Option<EdgePermissionOverride>,
+        durable_grant: Option<DurableApprovalGrant>,
+    },
+    EscalateToControlPlane(EdgeApprovalEscalation),
+    Denied(String),
+}
+
+fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let mut prefix = path.to_path_buf();
+    let mut suffix = Vec::new();
+    while let Some(name) = prefix.file_name() {
+        suffix.push(name.to_os_string());
+        if !prefix.pop() {
+            break;
+        }
+        if let Ok(mut canon) = std::fs::canonicalize(&prefix) {
+            for component in suffix.into_iter().rev() {
+                canon.push(component);
+            }
+            return canon;
+        }
+    }
+    path.to_path_buf()
+}
+
+fn root_covers_canonical(granted_root: &Path, required_root: &Path, workspace_root: &Path) -> bool {
+    if required_root.starts_with(granted_root) {
+        return true;
+    }
+    if granted_root.is_absolute()
+        && !granted_root.starts_with(workspace_root)
+        && !canonicalize_best_effort(granted_root).starts_with(workspace_root)
+    {
+        let canonical_grant = canonicalize_best_effort(granted_root);
+        if required_root.starts_with(&canonical_grant) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn cloud_authority_covers_requirement(
+    authority: &EdgeExecutionAuthority,
+    requirement: &ApprovalRequirement,
+    workspace_root: &Path,
+) -> bool {
+    let Some(grant) = authority.approval_grant.as_ref() else {
+        return false;
+    };
+    let action_matches = match (&grant.action, &requirement.action) {
+        (
+            ApprovalAction::Shell {
+                command: granted_command,
+                cwd: granted_cwd,
+            },
+            ApprovalAction::Shell { command, cwd },
+        ) => {
+            granted_command == command
+                && (granted_cwd == cwd || root_covers_canonical(granted_cwd, cwd, workspace_root))
+        }
+        (
+            ApprovalAction::ToolOperation {
+                tool: granted_tool,
+                operation: granted_operation,
+                target: granted_target,
+            },
+            ApprovalAction::ToolOperation {
+                tool,
+                operation,
+                target,
+            },
+        ) => {
+            granted_tool == tool
+                && (granted_operation == operation
+                    || granted_operation == "execute_on_remote_target")
+                && (granted_target.is_none()
+                    || granted_target == target
+                    || granted_target
+                        .as_deref()
+                        .zip(target.as_deref())
+                        .is_some_and(|(g, r)| root_covers_canonical(g, r, workspace_root)))
+        }
+        (
+            ApprovalAction::ToolOperation {
+                tool: granted_tool,
+                operation: granted_operation,
+                target: granted_target,
+            },
+            ApprovalAction::Shell { cwd, .. },
+        ) => {
+            granted_tool == "exec"
+                && granted_operation == "execute_on_remote_target"
+                && granted_target
+                    .as_deref()
+                    .is_none_or(|g| g == cwd || root_covers_canonical(g, cwd, workspace_root))
+        }
+        _ => false,
+    };
+    if !action_matches {
+        return false;
+    }
+    if requirement.requested.network && !grant.requested.network {
+        return false;
+    }
+    if !requirement
+        .requested
+        .secret_env
+        .iter()
+        .all(|name| grant.requested.secret_env.contains(name))
+    {
+        return false;
+    }
+    if !requirement.requested.read_roots.iter().all(|req| {
+        grant
+            .requested
+            .read_roots
+            .iter()
+            .any(|g| root_covers_canonical(g, req, workspace_root))
+            || grant
+                .requested
+                .write_roots
+                .iter()
+                .any(|g| root_covers_canonical(g, req, workspace_root))
+    }) {
+        return false;
+    }
+    if !requirement.requested.write_roots.iter().all(|req| {
+        grant
+            .requested
+            .write_roots
+            .iter()
+            .any(|g| root_covers_canonical(g, req, workspace_root))
+    }) {
+        return false;
+    }
+    true
 }
 
 fn prepare_edge_proxy_artifact_transfer_command(
@@ -3002,6 +3223,7 @@ mod tests {
                 lease_seconds: 2,
                 claim_wait_seconds: 1,
                 heartbeat_interval: std::time::Duration::from_millis(25),
+                lock_workspace: false,
             },
         );
 
@@ -3777,5 +3999,1223 @@ mod tests {
             scope()
         );
         assert!(prepare_edge_proxy_artifact_transfer_command(&command, "node-b").is_err());
+    }
+
+    #[test]
+    fn cloud_authority_covers_requirement_handles_symlinks_and_rejects_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = std::fs::canonicalize(dir.path()).unwrap().join("workspace");
+        let outside = std::fs::canonicalize(dir.path()).unwrap().join("outside");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let secret = outside.join("secret.txt");
+        std::fs::write(&secret, "top-secret").unwrap();
+        #[cfg(unix)]
+        let workspace_link = {
+            let link = workspace.join("link.txt");
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            link
+        };
+        #[cfg(not(unix))]
+        let workspace_link = workspace.join("link.txt");
+
+        let grant = DurableApprovalGrant {
+            approval_id: "apr-1".to_string(),
+            grant_id: "grant-1".to_string(),
+            policy_digest: "cloud-digest".to_string(),
+            action: ApprovalAction::ToolOperation {
+                tool: "read".to_string(),
+                operation: "read_file".to_string(),
+                target: Some(secret.clone()),
+            },
+            requested: CapabilityDelta {
+                read_roots: vec![secret.clone()],
+                ..CapabilityDelta::default()
+            },
+        };
+        let authority = EdgeExecutionAuthority {
+            permission_mode: PermissionMode::RequestApproval,
+            full_access: false,
+            policy_digest: "cloud-digest".to_string(),
+            approval_grant: Some(grant),
+        };
+
+        let matching_req = ApprovalRequirement {
+            action: ApprovalAction::ToolOperation {
+                tool: "read".to_string(),
+                operation: "read_file".to_string(),
+                target: Some(secret.clone()),
+            },
+            requested: CapabilityDelta {
+                read_roots: vec![secret.clone()],
+                ..CapabilityDelta::default()
+            },
+            justification: "read outside".to_string(),
+            requested_scope: crate::approval::ApprovalScope::Thread,
+        };
+        assert!(cloud_authority_covers_requirement(
+            &authority,
+            &matching_req,
+            &workspace
+        ));
+
+        // Operation mismatch or elevated capability must not be covered.
+        let write_req = ApprovalRequirement {
+            action: ApprovalAction::ToolOperation {
+                tool: "write".to_string(),
+                operation: "write_file".to_string(),
+                target: Some(secret.clone()),
+            },
+            requested: CapabilityDelta {
+                write_roots: vec![secret.clone()],
+                ..CapabilityDelta::default()
+            },
+            justification: "write outside".to_string(),
+            requested_scope: crate::approval::ApprovalScope::Thread,
+        };
+        assert!(!cloud_authority_covers_requirement(
+            &authority,
+            &write_req,
+            &workspace
+        ));
+
+        let net_req = ApprovalRequirement {
+            requested: CapabilityDelta {
+                network: true,
+                read_roots: vec![secret.clone()],
+                ..CapabilityDelta::default()
+            },
+            ..matching_req.clone()
+        };
+        assert!(!cloud_authority_covers_requirement(
+            &authority,
+            &net_req,
+            &workspace
+        ));
+
+        let secret_env_req = ApprovalRequirement {
+            requested: CapabilityDelta {
+                secret_env: vec!["API_KEY".to_string()],
+                read_roots: vec![secret.clone()],
+                ..CapabilityDelta::default()
+            },
+            ..matching_req.clone()
+        };
+        assert!(!cloud_authority_covers_requirement(
+            &authority,
+            &secret_env_req,
+            &workspace
+        ));
+
+        // An in-workspace grant for `workspace_link` must NOT cover its outside canonical target.
+        let in_workspace_authority = EdgeExecutionAuthority {
+            permission_mode: PermissionMode::RequestApproval,
+            full_access: false,
+            policy_digest: "cloud-digest".to_string(),
+            approval_grant: Some(DurableApprovalGrant {
+                approval_id: "apr-2".to_string(),
+                grant_id: "grant-2".to_string(),
+                policy_digest: "cloud-digest".to_string(),
+                action: ApprovalAction::ToolOperation {
+                    tool: "read".to_string(),
+                    operation: "read_file".to_string(),
+                    target: Some(workspace_link),
+                },
+                requested: CapabilityDelta {
+                    read_roots: vec![workspace.clone()],
+                    ..CapabilityDelta::default()
+                },
+            }),
+        };
+        let canonical_escape_req = ApprovalRequirement {
+            action: ApprovalAction::ToolOperation {
+                tool: "read".to_string(),
+                operation: "read_file".to_string(),
+                target: Some(secret.clone()),
+            },
+            requested: CapabilityDelta {
+                read_roots: vec![secret.clone()],
+                ..CapabilityDelta::default()
+            },
+            justification: "symlink escape".to_string(),
+            requested_scope: crate::approval::ApprovalScope::Thread,
+        };
+        assert!(!cloud_authority_covers_requirement(
+            &in_workspace_authority,
+            &canonical_escape_req,
+            &workspace
+        ));
+
+        let mut remote_preflight_authority = authority.clone();
+        if let Some(grant) = remote_preflight_authority.approval_grant.as_mut() {
+            grant.action = ApprovalAction::ToolOperation {
+                tool: "read".to_string(),
+                operation: "execute_on_remote_target".to_string(),
+                target: Some(secret),
+            };
+        }
+        assert!(cloud_authority_covers_requirement(
+            &remote_preflight_authority,
+            &matching_req,
+            &workspace
+        ));
+        assert!(!cloud_authority_covers_requirement(
+            &remote_preflight_authority,
+            &write_req,
+            &workspace
+        ));
+    }
+
+    fn sdk_error_response(error: crate::sdk::SdkError) -> Response {
+        let status = match error.code {
+            crate::sdk::SdkErrorCode::InvalidArgument => StatusCode::BAD_REQUEST,
+            crate::sdk::SdkErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
+            crate::sdk::SdkErrorCode::Forbidden => StatusCode::FORBIDDEN,
+            crate::sdk::SdkErrorCode::NotFound => StatusCode::NOT_FOUND,
+            crate::sdk::SdkErrorCode::Conflict => StatusCode::CONFLICT,
+            crate::sdk::SdkErrorCode::ResourceExhausted => StatusCode::TOO_MANY_REQUESTS,
+            crate::sdk::SdkErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            crate::sdk::SdkErrorCode::Internal | crate::sdk::SdkErrorCode::CredentialMissing => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        };
+        (status, Json(serde_json::json!({"error": error.message}))).into_response()
+    }
+
+    fn bearer_from_headers(headers: &HeaderMap) -> Result<String, Response> {
+        headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|val| val.to_str().ok())
+            .and_then(|val| val.strip_prefix("Bearer "))
+            .map(str::to_string)
+            .ok_or_else(|| StatusCode::UNAUTHORIZED.into_response())
+    }
+
+    async fn sdk_gw_pair(
+        State(sdk): State<Arc<crate::sdk::MorphzSdk>>,
+        Json(cmd): Json<PairExecutionNodeCommand>,
+    ) -> Response {
+        match sdk.pair_execution_node(cmd).await {
+            Ok(res) => Json(res).into_response(),
+            Err(err) => sdk_error_response(err),
+        }
+    }
+
+    async fn sdk_gw_challenge(
+        State(sdk): State<Arc<crate::sdk::MorphzSdk>>,
+        AxumPath(node_id): AxumPath<String>,
+    ) -> Response {
+        match sdk.create_execution_node_identity_challenge(&node_id).await {
+            Ok(res) => Json(res).into_response(),
+            Err(err) => sdk_error_response(err),
+        }
+    }
+
+    async fn sdk_gw_connect(
+        State(sdk): State<Arc<crate::sdk::MorphzSdk>>,
+        AxumPath(node_id): AxumPath<String>,
+        Json(cmd): Json<ConnectExecutionNodeCommand>,
+    ) -> Response {
+        match sdk.connect_execution_node(&node_id, cmd).await {
+            Ok(res) => Json(res).into_response(),
+            Err(err) => sdk_error_response(err),
+        }
+    }
+
+    async fn sdk_gw_heartbeat_node(
+        State(sdk): State<Arc<crate::sdk::MorphzSdk>>,
+        AxumPath(node_id): AxumPath<String>,
+        headers: HeaderMap,
+        Json(cmd): Json<ExecutionNodeHeartbeatCommand>,
+    ) -> Response {
+        let token = match bearer_from_headers(&headers) {
+            Ok(t) => t,
+            Err(r) => return r,
+        };
+        match sdk.heartbeat_execution_node(&node_id, &token, cmd).await {
+            Ok(res) => Json(res).into_response(),
+            Err(err) => sdk_error_response(err),
+        }
+    }
+
+    async fn sdk_gw_claim(
+        State(sdk): State<Arc<crate::sdk::MorphzSdk>>,
+        AxumPath(node_id): AxumPath<String>,
+        headers: HeaderMap,
+        Json(cmd): Json<ClaimEdgeCommand>,
+    ) -> Response {
+        let token = match bearer_from_headers(&headers) {
+            Ok(t) => t,
+            Err(r) => return r,
+        };
+        match sdk.claim_edge_command(&node_id, &token, cmd).await {
+            Ok(Some(res)) => Json(serde_json::json!({ "job": res })).into_response(),
+            Ok(None) => {
+                sdk.runtime()
+                    .wait_for_edge_command_change(std::time::Duration::from_millis(200))
+                    .await;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(err) => sdk_error_response(err),
+        }
+    }
+
+    async fn sdk_gw_heartbeat_cmd(
+        State(sdk): State<Arc<crate::sdk::MorphzSdk>>,
+        AxumPath((node_id, job_id)): AxumPath<(String, String)>,
+        headers: HeaderMap,
+        Json(cmd): Json<HeartbeatEdgeCommand>,
+    ) -> Response {
+        let token = match bearer_from_headers(&headers) {
+            Ok(t) => t,
+            Err(r) => return r,
+        };
+        match sdk
+            .heartbeat_edge_command(&node_id, &token, &job_id, cmd)
+            .await
+        {
+            Ok(res) => Json(res).into_response(),
+            Err(err) => sdk_error_response(err),
+        }
+    }
+
+    async fn sdk_gw_output(
+        State(sdk): State<Arc<crate::sdk::MorphzSdk>>,
+        AxumPath((node_id, job_id)): AxumPath<(String, String)>,
+        headers: HeaderMap,
+        Json(cmd): Json<AppendEdgeOutputCommand>,
+    ) -> Response {
+        let token = match bearer_from_headers(&headers) {
+            Ok(t) => t,
+            Err(r) => return r,
+        };
+        match sdk
+            .append_edge_command_output(&node_id, &token, &job_id, cmd)
+            .await
+        {
+            Ok(res) => Json(res).into_response(),
+            Err(err) => sdk_error_response(err),
+        }
+    }
+
+    async fn sdk_gw_finish(
+        State(sdk): State<Arc<crate::sdk::MorphzSdk>>,
+        AxumPath((node_id, job_id)): AxumPath<(String, String)>,
+        headers: HeaderMap,
+        Json(cmd): Json<FinishEdgeCommand>,
+    ) -> Response {
+        let token = match bearer_from_headers(&headers) {
+            Ok(t) => t,
+            Err(r) => return r,
+        };
+        match sdk
+            .finish_edge_command(&node_id, &token, &job_id, cmd)
+            .await
+        {
+            Ok(res) => Json(res).into_response(),
+            Err(err) => sdk_error_response(err),
+        }
+    }
+
+    async fn sdk_gw_escalate(
+        State(sdk): State<Arc<crate::sdk::MorphzSdk>>,
+        AxumPath((node_id, job_id)): AxumPath<(String, String)>,
+        headers: HeaderMap,
+        Json(cmd): Json<EscalateEdgeCommandApproval>,
+    ) -> Response {
+        let token = match bearer_from_headers(&headers) {
+            Ok(t) => t,
+            Err(r) => return r,
+        };
+        match sdk
+            .escalate_edge_command_approval(&node_id, &token, &job_id, cmd)
+            .await
+        {
+            Ok(res) => Json(res).into_response(),
+            Err(err) => sdk_error_response(err),
+        }
+    }
+
+    struct EdgeE2eClient {
+        actions: Arc<std::sync::Mutex<HashMap<String, Vec<(String, String)>>>>,
+        call_index: std::sync::Mutex<HashMap<String, usize>>,
+    }
+
+    impl EdgeE2eClient {
+        fn new(actions: Arc<std::sync::Mutex<HashMap<String, Vec<(String, String)>>>>) -> Self {
+            Self {
+                actions,
+                call_index: std::sync::Mutex::new(HashMap::new()),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::llm::Client for EdgeE2eClient {
+        async fn create_completion(
+            &self,
+            _messages: Vec<crate::llm::Message>,
+            _tools: Vec<crate::llm::ToolDefinition>,
+        ) -> Result<crate::llm::Response, crate::runtime::RuntimeError> {
+            Err("bound completion required".into())
+        }
+
+        async fn create_completion_bound_stream(
+            &self,
+            binding: &crate::llm::ModelAttemptBinding,
+            messages: Vec<crate::llm::Message>,
+            tools: Vec<crate::llm::ToolDefinition>,
+            _measurement: Option<crate::llm::PromptTokenCount>,
+            _stream: crate::llm::ModelStreamSender,
+        ) -> Result<crate::llm::Response, crate::runtime::RuntimeError> {
+            if tools.is_empty()
+                && messages
+                    .iter()
+                    .any(|m| m.content.contains("\"approval_request\""))
+            {
+                return Ok(crate::llm::Response {
+                    content: serde_json::json!({
+                        "decision": "allow_once",
+                        "rationale": "approved by cloud auto review",
+                        "risk_tags": []
+                    })
+                    .to_string(),
+                    tool_calls: Vec::new(),
+                });
+            }
+            let session_id = binding
+                .request_session_id
+                .as_deref()
+                .ok_or("missing session_id in binding")?;
+            let step = {
+                let mut counts = self.call_index.lock().unwrap();
+                let entry = counts.entry(session_id.to_string()).or_default();
+                let current = *entry;
+                *entry += 1;
+                current
+            };
+            let planned = self
+                .actions
+                .lock()
+                .unwrap()
+                .get(session_id)
+                .and_then(|items| items.get(step))
+                .cloned();
+            if let Some((tool_name, args_json)) = planned {
+                return Ok(crate::llm::Response {
+                    content: String::new(),
+                    tool_calls: vec![crate::llm::ToolCallRepr {
+                        id: format!("call-{session_id}-{step}"),
+                        r#type: "function".to_string(),
+                        func_name: tool_name,
+                        arguments: args_json,
+                    }],
+                });
+            }
+            let tool_summary = messages
+                .iter()
+                .filter(|m| m.role == "tool")
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n---\n");
+            Ok(crate::llm::Response {
+                content: format!("DONE:{tool_summary}"),
+                tool_calls: Vec::new(),
+            })
+        }
+    }
+
+    struct EdgeE2eHarness {
+        cloud_runtime: MorphzRuntime,
+        _edge_runtime: MorphzRuntime,
+        target_id: String,
+        edge_workspace: PathBuf,
+        edge_credential_path: PathBuf,
+        planned_calls: Arc<std::sync::Mutex<HashMap<String, Vec<(String, String)>>>>,
+        shutdown_tx: tokio::sync::watch::Sender<bool>,
+        server_handle: tokio::task::AbortHandle,
+        worker_handle: tokio::task::AbortHandle,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Drop for EdgeE2eHarness {
+        fn drop(&mut self) {
+            let _ = self.shutdown_tx.send(true);
+            self.worker_handle.abort();
+            self.server_handle.abort();
+        }
+    }
+
+    async fn spawn_edge_e2e_harness(
+        cloud_mode: PermissionMode,
+        lock_workspace: bool,
+    ) -> EdgeE2eHarness {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let cloud_root = base.join("cloud-workspace");
+        let edge_workspace = base.join("edge-workspace");
+        let edge_state_dir = base.join("edge-state");
+        std::fs::create_dir_all(&cloud_root).unwrap();
+        std::fs::create_dir_all(&edge_workspace).unwrap();
+        std::fs::create_dir_all(&edge_state_dir).unwrap();
+
+        let planned_calls = Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let mut cloud_config = crate::config::AppConfig::default();
+        cloud_config.permissions.mode = cloud_mode;
+        cloud_config.permissions.workspace_root = cloud_root.to_string_lossy().into_owned();
+        cloud_config.execution_targets.local_enabled = false;
+        cloud_config.edge_execution.max_in_flight_per_node = 1;
+        cloud_config.edge_execution.reconcile_interval = crate::config::HumanDuration::from_secs(1);
+        cloud_config.edge_execution.node_stale_after = crate::config::HumanDuration::from_secs(10);
+        cloud_config.background_task.artifact_dir =
+            base.join("cloud-artifacts").to_string_lossy().into_owned();
+        let cloud_runtime = MorphzRuntime::builder(
+            cloud_config,
+            Arc::new(EdgeE2eClient::new(Arc::clone(&planned_calls))),
+        )
+        .database_path(base.join("cloud.db").to_string_lossy())
+        .tool_policy(crate::runtime::RuntimeToolPolicy {
+            context_only: false,
+            coding_eval: true,
+        })
+        .build()
+        .await
+        .unwrap();
+        cloud_runtime.start().await.unwrap();
+
+        let sdk = Arc::new(crate::sdk::MorphzSdk::new(cloud_runtime.clone()));
+        let router = Router::new()
+            .route("/api/edge/pair", post(sdk_gw_pair))
+            .route("/api/edge/nodes/:node_id/challenge", post(sdk_gw_challenge))
+            .route("/api/edge/nodes/:node_id/connect", post(sdk_gw_connect))
+            .route(
+                "/api/edge/nodes/:node_id/heartbeat",
+                post(sdk_gw_heartbeat_node),
+            )
+            .route("/api/edge/nodes/:node_id/jobs/claim", post(sdk_gw_claim))
+            .route(
+                "/api/edge/nodes/:node_id/jobs/:job_id/heartbeat",
+                post(sdk_gw_heartbeat_cmd),
+            )
+            .route(
+                "/api/edge/nodes/:node_id/jobs/:job_id/output",
+                post(sdk_gw_output),
+            )
+            .route(
+                "/api/edge/nodes/:node_id/jobs/:job_id/finish",
+                post(sdk_gw_finish),
+            )
+            .route(
+                "/api/edge/nodes/:node_id/jobs/:job_id/escalate-approval",
+                post(sdk_gw_escalate),
+            )
+            .with_state(sdk.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let principal_id = cloud_runtime.identity().principal_id.clone();
+        let pairing = sdk
+            .create_node_pairing_code(
+                &principal_id,
+                crate::sdk::CreateNodePairingCodeCommand {
+                    expires_in_seconds: 60,
+                },
+            )
+            .await
+            .unwrap();
+        let gateway = EdgeGatewayClient::new(format!("http://{addr}")).unwrap();
+        let device = generate_device_identity().unwrap();
+        let paired = gateway
+            .pair(PairExecutionNodeCommand {
+                code: pairing.code,
+                node_id: None,
+                name: "Edge E2E Node".to_string(),
+                device_key_fingerprint: device.fingerprint.clone(),
+                device_public_key: device.public_key.clone(),
+                protocol_version: 1,
+                platform: Some("edge-e2e".to_string()),
+                capabilities: vec!["read".into(), "write".into(), "exec".into()],
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        let edge_credential_path = edge_state_dir.join("credentials.json");
+        let credentials = EdgeNodeCredentials {
+            server_url: format!("http://{addr}"),
+            node_id: paired.node.id.clone(),
+            device_key_fingerprint: device.fingerprint,
+            device_public_key: device.public_key,
+            device_private_key_pkcs8: device.private_key_pkcs8,
+        };
+        credentials.save(&edge_credential_path).unwrap();
+
+        let mut source_edge_config = crate::config::AppConfig::default();
+        source_edge_config.permissions.mode = PermissionMode::RequestApproval;
+        source_edge_config.permissions.workspace_root =
+            edge_workspace.to_string_lossy().into_owned();
+        let edge_config = crate::edge_app::standalone_edge_config(
+            &source_edge_config,
+            &edge_state_dir,
+            [edge_credential_path.clone()],
+        );
+        let edge_runtime = MorphzRuntime::builder(
+            edge_config.clone(),
+            Arc::new(crate::edge_app::EdgeOfflineClient),
+        )
+        .database_path(edge_config.storage.sqlite.path.clone())
+        .approval_provider(Arc::new(crate::edge_app::EdgeFailFastApprovalProvider))
+        .build()
+        .await
+        .unwrap();
+
+        let target_id = format!("target-e2e-{}", paired.node.id);
+        let advertisement = EdgeNodeAdvertisement {
+            platform: Some("edge-e2e".to_string()),
+            capabilities: vec!["read".into(), "write".into(), "exec".into()],
+            metadata: serde_json::json!({}),
+            targets: vec![ExecutionTargetRegistration {
+                id: target_id.clone(),
+                owner_principal_id: Some(principal_id),
+                provider_node_id: Some(paired.node.id.clone()),
+                kind: ExecutionTargetKind::EdgeNode,
+                name: "Edge E2E Target".to_string(),
+                status: crate::memory::ExecutionTargetStatus::Online,
+                platform: Some("edge-e2e".to_string()),
+                workspace_root: Some(edge_workspace.to_string_lossy().into_owned()),
+                capabilities: vec!["read".into(), "write".into(), "exec".into()],
+                metadata: serde_json::json!({}),
+                policy_digest: edge_runtime.execution_policy_digest(),
+                last_seen_at: Some(Utc::now()),
+            }],
+        };
+
+        let worker = EdgeNodeWorker::new(
+            gateway,
+            credentials,
+            advertisement,
+            edge_runtime.clone(),
+            EdgeWorkerConfig {
+                worker_id: "edge-e2e-worker".to_string(),
+                lease_seconds: 30,
+                claim_wait_seconds: 1,
+                heartbeat_interval: std::time::Duration::from_millis(50),
+                lock_workspace,
+            },
+        );
+        worker.advertise().await.unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let worker_task =
+            tokio::spawn(async move { worker.run_until_shutdown(shutdown_rx).await.unwrap() });
+
+        EdgeE2eHarness {
+            cloud_runtime,
+            _edge_runtime: edge_runtime,
+            target_id,
+            edge_workspace,
+            edge_credential_path,
+            planned_calls,
+            shutdown_tx,
+            server_handle: server.abort_handle(),
+            worker_handle: worker_task.abort_handle(),
+            _dir: dir,
+        }
+    }
+
+    async fn create_e2e_session(
+        runtime: &MorphzRuntime,
+        session_id: &str,
+        mode: Option<PermissionMode>,
+    ) -> crate::runtime::SessionHandle {
+        let session = runtime
+            .ensure_session(crate::memory::NewSession {
+                id: session_id.to_string(),
+                agent_id: runtime.identity().agent_id.clone(),
+                context_id: runtime.identity().context_id.clone(),
+                parent_session_id: None,
+                title: session_id.to_string(),
+                mount_kind: crate::memory::SessionMountKind::ExistingContext,
+            })
+            .await
+            .unwrap();
+        if let Some(mode) = mode {
+            runtime
+                .update_session(
+                    session_id,
+                    crate::memory::SessionUpdate {
+                        permission_mode: Some(Some(mode)),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        session
+    }
+
+    async fn wait_reply_or_dump(
+        runtime: &MorphzRuntime,
+        session_id: &str,
+        root_turn_id: &str,
+        timeout: std::time::Duration,
+    ) -> crate::event::Event {
+        match runtime
+            .wait_for_turn_reply(session_id, root_turn_id, timeout)
+            .await
+        {
+            Ok(event) => event,
+            Err(error) => {
+                let jobs = runtime
+                    .list_execution_jobs(crate::memory::ExecutionJobFilter {
+                        include_terminal: true,
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap_or_default();
+                let events = runtime
+                    .query_events(crate::memory::QueryFilter {
+                        session_id: Some(session_id.to_string()),
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap_or_default();
+                panic!(
+                    "wait_for_turn_reply failed: {error}\njobs: {jobs:#?}\nevents: {events:#?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn e2e_cloud_full_access_grants_out_of_workspace_while_enforcing_edge_protected_paths() {
+        let harness = spawn_edge_e2e_harness(PermissionMode::RequestApproval, false).await;
+        let outside = harness.edge_workspace.parent().unwrap().join("outside-full");
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside_file = outside.join("shared.txt");
+        std::fs::write(&outside_file, "outside-full-content").unwrap();
+
+        let outside_written = outside.join("created.txt");
+        let exec_cmd = crate::tool::platform_test_shell_command(
+            "printf 'outside-exec-ok'",
+            "[Console]::Write('outside-exec-ok')",
+        );
+        let session_full_id = "sess-edge-full-access";
+        let session_protected_id = "sess-edge-protected";
+        {
+            let mut planned = harness.planned_calls.lock().unwrap();
+            planned.insert(
+                session_full_id.to_string(),
+                vec![
+                    (
+                        "read".to_string(),
+                        serde_json::json!({"path": outside_file.to_string_lossy()}).to_string(),
+                    ),
+                    (
+                        "write".to_string(),
+                        serde_json::json!({
+                            "path": outside_written.to_string_lossy(),
+                            "content": "outside-write-ok",
+                            "mode": "create",
+                        })
+                        .to_string(),
+                    ),
+                    (
+                        "exec".to_string(),
+                        serde_json::json!({
+                            "command": exec_cmd,
+                            "cwd": outside.to_string_lossy(),
+                        })
+                        .to_string(),
+                    ),
+                ],
+            );
+            planned.insert(
+                session_protected_id.to_string(),
+                vec![(
+                    "read".to_string(),
+                    serde_json::json!({
+                        "path": harness.edge_credential_path.to_string_lossy()
+                    })
+                    .to_string(),
+                )],
+            );
+        }
+
+        let principal_id = harness.cloud_runtime.identity().principal_id.clone();
+        let sess_full = create_e2e_session(
+            &harness.cloud_runtime,
+            session_full_id,
+            Some(PermissionMode::FullAccess),
+        )
+        .await;
+        let receipt = sess_full
+            .send_as_principal_with_options(
+                "read, write and exec outside workspace",
+                "Test-Human",
+                principal_id.clone(),
+                None,
+                crate::runtime::SessionMessageOptions {
+                    target_id: Some(harness.target_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let reply = wait_reply_or_dump(
+            &harness.cloud_runtime,
+            session_full_id,
+            &receipt.event_id,
+            std::time::Duration::from_secs(15),
+        )
+        .await;
+        let reply_text = reply.payload["text"].as_str().unwrap_or("");
+        assert!(reply_text.contains("outside-exec-ok"), "{reply_text}");
+        assert_eq!(
+            std::fs::read_to_string(&outside_written).unwrap(),
+            "outside-write-ok"
+        );
+        let tool_outputs = harness
+            .cloud_runtime
+            .query_events(crate::memory::QueryFilter {
+                session_id: Some(session_full_id.to_string()),
+                types: vec![crate::event::TYPE_TOOL_OUTPUT.to_string()],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            tool_outputs.iter().any(|event| {
+                event
+                    .payload
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|t| t.contains("outside-full-content"))
+            }),
+            "expected outside read output in {tool_outputs:#?}"
+        );
+
+        let sess_prot = create_e2e_session(
+            &harness.cloud_runtime,
+            session_protected_id,
+            Some(PermissionMode::FullAccess),
+        )
+        .await;
+        let prot_receipt = sess_prot
+            .send_as_principal_with_options(
+                "attempt reading credentials",
+                "Test-Human",
+                principal_id,
+                None,
+                crate::runtime::SessionMessageOptions {
+                    target_id: Some(harness.target_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let prot_reply = wait_reply_or_dump(
+            &harness.cloud_runtime,
+            session_protected_id,
+            &prot_receipt.event_id,
+            std::time::Duration::from_secs(15),
+        )
+        .await;
+        let prot_text = prot_reply.payload["text"].as_str().unwrap_or("");
+        assert!(prot_text.contains("protected_paths"), "{prot_text}");
+    }
+
+    #[tokio::test]
+    async fn e2e_edge_lock_workspace_refuses_cloud_full_access_out_of_workspace() {
+        let harness = spawn_edge_e2e_harness(PermissionMode::FullAccess, true).await;
+        let outside = harness.edge_workspace.parent().unwrap().join("outside-lock");
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside_file = outside.join("locked.txt");
+
+        let session_id = "sess-edge-locked";
+        harness.planned_calls.lock().unwrap().insert(
+            session_id.to_string(),
+            vec![(
+                "write".to_string(),
+                serde_json::json!({
+                    "path": outside_file.to_string_lossy(),
+                    "content": "must-not-write",
+                    "mode": "create",
+                })
+                .to_string(),
+            )],
+        );
+        let principal_id = harness.cloud_runtime.identity().principal_id.clone();
+        let session = create_e2e_session(
+            &harness.cloud_runtime,
+            session_id,
+            Some(PermissionMode::FullAccess),
+        )
+        .await;
+        let receipt = session
+            .send_as_principal_with_options(
+                "write locked outside file",
+                "Test-Human",
+                principal_id,
+                None,
+                crate::runtime::SessionMessageOptions {
+                    target_id: Some(harness.target_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let reply = wait_reply_or_dump(
+            &harness.cloud_runtime,
+            session_id,
+            &receipt.event_id,
+            std::time::Duration::from_secs(15),
+        )
+        .await;
+        let text = reply.payload["text"].as_str().unwrap_or("");
+        assert!(!outside_file.exists(), "locked outside file must not be written");
+        assert!(text.contains("lock-workspace"), "{text}");
+    }
+
+    async fn wait_for_pending_approval_in_collapsed_snapshot(
+        runtime: &MorphzRuntime,
+        context_id: &str,
+        session_id: &str,
+        exclude_approval_id: Option<&str>,
+    ) -> String {
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                let collapsed = runtime
+                    .scheduler_snapshot(
+                        context_id,
+                        crate::scheduler::SchedulerQuery {
+                            include_job_details: false,
+                            include_terminal: false,
+                            limit: 50,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert!(collapsed
+                    .threads
+                    .iter()
+                    .flat_map(|t| t.activations.iter())
+                    .all(|a| a.jobs.is_empty()));
+                if let Some(entry) = collapsed.pending_approvals.iter().find(|item| {
+                    item.session_id == session_id
+                        && exclude_approval_id.is_none_or(|prev| item.approval.id != prev)
+                }) {
+                    return entry.approval.id.clone();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .expect("escalated approval did not surface in collapsed scheduler_snapshot")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn e2e_request_approval_escalates_symlink_frees_worker_and_allows_once() {
+        let harness = spawn_edge_e2e_harness(PermissionMode::RequestApproval, false).await;
+        let outside = harness.edge_workspace.parent().unwrap().join("outside-esc");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, harness.edge_workspace.join("escape-dir")).unwrap();
+        let target_file = outside.join("created.txt");
+        std::fs::write(harness.edge_workspace.join("local.txt"), "local-ok").unwrap();
+
+        let sess_esc_id = "sess-edge-escalate-allow";
+        let sess_fast_id = "sess-edge-fast-sibling";
+        {
+            let mut planned = harness.planned_calls.lock().unwrap();
+            planned.insert(
+                sess_esc_id.to_string(),
+                vec![(
+                    "write".to_string(),
+                    serde_json::json!({
+                        "path": "escape-dir/created.txt",
+                        "content": "secret-from-outside",
+                        "mode": "create",
+                    })
+                    .to_string(),
+                )],
+            );
+            planned.insert(
+                sess_fast_id.to_string(),
+                vec![(
+                    "read".to_string(),
+                    serde_json::json!({"path": "local.txt"}).to_string(),
+                )],
+            );
+        }
+
+        let principal_id = harness.cloud_runtime.identity().principal_id.clone();
+        let sess_esc = create_e2e_session(
+            &harness.cloud_runtime,
+            sess_esc_id,
+            Some(PermissionMode::RequestApproval),
+        )
+        .await;
+        let sess_fast = create_e2e_session(
+            &harness.cloud_runtime,
+            sess_fast_id,
+            Some(PermissionMode::FullAccess),
+        )
+        .await;
+
+        let esc_receipt = sess_esc
+            .send_as_principal_with_options(
+                "write through symlink",
+                "Test-Human",
+                principal_id.clone(),
+                None,
+                crate::runtime::SessionMessageOptions {
+                    target_id: Some(harness.target_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let context_id = harness.cloud_runtime.identity().context_id.clone();
+        // Approve initial Cloud preflight for relative `"escape-dir/created.txt"`.
+        let first_approval_id = wait_for_pending_approval_in_collapsed_snapshot(
+            &harness.cloud_runtime,
+            &context_id,
+            sess_esc_id,
+            None,
+        )
+        .await;
+        harness
+            .cloud_runtime
+            .decide_approval(
+                &first_approval_id,
+                crate::approval::ApprovalDecision::AllowOnce {
+                    rationale: "cloud preflight allowed escape-dir/created.txt".to_string(),
+                    risk_tags: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+
+        // Edge resolves `escape-dir/created.txt` -> `outside/created.txt`, sees the Cloud
+        // grant does not cover `outside/created.txt`, escalates back to Cloud, and frees its worker.
+        let edge_approval_id = wait_for_pending_approval_in_collapsed_snapshot(
+            &harness.cloud_runtime,
+            &context_id,
+            sess_esc_id,
+            Some(&first_approval_id),
+        )
+        .await;
+        assert!(!target_file.exists());
+
+        // Verify the Edge worker was released and can execute a sibling job concurrently!
+        let fast_receipt = sess_fast
+            .send_as_principal_with_options(
+                "read local file",
+                "Test-Human",
+                principal_id,
+                None,
+                crate::runtime::SessionMessageOptions {
+                    target_id: Some(harness.target_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let fast_reply = wait_reply_or_dump(
+            &harness.cloud_runtime,
+            sess_fast_id,
+            &fast_receipt.event_id,
+            std::time::Duration::from_secs(10),
+        )
+        .await;
+        assert!(
+            fast_reply.payload["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("local-ok"),
+            "sibling job did not run while escalated job waited: {:?}",
+            fast_reply.payload
+        );
+
+        // Now approve the Edge-escalated canonical path on Cloud -> requeues -> succeeds!
+        harness
+            .cloud_runtime
+            .decide_approval(
+                &edge_approval_id,
+                crate::approval::ApprovalDecision::AllowOnce {
+                    rationale: "operator approved".to_string(),
+                    risk_tags: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let _esc_reply = wait_reply_or_dump(
+            &harness.cloud_runtime,
+            sess_esc_id,
+            &esc_receipt.event_id,
+            std::time::Duration::from_secs(15),
+        )
+        .await;
+        assert_eq!(
+            std::fs::read_to_string(&target_file).unwrap(),
+            "secret-from-outside"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn e2e_request_approval_escalation_denied_cancels_cleanly_without_deadlock() {
+        let harness = spawn_edge_e2e_harness(PermissionMode::RequestApproval, false).await;
+        let outside = harness.edge_workspace.parent().unwrap().join("outside-deny");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, harness.edge_workspace.join("escape-dir")).unwrap();
+        let denied_file = outside.join("denied.txt");
+
+        let session_id = "sess-edge-escalate-deny";
+        harness.planned_calls.lock().unwrap().insert(
+            session_id.to_string(),
+            vec![(
+                "write".to_string(),
+                serde_json::json!({
+                    "path": "escape-dir/denied.txt",
+                    "content": "secret-deny",
+                    "mode": "create",
+                })
+                .to_string(),
+            )],
+        );
+        let principal_id = harness.cloud_runtime.identity().principal_id.clone();
+        let session = create_e2e_session(
+            &harness.cloud_runtime,
+            session_id,
+            Some(PermissionMode::RequestApproval),
+        )
+        .await;
+        let receipt = session
+            .send_as_principal_with_options(
+                "write through symlink deny",
+                "Test-Human",
+                principal_id,
+                None,
+                crate::runtime::SessionMessageOptions {
+                    target_id: Some(harness.target_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let context_id = harness.cloud_runtime.identity().context_id.clone();
+        let first_approval_id = wait_for_pending_approval_in_collapsed_snapshot(
+            &harness.cloud_runtime,
+            &context_id,
+            session_id,
+            None,
+        )
+        .await;
+        harness
+            .cloud_runtime
+            .decide_approval(
+                &first_approval_id,
+                crate::approval::ApprovalDecision::AllowOnce {
+                    rationale: "cloud preflight allowed escape-dir/denied.txt".to_string(),
+                    risk_tags: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+        let edge_approval_id = wait_for_pending_approval_in_collapsed_snapshot(
+            &harness.cloud_runtime,
+            &context_id,
+            session_id,
+            Some(&first_approval_id),
+        )
+        .await;
+
+        harness
+            .cloud_runtime
+            .decide_approval(
+                &edge_approval_id,
+                crate::approval::ApprovalDecision::Deny {
+                    rationale: "denied by test operator".to_string(),
+                    risk_tags: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let reply = wait_reply_or_dump(
+            &harness.cloud_runtime,
+            session_id,
+            &receipt.event_id,
+            std::time::Duration::from_secs(15),
+        )
+        .await;
+        let text = reply.payload["text"].as_str().unwrap_or("");
+        assert!(!denied_file.exists(), "denied outside file must not exist");
+        assert!(text.contains("denied by test operator"), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn e2e_cloud_auto_review_approves_edge_escalation_without_offline_model_error() {
+        let harness = spawn_edge_e2e_harness(PermissionMode::AutoReview, false).await;
+        let outside = harness.edge_workspace.parent().unwrap().join("outside-auto");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, harness.edge_workspace.join("escape-dir")).unwrap();
+        let auto_file = outside.join("auto.txt");
+
+        let session_id = "sess-edge-auto-review";
+        harness.planned_calls.lock().unwrap().insert(
+            session_id.to_string(),
+            vec![(
+                "write".to_string(),
+                serde_json::json!({
+                    "path": "escape-dir/auto.txt",
+                    "content": "secret-auto-approved",
+                    "mode": "create",
+                })
+                .to_string(),
+            )],
+        );
+        let principal_id = harness.cloud_runtime.identity().principal_id.clone();
+        let session = create_e2e_session(
+            &harness.cloud_runtime,
+            session_id,
+            Some(PermissionMode::AutoReview),
+        )
+        .await;
+        let receipt = session
+            .send_as_principal_with_options(
+                "write through symlink via cloud auto review",
+                "Test-Human",
+                principal_id,
+                None,
+                crate::runtime::SessionMessageOptions {
+                    target_id: Some(harness.target_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let reply = wait_reply_or_dump(
+            &harness.cloud_runtime,
+            session_id,
+            &receipt.event_id,
+            std::time::Duration::from_secs(15),
+        )
+        .await;
+        let text = reply.payload["text"].as_str().unwrap_or("");
+        assert_eq!(
+            std::fs::read_to_string(&auto_file).unwrap(),
+            "secret-auto-approved"
+        );
+        assert!(
+            !text.contains("cannot evaluate models"),
+            "unexpected offline model error: {text}"
+        );
     }
 }

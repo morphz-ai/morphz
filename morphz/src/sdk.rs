@@ -640,6 +640,13 @@ pub struct FinishEdgeCommand {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EscalateEdgeCommandApproval {
+    pub expected_revision: u64,
+    pub claim_token: String,
+    pub escalation: crate::execution_target::EdgeApprovalEscalation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppendEdgeOutputCommand {
     pub claim_token: String,
     pub stream: EdgeOutputStream,
@@ -4074,6 +4081,41 @@ impl MorphzSdk {
                 // treating the expected revision change as a lost connection.
                 Ok(current)
             }
+            EdgeCommandMutation::Conflict { current } => Err(SdkError::new(
+                SdkErrorCode::Conflict,
+                format!(
+                    "Edge Command revision or claim conflict; current revision is {}",
+                    current.revision
+                ),
+            )),
+            EdgeCommandMutation::NotFound => Err(SdkError::new(
+                SdkErrorCode::NotFound,
+                "Edge Command does not exist",
+            )),
+        }
+    }
+
+    pub async fn escalate_edge_command_approval(
+        &self,
+        node_id: &str,
+        device_token: &str,
+        job_id: &str,
+        command: EscalateEdgeCommandApproval,
+    ) -> SdkResult<EdgeCommandRecord> {
+        self.authorize_node_command(node_id, device_token, job_id)
+            .await?;
+        match self
+            .runtime
+            .escalate_edge_command_approval(
+                job_id,
+                command.expected_revision,
+                &command.claim_token,
+                command.escalation,
+            )
+            .await
+            .map_err(SdkError::internal)?
+        {
+            EdgeCommandMutation::Updated(command) => Ok(command),
             EdgeCommandMutation::Conflict { current } => Err(SdkError::new(
                 SdkErrorCode::Conflict,
                 format!(

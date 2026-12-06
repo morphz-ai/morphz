@@ -235,6 +235,10 @@ async fn exercise_two_physical_targets(store: Arc<dyn RuntimeStore>, root: &std:
             post(handle_finish_edge_command),
         )
         .route(
+            "/api/edge/nodes/:node_id/jobs/:job_id/escalate-approval",
+            post(handle_escalate_edge_command_approval),
+        )
+        .route(
             "/api/edge/nodes/:node_id/jobs/:job_id/artifact/download",
             get(handle_download_edge_artifact),
         )
@@ -335,6 +339,7 @@ async fn exercise_two_physical_targets(store: Arc<dyn RuntimeStore>, root: &std:
                 lease_seconds: 30,
                 claim_wait_seconds: 1,
                 heartbeat_interval: Duration::from_millis(50),
+                lock_workspace: false,
             },
         );
         worker.advertise().await.unwrap();

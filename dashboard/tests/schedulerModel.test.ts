@@ -11,6 +11,7 @@ import {
   activeSchedulerActivations,
   activeSchedulerThreads,
   currentSchedulerSchedules,
+  pendingHumanApprovalEntries,
   pendingHumanApprovals,
   schedulerApprovals,
   schedulerActivityCounts,
@@ -451,4 +452,31 @@ test('one collection continuation preserves sibling cursors, accepted summary an
  const appended=appendSchedulerCollectionPage(head,page,'objectives');
  assert.equal(appended.summary,head.summary);assert.equal(appended.detail_bounds.next_thread_cursor,'thread-head');assert.equal(appended.detail_bounds.next_schedule_cursor,'schedule-head');assert.equal(appended.detail_bounds.next_objective_cursor,'goal-next');assert.equal(appended.objectives[0]!.objective.revision,9);
  page.context_id='foreign';assert.throws(()=>appendSchedulerCollectionPage(head,page,'threads'),/scope changed/);
+});
+
+test('collapsed snapshot surfaces pending_human approvals from pending_approvals without job bodies', () => {
+  const snapshot = fixture()
+  const approval = snapshot.threads[0]!.activations[0]!.jobs[0]!.approval!
+  snapshot.threads[0]!.activations[0]!.jobs = []
+  snapshot.detail_bounds.include_job_details = false
+  snapshot.pending_approvals = [{
+    approval,
+    session_id: 'session-edge',
+    thread_id: 'thread-1',
+    activation_id: 'activation-1',
+    target_id: 'target-edge-mac',
+    tool_name: 'exec',
+    initiating_principal_id: 'operator-1',
+    allows_reusable_approval: true,
+    has_objective_scope: true,
+  }]
+
+  assert.deepEqual(pendingHumanApprovals(snapshot).map(item => item.id), ['approval-1'])
+  const entries = pendingHumanApprovalEntries(snapshot)
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0]?.sessionId, 'session-edge')
+  assert.equal(entries[0]?.targetId, 'target-edge-mac')
+  assert.equal(entries[0]?.toolName, 'exec')
+  assert.equal(entries[0]?.allowsReusableApproval, true)
+  assert.equal(entries[0]?.hasObjectiveScope, true)
 });

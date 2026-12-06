@@ -1802,14 +1802,14 @@ struct ClaimedPhysicalExecution {
 
 #[derive(Clone)]
 pub struct DurableApprovalServices {
-    broker: Arc<PermissionBroker>,
-    approvals: Arc<dyn ApprovalStore>,
-    execution_approvals: Arc<dyn ExecutionApprovalStore>,
-    capability_leases: Arc<dyn CapabilityLeaseStore>,
-    human_approval_hub: HumanApprovalHub,
-    durable_human_decisions: bool,
-    capability_leases_enabled: bool,
-    capability_lease_ttl_secs: u64,
+    pub(crate) broker: Arc<PermissionBroker>,
+    pub(crate) approvals: Arc<dyn ApprovalStore>,
+    pub(crate) execution_approvals: Arc<dyn ExecutionApprovalStore>,
+    pub(crate) capability_leases: Arc<dyn CapabilityLeaseStore>,
+    pub(crate) human_approval_hub: HumanApprovalHub,
+    pub(crate) durable_human_decisions: bool,
+    pub(crate) capability_leases_enabled: bool,
+    pub(crate) capability_lease_ttl_secs: u64,
 }
 
 impl DurableApprovalServices {
@@ -1838,7 +1838,7 @@ impl DurableApprovalServices {
     }
 }
 
-async fn covering_capability_lease_grant(
+pub(crate) async fn covering_capability_lease_grant(
     services: &DurableApprovalServices,
     requirement: &crate::permission::ApprovalRequirement,
     principal_id: &str,
@@ -1926,7 +1926,7 @@ async fn covering_capability_lease_grant(
 /// Resolve the durable Objective which supervises a Thread, following only
 /// persisted parent links. Attached child Threads therefore share an
 /// Objective lease without relying on process-local Evaluation state.
-async fn active_objective_scope_id(
+pub(crate) async fn active_objective_scope_id(
     store: Option<&dyn crate::memory::RuntimeStore>,
     thread: &ThreadRecord,
 ) -> Result<Option<String>, DynError> {
@@ -20653,51 +20653,17 @@ impl Orchestrator {
                 let new_job = spec.into_new_job()?;
                 let action = serde_json::to_value(&requirement.action)?;
                 let requested = serde_json::to_value(&requirement.requested)?;
-                let lease_policy_digest = capability_lease_policy_digest(
-                    &services.broker.policy_digest(),
+                let lease_offer = build_capability_lease_offer(
+                    services,
+                    &requirement,
+                    route.initiating_principal_id.as_deref(),
+                    artifact_transfer.is_none(),
+                    agent_id,
+                    &thread,
+                    objective_scope_id.as_deref(),
+                    &new_job.target_id,
                     &target.policy_digest,
                 );
-                let lease_offer = route
-                    .initiating_principal_id
-                    .as_ref()
-                    .filter(|_| {
-                        artifact_transfer.is_none()
-                            && services.capability_leases_enabled
-                            && services.capability_lease_ttl_secs > 0
-                            && thread.lifecycle == ThreadLifecycle::Open
-                            && requirement.requested_scope.lease_scope().is_some()
-                    })
-                    .map(|principal_id| {
-                        let scope = requirement
-                            .requested_scope
-                            .lease_scope()
-                            .expect("lease scope was filtered above");
-                        let scope_id = match scope {
-                            CapabilityLeaseScope::Thread => thread.id.clone(),
-                            CapabilityLeaseScope::Objective => objective_scope_id
-                                .clone()
-                                .expect("Objective scope was validated above"),
-                            CapabilityLeaseScope::Session => thread.session_id.clone(),
-                        };
-                        CapabilityLeaseOffer {
-                            principal_id: principal_id.clone(),
-                            agent_id: agent_id.to_string(),
-                            session_id: thread.session_id.clone(),
-                            thread_id: thread.id.clone(),
-                            scope,
-                            scope_id,
-                            objective_id: objective_scope_id.clone(),
-                            target_id: new_job.target_id.clone(),
-                            capability: requirement.action.lease_capability(),
-                            capabilities: reusable_capabilities(
-                                &requirement.action,
-                                &requirement.requested,
-                            ),
-                            requested: requirement.requested.clone(),
-                            policy_digest: lease_policy_digest.clone(),
-                            duration_secs: services.capability_lease_ttl_secs,
-                        }
-                    });
                 let identity = stable_approval_identity(
                     &new_job.id,
                     &action,
@@ -20837,53 +20803,10 @@ impl Orchestrator {
                         .into());
                     }
                     if let Some(decision) = decision {
-                        let resolution = match decision {
-                            ApprovalDecision::AllowOnce {
-                                rationale,
-                                risk_tags,
-                            } => ApprovalResolution::Allow {
-                                rationale,
-                                risk_tags: without_capability_lease_authority(risk_tags),
-                            },
-                            ApprovalDecision::AllowLease {
-                                rationale,
-                                mut risk_tags,
-                            } => {
-                                if lease_offer.is_none() {
-                                    return Err(
-                                    "Approval provider approved a Capability Lease without a lease_offer"
-                                        .into(),
-                                );
-                                }
-                                if !capability_lease_was_approved(&risk_tags) {
-                                    risk_tags.push(CAPABILITY_LEASE_APPROVED_RISK_TAG.to_string());
-                                }
-                                risk_tags = bind_capability_lease_duration(
-                                    risk_tags,
-                                    lease_offer
-                                        .as_ref()
-                                        .expect("offer checked above")
-                                        .duration_secs,
-                                );
-                                ApprovalResolution::Allow {
-                                    rationale,
-                                    risk_tags,
-                                }
-                            }
-                            ApprovalDecision::Deny {
-                                rationale,
-                                risk_tags,
-                            } => ApprovalResolution::Deny {
-                                rationale,
-                                risk_tags,
-                            },
-                            ApprovalDecision::AskHuman { rationale, .. } => {
-                                return Err(format!(
-                                "Human approval provider returned ask_human instead of a decision: {rationale}"
-                            )
-                            .into());
-                            }
-                        };
+                        let resolution = approval_resolution_from_decision(
+                            decision,
+                            lease_offer.as_ref(),
+                        )?;
                         let commit = services
                             .approvals
                             .commit_approval_decision(&approval.id, approval.revision, resolution)
@@ -20902,64 +20825,13 @@ impl Orchestrator {
                     }
                 }
 
-                let lease_expiry = if approval.status == ApprovalStatus::Allowed
-                    && capability_lease_was_approved(&approval.risk_tags)
-                {
-                    capability_lease_expires_at(&approval)?.filter(|expiry| *expiry > Utc::now())
-                } else {
-                    None
-                };
-                if let Some(expires_at) = lease_expiry {
-                    let offer = lease_offer.as_ref().ok_or(
-                        "Allowed Approval is marked as a Capability Lease, but the current request lacks a lease_offer",
-                    )?;
-                    let lease = NewCapabilityLease {
-                        id: stable_capability_lease_id(&approval.id),
-                        principal_id: offer.principal_id.clone(),
-                        agent_id: offer.agent_id.clone(),
-                        scope: capability_lease_scope(&approval.risk_tags, offer.scope),
-                        session_id: offer.session_id.clone(),
-                        thread_id: offer.thread_id.clone(),
-                        scope_id: match capability_lease_scope(&approval.risk_tags, offer.scope) {
-                            CapabilityLeaseScope::Thread => offer.thread_id.clone(),
-                            CapabilityLeaseScope::Objective => objective_scope_id.clone().ok_or(
-                                "Objective-scoped Capability Lease has no supervising Objective",
-                            )?,
-                            CapabilityLeaseScope::Session => offer.session_id.clone(),
-                        },
-                        target_id: offer.target_id.clone(),
-                        capabilities: offer.effective_capabilities(),
-                        requested: serde_json::to_value(&offer.requested)?,
-                        policy_digest: offer.policy_digest.clone(),
-                        issued_by_approval_id: Some(approval.id.clone()),
-                        expires_at,
-                    };
-                    match services
-                        .capability_leases
-                        .ensure_capability_lease(lease)
-                        .await?
-                    {
-                        CapabilityLeaseMutation::Created(_)
-                        | CapabilityLeaseMutation::Existing(_) => {}
-                        CapabilityLeaseMutation::Conflict { current } => {
-                            return Err(format!(
-                                "Capability Lease '{}' has an idempotency-content conflict at revision {}",
-                                current.id, current.revision
-                            )
-                            .into());
-                        }
-                        CapabilityLeaseMutation::Updated(_) => {
-                            return Err(
-                                "ensure_capability_lease unexpectedly returned Updated".into()
-                            );
-                        }
-                        CapabilityLeaseMutation::NotFound => {
-                            return Err(
-                                "ensure_capability_lease unexpectedly returned NotFound".into()
-                            );
-                        }
-                    }
-                }
+                ensure_approved_capability_lease(
+                    services,
+                    &approval,
+                    lease_offer.as_ref(),
+                    objective_scope_id.as_deref(),
+                )
+                .await?;
 
                 match approval.status {
                     ApprovalStatus::Denied | ApprovalStatus::Cancelled => {
@@ -25225,7 +25097,164 @@ fn infer_tool_status(text: &str) -> &'static str {
 /// occurrence. Restore only its persisted occurrence metadata; every authority
 /// and route field must still match. The Store's immutable Event collision
 /// checks remain unchanged, including the atomic Job/Approval/Event commit.
-async fn restore_approval_request_event(
+pub(crate) fn build_capability_lease_offer(
+    services: &DurableApprovalServices,
+    requirement: &crate::permission::ApprovalRequirement,
+    initiating_principal_id: Option<&str>,
+    allow_lease: bool,
+    agent_id: &str,
+    thread: &ThreadRecord,
+    objective_scope_id: Option<&str>,
+    target_id: &str,
+    target_policy_digest: &str,
+) -> Option<CapabilityLeaseOffer> {
+    let lease_policy_digest =
+        capability_lease_policy_digest(&services.broker.policy_digest(), target_policy_digest);
+    initiating_principal_id
+        .filter(|_| {
+            allow_lease
+                && services.capability_leases_enabled
+                && services.capability_lease_ttl_secs > 0
+                && thread.lifecycle == ThreadLifecycle::Open
+                && requirement.requested_scope.lease_scope().is_some()
+        })
+        .map(|principal_id| {
+            let scope = requirement
+                .requested_scope
+                .lease_scope()
+                .expect("lease scope was filtered above");
+            let scope_id = match scope {
+                CapabilityLeaseScope::Thread => thread.id.clone(),
+                CapabilityLeaseScope::Objective => objective_scope_id
+                    .map(str::to_string)
+                    .unwrap_or_else(|| thread.id.clone()),
+                CapabilityLeaseScope::Session => thread.session_id.clone(),
+            };
+            CapabilityLeaseOffer {
+                principal_id: principal_id.to_string(),
+                agent_id: agent_id.to_string(),
+                session_id: thread.session_id.clone(),
+                thread_id: thread.id.clone(),
+                scope,
+                scope_id,
+                objective_id: objective_scope_id.map(str::to_string),
+                target_id: target_id.to_string(),
+                capability: requirement.action.lease_capability(),
+                capabilities: reusable_capabilities(&requirement.action, &requirement.requested),
+                requested: requirement.requested.clone(),
+                policy_digest: lease_policy_digest,
+                duration_secs: services.capability_lease_ttl_secs,
+            }
+        })
+}
+
+pub(crate) fn approval_resolution_from_decision(
+    decision: ApprovalDecision,
+    lease_offer: Option<&CapabilityLeaseOffer>,
+) -> Result<ApprovalResolution, DynError> {
+    match decision {
+        ApprovalDecision::AllowOnce {
+            rationale,
+            risk_tags,
+        } => Ok(ApprovalResolution::Allow {
+            rationale,
+            risk_tags: without_capability_lease_authority(risk_tags),
+        }),
+        ApprovalDecision::AllowLease {
+            rationale,
+            mut risk_tags,
+        } => {
+            let offer = lease_offer.ok_or(
+                "Approval provider approved a Capability Lease without a lease_offer",
+            )?;
+            if !capability_lease_was_approved(&risk_tags) {
+                risk_tags.push(CAPABILITY_LEASE_APPROVED_RISK_TAG.to_string());
+            }
+            risk_tags = bind_capability_lease_duration(risk_tags, offer.duration_secs);
+            Ok(ApprovalResolution::Allow {
+                rationale,
+                risk_tags,
+            })
+        }
+        ApprovalDecision::Deny {
+            rationale,
+            risk_tags,
+        } => Ok(ApprovalResolution::Deny {
+            rationale,
+            risk_tags,
+        }),
+        ApprovalDecision::AskHuman { rationale, .. } => Err(format!(
+            "Human approval provider returned ask_human instead of a decision: {rationale}"
+        )
+        .into()),
+    }
+}
+
+pub(crate) async fn ensure_approved_capability_lease(
+    services: &DurableApprovalServices,
+    approval: &ApprovalRecord,
+    lease_offer: Option<&CapabilityLeaseOffer>,
+    objective_scope_id: Option<&str>,
+) -> Result<(), DynError> {
+    let lease_expiry = if approval.status == ApprovalStatus::Allowed
+        && capability_lease_was_approved(&approval.risk_tags)
+    {
+        capability_lease_expires_at(approval)?.filter(|expiry| *expiry > Utc::now())
+    } else {
+        None
+    };
+    if let Some(expires_at) = lease_expiry {
+        let offer = lease_offer.ok_or(
+            "Allowed Approval is marked as a Capability Lease, but the current request lacks a lease_offer",
+        )?;
+        let scope = capability_lease_scope(&approval.risk_tags, offer.scope);
+        let scope_id = match scope {
+            CapabilityLeaseScope::Thread => offer.thread_id.clone(),
+            CapabilityLeaseScope::Objective => objective_scope_id
+                .map(str::to_string)
+                .ok_or("Objective-scoped Capability Lease has no supervising Objective")?,
+            CapabilityLeaseScope::Session => offer.session_id.clone(),
+        };
+        let lease = NewCapabilityLease {
+            id: stable_capability_lease_id(&approval.id),
+            principal_id: offer.principal_id.clone(),
+            agent_id: offer.agent_id.clone(),
+            scope,
+            session_id: offer.session_id.clone(),
+            thread_id: offer.thread_id.clone(),
+            scope_id,
+            target_id: offer.target_id.clone(),
+            capabilities: offer.effective_capabilities(),
+            requested: serde_json::to_value(&offer.requested)?,
+            policy_digest: offer.policy_digest.clone(),
+            issued_by_approval_id: Some(approval.id.clone()),
+            expires_at,
+        };
+        match services
+            .capability_leases
+            .ensure_capability_lease(lease)
+            .await?
+        {
+            CapabilityLeaseMutation::Created(_) | CapabilityLeaseMutation::Existing(_) => {}
+            CapabilityLeaseMutation::Conflict { current } => {
+                return Err(format!(
+                    "Capability Lease '{}' has an idempotency-content conflict at revision {}",
+                    current.id, current.revision
+                )
+                .into());
+            }
+            CapabilityLeaseMutation::Updated(_) => {
+                return Err("ensure_capability_lease unexpectedly returned Updated".into());
+            }
+            CapabilityLeaseMutation::NotFound => {
+                return Err("ensure_capability_lease unexpectedly returned NotFound".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn restore_approval_request_event(
     store: &dyn EventStore,
     mut request_event: Event,
 ) -> Result<Event, DynError> {
@@ -25251,42 +25280,57 @@ async fn restore_approval_request_event(
     Ok(request_event)
 }
 
-fn approval_request_event(
-    job: &NewExecutionJob,
+pub(crate) struct ApprovalRequestEventMeta<'a> {
+    pub job_id: &'a str,
+    pub activation_id: &'a str,
+    pub thread_id: &'a str,
+    pub context_id: &'a str,
+    pub session_id: &'a str,
+    pub tool_call_id: &'a str,
+    pub tool_name: &'a str,
+    pub target_id: &'a str,
+    pub request: &'a serde_json::Value,
+    pub attempt_id: &'a str,
+    pub root_turn_id: &'a str,
+    pub trigger_event_id: &'a str,
+    pub trigger_sequence: u64,
+    pub initiating_principal_id: Option<&'a str>,
+}
+
+pub(crate) fn build_approval_request_event(
+    meta: ApprovalRequestEventMeta<'_>,
     approval: &NewApprovalRequest,
-    attempt_id: &str,
-    route: &ActivationRoute,
 ) -> Event {
-    let approval_scope = job
+    let approval_scope = meta
         .request
         .get("approval_scope")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("thread");
     let mut payload = serde_json::Map::from_iter([
         ("approval_id".to_string(), json!(approval.id)),
-        ("job_id".to_string(), json!(job.id)),
+        ("job_id".to_string(), json!(meta.job_id)),
         ("request_digest".to_string(), json!(approval.request_digest)),
         ("policy_digest".to_string(), json!(approval.policy_digest)),
-        ("activation_id".to_string(), json!(job.activation_id)),
-        ("thread_id".to_string(), json!(job.thread_id)),
-        ("context_id".to_string(), json!(job.context_id)),
-        ("session_id".to_string(), json!(job.session_id)),
-        ("attempt_id".to_string(), json!(attempt_id)),
-        ("tool_call_id".to_string(), json!(job.tool_call_id)),
-        ("tool_name".to_string(), json!(job.tool_name)),
-        ("target_id".to_string(), json!(job.target_id)),
+        ("activation_id".to_string(), json!(meta.activation_id)),
+        ("thread_id".to_string(), json!(meta.thread_id)),
+        ("context_id".to_string(), json!(meta.context_id)),
+        ("session_id".to_string(), json!(meta.session_id)),
+        ("attempt_id".to_string(), json!(meta.attempt_id)),
+        ("tool_call_id".to_string(), json!(meta.tool_call_id)),
+        ("tool_name".to_string(), json!(meta.tool_name)),
+        ("target_id".to_string(), json!(meta.target_id)),
         ("action".to_string(), approval.action.clone()),
         ("requested".to_string(), approval.requested.clone()),
         ("approval_scope".to_string(), json!(approval_scope)),
         ("justification".to_string(), json!(approval.justification)),
-        ("root_turn_id".to_string(), json!(route.root_turn_id)),
+        ("root_turn_id".to_string(), json!(meta.root_turn_id)),
         (
             "trigger_event_id".to_string(),
-            json!(route.trigger_event_id),
+            json!(meta.trigger_event_id),
         ),
         (
             "trigger_sequence".to_string(),
-            json!(route.trigger_sequence),
+            json!(meta.trigger_sequence),
         ),
         (
             "text".to_string(),
@@ -25296,16 +25340,43 @@ fn approval_request_event(
             )),
         ),
     ]);
-    if let Some(principal_id) = &route.initiating_principal_id {
+    if let Some(principal_id) = meta.initiating_principal_id {
         payload.insert("principal_id".to_string(), json!(principal_id));
     }
-    stamp_execution_route_facts(&mut payload, &job.target_id, &job.request, None);
+    stamp_execution_route_facts(&mut payload, meta.target_id, meta.request, None);
     Event::new(
         format!("approval_requested_{}", approval.id),
         "System-ApprovalAuthority".to_string(),
         "approval_requested".to_string(),
         "runtime/approval_requested".to_string(),
         payload,
+    )
+}
+
+fn approval_request_event(
+    job: &NewExecutionJob,
+    approval: &NewApprovalRequest,
+    attempt_id: &str,
+    route: &ActivationRoute,
+) -> Event {
+    build_approval_request_event(
+        ApprovalRequestEventMeta {
+            job_id: &job.id,
+            activation_id: &job.activation_id,
+            thread_id: &job.thread_id,
+            context_id: &job.context_id,
+            session_id: &job.session_id,
+            tool_call_id: &job.tool_call_id,
+            tool_name: &job.tool_name,
+            target_id: &job.target_id,
+            request: &job.request,
+            attempt_id,
+            root_turn_id: &route.root_turn_id,
+            trigger_event_id: &route.trigger_event_id,
+            trigger_sequence: route.trigger_sequence,
+            initiating_principal_id: route.initiating_principal_id.as_deref(),
+        },
+        approval,
     )
 }
 
@@ -25452,7 +25523,7 @@ fn physical_execution_preflight_rejected_tool_output(
     )
 }
 
-fn execution_approval_records(
+pub(crate) fn execution_approval_records(
     mutation: ExecutionApprovalMutation,
     operation: &str,
 ) -> Result<(ExecutionJobRecord, ApprovalRecord, bool), DynError> {
@@ -25484,7 +25555,7 @@ fn execution_approval_records(
     }
 }
 
-fn approval_record_from_mutation(
+pub(crate) fn approval_record_from_mutation(
     mutation: ApprovalMutation,
     operation: &str,
 ) -> Result<(ApprovalRecord, bool), DynError> {
@@ -25505,7 +25576,7 @@ fn approval_record_from_mutation(
     }
 }
 
-fn applied_execution_job(
+pub(crate) fn applied_execution_job(
     receipt: JobReceipt,
     operation: &str,
 ) -> Result<ExecutionJobRecord, DynError> {
