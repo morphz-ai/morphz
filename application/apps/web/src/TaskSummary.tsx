@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import { MarkdownTable } from "./MarkdownTable.js";
 import { markdownRemarkPlugins } from "./markdown-parsing.js";
@@ -18,14 +19,15 @@ import type {
 } from "../../../packages/core/src/model.js";
 import { actorName } from "./client.js";
 import type { WorkspaceClient } from "./client.js";
+import type { PlatformContent } from "./platform-client.js";
 import { TaskArrangement } from "./TaskArrangement.js";
 import { reasoningLabels } from "../../../packages/core/src/inference.js";
 import { Button } from "./components/ui/index.js";
 
 const executionLabel = {
-  planned: "已计划",
+  planned: "待处理",
   active: "进行中",
-  waiting: "等待处理",
+  waiting: "等待",
   completed: "已完成",
   cancelled: "已取消",
 };
@@ -60,11 +62,57 @@ export function TaskSummary({
       : value.execution === "waiting"
         ? Clock3
         : CircleDashed;
-  const results = value.resultIds.flatMap((id) => {
-    const found =
+  const missingResultIds = value.resultIds.filter(
+    (id) =>
+      !state.artifacts.some((a) => a.id === id) &&
+      !client?.contentCatalog.some((entry) => entry.id === id),
+  );
+  const missingScope = JSON.stringify([
+    client?.boot?.csrfToken ?? "",
+    client?.contentCatalogVersion ?? 0,
+    missingResultIds,
+  ]);
+  const [resolvedResults, setResolvedResults] = useState<{
+    scope: string;
+    entries: Map<string, PlatformContent>;
+  }>({ scope: "", entries: new Map() });
+  const [resolvingResults, setResolvingResults] = useState(false);
+  useEffect(() => {
+    if (!client || missingResultIds.length === 0) {
+      setResolvingResults(false);
+      return;
+    }
+    let active = true;
+    setResolvingResults(true);
+    void (async () => {
+      const entries = new Map<string, PlatformContent>();
+      try {
+        for (let i = 0; i < missingResultIds.length; i += 8) {
+          const batch = await Promise.all(
+            missingResultIds
+              .slice(i, i + 8)
+              .map((id) => client.resolveCatalogContent(id).catch(() => null)),
+          );
+          if (!active) return;
+          for (const entry of batch) if (entry) entries.set(entry.id, entry);
+        }
+        if (active) setResolvedResults({ scope: missingScope, entries });
+      } finally {
+        if (active) setResolvingResults(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [client, missingScope]);
+  const results = value.resultIds.map((id) => {
+    const entry =
       state.artifacts.find((a) => a.id === id) ??
-      client?.contentCatalog.find((entry) => entry.id === id);
-    return found ? [found] : [];
+      client?.contentCatalog.find((item) => item.id === id) ??
+      (resolvedResults.scope === missingScope
+        ? resolvedResults.entries.get(id)
+        : undefined);
+    return { id, entry };
   });
   const relatedNames = (ids: string[]) =>
     ids
@@ -163,11 +211,17 @@ export function TaskSummary({
       {results.length > 0 && (
         <section className="task-results" aria-label="事项成果">
           <h2>成果</h2>
-          {results.map((a) => (
-            <Button unstyled key={a.id} onClick={() => onOpen(a.id)}>
-              {a.title}
-            </Button>
-          ))}
+          {results.map(({ id, entry }) =>
+            entry ? (
+              <Button unstyled key={id} onClick={() => onOpen(id)}>
+                {entry.title}
+              </Button>
+            ) : (
+              <Button unstyled key={id} disabled>
+                {resolvingResults ? "成果加载中…" : "成果暂不可用"}
+              </Button>
+            ),
+          )}
         </section>
       )}
       <details className="task-metadata">

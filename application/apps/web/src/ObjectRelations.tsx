@@ -150,6 +150,30 @@ export function ObjectRelations({
       !relatedIds.has(a.id),
   );
   const canAdd = artifact.content.kind !== "task";
+  async function linkTarget(targetId: string) {
+    if (!targetId || saving) return;
+    setTarget(targetId);
+    setSaving(true);
+    setSubmitError("");
+    try {
+      await client.execute({
+        type: "link-artifacts",
+        fromId: artifact.id,
+        toId: targetId,
+        relation: "references",
+      });
+      setRelations(await client.workRelationsFor(artifact.id));
+      setTarget("");
+      setQuery("");
+      setEditing(false);
+    } catch (cause) {
+      setSubmitError(
+        cause instanceof Error ? cause.message : "关联未保存，请重试。",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
   if (!related.length && !canAdd && !visibleLoading && !visibleError)
     return null;
   return (
@@ -194,41 +218,54 @@ export function ObjectRelations({
       {editing && (
         <form
           className="relation-form"
-          onSubmit={async (event) => {
+          onSubmit={(event) => {
             event.preventDefault();
-            if (!target || saving) return;
-            setSaving(true);
-            setSubmitError("");
-            try {
-              await client.execute({
-                type: "link-artifacts",
-                fromId: artifact.id,
-                toId: target,
-                relation: "references",
-              });
-              setRelations(await client.workRelationsFor(artifact.id));
-              setTarget("");
-              setEditing(false);
-            } catch (cause) {
-              setSubmitError(
-                cause instanceof Error ? cause.message : "关联未保存，请重试。",
-              );
-            } finally {
-              setSaving(false);
-            }
+            void linkTarget(target);
           }}
         >
           <Input
             unstyled
+            autoFocus
             type="search"
             aria-label="查找关联对象"
             placeholder="按标题查找同项目对象"
             value={query}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Enter" &&
+                query.trim() &&
+                candidates.length === 1
+              ) {
+                event.preventDefault();
+                void linkTarget(candidates[0]!.id);
+              }
+            }}
             onChange={(event) => {
               setQuery(event.target.value);
               setTarget("");
             }}
           />
+          {query.trim() && candidates.length > 0 && (
+            <div
+              className="relation-suggestions"
+              role="list"
+              aria-label="快速关联匹配"
+            >
+              {candidates.slice(0, 6).map((a) => (
+                <Button
+                  unstyled
+                  key={a.id}
+                  type="button"
+                  disabled={saving}
+                  aria-label={`立即关联：${a.title}`}
+                  onClick={() => void linkTarget(a.id)}
+                >
+                  <Plus />
+                  <span>{a.title}</span>
+                </Button>
+              ))}
+            </div>
+          )}
           <Select
             unstyled
             aria-label="要关联的对象"

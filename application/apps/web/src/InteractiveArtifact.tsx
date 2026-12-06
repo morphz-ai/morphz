@@ -15,6 +15,13 @@ import {
 import {
   Button,
   Checkbox,
+  Dialog,
+  DialogBody,
+  DialogClose,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   Input,
   Select,
   Textarea,
@@ -23,14 +30,25 @@ import {
 export function InteractiveArtifact({
   value,
   onChange,
+  showValidation = false,
+  onRequestEdit,
+  initialFocusCell,
+  onInitialFocusHandled,
 }: {
   value: InteractiveContent;
   onChange?: (value: InteractiveContent) => void;
+  showValidation?: boolean;
+  onRequestEdit?: (cell?: { rowId: string; columnId: string }) => void;
+  initialFocusCell?: { rowId: string; columnId: string } | null;
+  onInitialFocusHandled?: () => void;
 }) {
   const [layout, setLayout] = useState(value.layout),
     [query, setQuery] = useState(""),
     [sort, setSort] = useState<{ column: string; desc: boolean } | null>(null),
     [rowId, setRowId] = useState(value.rows[0]?.id ?? "");
+  const [pendingDeleteColumn, setPendingDeleteColumn] = useState<
+    InteractiveContent["columns"][number] | null
+  >(null);
   const selected = value.rows.find((r) => r.id === rowId) ?? value.rows[0];
   const surface = useRef<HTMLElement>(null);
   const focusRow = useRef<string | null>(null);
@@ -47,6 +65,33 @@ export function InteractiveArtifact({
       focusRow.current = null;
     }
   }, [value.rows]);
+  useLayoutEffect(() => {
+    if (!onChange || !initialFocusCell) return;
+    const field = surface.current?.querySelector<HTMLInputElement>(
+      `[data-row-id="${CSS.escape(initialFocusCell.rowId)}"] [data-column-id="${CSS.escape(initialFocusCell.columnId)}"] input`,
+    );
+    if (field) {
+      field.focus();
+      field.scrollIntoView({ block: "nearest" });
+      onInitialFocusHandled?.();
+    }
+  }, [initialFocusCell, onChange, onInitialFocusHandled]);
+  function cellInvalid(
+    row: InteractiveContent["rows"][number],
+    column: InteractiveContent["columns"][number],
+  ) {
+    if (!showValidation) return false;
+    const cell = row.cells[column.id];
+    if (cell === null || cell === undefined || cell === "") {
+      return column.required;
+    }
+    if (column.type === "number") {
+      return typeof cell !== "number" || Number.isNaN(cell);
+    }
+    if (column.type === "text") return typeof cell !== "string";
+    if (column.type === "boolean") return typeof cell !== "boolean";
+    return false;
+  }
   function addRow() {
     const id = crypto.randomUUID();
     setQuery("");
@@ -83,6 +128,7 @@ export function InteractiveArtifact({
             : String(cell ?? "—")}
         </span>
       );
+    const invalid = cellInvalid(row, column);
     return column.type === "boolean" ? (
       <Checkbox
         unstyled
@@ -93,7 +139,9 @@ export function InteractiveArtifact({
     ) : (
       <Input
         unstyled
+        className={invalid ? "interactive-cell-invalid" : undefined}
         aria-label={`${column.title} ${row.id}`}
+        aria-invalid={invalid || undefined}
         type={column.type === "number" ? "number" : "text"}
         required={column.required}
         value={typeof cell === "string" || typeof cell === "number" ? cell : ""}
@@ -142,7 +190,6 @@ export function InteractiveArtifact({
               aria-pressed={layout === mode}
               onClick={() => {
                 setLayout(mode);
-                onChange?.({ ...value, layout: mode });
               }}
             >
               {mode === "table" ? (
@@ -217,7 +264,15 @@ export function InteractiveArtifact({
             <div className="interactive-field" key={column.id}>
               <Input
                 unstyled
+                className={
+                  showValidation && !column.title.trim()
+                    ? "interactive-cell-invalid"
+                    : undefined
+                }
                 aria-label={`字段名称 ${column.id}`}
+                aria-invalid={
+                  (showValidation && !column.title.trim()) || undefined
+                }
                 value={column.title}
                 onChange={(e) =>
                   onChange({
@@ -252,20 +307,7 @@ export function InteractiveArtifact({
                 unstyled
                 aria-label={`删除字段 ${column.title}`}
                 disabled={value.columns.length === 1}
-                onClick={() =>
-                  onChange({
-                    ...value,
-                    columns: value.columns.filter((c) => c.id !== column.id),
-                    rows: value.rows.map((r) => ({
-                      ...r,
-                      cells: Object.fromEntries(
-                        Object.entries(r.cells).filter(
-                          ([id]) => id !== column.id,
-                        ),
-                      ),
-                    })),
-                  })
-                }
+                onClick={() => setPendingDeleteColumn(column)}
               >
                 <Trash2 />
               </Button>
@@ -301,6 +343,23 @@ export function InteractiveArtifact({
               </Button>
             ))}
           </div>
+          <label className="field interactive-default-layout">
+            默认打开视图
+            <Select
+              unstyled
+              aria-label="默认打开视图"
+              value={value.layout}
+              onChange={(e) => {
+                const next = e.target.value as InteractiveContent["layout"];
+                setLayout(next);
+                onChange({ ...value, layout: next });
+              }}
+            >
+              <option value="table">表格</option>
+              <option value="form">记录</option>
+              <option value="report">统计</option>
+            </Select>
+          </label>
         </details>
       )}
       {layout === "table" && (
@@ -342,7 +401,24 @@ export function InteractiveArtifact({
                 {visible.map((row) => (
                   <tr key={row.id} data-row-id={row.id}>
                     {value.columns.map((c) => (
-                      <td key={c.id}>{cellInput(row, c)}</td>
+                      <td
+                        key={c.id}
+                        data-column-id={c.id}
+                        title={
+                          !onChange && onRequestEdit ? "双击进入编辑" : undefined
+                        }
+                        onDoubleClick={
+                          !onChange && onRequestEdit
+                            ? () =>
+                                onRequestEdit({
+                                  rowId: row.id,
+                                  columnId: c.id,
+                                })
+                            : undefined
+                        }
+                      >
+                        {cellInput(row, c)}
+                      </td>
                     ))}
                     {onChange && (
                       <td>
@@ -436,6 +512,63 @@ export function InteractiveArtifact({
           </p>
         </div>
       )}
+      {onChange && pendingDeleteColumn && (() => {
+        const filledCount = value.rows.filter((r) => {
+          const val = r.cells[pendingDeleteColumn.id];
+          return val !== null && val !== undefined && val !== "";
+        }).length;
+        return (
+          <Dialog
+            open
+            size="sm"
+            onClose={() => setPendingDeleteColumn(null)}
+            aria-labelledby="delete-column-title"
+          >
+            <DialogHeader>
+              <DialogTitle id="delete-column-title">
+                删除字段「{pendingDeleteColumn.title}」？
+              </DialogTitle>
+              <DialogClose onClick={() => setPendingDeleteColumn(null)} />
+            </DialogHeader>
+            <DialogBody>
+              <DialogDescription>
+                {filledCount > 0
+                  ? `当前有 ${filledCount} 条记录包含该字段数据，删除后这些内容将被清空（保存版本前可通过取消编辑恢复）。`
+                  : "该字段当前没有已填数据，确认从表格结构中移除？"}
+              </DialogDescription>
+            </DialogBody>
+            <DialogFooter>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setPendingDeleteColumn(null)}
+              >
+                取消
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={() => {
+                  const deletedId = pendingDeleteColumn.id;
+                  setPendingDeleteColumn(null);
+                  onChange({
+                    ...value,
+                    columns: value.columns.filter((c) => c.id !== deletedId),
+                    rows: value.rows.map((r) => ({
+                      ...r,
+                      cells: Object.fromEntries(
+                        Object.entries(r.cells).filter(([id]) => id !== deletedId),
+                      ),
+                    })),
+                  });
+                }}
+              >
+                确认删除
+              </Button>
+            </DialogFooter>
+          </Dialog>
+        );
+      })()}
     </section>
   );
 }

@@ -104,6 +104,7 @@ export function ObjectCollection({
           (p) =>
             p.id === catalogScope &&
             !p.deletedAt &&
+            !p.archivedAt &&
             (!p.kind || ["project", "desk"].includes(p.kind)),
         )
       ? catalogScope
@@ -200,6 +201,17 @@ export function ObjectCollection({
         <FilePlus2 className="w-3.5 h-3.5" />
         <span>起草文档</span>
       </Button>
+      <Button
+        variant="secondary"
+        size="sm"
+        className="secondary-action"
+        aria-label="直接写文档"
+        title={`手动创建新文档 · ${project.title}`}
+        onClick={onWrite}
+      >
+        <PencilLine className="w-3.5 h-3.5" />
+        <span className="toolbar-action-label">写文档</span>
+      </Button>
       <ComposerOptions
         label="其他内容创作"
         menuLabel="内容创作"
@@ -264,6 +276,7 @@ export function ObjectCollection({
                   .filter(
                     (p) =>
                       !p.deletedAt &&
+                      !p.archivedAt &&
                       (!p.kind || ["project", "desk"].includes(p.kind)),
                   )
                   .map((p) => (

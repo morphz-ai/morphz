@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Workspace } from "../../../packages/core/src/model.js";
 import { contentOwnershipTitle } from "../../../packages/core/src/content.js";
 import {
@@ -40,6 +40,17 @@ export function ContentMetadata({
   const [newProjectTitle, setNewProjectTitle] = useState("");
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const newProjectInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (mode !== "rename") return;
+    requestAnimationFrame(() => renameInputRef.current?.select());
+  }, [mode]);
+  useEffect(() => {
+    if (mode === "move" && projectId === "new") {
+      requestAnimationFrame(() => newProjectInputRef.current?.focus());
+    }
+  }, [mode, projectId]);
   async function save() {
     setBusy(true);
     setError("");
@@ -129,6 +140,7 @@ export function ContentMetadata({
         {mode === "rename" ? (
           <div className="dialog-input-row">
             <Input
+              ref={renameInputRef}
               aria-label="内容名称"
               placeholder="内容名称"
               value={title}
@@ -167,6 +179,7 @@ export function ContentMetadata({
             </label>
             {projectId === "new" && (
               <Input
+                ref={newProjectInputRef}
                 aria-label="新项目名称"
                 placeholder="新项目名称"
                 value={newProjectTitle}

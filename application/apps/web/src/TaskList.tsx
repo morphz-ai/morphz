@@ -20,6 +20,7 @@ import {
   type Workspace,
   type TaskContent,
 } from "../../../packages/core/src/model.js";
+import { contentOwnershipTitle } from "../../../packages/core/src/content.js";
 import type { WorkspaceClient } from "./client.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import {
@@ -32,6 +33,8 @@ import { TaskRunPanel } from "./TaskRunPanel.js";
 import { taskPresentation } from "../../../packages/core/src/task-runtime.js";
 import {
   localDay,
+  nextLocalDay,
+  targetDueDateForGroup,
   taskGroups,
   taskOwners,
   taskStates,
@@ -94,6 +97,11 @@ export function TaskList({
     completed: boolean;
   } | null>(null);
   const undoButton = useRef<HTMLButtonElement>(null);
+  const quickInputRef = useRef<HTMLInputElement>(null);
+  const [quickTitle, setQuickTitle] = useState("");
+  const [quickProjectId, setQuickProjectId] = useState("");
+  const [quickBusy, setQuickBusy] = useState(false);
+  const [quickFocused, setQuickFocused] = useState(false);
   const listRoot = useRef<HTMLElement>(null);
   const pendingBoardFocus = useRef<{
     id: string;
@@ -205,10 +213,6 @@ export function TaskList({
         errors: errors as Record<string, string>,
       }),
   });
-  const visibleIds = new Set(
-    dateGroups.flatMap((g) => g.tasks.map((a) => a.id)),
-  );
-  const tasks = orderedTasks(state).filter((a) => visibleIds.has(a.id));
   const presented = (a: TaskArtifact) =>
     taskPresentation(
       a.content,
@@ -216,6 +220,42 @@ export function TaskList({
         "human",
       client.boot!.taskRuns[a.id],
     );
+  const boardGroups =
+    board && options.status === "open"
+      ? taskGroups(
+          state,
+          client.boot!.principalId,
+          { ...options, status: "all" },
+          today,
+          client.boot!.taskRuns,
+        )
+      : dateGroups;
+  const visibleIds = new Set(
+    boardGroups
+      .flatMap((g) => g.tasks)
+      .filter((a) =>
+        board && options.status === "open"
+          ? presented(a).state !== "cancelled"
+          : true,
+      )
+      .map((a) => a.id),
+  );
+  const tasks = orderedTasks(state).filter((a) => visibleIds.has(a.id));
+  const quickProjects = state.projects.filter(
+    (p) =>
+      p.members.includes(client.boot!.principalId) &&
+      !p.deletedAt &&
+      !p.archivedAt &&
+      (!p.kind || ["project", "desk"].includes(p.kind)),
+  );
+  const resolvedQuickProjectId =
+    options.projectId && quickProjects.some((p) => p.id === options.projectId)
+      ? options.projectId
+      : quickProjectId && quickProjects.some((p) => p.id === quickProjectId)
+        ? quickProjectId
+        : (quickProjects.find((p) => p.kind === "desk")?.id ??
+          quickProjects[0]?.id ??
+          "");
   const columns = [
     { label: "待处理", status: "planned" },
     { label: "进行中", status: "active" },
@@ -262,21 +302,48 @@ export function TaskList({
     target: TaskArtifact | undefined,
     after = false,
     status?: TaskContent["execution"],
+    targetGroupLabel?: string,
   ) {
     if (pending.current || edit.busy) return;
-    if (
-      !board &&
-      target &&
-      !groups.some(
-        (g) =>
-          g.tasks.some((t) => t.id === source.id) &&
-          g.tasks.some((t) => t.id === target.id),
-      )
-    ) {
-      setError(
-        "清单按截止日期分组，请在同组内调整顺序；移动到其他日期组请修改截止日期。",
+    if (!board) {
+      const sourceGroup = groups.find((g) =>
+        g.tasks.some((t) => t.id === source.id),
       );
-      return;
+      const destLabel =
+        targetGroupLabel ??
+        (target
+          ? groups.find((g) => g.tasks.some((t) => t.id === target.id))?.label
+          : undefined);
+      if (destLabel && sourceGroup && destLabel !== sourceGroup.label) {
+        if (["completed", "cancelled"].includes(presented(source).state)) {
+          setError("已完成或已取消的事项不会按截止日期分组；请先调整状态。");
+          return;
+        }
+        const nextDue = targetDueDateForGroup(destLabel, today);
+        if (nextDue === undefined) {
+          setError(
+            `不能拖入「${destLabel}」分组；请直接修改截止日期或状态。`,
+          );
+          return;
+        }
+        pending.current = true;
+        setBusy(true);
+        setError("");
+        try {
+          await client.execute({
+            type: "arrange-task",
+            taskId: source.id,
+            expectedRevision: source.revision,
+            changes: { dueDate: nextDue },
+          });
+        } catch (e) {
+          setError(e instanceof Error ? e.message : "截止日期未保存。");
+        } finally {
+          pending.current = false;
+          setBusy(false);
+        }
+        return;
+      }
     }
     const move =
       status && status !== presented(source).state
@@ -345,6 +412,43 @@ export function TaskList({
     } finally {
       pending.current = false;
       setBusy(false);
+    }
+  }
+  async function createQuickTask() {
+    const title = quickTitle.trim();
+    if (!title || quickBusy || !resolvedQuickProjectId || !client.online) return;
+    setQuickBusy(true);
+    setError("");
+    try {
+      await client.execute({
+        type: "create-artifact",
+        projectId: resolvedQuickProjectId,
+        title,
+        content: {
+          kind: "task",
+          description: "",
+          assigneeId: client.boot!.actantId,
+          model: null,
+          reasoningEffort: null,
+          priority: "normal",
+          assignment: "proposed",
+          execution: "planned",
+          delivery: "none",
+          dueDate: null,
+          notBefore: null,
+          everySeconds: null,
+          runRequested: 0,
+          dependsOnIds: [],
+          watchSourceIds: [],
+          resultIds: [],
+        },
+      });
+      setQuickTitle("");
+      requestAnimationFrame(() => quickInputRef.current?.focus());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "快速创建事项失败。");
+    } finally {
+      setQuickBusy(false);
     }
   }
   async function complete(
@@ -600,6 +704,57 @@ export function TaskList({
           </Button>
         </div>
       )}
+      {quickProjects.length > 0 && (
+        <form
+          className="task-quick-add"
+          aria-label="快速新建事项"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void createQuickTask();
+          }}
+        >
+          <Input
+            ref={quickInputRef}
+            aria-label="快速新建事项标题"
+            placeholder="快速添加我的事项，按 Enter 创建…"
+            maxLength={180}
+            value={quickTitle}
+            disabled={quickBusy || !client.online}
+            onFocus={() => setQuickFocused(true)}
+            onChange={(e) => setQuickTitle(e.target.value)}
+          />
+          {(quickTitle.trim() || quickFocused) &&
+            !options.projectId &&
+            quickProjects.length > 1 && (
+              <Select
+                aria-label="快速新建归属项目"
+                value={resolvedQuickProjectId}
+                disabled={quickBusy || !client.online}
+                onChange={(e) => setQuickProjectId(e.target.value)}
+              >
+                {quickProjects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {contentOwnershipTitle(p)}
+                  </option>
+                ))}
+              </Select>
+            )}
+          <Button
+            type="submit"
+            variant="secondary"
+            size="sm"
+            className="secondary-action"
+            disabled={
+              quickBusy ||
+              !quickTitle.trim() ||
+              !resolvedQuickProjectId ||
+              !client.online
+            }
+          >
+            {quickBusy ? "创建中…" : "添加"}
+          </Button>
+        </form>
+      )}
       <div className={board ? "task-board-columns" : "task-list-groups"}>
         {groups.map((group) => (
           <section
@@ -608,7 +763,10 @@ export function TaskList({
             aria-label={group.label}
             data-task-state={group.status ?? ""}
             data-task-group={group.label}
-            data-drop-target={!!dragging && board}
+            data-drop-target={
+              !!dragging &&
+              (board || targetDueDateForGroup(group.label, today) !== undefined)
+            }
             onDragOver={(e) => {
               if (dragging) {
                 e.preventDefault();
@@ -623,6 +781,7 @@ export function TaskList({
                   group.tasks.filter((a) => a.id !== dragging.id).at(-1),
                   true,
                   group.status ?? undefined,
+                  group.label,
                 );
               setDragging(null);
             }}
@@ -747,6 +906,7 @@ export function TaskList({
                               e.currentTarget.getBoundingClientRect().height /
                                 2,
                           group.status ?? undefined,
+                          group.label,
                         );
                       setDragging(null);
                     }}
@@ -760,7 +920,7 @@ export function TaskList({
                           ? own
                             ? "拖动排序或移到其他状态列；按 ↑ / ↓ 调序，按 ← / → 切换状态列"
                             : "同列拖动排序；执行状态由 Morphz 更新"
-                          : "同一日期组内拖动排序；按 ↑ / ↓ 调整顺序"
+                          : "同组拖动排序，或拖到其他日期组调整截止日期；按 ↑ / ↓ 调序"
                       }
                       disabled={busy || edit.busy || !client.online}
                       style={{ touchAction: "none" }}
@@ -809,8 +969,9 @@ export function TaskList({
                         const column =
                           hit?.closest<HTMLElement>("[data-task-group]");
                         if (!column) return;
+                        const destGroupLabel = column.dataset.taskGroup;
                         const destination = groups.find(
-                          (g) => g.label === column.dataset.taskGroup,
+                          (g) => g.label === destGroupLabel,
                         );
                         const target = row
                           ? tasks.find((t) => t.id === row.dataset.taskId)
@@ -827,6 +988,7 @@ export function TaskList({
                                   row.getBoundingClientRect().height / 2
                             : true,
                           destination?.status ?? undefined,
+                          destGroupLabel,
                         );
                       }}
                       onPointerCancel={() => {
@@ -1062,6 +1224,44 @@ export function TaskList({
           </section>
         ))}
       </div>
+      {dragging &&
+        !board &&
+        !["completed", "cancelled"].includes(presented(dragging).state) &&
+        (["今天到期", "之后到期", "未设截止日期"] as const).some(
+          (label) => !groups.some((g) => g.label === label),
+        ) && (
+          <div className="task-date-drop-dock" aria-label="拖放调整截止日期">
+            {(["今天到期", "之后到期", "未设截止日期"] as const)
+              .filter((label) => !groups.some((g) => g.label === label))
+              .map((label) => (
+                <div
+                  key={label}
+                  className="task-date-drop-target"
+                  data-task-group={label}
+                  data-drop-target="true"
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (dragging)
+                      void reorder(dragging, undefined, true, undefined, label);
+                    setDragging(null);
+                  }}
+                >
+                  <span>移至「{label}」</span>
+                  <small>
+                    {label === "今天到期"
+                      ? today
+                      : label === "之后到期"
+                        ? nextLocalDay(today)
+                        : "清除截止日期"}
+                  </small>
+                </div>
+              ))}
+          </div>
+        )}
       {!count && (
         <EmptyState
           className="empty-state mt-4"

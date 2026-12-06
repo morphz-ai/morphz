@@ -40,6 +40,22 @@ export const defaultTaskList: TaskListOptions = {
 export function localDay(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
+export function nextLocalDay(day: string) {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!parts) return localDay(new Date(Date.now() + 86400000));
+  const date = new Date(
+    Number(parts[1]),
+    Number(parts[2]) - 1,
+    Number(parts[3]) + 1,
+  );
+  return localDay(date);
+}
+export function targetDueDateForGroup(label: string, today: string) {
+  if (label === "今天到期") return today;
+  if (label === "之后到期") return nextLocalDay(today);
+  if (label === "未设截止日期") return null;
+  return undefined;
+}
 export function taskListOptions(
   value?: Partial<TaskListOptions>,
 ): TaskListOptions {
@@ -128,13 +144,13 @@ export function taskGroups(
     }))
     .filter((g) => g.tasks.length);
 }
-export function taskStatusLabel(value: TaskContent, human: boolean) {
+export function taskStatusLabel(value: TaskContent, _human: boolean) {
   if (value.execution === "completed") return "已完成";
   if (value.execution === "cancelled") return "已取消";
   if (value.assignment === "declined") return "待重新安排";
   if (value.assignment === "proposed") return "待接受";
   return {
-    planned: human ? "待处理" : "已计划",
+    planned: "待处理",
     active: "进行中",
     waiting: "等待",
   }[value.execution];

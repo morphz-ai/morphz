@@ -102,13 +102,14 @@ export function Tooltip({
     <>
       {cloneElement(children, {
         // Avoid two competing hints; aria-label remains the actual action name.
-        title: undefined,
+        title: label ? undefined : props.title,
         "aria-describedby":
-          [props["aria-describedby"], anchor && id].filter(Boolean).join(" ") ||
-          undefined,
+          [props["aria-describedby"], anchor && label && id]
+            .filter(Boolean)
+            .join(" ") || undefined,
         onPointerEnter: (event) => {
           props.onPointerEnter?.(event);
-          if (event.pointerType === "touch") return;
+          if (!label || event.pointerType === "touch") return;
           clearTimers();
           const target = event.currentTarget;
           if (anchor) setAnchor(target);
@@ -120,6 +121,7 @@ export function Tooltip({
         },
         onFocus: (event) => {
           props.onFocus?.(event);
+          if (!label) return;
           keyboardFocus.current = event.currentTarget.matches(":focus-visible");
           if (keyboardFocus.current) {
             clearTimers();
@@ -140,7 +142,7 @@ export function Tooltip({
           props.onClick?.(event);
         },
       })}
-      {anchor && (
+      {anchor && !!label && (
         <span
           ref={hint}
           id={id}

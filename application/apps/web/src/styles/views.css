@@ -14211,4 +14211,171 @@ button.needs-input::before,
     padding-right: 0.5rem;
   }
 }
+
+/* Batch 3: Task quick add & date drop dock, relation suggestions,
+   version history banner, Markdown split/preview, conflict diff, interactive validation */
+.task-quick-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  min-width: 0;
+  max-width: 100%;
+}
+.task-quick-add input {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.task-quick-add select {
+  max-width: 180px;
+}
+.task-date-drop-dock {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.task-date-drop-target {
+  flex: 1 1 140px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  border: 1px dashed var(--studio-border-strong);
+  background: var(--studio-surface-subtle);
+  color: var(--studio-ink);
+  font-size: var(--text-sm);
+}
+.task-date-drop-target small {
+  color: var(--studio-muted);
+}
+.relation-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+}
+.relation-suggestions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--studio-border);
+  background: var(--studio-surface-subtle);
+  color: var(--studio-ink);
+  font-size: var(--text-sm);
+}
+.relation-suggestions button:hover:not(:disabled) {
+  background: var(--studio-hover);
+  border-color: var(--studio-border-strong);
+}
+.version-history-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid color-mix(in oklab, var(--studio-accent) 28%, transparent);
+  background: var(--studio-accent-soft);
+  color: var(--studio-ink);
+  font-size: var(--text-sm);
+}
+.document-editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.document-editor-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--studio-muted);
+}
+.document-editor-workspace.document-editor-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+@media (max-width: 900px) {
+  .document-editor-workspace.document-editor-split {
+    grid-template-columns: 1fr;
+  }
+}
+.document-editor-preview {
+  min-height: 220px;
+  padding: 12px 14px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--studio-border);
+  background: var(--studio-surface);
+  overflow-wrap: anywhere;
+}
+.conflict-diff {
+  margin-top: 8px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--studio-border);
+  background: var(--studio-canvas);
+  max-height: 280px;
+  overflow: auto;
+  font-size: var(--text-sm);
+}
+.conflict-diff-meta {
+  margin: 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--studio-border);
+  color: var(--studio-muted);
+  font-size: var(--text-xs);
+}
+.conflict-diff-line {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 6px;
+  padding: 2px 10px;
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.conflict-diff-line.added {
+  background: color-mix(in oklab, var(--studio-success-ink) 12%, transparent);
+  color: var(--studio-ink);
+}
+.conflict-diff-line.removed {
+  background: color-mix(in oklab, var(--studio-danger) 12%, transparent);
+  color: var(--studio-ink);
+}
+.conflict-diff-line.context {
+  color: var(--studio-muted);
+}
+.interactive-cell-invalid {
+  border-color: var(--studio-danger) !important;
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--studio-danger) 20%, transparent);
+}
+.interactive-default-layout {
+  margin-top: 8px;
+  max-width: 240px;
+}
+.draft-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+.draft-title-field {
+  flex: 2 1 220px;
+  min-width: 0;
+}
+.draft-project-field {
+  flex: 1 1 160px;
+  min-width: 0;
+}
 }

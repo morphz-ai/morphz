@@ -5,7 +5,7 @@ import { ObjectRelations } from "./ObjectRelations.js";
 import { createPortal } from "react-dom";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import { ModelPicker } from "./ModelPicker.js";
-import { Check, Pencil, X, History, Volume2, Copy, LoaderCircle } from "lucide-react";
+import { Check, Pencil, X, History, Volume2, Copy, LoaderCircle, RotateCcw } from "lucide-react";
 import {
   contentSchema,
   type Artifact,
@@ -26,8 +26,15 @@ import { BrowserHost } from "./BrowserHost.js";
 import { InteractiveArtifact } from "./InteractiveArtifact.js";
 import type { PlatformContent } from "./platform-client.js";
 import type { ArtifactVersionMetadata } from "./data/artifact-version-reads.js";
-import { interactiveDraftSchema } from "../../../packages/core/src/interactive.js";
+import {
+  interactiveDraftSchema,
+  interactiveSchema,
+} from "../../../packages/core/src/interactive.js";
 import { ReadAloudDialog } from "./SpeechDialog.js";
+import {
+  computeLineDiff,
+  formatArtifactComparable,
+} from "./conflict-diff.js";
 import { contentText } from "../../../packages/core/src/retrieval.js";
 import { ObjectIcon, kindLabel } from "./ui/ObjectIcon.js";
 export { ObjectIcon, kindLabel } from "./ui/ObjectIcon.js";
@@ -98,8 +105,14 @@ export function ArtifactEditor({
     [history, setHistory] = useState<number | null>(initialRevision ?? null),
     [error, setError] = useState("");
   const [confirmAction, setConfirmAction] = useState<
-    null | "discard" | "conflict-apply"
+    null | "discard" | "conflict-apply" | "restore"
   >(null);
+  const [docView, setDocView] = useState<"edit" | "split" | "preview">("edit");
+  const [showValidation, setShowValidation] = useState(false);
+  const [pendingInteractiveCell, setPendingInteractiveCell] = useState<{
+    rowId: string;
+    columnId: string;
+  } | null>(null);
   const [reading, setReading] = useState<{
     text: string;
     revision: number;
@@ -232,6 +245,11 @@ export function ArtifactEditor({
   }, [dirty]);
   function update(value: Draft | null) {
     setDraft(value);
+    if (!value) {
+      setShowValidation(false);
+      setDocView("edit");
+      setPendingInteractiveCell(null);
+    }
     try {
       writeLocal(key, value);
     } catch {
@@ -240,6 +258,8 @@ export function ArtifactEditor({
   }
   function start() {
     setHistory(null);
+    setShowValidation(false);
+    setDocView("edit");
     update({
       title: artifact.title,
       content: structuredClone(artifact.content),
@@ -251,6 +271,19 @@ export function ArtifactEditor({
   }
   async function save() {
     if (!draft || saving) return;
+    if (draft.content.kind === "interactive") {
+      const parsed = interactiveSchema.safeParse(draft.content);
+      if (!parsed.success) {
+        setShowValidation(true);
+        setError(parsed.error.issues[0]?.message ?? "请补全必填字段后再保存。");
+        requestAnimationFrame(() =>
+          paper.current
+            ?.querySelector<HTMLElement>('[aria-invalid="true"]')
+            ?.focus(),
+        );
+        return;
+      }
+    }
     setSaving(true);
     setError("");
     try {
@@ -266,6 +299,37 @@ export function ArtifactEditor({
       update(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "保存失败。");
+    } finally {
+      setSaving(false);
+    }
+  }
+  const canRestoreOld =
+    !!old &&
+    !draft &&
+    artifact.source?.mode !== "linked" &&
+    !(
+      artifact.content.kind === "document" && artifact.content.understanding
+    ) &&
+    ["document", "image", "interactive", "task"].includes(old.content.kind);
+  async function restoreOldVersion() {
+    if (!old || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      await client.execute({
+        type: "revise-artifact",
+        artifactId: artifact.id,
+        expectedRevision: artifact.revision,
+        title: old.title,
+        content: structuredClone(old.content),
+      });
+      setConfirmAction(null);
+      setHistory(null);
+      onNotice(`已恢复 v${old.revision} 为 v${artifact.revision + 1}`);
+      onOpen(artifact.id);
+    } catch (e) {
+      setConfirmAction(null);
+      setError(e instanceof Error ? e.message : "恢复版本失败。");
     } finally {
       setSaving(false);
     }
@@ -549,13 +613,50 @@ export function ArtifactEditor({
           </p>
           <details>
             <summary>对照最新内容</summary>
-            <pre>
-              {artifact.title +
-                "\n\n" +
-                (artifact.content.kind === "document"
-                  ? artifact.content.markdown
-                  : JSON.stringify(artifact.content, null, 2))}
-            </pre>
+            {(() => {
+              const titleChanged = draft.title !== artifact.title;
+              const diff = computeLineDiff(
+                formatArtifactComparable(artifact.title, artifact.content),
+                formatArtifactComparable(draft.title, draft.content),
+              );
+              return (
+                <div className="conflict-diff" aria-label="版本差异对照">
+                  <p className="conflict-diff-meta">
+                    最新 v{artifact.revision} 对照当前草稿（基于 v
+                    {draft.baseRevision}）：+{diff.added} / -{diff.removed} 行
+                    {titleChanged ? " · 标题有变化" : ""}
+                    {diff.truncated ? " · 长文档简化块对照" : ""}
+                  </p>
+                  {titleChanged && (
+                    <>
+                      <div className="conflict-diff-line removed">
+                        <span>-</span>
+                        <code>标题：{artifact.title}</code>
+                      </div>
+                      <div className="conflict-diff-line added">
+                        <span>+</span>
+                        <code>标题：{draft.title}</code>
+                      </div>
+                    </>
+                  )}
+                  {diff.lines.map((line, index) => (
+                    <div
+                      key={index}
+                      className={`conflict-diff-line ${line.kind}`}
+                    >
+                      <span>
+                        {line.kind === "added"
+                          ? "+"
+                          : line.kind === "removed"
+                            ? "-"
+                            : " "}
+                      </span>
+                      <code>{line.text || " "}</code>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
           </details>
           <div className="conflict-banner-actions">
             <Button
@@ -596,6 +697,25 @@ export function ArtifactEditor({
           <ObjectIcon kind={artifact.content.kind} />
           {state.projects.find((p) => p.id === artifact.projectId)?.title}
         </div>
+        {old && !draft && (
+          <div className="version-history-banner" role="status">
+            <span>
+              正在查看历史版本 v{old.revision}（当前最新为 v{artifact.revision}）
+            </span>
+            {canRestoreOld && (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="secondary-action"
+                disabled={saving}
+                onClick={() => setConfirmAction("restore")}
+              >
+                <RotateCcw />
+                恢复此版本
+              </Button>
+            )}
+          </div>
+        )}
         {draft ? (
           <label className="field">
             标题
@@ -638,18 +758,57 @@ export function ArtifactEditor({
           </details>
         )}
         {draft?.content.kind === "document" ? (
-          <label className="field">
-            正文 · Markdown
-            <Textarea
-              unstyled
-              className="document-editor"
-              aria-label="文档正文"
-              value={draft.content.markdown}
-              onChange={(e) =>
-                content({ kind: "document", markdown: e.target.value })
-              }
-            />
-          </label>
+          <div className="document-editor-field">
+            <div className="document-editor-header">
+              <span>正文 · Markdown</span>
+              <div
+                className="filter-tabs document-editor-modes"
+                role="group"
+                aria-label="编辑器视图"
+              >
+                {(["edit", "split", "preview"] as const).map((mode) => (
+                  <Button
+                    unstyled
+                    key={mode}
+                    aria-pressed={docView === mode}
+                    onClick={() => setDocView(mode)}
+                  >
+                    {{ edit: "编辑", split: "分栏", preview: "预览" }[mode]}
+                  </Button>
+                ))}
+              </div>
+            </div>
+            <div
+              className={`document-editor-workspace${docView === "split" ? " document-editor-split" : ""}`}
+            >
+              {docView !== "preview" && (
+                <Textarea
+                  unstyled
+                  className="document-editor"
+                  aria-label="文档正文"
+                  value={draft.content.markdown}
+                  onChange={(e) =>
+                    content({ kind: "document", markdown: e.target.value })
+                  }
+                />
+              )}
+              {docView !== "edit" && (
+                <div
+                  className="document-body document-editor-preview"
+                  aria-label="Markdown 预览"
+                >
+                  <SafeMarkdown
+                    state={state}
+                    catalog={client.contentCatalog}
+                    onOpen={onOpen}
+                    documentTitle={draft.title || shown.title}
+                  >
+                    {draft.content.markdown || "尚未填写正文。"}
+                  </SafeMarkdown>
+                </div>
+              )}
+            </div>
+          </div>
         ) : shown.content.kind === "document" ? (
           <>
             <div
@@ -720,6 +879,17 @@ export function ArtifactEditor({
                 : shown.content
             }
             onChange={draft ? content : undefined}
+            showValidation={showValidation}
+            onRequestEdit={
+              !draft && !old && artifact.source?.mode !== "linked"
+                ? (cell) => {
+                    setPendingInteractiveCell(cell ?? null);
+                    start();
+                  }
+                : undefined
+            }
+            initialFocusCell={draft ? pendingInteractiveCell : null}
+            onInitialFocusHandled={() => setPendingInteractiveCell(null)}
           />
         )}
         {shown.content.kind === "website" &&
@@ -895,7 +1065,9 @@ export function ArtifactEditor({
             <DialogTitle id="artifact-confirm-title">
               {confirmAction === "discard"
                 ? "放弃尚未保存的草稿？"
-                : "基于最新版本继续使用草稿？"}
+                : confirmAction === "restore"
+                  ? `恢复历史版本 v${old?.revision}？`
+                  : "基于最新版本继续使用草稿？"}
             </DialogTitle>
             <DialogClose
               disabled={saving}
@@ -906,16 +1078,23 @@ export function ArtifactEditor({
             <DialogDescription>
               {confirmAction === "discard"
                 ? `当前编辑内容尚未保存，放弃后将恢复到已保存的 v${artifact.revision}。`
-                : `请确认已对照 v${artifact.revision} 的最新内容。确认后，你可以将当前草稿保存为下一个版本。`}
+                : confirmAction === "restore"
+                  ? `将使用 v${old?.revision} 的标题和内容创建新版本 v${artifact.revision + 1}，原有历史记录不会被删除。`
+                  : `请确认已对照 v${artifact.revision} 的最新内容。确认后，你可以将当前草稿保存为下一个版本。`}
             </DialogDescription>
           </DialogBody>
           <DialogFooter>
             <Button
               variant="secondary"
               size="sm"
+              disabled={saving}
               onClick={() => setConfirmAction(null)}
             >
-              {confirmAction === "discard" ? "继续编辑" : "再对照一下"}
+              {confirmAction === "discard"
+                ? "继续编辑"
+                : confirmAction === "restore"
+                  ? "取消"
+                  : "再对照一下"}
             </Button>
             {confirmAction === "discard" ? (
               <Button
@@ -929,6 +1108,15 @@ export function ArtifactEditor({
                 }}
               >
                 放弃草稿
+              </Button>
+            ) : confirmAction === "restore" ? (
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={saving}
+                onClick={() => void restoreOldVersion()}
+              >
+                {saving ? "恢复中…" : "确认恢复"}
               </Button>
             ) : (
               <Button
@@ -1072,7 +1260,7 @@ export function TaskFields({
             })
           }
         >
-          <option value="planned">已计划</option>
+          <option value="planned">待处理</option>
           <option value="active">进行中</option>
           <option value="waiting">等待</option>
           <option value="completed">已完成</option>

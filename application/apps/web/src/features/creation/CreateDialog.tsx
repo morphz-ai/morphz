@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
+import type { Workspace } from "../../../../../packages/core/src/model.js";
+import { contentOwnershipTitle } from "../../../../../packages/core/src/content.js";
 import type { WorkspaceClient } from "../../client.js";
 import { scopedStorage, draftKey } from "../../local-preferences.js";
 import {
@@ -10,12 +12,14 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  Select,
   Textarea,
 } from "../../components/ui/index.js";
 
 export function CreateDialog({
   kind,
   projectId,
+  projects,
   client,
   onClose,
   onCreated,
@@ -24,9 +28,10 @@ export function CreateDialog({
 }: {
   kind: "document" | "project";
   projectId: string;
+  projects?: Workspace["projects"];
   client: Pick<WorkspaceClient, "execute">;
   onClose: () => void;
-  onCreated: (id: string, kind: string) => void;
+  onCreated: (id: string, kind: string, targetProjectId?: string) => void;
   prepareCreated?: () => (id: string, kind: string) => void;
   toolbarTarget?: HTMLElement | null;
 }) {
@@ -38,14 +43,33 @@ export function CreateDialog({
       alive.current = false;
     };
   }, []);
+  const eligibleProjects = (projects ?? []).filter(
+    (p) =>
+      p.id === projectId ||
+      (!p.archivedAt &&
+        !p.deletedAt &&
+        ["project", "desk"].includes(p.kind ?? "project")),
+  );
   const draftId = draftKey("create-document:" + projectId);
   const cached =
     kind === "document"
-      ? storage.readLocal<{ title: string; markdown: string }>(draftId, {
+      ? storage.readLocal<{
+          title: string;
+          markdown: string;
+          projectId?: string;
+        }>(draftId, {
           title: "",
           markdown: "",
         })
       : { title: "", markdown: "" };
+  const [targetProjectId, setTargetProjectId] = useState(() =>
+    cached.projectId && eligibleProjects.some((p) => p.id === cached.projectId)
+      ? cached.projectId
+      : projectId,
+  );
+  const resolvedProjectId = eligibleProjects.some((p) => p.id === targetProjectId)
+    ? targetProjectId
+    : projectId;
   const [title, setTitle] = useState(cached.title),
     [markdown, setMarkdown] = useState(cached.markdown),
     [busy, setBusy] = useState(false),
@@ -53,25 +77,30 @@ export function CreateDialog({
   useEffect(() => {
     if (kind === "document") {
       try {
-        storage.writeLocal(draftId, { title, markdown });
+        storage.writeLocal(draftId, {
+          title,
+          markdown,
+          projectId: resolvedProjectId,
+        });
       } catch {
         setError("草稿未能保存，请保留当前页面。\n");
       }
     }
-  }, [title, markdown, kind, draftId, storage]);
+  }, [title, markdown, resolvedProjectId, kind, draftId, storage]);
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!title.trim() || busy) return;
     setBusy(true);
     setError("");
     const created = prepareCreated?.();
+    const submitProjectId = resolvedProjectId;
     try {
       const result = await client.execute(
         kind === "project"
           ? { type: "create-project", title }
           : {
               type: "create-artifact",
-              projectId,
+              projectId: submitProjectId,
               title,
               content: { kind: "document", markdown },
             },
@@ -84,7 +113,7 @@ export function CreateDialog({
         }
       }
       created?.(result.entityId, kind);
-      if (alive.current) onCreated(result.entityId, kind);
+      if (alive.current) onCreated(result.entityId, kind, submitProjectId);
     } catch (e) {
       if (alive.current)
         setError(e instanceof Error ? e.message : "创建失败。");
@@ -109,8 +138,8 @@ export function CreateDialog({
         ? toolbarTarget && createPortal(heading, toolbarTarget)
         : heading}
       {kind === "document" ? (
-        <div>
-          <label className="field">
+        <div className="draft-meta-row">
+          <label className="field draft-title-field">
             标题
             <Input
               unstyled
@@ -122,6 +151,24 @@ export function CreateDialog({
               required
             />
           </label>
+          {eligibleProjects.length > 1 && (
+            <label className="field draft-project-field">
+              归属项目
+              <Select
+                unstyled
+                aria-label="文档归属项目"
+                value={resolvedProjectId}
+                disabled={busy}
+                onChange={(e) => setTargetProjectId(e.target.value)}
+              >
+                {eligibleProjects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {contentOwnershipTitle(p)}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          )}
         </div>
       ) : (
         <div className="dialog-input-row">
@@ -146,7 +193,7 @@ export function CreateDialog({
             aria-label="新文档正文"
             value={markdown}
             onChange={(e) => setMarkdown(e.target.value)}
-            rows={8}
+            rows={eligibleProjects.length > 1 ? 6 : 8}
             placeholder="开始写作…"
           />
         </label>

@@ -2622,12 +2622,11 @@ function WorkspaceApp({
       )}
     </Button>
   );
-  const sendButton =
-    sendDisabled && sendDisabledReason ? (
-      sendButtonControl
-    ) : (
-      <Tooltip label={sendButtonLabel}>{sendButtonControl}</Tooltip>
-    );
+  const sendButton = (
+    <Tooltip label={sendDisabled && sendDisabledReason ? "" : sendButtonLabel}>
+      {sendButtonControl}
+    </Tooltip>
+  );
   const presence = subjectLogoState(
     client.boot!.runtime,
     client.online,
@@ -3176,11 +3175,12 @@ function WorkspaceApp({
                   kind="document"
                   toolbarTarget={detailToolbarTarget}
                   projectId={project.id}
+                  projects={state.projects}
                   client={client}
                   onClose={() => setCreating(null)}
-                  onCreated={(id) => {
+                  onCreated={(id, _kind, targetProjectId) => {
                     setCreating(null);
-                    void openObject(project.id, id);
+                    void openObject(targetProjectId ?? project.id, id);
                   }}
                 />
               )}
@@ -3292,7 +3292,29 @@ function WorkspaceApp({
                       artifact={artifact}
                       state={state}
                       client={client}
-                      onOpen={openUser}
+                      onOpen={(id, revision) => {
+                        if (
+                          id === artifact.id &&
+                          revision === undefined &&
+                          artifact.content.kind === "task" &&
+                          artifact.content.resultIds.length > 1 &&
+                          !document.activeElement?.closest(".version-controls")
+                        ) {
+                          const resultsSection =
+                            document.querySelector<HTMLElement>(".task-results");
+                          if (resultsSection) {
+                            resultsSection.scrollIntoView({
+                              behavior: "smooth",
+                              block: "center",
+                            });
+                            resultsSection
+                              .querySelector<HTMLButtonElement>("button:not(:disabled)")
+                              ?.focus();
+                            return;
+                          }
+                        }
+                        return openUser(id, revision);
+                      }}
                       onNotice={setNotice}
                       onTaskInput={(result) => {
                         setDraft(contextKey, {
