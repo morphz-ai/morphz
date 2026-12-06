@@ -2,9 +2,8 @@
 
 ## Supported versions
 
-Morphz 0.1 is a Developer Preview. Security fixes are provided for the latest published release
-and the current `main` branch. Older preview builds may require an upgrade before a fix can be
-applied.
+Security fixes are provided for the latest published release and the current `main` branch. Older
+releases may require an upgrade before a fix can be applied.
 
 ## Reporting a vulnerability
 

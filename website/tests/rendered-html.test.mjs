@@ -122,17 +122,38 @@ test("renders the finished Chinese and English home pages", async () => {
 });
 
 test("both READMEs link to the localized homepage film with its matching poster", async () => {
-  for (const [file, href, label] of [
-    ["README.md", "https://morphz.ai/en/#demo", "Watch the film · 1:17"],
-    ["README.zh-CN.md", "https://morphz.ai/#demo", "观看宣传片 · 1:17"],
+  for (const [file, href, labels, posterPattern] of [
+    [
+      "README.md",
+      "https://morphz.ai/en/#demo",
+      ["Watch the technical explainer · 3:04", "Watch the runtime film · 1:17"],
+      /website\/public\/video\/morphz-structured-context-en-20261026-v6\.jpg/,
+    ],
+    [
+      "README.zh-CN.md",
+      "https://morphz.ai/#demo",
+      ["观看技术原理解析 · 3:04", "观看真实运行实录 · 1:17"],
+      /website\/public\/video\/morphz-structured-context-zh-20261026-v6\.jpg/,
+    ],
   ]) {
     const text = await readFile(new URL(`../../${file}`, import.meta.url), "utf8");
     assert.ok(text.includes(`href="${href}"`));
-    assert.ok(text.includes(label));
-    assert.match(text, /website\/public\/video\/morphz-live-demo-poster-v1\.jpg/);
-    assert.doesNotMatch(text, /74 seconds|74 秒|morphz-concept-demo/);
+    for (const label of labels) {
+      assert.ok(text.includes(label));
+    }
+    assert.match(text, posterPattern);
+    assert.doesNotMatch(
+      text,
+      /Developer Preview|开发者预览|S-Expression Cognitive Machine|S 表达式认知机|74 seconds|74 秒|morphz-concept-demo/i,
+    );
   }
-  for (const file of ["morphz-live-demo-en-v1.mp4", "morphz-live-demo-poster-v1.jpg", "morphz-live-demo-en-v1.vtt"]) {
+  for (const file of [
+    "morphz-structured-context-en-20261026-v6.jpg",
+    "morphz-structured-context-zh-20261026-v6.jpg",
+    "morphz-live-demo-en-v1.mp4",
+    "morphz-live-demo-poster-v1.jpg",
+    "morphz-live-demo-en-v1.vtt",
+  ]) {
     assert.ok((await stat(new URL(`../public/video/${file}`, import.meta.url))).size > 0);
   }
   const captions = await readFile(new URL("../public/video/morphz-live-demo-en-v1.vtt", import.meta.url), "utf8");
