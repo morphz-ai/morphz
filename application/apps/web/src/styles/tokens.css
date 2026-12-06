@@ -75,10 +75,12 @@
 /* =========================================================================
    macOS Studio Palette (--studio-* namespace prevents Shadow DOM cycles)
    ========================================================================= */
+:root,
 .app,
 .startup,
 .connection-screen,
-.selection-actions {
+.selection-actions,
+.reader-selection {
   --studio-shell: light-dark(#ececef, #121214);
   --studio-canvas: light-dark(#ffffff, #1b1b1f);
   --studio-surface: light-dark(#fafafc, #232328);
@@ -88,7 +90,7 @@
 
   --studio-ink: light-dark(#18181b, #f4f4f5);
   --studio-ink-secondary: light-dark(#4a4a52, #b3b3bc);
-  --studio-muted: light-dark(#71717a, #84848f);
+  --studio-muted: light-dark(#62626b, #9898a4);
   --studio-faint: light-dark(#a1a1aa, #6b6b76);
 
   --studio-border: light-dark(
@@ -242,9 +244,10 @@
 }
 
 /* 4 Calibrated Brand Accents */
-.app[data-accent="iris"] {
+.app[data-accent="iris"],
+:root:has(.app[data-accent="iris"]) :is(.selection-actions, .reader-selection) {
   --studio-accent: light-dark(#684ed0, #a58cff);
-  --studio-accent-strong: light-dark(#4f36b5, #8f73f5);
+  --studio-accent-strong: light-dark(#4f36b5, #9d84fa);
   --studio-on-accent: light-dark(#ffffff, #141024);
   --studio-accent-soft: light-dark(
     rgba(104, 78, 208, 0.11),
@@ -252,7 +255,8 @@
   );
 }
 
-.app[data-accent="coral"] {
+.app[data-accent="coral"],
+:root:has(.app[data-accent="coral"]) :is(.selection-actions, .reader-selection) {
   --studio-accent: light-dark(#bc5246, #f08a7e);
   --studio-accent-strong: light-dark(#963b31, #df7164);
   --studio-on-accent: light-dark(#ffffff, #250f0d);
@@ -262,7 +266,8 @@
   );
 }
 
-.app[data-accent="mono"] {
+.app[data-accent="mono"],
+:root:has(.app[data-accent="mono"]) :is(.selection-actions, .reader-selection) {
   --studio-accent: light-dark(#272930, #e2e4eb);
   --studio-accent-strong: light-dark(#111217, #ffffff);
   --studio-on-accent: light-dark(#ffffff, #141418);
@@ -278,9 +283,9 @@
   --sidebar-fill: var(--studio-shell);
   --sidebar-edge: var(--studio-hairline);
   --inspector-fill: var(--studio-shell);
-  --inspector-edge: var(--studio-hairline);
+  --inspector-edge: var(--sidebar-edge);
   --nav-hover: var(--studio-hover);
-  --nav-selected: var(--studio-accent-soft);
+  --nav-selected: color-mix(in srgb, var(--studio-accent) 12%, var(--studio-shell));
   --nav-selected-outline: none;
   --markdown-link-color: color-mix(
     in srgb,
@@ -288,17 +293,17 @@
     var(--studio-ink)
   );
   --human-message-fill: light-dark(
-    hsl(from var(--studio-accent) h 76% 90%),
-    color-mix(in srgb, var(--studio-accent) 22%, var(--studio-canvas))
+    hsl(from var(--studio-accent) h 90% 88%),
+    color-mix(in srgb, var(--studio-accent) 25%, var(--studio-canvas))
   );
   --human-message-hover: color-mix(
     in srgb,
-    var(--studio-accent-strong) 10%,
+    var(--studio-accent-strong) 12%,
     var(--human-message-fill)
   );
   --human-message-pressed: color-mix(
     in srgb,
-    var(--studio-accent-strong) 15%,
+    var(--studio-accent-strong) 16%,
     var(--human-message-fill)
   );
   --brand-mark-fill: light-dark(
@@ -309,8 +314,8 @@
 
 .app[data-accent="mono"] {
   --human-message-fill: light-dark(
-    #ececee,
-    color-mix(in srgb, var(--studio-accent) 20%, var(--studio-canvas))
+    #f0f0f0,
+    color-mix(in srgb, var(--studio-accent) 25%, var(--studio-canvas))
   );
   --brand-mark-fill: var(--studio-accent);
 }
@@ -318,9 +323,14 @@
 /* =========================================================================
    Accessibility, Transparency & Native Electron Preferences
    ========================================================================= */
+:root[data-window-active="false"] .app {
+  --nav-selected: color-mix(in srgb, var(--studio-accent) 8%, var(--studio-shell));
+}
+
 @media (prefers-reduced-transparency: reduce) {
   .app,
-  .selection-actions {
+  .selection-actions,
+  .reader-selection {
     --studio-surface-glass: var(--studio-surface-raised);
     --studio-surface-menu: var(--studio-surface-raised);
     --studio-material-blur: none;
@@ -333,7 +343,8 @@
 
 @media (prefers-contrast: more) {
   .app,
-  .selection-actions {
+  .selection-actions,
+  .reader-selection {
     --studio-control-border: var(--studio-ink);
     --studio-border: light-dark(#898992, #8e8e98);
     --studio-hairline: var(--studio-border);
@@ -355,16 +366,22 @@
 }
 
 :root:is([data-reduced-transparency="true"], [data-native-contrast="more"])
-  :is(.app, .selection-actions) {
+  :is(.app, .selection-actions, .reader-selection) {
   --sidebar-fill: var(--sidebar-base);
   --studio-surface-glass: var(--studio-surface-raised);
+  --studio-surface-menu: var(--studio-surface-raised);
   --studio-material-blur: none;
   --studio-surface-dialog: var(--studio-popup-solid);
   --studio-surface-popover: var(--studio-popup-solid);
   --studio-popup-blur: none;
 }
 
-:root[data-native-contrast="more"] :is(.app, .selection-actions) {
+:root[data-native-contrast="more"]
+  :is(.app, .selection-actions, .reader-selection) {
+  --studio-control-border: var(--studio-ink);
+  --studio-border: light-dark(#898992, #8e8e98);
+  --studio-hairline: var(--studio-border);
+  --studio-border-strong: var(--studio-ink);
   --studio-popup-line: light-dark(#898989, #989898);
   --studio-popup-hairline: var(--studio-popup-line);
   --studio-popup-control-border: var(--studio-ink);
@@ -376,10 +393,12 @@
   --nav-selected: var(--studio-selection);
 }
 
-:root[data-native-contrast="more"]
-  .app
-  :is(.composer, .exchange-panel > .conversation) {
-  border-color: var(--studio-popup-line);
+.app.application-browser-workspace,
+:root:has(.application-browser-workspace)
+  :is(.selection-actions, .reader-selection) {
+  --studio-surface-dialog: var(--studio-popup-solid);
+  --studio-surface-popover: var(--studio-popup-solid);
+  --studio-popup-blur: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

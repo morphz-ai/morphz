@@ -11,6 +11,7 @@ import {
 } from "../../../packages/core/src/text-popover-layout.js";
 import { createPortal } from "react-dom";
 import { MessageCircle, Highlighter, Volume2 } from "lucide-react";
+import { PopoverSurface } from "./components/ui/index.js";
 import { useTextQuotes } from "./TextQuotes.js";
 import { captureTextQuote, type QuoteSelection } from "./text-quote-dom.js";
 
@@ -71,7 +72,7 @@ export function SelectionActions({
   return (
     selection &&
     createPortal(
-      <div
+      <PopoverSurface
         ref={panel}
         className="selection-actions"
         role="toolbar"
@@ -111,7 +112,7 @@ export function SelectionActions({
             {label}
           </button>
         ))}
-      </div>,
+      </PopoverSurface>,
       document.body,
     )
   );

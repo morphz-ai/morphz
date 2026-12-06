@@ -9,10 +9,10 @@ test("亮色品牌标记清亮，四主题保持色相、单色中性且暗色�
   const initialBox = await mark.boundingBox();
   const initialPath = await mark.locator("path").getAttribute("d");
   const accents = {
-    cyan: { light: "#168997", dark: "#56d0de" },
-    iris: { light: "#7357d9", dark: "#a58cff" },
-    coral: { light: "#c65e52", dark: "#f08a7e" },
-    mono: { light: "#555965", dark: "#d2d3da" },
+    cyan: { light: "#0f7b88", dark: "#56d0de" },
+    iris: { light: "#684ed0", dark: "#a58cff" },
+    coral: { light: "#bc5246", dark: "#f08a7e" },
+    mono: { light: "#272930", dark: "#e2e4eb" },
   };
   for (const [accent, foreground] of Object.entries(accents)) {
     for (const mode of ["light", "dark"] as const) {
@@ -43,7 +43,7 @@ test("亮色品牌标记清亮，四主题保持色相、单色中性且暗色�
           const foreground = rgba(getComputedStyle(probe).color);
           probe.style.color =
             mode === "light" && accent !== "mono"
-              ? "hsl(from var(--accent) h 90% 60%)"
+              ? "hsl(from var(--accent) h 84% 52%)"
               : "var(--accent)";
           const expectedMark = rgba(getComputedStyle(probe).color);
           probe.remove();

@@ -22,7 +22,7 @@ test("页面标题与操作共用顶栏，内容无第二层标题区；窄窗�
       await bar.evaluate((el) => getComputedStyle(el).backgroundColor),
     ).toBe(
       await page
-        .locator(".workspace")
+        .locator(".workspace-canvas")
         .evaluate((el) => getComputedStyle(el).backgroundColor),
     );
     await expect(
@@ -36,7 +36,7 @@ test("页面标题与操作共用顶栏，内容无第二层标题区；窄窗�
     await nav.getByRole("button", { name: /^事项/ }).click();
     await expect(
       bar.getByRole("heading", { name: "事项", exact: true }),
-    ).toHaveCSS("font-size", "22px");
+    ).toHaveCSS("font-size", "16px");
     await expect(
       bar.getByRole("button", { name: "新建事项", exact: true }),
     ).toBeVisible();

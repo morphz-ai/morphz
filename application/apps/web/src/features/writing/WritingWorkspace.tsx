@@ -26,7 +26,7 @@ const hostStyle = style
       --ink: var(--studio-ink);
       --muted: var(--studio-ink-secondary);
       --quiet: var(--studio-muted);
-      --ghost: var(--studio-accent-strong);
+      --ghost: light-dark(#617879, #93aba9);
       --hover: var(--studio-hover);
       --accent: var(--studio-accent);
       --accent-wash: var(--studio-accent-soft);

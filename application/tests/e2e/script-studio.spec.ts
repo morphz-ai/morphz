@@ -1806,8 +1806,8 @@ async function assertStudioDialog(dialog: Locator) {
   await expect(dialog).toHaveClass(/create-dialog/);
   await expect(dialog).toHaveCSS("border-top-width", "1px");
   await expect(dialog).toHaveCSS("border-top-style", "solid");
-  await expect(dialog).toHaveCSS("border-top-left-radius", "14px");
-  await expect(dialog.locator("header h2")).toHaveCSS("font-size", "14px");
+  await expect(dialog).toHaveCSS("border-top-left-radius", "16px");
+  await expect(dialog.locator("header h2")).toHaveCSS("font-size", "15px");
   // Wait for the host's modal entrance animation, not an arbitrary sleep.
   await dialog.evaluate(async (element) => {
     await Promise.all(

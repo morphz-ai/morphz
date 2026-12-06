@@ -28,7 +28,7 @@ export function EmptyState({
           {icon}
         </div>
       )}
-      <div className="text-[13px] font-medium text-foreground">{title}</div>
+      <h2 className="m-0 text-[13px] font-medium text-foreground">{title}</h2>
       {description && (
         <p className="max-w-[360px] text-[12px] leading-relaxed text-muted-foreground">
           {description}

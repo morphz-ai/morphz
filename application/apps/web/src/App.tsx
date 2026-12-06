@@ -2964,7 +2964,6 @@ function WorkspaceApp({
               }}
             />
           )}
-        {inspectorControls}
         <div className="workspace-canvas">
           <WorkspaceTopbar
           view={{
@@ -4300,6 +4299,7 @@ function WorkspaceApp({
           )}
           </div>
         </div>
+        {inspectorControls}
         {(executions || subjectView) &&
           !understandingOpen &&
           !collaborationVisible && (

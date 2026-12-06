@@ -254,7 +254,7 @@ test("结构化结果直接阅读内容与说明，引用可展开，Raw 保留�
   });
   await openExecutionPanel(page);
   await f.panel.locator('[data-thread-id="TEST-ui-thread"]').click();
-  const first = f.panel.locator(".execution-job").first();
+  const first = f.panel.locator(".execution-job").nth(1);
   await first.getByRole("button", { name: "查看结果", exact: true }).click();
   const result = first.getByRole("region", { name: "返回结果", exact: true });
   await expect(result.getByRole("group", { name: "结果视图" })).toBeVisible();
@@ -308,7 +308,7 @@ test("技术详情按参数层级展示，Raw 保留原请求，执行标识按�
   const f = await prepare(page);
   await openExecutionPanel(page);
   await f.panel.locator('[data-thread-id="TEST-ui-thread"]').click();
-  const first = f.panel.locator(".execution-job").first();
+  const first = f.panel.locator(".execution-job").nth(1);
   await first.getByRole("button", { name: "技术详情", exact: true }).click();
   const technical = first.locator(".execution-technical");
   await expect(
@@ -426,7 +426,7 @@ test("长列表与其余字段按需展开，重复字段和列表序号不丢�
   f.resultReply.text = `{${fields.join(",")},"repeat":"TEST first repeated","repeat":"TEST second repeated","items":[${Array.from({ length: 20 }, (_, i) => `"TEST item ${i + 1}"`).join(",")}]}`;
   await openExecutionPanel(page);
   await f.panel.locator('[data-thread-id="TEST-ui-thread"]').click();
-  const first = f.panel.locator(".execution-job").first();
+  const first = f.panel.locator(".execution-job").nth(1);
   await first.getByRole("button", { name: "查看结果", exact: true }).click();
   const result = first.getByRole("region", { name: "返回结果", exact: true });
   await expect(
@@ -488,7 +488,7 @@ test("步骤两排共用图标中轴并收紧间距，亮暗窄窗和缩放仍�
   const f = await prepare(page);
   await openExecutionPanel(page);
   await f.panel.locator('[data-thread-id="TEST-ui-thread"]').click();
-  const first = f.panel.locator(".execution-job").first();
+  const first = f.panel.locator(".execution-job").nth(1);
   const button = first.getByRole("button", { name: "查看结果", exact: true });
   for (const [width, height, zoom] of [
     [1440, 960, 1],
@@ -560,7 +560,7 @@ test.describe("触控步骤对齐", () => {
     expect(
       await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
     ).toBe(true);
-    const first = f.panel.locator(".execution-job").first();
+    const first = f.panel.locator(".execution-job").nth(1);
     const button = first.getByRole("button", { name: "查看结果", exact: true });
     await button.scrollIntoViewIfNeeded();
     const check = (await first.locator(".job-status svg").boundingBox())!;
@@ -611,7 +611,7 @@ test("查看结果一次展开内容，再次收起，缓存复开及换步骤�
   const f = await prepare(page);
   await openExecutionPanel(page);
   await f.panel.locator('[data-thread-id="TEST-ui-thread"]').click();
-  const first = f.panel.locator(".execution-job").first();
+  const first = f.panel.locator(".execution-job").nth(1);
   const button = first.getByRole("button", { name: "查看结果", exact: true });
   await button.click();
   await expect(first.locator(".execution-result pre")).toBeVisible();
@@ -651,7 +651,7 @@ test("查看结果一次展开内容，再次收起，缓存复开及换步骤�
     });
   }
   f.resultReply.text = "TEST 第二个步骤的精确结果";
-  const second = f.panel.locator(".execution-job").nth(1);
+  const second = f.panel.locator(".execution-job").first();
   await second.getByRole("button", { name: "查看结果", exact: true }).click();
   await expect(second.locator(".execution-result pre")).toHaveText(
     f.resultReply.text,
@@ -669,11 +669,11 @@ test("成功圆圈对勾使用可辨绿色，失败取消不冒充成功", async
   const f = await prepare(page);
   await openExecutionPanel(page);
   await f.panel.locator('[data-thread-id="TEST-ui-thread"]').click();
-  const first = f.panel.locator(".execution-job").first();
-  const second = f.panel.locator(".execution-job").nth(1);
+  const first = f.panel.locator(".execution-job").nth(1);
+  const second = f.panel.locator(".execution-job").first();
   const check = first.getByRole("img", { name: "已完成", exact: true });
   for (const [appearance, color] of [
-    ["dark", "rgb(131, 217, 155)"],
+    ["dark", "rgb(112, 212, 140)"],
     ["light", "rgb(24, 125, 61)"],
   ] as const) {
     await page.evaluate((appearance) => {
@@ -717,7 +717,7 @@ test("未完成结果重新打开会重读，空结果和截断直接显示，�
   f.resultReply.available = false;
   await openExecutionPanel(page);
   await f.panel.locator('[data-thread-id="TEST-ui-thread"]').click();
-  const first = f.panel.locator(".execution-job").first();
+  const first = f.panel.locator(".execution-job").nth(1);
   const button = first.getByRole("button", { name: "查看结果", exact: true });
   await button.click();
   await expect(first.locator(".execution-result pre")).toHaveText(
@@ -732,7 +732,7 @@ test("未完成结果重新打开会重读，空结果和截断直接显示，�
     "执行返回了空内容。",
   );
   expect(f.resultReads).toEqual(["TEST-ui-job-0", "TEST-ui-job-0"]);
-  const second = f.panel.locator(".execution-job").nth(1);
+  const second = f.panel.locator(".execution-job").first();
   f.resultReply.text = '<img src="TEST" onerror="alert(1)">TEST 原样输出';
   f.resultReply.truncated = true;
   await second.getByRole("button", { name: "查看结果", exact: true }).click();
@@ -749,7 +749,7 @@ test("结果读取失败后原按钮可重试，收起不读取或停止任务",
   f.resultHttp.status = 503;
   await openExecutionPanel(page);
   await f.panel.locator('[data-thread-id="TEST-ui-thread"]').click();
-  const first = f.panel.locator(".execution-job").first();
+  const first = f.panel.locator(".execution-job").nth(1);
   const button = first.getByRole("button", { name: "查看结果", exact: true });
   await button.click();
   await expect(f.panel.locator(".execution-notice")).toContainText(

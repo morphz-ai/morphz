@@ -7,6 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { Check, MoreHorizontal } from "lucide-react";
+import { PopoverSurface } from "./components/ui/index.js";
 
 export type ComposerOption = {
   label: string;
@@ -261,7 +262,7 @@ export function ComposerOptions({
           </span>
         )}
       </button>
-      <div
+      <PopoverSurface
         ref={panel}
         id={id}
         popover="manual"
@@ -346,7 +347,7 @@ export function ComposerOptions({
             <span>{model}</span>
           </div>
         )}
-      </div>
+      </PopoverSurface>
     </>
   );
 }

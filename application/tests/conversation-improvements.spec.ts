@@ -179,7 +179,7 @@ test("当前对话查找扫描未加载历史，继续游标后精确定位旧�
       border: getComputedStyle(el).borderTopWidth,
       radius: getComputedStyle(el).borderRadius,
     })),
-  ).toEqual({ border: "1px", radius: "14px" });
+  ).toEqual({ border: "1px", radius: "16px" });
   await dialog
     .getByRole("textbox", { name: "查找当前对话", exact: true })
     .fill("[.*]");

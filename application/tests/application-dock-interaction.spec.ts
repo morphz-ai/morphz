@@ -21,7 +21,9 @@ import React, {StrictMode, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {ApplicationDock} from '/src/ApplicationDock.tsx';
-import '/src/application-icons.css';
+import '/src/styles/tokens.css';
+import '/src/styles/views.css';
+import '/src/styles/exchange.css';
 import {browserApplication, readerApplication, scriptStudioApplication} from ${JSON.stringify(`/@fs/${resolve("packages/core/src/applications.ts")}`)};
 import {scopedStorage} from '/src/local-preferences.ts';
 const defaults = [scriptStudioApplication, browserApplication, readerApplication];
@@ -851,15 +853,18 @@ test("coarse touch retains 44px targets, visible pins and no hover/drag requirem
   await page.goto(fixtureUrl);
   const source = shortcut(page, studio);
   await expect(source).toBeVisible();
-  expect((await source.boundingBox())!.width).toBe(44);
   // Mobile emulation maps CSS coordinates through a fractional viewport scale;
-  // its reported rect height can be 43.999938 while the actual target is 44px.
+  // its reported rect width/height can differ by <0.001px while the actual target is 44px.
+  const sourceBox = await source.boundingBox();
+  expect(sourceBox!.width).toBeCloseTo(44, 2);
   expect(
     await source.evaluate((element) => ({
+      width: getComputedStyle(element).width,
       height: getComputedStyle(element).height,
+      targetWidth: (element as HTMLElement).offsetWidth,
       target: (element as HTMLElement).offsetHeight,
     })),
-  ).toEqual({ height: "44px", target: 44 });
+  ).toEqual({ width: "44px", height: "44px", targetWidth: 44, target: 44 });
   const paint = await glyphPaint(source);
   expect(paint.width).toBe(22);
   expect(paint.height).toBe(22);

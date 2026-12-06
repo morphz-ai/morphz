@@ -39,14 +39,19 @@ test("外观模式的选中面不与底槽或悬停混淆，系统模式和键�
         name === "暗色" || (name === "跟随系统" && colorScheme === "dark");
       await expect(choice).toHaveCSS(
         "background-color",
-        dark ? "rgb(85, 85, 85)" : "rgb(255, 255, 255)",
+        dark ? "rgb(46, 46, 53)" : "rgb(255, 255, 255)",
       );
-      await expect(choice).toHaveCSS("box-shadow", "none");
+      await expect(choice).toHaveCSS(
+        "box-shadow",
+        dark
+          ? "rgba(0, 0, 0, 0.24) 0px 1px 2px 0px"
+          : "rgba(0, 0, 0, 0.04) 0px 1px 2px 0px",
+      );
       await expect(choice).toHaveCSS("border-width", "0px");
       await expect(choice).toHaveCSS("outline-style", "none");
       await expect(choice).toHaveCSS(
         "color",
-        dark ? "rgb(244, 244, 244)" : "rgb(32, 32, 32)",
+        dark ? "rgb(244, 244, 245)" : "rgb(24, 24, 27)",
       );
       const state = await choice.evaluate((el) => {
         const style = getComputedStyle(el);
@@ -102,7 +107,7 @@ test("外观模式的选中面不与底槽或悬停混淆，系统模式和键�
     await expect(selected).toHaveAttribute("aria-pressed", "true");
     await expect(selected).toHaveCSS(
       "background-color",
-      colorScheme === "dark" ? "rgb(85, 85, 85)" : "rgb(255, 255, 255)",
+      colorScheme === "dark" ? "rgb(46, 46, 53)" : "rgb(255, 255, 255)",
     );
     await menu.getByText("外观模式", { exact: true }).click();
     await expect(selected).toHaveCSS("outline-style", "none");
@@ -146,36 +151,42 @@ test("亮暗模式的大弹窗与轻菜单分别共用中性材质、边界和�
         (el) => getComputedStyle(el, "::backdrop").backgroundColor,
       );
       expect(mask).toBe(
-        colorScheme === "light" ? "rgba(0, 0, 0, 0.12)" : "rgba(0, 0, 0, 0.25)",
+        colorScheme === "light"
+          ? "rgba(24, 24, 27, 0.2)"
+          : "rgba(0, 0, 0, 0.52)",
       );
       await page.keyboard.press("Escape");
       await expect(dialog).toBeHidden();
     }
     expect(dialogs[1]).toEqual(dialogs[0]);
     expect(dialogs[2]).toEqual(dialogs[0]);
-    expect(dialogs[0]!.radius).toBe("14px");
+    expect(dialogs[0]!.radius).toBe("16px");
     expect(dialogs[0]!.blur).toBe("blur(20px)");
     expect(dialogs[0]!.fill).toBe(
       colorScheme === "light"
-        ? "rgba(255, 255, 255, 0.98)"
-        : "rgba(39, 39, 39, 0.98)",
+        ? "rgba(255, 255, 255, 0.96)"
+        : "rgba(34, 34, 39, 0.96)",
     );
     await page.getByRole("button", { name: "外观设置", exact: true }).click();
-    const appearance = await material(
-      page.getByRole("group", { name: "外观设置面板", exact: true }),
-    );
+    const appearancePanel = page.getByRole("group", {
+      name: "外观设置面板",
+      exact: true,
+    });
+    await expect(appearancePanel).toHaveAttribute("data-slot", "popover");
+    const appearance = await material(appearancePanel);
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "用户菜单", exact: true }).click();
     const menu = page.getByRole("group", { name: "用户菜单", exact: true });
+    await expect(menu).toHaveAttribute("data-slot", "popover");
     const actions = await material(menu);
     expect(actions).toEqual(appearance);
-    expect(actions.radius).toBe("10px");
+    expect(actions.radius).toBe("12px");
     expect(actions.edge).toBe(dialogs[0]!.edge);
     expect(actions.blur).toBe("blur(20px)");
     expect(actions.fill).toBe(
       colorScheme === "light"
-        ? "rgba(255, 255, 255, 0.95)"
-        : "rgba(38, 38, 38, 0.95)",
+        ? "rgba(255, 255, 255, 0.94)"
+        : "rgba(34, 34, 39, 0.94)",
     );
     expect(actions.shadow).not.toBe(dialogs[0]!.shadow);
     await expect(menu.locator("button:not(:disabled)").first()).toBeFocused();
@@ -231,11 +242,11 @@ test("弹窗与菜单在系统、原生辅助功能和独立网页上方使用�
     await page.getByRole("button", { name: "搜索资料", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "搜索资料", exact: true });
     const thick = await material(dialog);
-    expect(thick.fill).toBe("rgb(39, 39, 39)");
+    expect(thick.fill).toBe("rgb(36, 36, 41)");
     expect(thick.blur).toBe("none");
     await expect(dialog.getByLabel("全文搜索")).toBeFocused();
     if (fallback.includes("contrast"))
-      expect(thick.edge).toBe("rgb(152, 152, 152)");
+      expect(thick.edge).toBe("rgb(244, 244, 245)");
     await page.keyboard.press("Escape");
     // The sidebar menu remains available in both native and HTML layouts;
     // native browser chrome and composer geometry have their own regressions.
@@ -271,15 +282,16 @@ test("正文选中文字工具沿用轻菜单材质且保持全不透明文字�
       selection.addRange(range);
     });
   const toolbar = page.getByRole("toolbar", { name: "选中文本操作" });
+  await expect(toolbar).toHaveAttribute("data-slot", "popover");
   const style = await material(toolbar);
-  expect(style.fill).toBe("rgba(38, 38, 38, 0.95)");
+  expect(style.fill).toBe("rgba(34, 34, 39, 0.94)");
   expect(style.blur).toBe("blur(20px)");
   const action = toolbar.getByRole("button").first();
   await expect(action).toHaveCSS("opacity", "1");
-  await expect(action).toHaveCSS("color", "rgb(244, 244, 244)");
+  await expect(action).toHaveCSS("color", "rgb(244, 244, 245)");
   await page.evaluate(() => {
     document.documentElement.dataset.reducedTransparency = "true";
   });
-  await expect(toolbar).toHaveCSS("background-color", "rgb(39, 39, 39)");
+  await expect(toolbar).toHaveCSS("background-color", "rgb(36, 36, 41)");
   await expect(toolbar).toHaveCSS("backdrop-filter", "none");
 });

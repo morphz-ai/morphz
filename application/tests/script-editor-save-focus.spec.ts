@@ -92,6 +92,7 @@ Object.assign(window, { scriptSaveFocusFixture: {
   finish(mode) {
     if (phase !== 'version') throw new Error('No held version read');
     if (mode === 'reject') rejectVersion(new Error('TEST 精确正文读取失败'));
+    else if (mode === 'success-lagging-parent') { holdExactRead = true; resolveVersion(version(2)); }
     else { holdExactRead = mode === 'success-delayed-base'; revision = 2; change('head'); resolveVersion(version(2)); }
     phase = 'settled';
   },
@@ -368,4 +369,16 @@ scenario("同名主体的新身份代次不接收旧保存的延迟焦点", asyn
   await expect(
     page.locator(".script-editor [data-script-focus-anchor]"),
   ).not.toBeFocused();
+});
+
+scenario("已确认新版本后若父级 props 版本滞后，继续编辑不误报版本落后且不多发基线读", async (page) => {
+  await startSave(page);
+  await run(page, "finish", "success-lagging-parent");
+  await expect(page.getByRole("status")).toContainText("已保存 v2");
+  const body = page.getByLabel("剧本正文", { exact: true });
+  await expect(body).toBeEnabled();
+  await body.fill("TEST v2 已确认后续写的内容");
+  await expect(page.locator(".script-warning")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "保留旧草稿并载入最新稿" })).toHaveCount(0);
+  assert.equal((await report(page)).events.includes("exact-base-held"), false);
 });

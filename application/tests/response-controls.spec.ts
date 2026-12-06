@@ -188,7 +188,7 @@ test("本人气泡使用清透主题面色，四主题明暗可读且不增加�
           ink: rgb(style.color),
           fill: rgb(style.backgroundColor),
           paper: rgb(
-            getComputedStyle(document.querySelector(".workspace")!)
+            getComputedStyle(document.querySelector(".workspace-canvas")!)
               .backgroundColor,
           ),
           accent,

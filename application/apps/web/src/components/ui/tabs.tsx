@@ -1,27 +1,66 @@
-import type { ComponentPropsWithRef } from "react";
+import {
+  createContext,
+  useContext,
+  useId,
+  type ComponentPropsWithRef,
+  type KeyboardEvent,
+} from "react";
 import { cn } from "../../lib/utils.js";
+
+const TabsContext = createContext<string | null>(null);
 
 export function Tabs({
   className,
   ...props
 }: ComponentPropsWithRef<"div">) {
+  const idPrefix = useId();
   return (
-    <div
-      data-slot="tabs"
-      className={cn("flex flex-col gap-2 min-w-0", className)}
-      {...props}
-    />
+    <TabsContext.Provider value={idPrefix}>
+      <div
+        data-slot="tabs"
+        className={cn("flex flex-col gap-2 min-w-0", className)}
+        {...props}
+      />
+    </TabsContext.Provider>
   );
 }
 
 export function TabsList({
   className,
+  onKeyDown,
   ...props
 }: ComponentPropsWithRef<"div">) {
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    onKeyDown?.(event);
+    if (event.defaultPrevented) return;
+    const tabs = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>(
+        '[role="tab"]:not(:disabled)',
+      ),
+    );
+    if (!tabs.length) return;
+    const currentIndex = tabs.indexOf(document.activeElement as HTMLButtonElement);
+    if (currentIndex < 0) return;
+    let nextIndex = -1;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      nextIndex = (currentIndex + 1) % tabs.length;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = tabs.length - 1;
+    }
+    if (nextIndex >= 0) {
+      event.preventDefault();
+      tabs[nextIndex]?.focus();
+    }
+  };
   return (
     <div
       role="tablist"
       data-slot="tabs-list"
+      onKeyDown={handleKeyDown}
       className={cn(
         "inline-flex items-center gap-0.5 rounded-control border border-border bg-surface-subtle p-0.5 min-w-0 max-w-full overflow-x-auto",
         className,
@@ -34,14 +73,24 @@ export function TabsList({
 export function TabsTrigger({
   className,
   active,
+  value,
   type = "button",
   ...props
-}: ComponentPropsWithRef<"button"> & { active?: boolean }) {
+}: ComponentPropsWithRef<"button"> & { active?: boolean; value?: string }) {
+  const idPrefix = useContext(TabsContext);
+  const triggerId =
+    props.id ?? (idPrefix && value ? `${idPrefix}-tab-${value}` : undefined);
+  const controls =
+    props["aria-controls"] ??
+    (idPrefix && value ? `${idPrefix}-panel-${value}` : undefined);
   return (
     <button
       type={type}
       role="tab"
+      id={triggerId}
       aria-selected={active}
+      aria-controls={controls}
+      tabIndex={active === false ? -1 : 0}
       data-slot="tabs-trigger"
       data-state={active ? "active" : "inactive"}
       className={cn(
@@ -59,13 +108,22 @@ export function TabsTrigger({
 
 export function TabsContent({
   className,
+  value,
   ...props
-}: ComponentPropsWithRef<"div">) {
+}: ComponentPropsWithRef<"div"> & { value?: string }) {
+  const idPrefix = useContext(TabsContext);
+  const panelId =
+    props.id ?? (idPrefix && value ? `${idPrefix}-panel-${value}` : undefined);
+  const labelledBy =
+    props["aria-labelledby"] ??
+    (idPrefix && value ? `${idPrefix}-tab-${value}` : undefined);
   return (
     <div
       role="tabpanel"
+      id={panelId}
+      aria-labelledby={labelledBy}
       data-slot="tabs-content"
-      className={cn("min-w-0 outline-none", className)}
+      className={cn("min-w-0", className)}
       {...props}
     />
   );

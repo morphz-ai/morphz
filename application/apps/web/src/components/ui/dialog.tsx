@@ -1,8 +1,10 @@
 import {
   useCallback,
+  useEffect,
   useRef,
   type ComponentPropsWithRef,
   type MouseEvent,
+  type PointerEvent,
   type ReactEventHandler,
   type RefObject,
 } from "react";
@@ -25,6 +27,11 @@ export type DialogProps = Omit<ComponentPropsWithRef<"dialog">, "onClose"> & {
   busy?: boolean;
 };
 
+function isOutsideDialogBox(dialog: HTMLDialogElement, x: number, y: number) {
+  const rect = dialog.getBoundingClientRect();
+  return x < rect.left || x > rect.right || y < rect.top || y > rect.bottom;
+}
+
 /** Native modal dialog wired to Morphz useModal (zoom-safe centering, focus
  *  trap, Escape stack, selection & focus restoration). */
 export function Dialog({
@@ -33,6 +40,7 @@ export function Dialog({
   onClose,
   onCancel,
   onClick,
+  onPointerDown,
   initialFocus,
   fallbackFocus,
   lightDismiss = false,
@@ -44,27 +52,83 @@ export function Dialog({
   ...props
 }: DialogProps) {
   const internalRef = useRef<HTMLDialogElement>(null);
+  const pointerDownOutside = useRef(false);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const unmountedRef = useRef(false);
+  const closedNotified = useRef(false);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (open) closedNotified.current = false;
+  }, [open]);
+
   const setRef = useCallback(
     (node: HTMLDialogElement | null) => {
       internalRef.current = node;
-      if (typeof ref === "function") ref(node);
-      else if (ref) ref.current = node;
+      if (typeof ref === "function") return ref(node);
+      if (ref) ref.current = node;
     },
     [ref],
   );
   useModal(internalRef, initialFocus, open && managedModal, fallbackFocus);
 
+  const notifyClose = useCallback(() => {
+    if (unmountedRef.current || !openRef.current || closedNotified.current)
+      return;
+    closedNotified.current = true;
+    onClose?.();
+  }, [onClose]);
+
   const handleCancel: ReactEventHandler<HTMLDialogElement> = (event) => {
     onCancel?.(event);
     if (event.defaultPrevented) return;
-    event.preventDefault();
-    if (!busy) onClose?.();
+    if (busy) {
+      event.preventDefault();
+      return;
+    }
+    if (onClose) {
+      event.preventDefault();
+      notifyClose();
+    }
+  };
+
+  const handleNativeClose: ReactEventHandler<HTMLDialogElement> = (event) => {
+    if (event.currentTarget.open) return;
+    notifyClose();
+  };
+
+  const handlePointerDown = (event: PointerEvent<HTMLDialogElement>) => {
+    onPointerDown?.(event);
+    const dialog = internalRef.current;
+    pointerDownOutside.current = Boolean(
+      lightDismiss &&
+      !busy &&
+      dialog &&
+      event.target === dialog &&
+      isOutsideDialogBox(dialog, event.clientX, event.clientY),
+    );
   };
 
   const handleClick = (event: MouseEvent<HTMLDialogElement>) => {
     onClick?.(event);
-    if (!lightDismiss || busy || !onClose) return;
-    if (event.target === internalRef.current) onClose();
+    const dialog = internalRef.current;
+    if (!lightDismiss || busy || !dialog) {
+      pointerDownOutside.current = false;
+      return;
+    }
+    const dismiss =
+      event.target === dialog &&
+      pointerDownOutside.current &&
+      isOutsideDialogBox(dialog, event.clientX, event.clientY);
+    pointerDownOutside.current = false;
+    if (dismiss) notifyClose();
   };
 
   return (
@@ -73,6 +137,8 @@ export function Dialog({
       data-slot="dialog"
       data-size={size}
       onCancel={handleCancel}
+      onClose={handleNativeClose}
+      onPointerDown={handlePointerDown}
       onClick={handleClick}
       className={cn("create-dialog", className)}
       {...props}

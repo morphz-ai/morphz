@@ -758,7 +758,7 @@ test("窄侧栏标题、摘要和来源在本行宽度内换行或省略，明�
       }
       expect(bounds.scroll).toBeLessThanOrEqual(bounds.width + 1);
       expect(bounds.icon).toBe(
-        mode === "亮色" ? "rgb(24, 125, 61)" : "rgb(131, 217, 155)",
+        mode === "亮色" ? "rgb(24, 125, 61)" : "rgb(112, 212, 140)",
       );
       await expect(row.locator("strong")).toHaveCSS("-webkit-line-clamp", "2");
       await expect(row.locator(".execution-activity-summary")).toHaveCSS(
@@ -766,7 +766,7 @@ test("窄侧栏标题、摘要和来源在本行宽度内换行或省略，明�
         "ellipsis",
       );
       const failure =
-        mode === "亮色" ? "rgb(167, 42, 50)" : "rgb(248, 169, 173)";
+        mode === "亮色" ? "rgb(180, 35, 44)" : "rgb(242, 139, 145)";
       await expect(
         f.panel.locator(
           '[data-thread-id="TEST-status-failed"] .execution-activity-icon',
@@ -1345,7 +1345,7 @@ test("查看不发送，暂停恢复沿同一目标修订号；删除须确认�
   expect(attempts).toEqual([]);
   await expect(await goalOption(dialog, "删除目标")).toHaveCSS(
     "color",
-    "rgb(167, 42, 50)",
+    "rgb(180, 35, 44)",
   );
   await page.keyboard.press("Escape");
   await dialog.getByRole("button", { name: "暂停", exact: true }).click();

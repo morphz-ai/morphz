@@ -31,7 +31,7 @@ test.beforeAll(async () => {
     ],
     { cwd: fileURLToPath(new URL("../", import.meta.url)) },
   );
-  const html = `<!doctype html><html lang="zh-CN" data-appearance="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TEST 实际 Markdown 组件与样式</title>${["styles", "ui", "visual-system"].map((file) => `<link rel="stylesheet" href="/apps/web/src/${file}.css?direct">`).join("")}</head><body>${markup}</body></html>`;
+  const html = `<!doctype html><html lang="zh-CN" data-appearance="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TEST 实际 Markdown 组件与样式</title>${["styles/tokens", "styles/views", "styles/markdown", "styles/shell"].map((file) => `<link rel="stylesheet" href="/apps/web/src/${file}.css?direct">`).join("")}</head><body>${markup}</body></html>`;
   server = await createServer({
     root: fileURLToPath(new URL("../", import.meta.url)),
     configFile: false,

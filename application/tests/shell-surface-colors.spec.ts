@@ -86,7 +86,7 @@ async function shellPaint(page: Page) {
       left: read(".sidebar"),
       right: read(".workspace-inspector"),
       workspace: read(".workspace"),
-      center: read(".primary-panel"),
+      center: read(".workspace-canvas"),
       topbar: read(".topbar"),
       mode: document
         .querySelector(".workspace-inspector")!
@@ -98,23 +98,28 @@ async function shellPaint(page: Page) {
 async function expectSharedSurface(page: Page, appearance: string) {
   const paint = await shellPaint(page);
   const surface =
-    appearance === "light" ? "rgb(250, 250, 250)" : "rgb(36, 36, 36)";
+    appearance === "light" ? "rgb(236, 236, 239)" : "rgb(18, 18, 20)";
   const paper =
-    appearance === "light" ? "rgb(255, 255, 255)" : "rgb(32, 32, 34)";
+    appearance === "light" ? "rgb(255, 255, 255)" : "rgb(27, 27, 31)";
   expect(paint.sharedSurface).toBe(surface);
   for (const side of [paint.left, paint.right]) {
     expect(side.background).toBe(paint.sharedSurface);
     expect(side.image).toBe("none");
     expect(side.opacity).toBe("1");
   }
-  for (const center of [paint.workspace, paint.center, paint.topbar])
+  expect(paint.workspace.background).toBe(surface);
+  for (const center of [paint.center, paint.topbar])
     expect(center.background).toBe(paper);
-  expect(paint.left.borderRight).toEqual({
-    color: paint.sharedEdge,
-    width: "1px",
-    style: "solid",
-  });
-  expect(paint.right.borderLeft).toEqual(paint.left.borderRight);
+  expect(paint.left.borderRight.width).toBe("0px");
+  if (paint.mode === "overlay") {
+    expect(paint.right.borderLeft).toEqual({
+      color: paint.sharedEdge,
+      width: "1px",
+      style: "solid",
+    });
+  } else {
+    expect(paint.right.borderLeft.width).toBe("0px");
+  }
   return paint;
 }
 
@@ -232,7 +237,7 @@ test("共享侧面在减少透明／增强对比度、显隐和窄窗覆盖时�
       await settleTransitions(page);
       const paint = await expectSharedSurface(page, appearance);
       const ink =
-        appearance === "light" ? "rgb(31, 32, 36)" : "rgb(244, 244, 246)";
+        appearance === "light" ? "rgb(24, 24, 27)" : "rgb(244, 244, 245)";
       expect(paint.sharedEdge).toBe(ink);
       expect(paint.mode).toBe("docked");
       receipts.push({
@@ -250,9 +255,9 @@ test("共享侧面在减少透明／增强对比度、显隐和窄窗覆盖时�
     const before = (await shellPaint(page)).center.rect;
     await toggle.click();
     await expect(page.locator(".workspace-inspector")).toHaveCount(0);
-    expect(
-      (await page.locator(".primary-panel").boundingBox())!.width,
-    ).toBeGreaterThan(before.width);
+    expect((await page.locator(".workspace-canvas").boundingBox())!.width).toBeGreaterThan(
+      before.width,
+    );
     await toggle.click();
     await expect(page.locator(".workspace-inspector")).toBeVisible();
     expect((await shellPaint(page)).center.rect).toEqual(before);
@@ -271,7 +276,7 @@ test("共享侧面在减少透明／增强对比度、显隐和窄窗覆盖时�
     const canvas = overlay.center.rect;
     await toggle.click();
     await expect(page.locator(".workspace-inspector")).toHaveCount(0);
-    expect(await page.locator(".primary-panel").boundingBox()).toEqual(canvas);
+    expect(await page.locator(".workspace-canvas").boundingBox()).toEqual(canvas);
     await toggle.click();
     await expect(page.locator(".workspace-inspector")).toBeVisible();
     const reopened = await expectSharedSurface(page, "dark");
@@ -289,7 +294,7 @@ test("共享侧面在减少透明／增强对比度、显隐和窄窗覆盖时�
       ).toBeLessThanOrEqual(width);
       await expect(page.locator(".workspace-inspector")).toHaveCSS(
         "background-color",
-        "rgb(36, 36, 36)",
+        "rgb(18, 18, 20)",
       );
     }
     await toggle.click();

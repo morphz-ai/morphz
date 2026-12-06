@@ -689,7 +689,6 @@ export function ObjectCollection({
                   <Button
                     variant="outline"
                     size="sm"
-                    className="outline"
                     onClick={() => {
                       setFilter("all");
                       setQuery("");
@@ -706,7 +705,7 @@ export function ObjectCollection({
           <Button
             variant="outline"
             size="sm"
-            className="outline content-load-more mt-3"
+            className="content-load-more flex mx-auto my-[14px]"
             disabled={directory.busy}
             onClick={() => void directory.loadMore()}
           >

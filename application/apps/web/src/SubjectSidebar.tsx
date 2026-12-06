@@ -254,7 +254,7 @@ export function SubjectSidebar({
           <div className="subject-section">
             <button
               type="button"
-              className="outline"
+              className="outline-button"
               data-size="sm"
               disabled={
                 activityPageLoading || !client.online || !runtime.connected
@@ -328,7 +328,7 @@ export function SubjectSidebar({
             {attention?.hasMore && (
               <button
                 type="button"
-                className="outline"
+                className="outline-button"
                 data-size="sm"
                 disabled={
                   approvalPageLoading || !client.online || !runtime.connected

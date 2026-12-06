@@ -443,11 +443,21 @@ test(
           await page
             .getByRole("textbox", { name: "项目名称", exact: true })
             .fill("原项目名称");
-          await page.getByRole("button", { name: "创建", exact: true }).hover();
+          const createButton = page.getByRole("button", {
+            name: "创建",
+            exact: true,
+          });
+          await createButton.hover();
           const enabled = part(await record("primary-hover"), "创建");
           assert.equal(enabled.disabled, false);
-          assert.equal(enabled.type, null, "original submit default unchanged");
-          await page.getByRole("button", { name: "创建", exact: true }).focus();
+          assert.equal(
+            await createButton.evaluate(
+              (element) => (element as HTMLButtonElement).type,
+            ),
+            "submit",
+            "create action retains real submit button semantics",
+          );
+          await createButton.focus();
           await record("primary-focus");
           await page.mouse.down();
           await record("primary-active");
@@ -497,7 +507,7 @@ test(
             .getByRole("button", { name: "添加记录", exact: true })
             .waitFor();
           const table = await record("real-outline");
-          assert.ok(part(table, "添加记录").classes.includes("outline"));
+          assert.ok(part(table, "添加记录").classes.includes("outline-button"));
           assert.equal(part(table, "名称 row1").tag, "INPUT");
           await page
             .getByRole("button", { name: "添加记录", exact: true })

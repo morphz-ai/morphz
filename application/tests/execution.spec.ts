@@ -84,12 +84,12 @@ test("无注解的操作包装显示具体读取动作和不同范围，技术�
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0).locator("header strong")).toHaveText("读取书籍原文");
   await expect(rows.nth(0).locator(".execution-object")).toHaveText(
-    "test-book · v1 · section-17 · 字符 8,001–16,000",
+    "test-book · v1 · section-17 · 字符 15,501–19,500",
   );
   // This fixture deliberately has no loaded original: do not invent a book or
   // chapter title, or claim the requested upper bound was actually returned.
   await expect(rows.nth(1).locator(".execution-object")).toHaveText(
-    "test-book · v1 · section-17 · 字符 15,501–19,500",
+    "test-book · v1 · section-17 · 字符 8,001–16,000",
   );
   await expect(panel).not.toContainText("工作对象");
   await expect(panel).not.toContainText("operations");
@@ -114,15 +114,15 @@ test("无注解的操作包装显示具体读取动作和不同范围，技术�
     });
   }
   await rows
-    .nth(0)
+    .nth(1)
     .getByRole("button", { name: "技术详情", exact: true })
     .click();
-  await expect(rows.nth(0).locator(".execution-technical")).toContainText(
+  await expect(rows.nth(1).locator(".execution-technical")).toContainText(
     "reader.read",
   );
-  await rows.nth(0).getByRole("button", { name: "Raw", exact: true }).click();
+  await rows.nth(1).getByRole("button", { name: "Raw", exact: true }).click();
   expect(
-    JSON.parse(await rows.nth(0).locator(".execution-data-raw").innerText()),
+    JSON.parse(await rows.nth(1).locator(".execution-data-raw").innerText()),
   ).toEqual(requests[0]);
   await page.setViewportSize({ width: 1440, height: 960 });
   await expect(await openInput(page)).toHaveValue("TEST 查看步骤保留的草稿");
@@ -198,17 +198,17 @@ test("剧本操作记录直接显示查询、新建剧本和具体分集，返�
   await panel.getByText("工具执行记录", { exact: true }).click();
   const rows = panel.locator(".execution-job");
   await expect(rows).toHaveCount(3);
-  await expect(rows.nth(0)).toContainText("查看剧本列表");
-  await expect(rows.nth(1)).toContainText("新建剧本");
-  await expect(rows.nth(1).locator(".execution-object")).toHaveText("废火");
-  await expect(rows.nth(2)).toContainText("新建分集");
-  await expect(rows.nth(2).locator(".execution-object")).toHaveText(
+  await expect(rows.nth(0)).toContainText("新建分集");
+  await expect(rows.nth(0).locator(".execution-object")).toHaveText(
     "第一集：废火破金甲",
   );
+  await expect(rows.nth(1)).toContainText("新建剧本");
+  await expect(rows.nth(1).locator(".execution-object")).toHaveText("废火");
+  await expect(rows.nth(2)).toContainText("查看剧本列表");
   await expect(panel).not.toContainText("操作工作对象");
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 960 });
-    await expect(rows.nth(2).locator(".execution-object")).toBeInViewport();
+    await expect(rows.nth(0).locator(".execution-object")).toBeInViewport();
     expect(
       await rows.evaluateAll((elements) =>
         elements.every((e) => e.scrollWidth <= e.clientWidth + 1),
@@ -218,15 +218,15 @@ test("剧本操作记录直接显示查询、新建剧本和具体分集，返�
       path: `test-results/execution-script-summary-${width}.png`,
     });
   }
-  await rows.nth(0).getByRole("button", { name: "查看结果" }).click();
-  await expect(rows.nth(0)).toContainText("找到 2 部剧本。");
-  await rows.nth(0).getByRole("button", { name: "Raw", exact: true }).click();
+  await rows.nth(2).getByRole("button", { name: "查看结果" }).click();
+  await expect(rows.nth(2)).toContainText("找到 2 部剧本。");
+  await rows.nth(2).getByRole("button", { name: "Raw", exact: true }).click();
   expect(
-    JSON.parse(await rows.nth(0).locator(".execution-result pre").innerText())
+    JSON.parse(await rows.nth(2).locator(".execution-result pre").innerText())
       .total,
   ).toBe(2);
-  await rows.nth(0).getByRole("button", { name: "查看结果" }).click();
-  await expect(rows.nth(0).locator(".execution-result")).toHaveCount(0);
+  await rows.nth(2).getByRole("button", { name: "查看结果" }).click();
+  await expect(rows.nth(2).locator(".execution-result")).toHaveCount(0);
 });
 test("执行面板显示真实协议状态，批准只限单次，停止不会显示成已撤销", async ({
   page,

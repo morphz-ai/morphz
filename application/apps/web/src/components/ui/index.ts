@@ -24,6 +24,6 @@ export { Textarea } from "./textarea.js";
 export { Select } from "./select.js";
 export { Switch } from "./switch.js";
 export { Tabs, TabsList, TabsTrigger, TabsContent } from "./tabs.js";
-export { PopoverSurface, MenuSurface, MenuItem } from "./popover.js";
+export { PopoverSurface } from "./popover.js";
 export { Separator } from "./separator.js";
 export { EmptyState } from "./empty-state.js";

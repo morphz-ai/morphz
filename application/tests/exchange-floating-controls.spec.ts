@@ -484,7 +484,7 @@ test("输入卡片零占位，交流控制随阅读置顶并以同一节点返�
   for (const corner of ["top-left", "top-right", "bottom-left", "bottom-right"])
     await expect(page.locator(".composer")).toHaveCSS(
       `border-${corner}-radius`,
-      "16px",
+      "12px",
     );
   await exchangeAction(page, "查看交流记录");
   await expect(page.locator(".exchange-resizer")).toBeVisible();
@@ -626,10 +626,10 @@ test("输入与阅读操作共享中性遮字底面，实底回退不改变位�
         const fill = solid
           ? appearance === "light"
             ? "rgb(255, 255, 255)"
-            : "rgb(39, 39, 39)"
+            : "rgb(36, 36, 41)"
           : appearance === "light"
-            ? "rgba(255, 255, 255, 0.95)"
-            : "rgba(38, 38, 38, 0.95)";
+            ? "rgba(255, 255, 255, 0.94)"
+            : "rgba(34, 34, 39, 0.94)";
         await expect(controls).toHaveCSS("background-color", fill);
         await expect(controls).toHaveCSS(
           "backdrop-filter",
@@ -657,7 +657,7 @@ test("输入与阅读操作共享中性遮字底面，实底回退不改变位�
         for (const button of await controls.locator(":scope > button").all())
           await expect(button).toHaveCSS(
             "color",
-            appearance === "light" ? "rgb(31, 32, 36)" : "rgb(244, 244, 246)",
+            appearance === "light" ? "rgb(24, 24, 27)" : "rgb(244, 244, 245)",
           );
         for (const property of ["padding", "border-width"])
           await expect(controls).toHaveCSS(property, "0px");

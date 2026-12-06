@@ -127,7 +127,7 @@ test("交流控制选中态独立于悬停和焦点，四主题明暗下可辨�
       // Wait for the actual color transition before comparing stable states.
       await expect(history).toHaveCSS(
         "color",
-        appearance === "light" ? "rgb(31, 32, 36)" : "rgb(244, 244, 246)",
+        appearance === "light" ? "rgb(24, 24, 27)" : "rgb(244, 244, 245)",
       );
       const selected = await paint(history);
       const normal = await paint(pin);
@@ -324,13 +324,7 @@ test("生产 Desktop 的交流选中态在窄窗和真实 200% 缩放下清晰�
           await expect(pin).toHaveAttribute("aria-pressed", "true");
           await expect(pin).toHaveCSS(
             "color",
-            compact
-              ? appearance === "light"
-                ? "rgb(32, 32, 32)"
-                : "rgb(244, 244, 244)"
-              : appearance === "light"
-                ? "rgb(31, 32, 36)"
-                : "rgb(244, 244, 246)",
+            appearance === "light" ? "rgb(24, 24, 27)" : "rgb(244, 244, 245)",
           );
           if (compact) {
             await pin.focus();

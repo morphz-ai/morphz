@@ -194,7 +194,8 @@ function ScriptItemEditorView({
     `base:${boot.csrfToken}:${production.id}:${item.id}:${local.baseRevision}`,
     local.baseRevision,
     () => client.readScriptVersion(production, item.id, local.baseRevision),
-    local.baseRevision !== version.revision,
+    local.baseRevision !== version.revision &&
+      confirmedBase?.baseRevision !== local.baseRevision,
   );
   const base =
     local.baseRevision === version.revision
@@ -203,7 +204,7 @@ function ScriptItemEditorView({
         ? confirmedBase.draft
         : baseRead.value?.draft;
   const dirty = !base || JSON.stringify(base) !== JSON.stringify(local.draft);
-  const stale = item.revision !== local.baseRevision;
+  const stale = item.revision > local.baseRevision;
   const editable = canWrite && item.status !== "locked";
   const reviewer = production.reviewerPrincipalIds.includes(boot.principalId);
   const reviewerNames =
@@ -320,12 +321,14 @@ function ScriptItemEditorView({
     ).find((el) => el.dataset.scriptResultId === id);
     element?.scrollIntoView({ block: "nearest" });
   }, [deliveryTarget?.requestId, pane]);
-  // Background refresh only advances a clean reader. It never rebases a dirty draft.
+  // Background refresh only advances a clean reader. It never rebases a dirty draft
+  // or rolls back a confirmed newer local save while props are catching up.
   useEffect(() => {
     if (
-      stale &&
+      item.revision > local.baseRevision &&
       !dirty &&
       !saving.current &&
+      !restoring &&
       version.revision === item.revision
     ) {
       setLocal({
@@ -334,7 +337,7 @@ function ScriptItemEditorView({
       });
       setNotice("");
     }
-  }, [item.revision, version.revision, stale, dirty]);
+  }, [item.revision, local.baseRevision, version.revision, dirty, restoring]);
   function persist(next: DraftState) {
     setNotice("");
     setLocal(next);

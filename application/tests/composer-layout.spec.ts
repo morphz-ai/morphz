@@ -179,8 +179,8 @@ test("全宽输入、单底栏与执行设置在明暗和窄窗口中可用", as
       await expect(tools).toHaveCSS(
         "background-color",
         theme === "dark"
-          ? "rgba(38, 38, 38, 0.95)"
-          : "rgba(255, 255, 255, 0.95)",
+          ? "rgba(34, 34, 39, 0.94)"
+          : "rgba(255, 255, 255, 0.94)",
       );
       await expect(tools).toHaveCSS("box-shadow", "none");
       const menu = await openComposerSettings(page);

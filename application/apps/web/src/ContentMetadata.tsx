@@ -116,7 +116,7 @@ export function ContentMetadata({
       size="sm"
     >
       <form
-        className="flex flex-col gap-3"
+        className={mode === "rename" ? undefined : "flex flex-col gap-3"}
         onSubmit={(e) => {
           e.preventDefault();
           void save();

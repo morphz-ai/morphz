@@ -105,7 +105,7 @@ export function ScriptStudioLibrary({
       {directory.nextCursor && (
         <button
           type="button"
-          className="outline content-load-more"
+          className="outline-button content-load-more"
           disabled={directory.busy}
           onClick={() => void directory.loadMore()}
         >

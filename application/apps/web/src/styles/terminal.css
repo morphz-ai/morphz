@@ -1,4 +1,4 @@
-@import "@xterm/xterm/css/xterm.css";
+@import "@xterm/xterm/css/xterm.css" layer(base);
 
 @layer components {
   .terminal-app {

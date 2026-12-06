@@ -246,7 +246,7 @@ test("最新进展完整显示、历史默认收起且倒序；错误独立可�
       .evaluateAll((rows) =>
         rows.map((row) => row.getAttribute("data-job-id")),
       ),
-  ).toEqual(["TEST-step-1", "TEST-step-2"]);
+  ).toEqual(["TEST-step-2", "TEST-step-1"]);
   // Progress already belongs to the inspector, not the main dialogue. Formal
   // replies from the same shared stream keep their chronological publications.
   const conversation = page.getByRole("region", {

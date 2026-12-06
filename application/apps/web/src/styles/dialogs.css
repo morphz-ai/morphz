@@ -2,24 +2,32 @@
   /* =========================================================================
      Unified Dialog Layouts, Shared Control Metrics & Narrow-Screen Safe Grids
      ========================================================================= */
-  [data-slot="dialog"][data-size="sm"] {
+  :where([data-slot="dialog"][data-size="sm"]) {
     --ui-dialog-width: 380px;
   }
 
-  [data-slot="dialog"][data-size="md"] {
+  :where([data-slot="dialog"][data-size="md"]) {
     --ui-dialog-width: 460px;
   }
 
-  [data-slot="dialog"][data-size="lg"] {
+  :where([data-slot="dialog"][data-size="lg"]) {
     --ui-dialog-width: 600px;
   }
 
-  [data-slot="dialog"][data-size="xl"] {
+  :where([data-slot="dialog"][data-size="xl"]) {
     --ui-dialog-width: 760px;
   }
 
-  [data-slot="dialog"][data-size="full"] {
+  :where([data-slot="dialog"][data-size="full"]) {
     --ui-dialog-width: min(960px, calc(100vw - 40px));
+  }
+
+  .app .execution-dialog {
+    --ui-dialog-width: 760px;
+  }
+
+  .app .connection-dialog {
+    --ui-dialog-width: 520px;
   }
 
   .app .image-preview-dialog {
@@ -84,6 +92,22 @@
   .app button.secondary-action.danger,
   .app .create-dialog button.secondary-action.danger {
     color: var(--studio-danger);
+  }
+
+  .app button.primary.danger,
+  .app .create-dialog button.primary.danger {
+    background: var(--studio-danger);
+    color: var(--studio-on-danger);
+  }
+
+  .app button.primary.danger:hover:not(:disabled),
+  .app .create-dialog button.primary.danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--studio-danger) 88%, black);
+  }
+
+  .app button.primary.danger:active:not(:disabled),
+  .app .create-dialog button.primary.danger:active:not(:disabled) {
+    background: color-mix(in srgb, var(--studio-danger) 78%, black);
   }
 
   .app button.secondary-action[data-variant="ghost"],
@@ -307,19 +331,17 @@
     border-top: 0;
   }
 
-  /* Common form fields inside dialogs */
-  .app .create-dialog .field {
+  /* Common form fields inside dialogs and document canvases */
+  .app .field {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
     color: var(--studio-muted);
     font-size: 12px;
     margin: 10px 0;
   }
 
-  .app .create-dialog .field input,
-  .app .create-dialog .field select,
-  .app .create-dialog .field textarea {
+  .app .field :is(input, select, textarea) {
     width: 100%;
     color: var(--studio-ink);
   }
@@ -471,6 +493,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 12px;
     padding: 6px 0;
     margin-top: 10px;
@@ -478,6 +501,7 @@
 
   .settings-row > span {
     display: flex;
+    flex: 1 1 180px;
     flex-direction: column;
     gap: 2px;
     min-width: 0;
@@ -485,9 +509,18 @@
     color: var(--studio-ink);
   }
 
-  .settings-row > span small {
+  .settings-row > span small,
+  .settings-note {
+    display: block;
     color: var(--studio-muted);
-    font-size: 11.5px;
+    font-size: 12px;
+    line-height: 1.6;
+    margin-top: 4px;
+  }
+
+  .settings-row select {
+    max-width: 100%;
+    min-width: 130px;
   }
 
   @container (max-width: 560px) {
@@ -544,7 +577,7 @@
     padding: 0;
     width: min(640px, calc(100vw - var(--workspace-offset, 0px) - 40px));
     max-width: calc(100vw - var(--workspace-offset, 0px) - 40px);
-    max-height: min(540px, calc(100dvh - 48px));
+    max-height: min(65dvh, 660px, var(--modal-max-height, 100dvh));
     transform: none;
     overflow: hidden;
     border-radius: var(--radius-dialog);
@@ -552,6 +585,18 @@
     background: var(--studio-surface-dialog);
     box-shadow: var(--studio-elevation-modal);
     backdrop-filter: var(--studio-popup-blur);
+  }
+
+  .app .search-dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  @media (max-height: 650px) {
+    .app .search-dialog {
+      top: 8dvh;
+      max-height: min(78dvh, var(--modal-max-height, 100dvh));
+    }
   }
 
   .create-dialog .model-settings-heading {
@@ -590,10 +635,37 @@
 
   /* Model Account List */
   .model-account-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
     display: flex;
     flex-direction: column;
-    gap: 8px;
     overflow-x: hidden;
+  }
+
+  .model-account-list li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--studio-border);
+  }
+
+  .model-account-list li > div {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .model-account-list button {
+    flex-shrink: 0;
+  }
+
+  .model-account-removal {
+    display: grid;
+    gap: var(--ui-space-2);
   }
 
   .model-account-actions {
@@ -626,5 +698,41 @@
 
   .subject-objective-dialog-text p + p {
     margin-top: var(--ui-detail-paragraph-gap);
+  }
+
+  .app .notification-dialog[data-slot="dialog"] {
+    --ui-dialog-width: 440px;
+  }
+
+  @keyframes dialog-reveal {
+    from {
+      opacity: 0;
+      translate: 0 4px;
+    }
+    to {
+      opacity: 1;
+      translate: 0 0;
+    }
+  }
+
+  @keyframes menu-content-reveal {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  .app dialog[open] {
+    animation: dialog-reveal var(--motion-surface) var(--motion-ease);
+  }
+
+  .app .composer-options:not(:popover-open) {
+    pointer-events: none;
+  }
+
+  .app .composer-options:popover-open > * {
+    animation: menu-content-reveal var(--motion-surface) var(--motion-ease);
   }
 }

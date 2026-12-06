@@ -171,7 +171,7 @@ export function InteractiveArtifact({
         </span>
         {onChange && (
           <button
-            className="outline"
+            className="outline-button"
             disabled={value.rows.length >= 1000}
             onClick={addRow}
           >

@@ -69,11 +69,15 @@ test("工作台与项目拥有独立空间；白净画布、应用恢复、对�
   await expect(page.locator(".sidebar")).toHaveCSS("width", "280px");
   await expect(page.locator(".sidebar")).toHaveCSS(
     "background-color",
-    "rgb(36, 36, 36)",
+    "rgb(18, 18, 20)",
   );
   await expect(page.locator(".workspace")).toHaveCSS(
     "background-color",
-    "rgb(32, 32, 34)",
+    "rgb(18, 18, 20)",
+  );
+  await expect(page.locator(".workspace-canvas")).toHaveCSS(
+    "background-color",
+    "rgb(27, 27, 31)",
   );
   await expect(page.locator(".sidebar")).toHaveCSS("background-image", "none");
   await expect(page.locator(".sidebar")).toHaveCSS("box-shadow", "none");
@@ -87,9 +91,13 @@ test("工作台与项目拥有独立空间；白净画布、应用恢复、对�
   await expect(page.locator(".sidebar")).toHaveCSS("width", "280px");
   await expect(page.locator(".sidebar")).toHaveCSS(
     "background-color",
-    "rgb(250, 250, 250)",
+    "rgb(236, 236, 239)",
   );
   await expect(page.locator(".workspace")).toHaveCSS(
+    "background-color",
+    "rgb(236, 236, 239)",
+  );
+  await expect(page.locator(".workspace-canvas")).toHaveCSS(
     "background-color",
     "rgb(255, 255, 255)",
   );

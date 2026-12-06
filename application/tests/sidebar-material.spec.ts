@@ -65,14 +65,14 @@ test("侧栏四主题明暗使用平面实底，浅主题色选中清晰且不�
       );
       await expect(side).toHaveCSS("opacity", "1");
       const sidebarFill =
-        mode === "light" ? "rgb(250, 250, 250)" : "rgb(36, 36, 36)";
+        mode === "light" ? "rgb(236, 236, 239)" : "rgb(18, 18, 20)";
       await expect(side).toHaveCSS("background-color", sidebarFill);
       await expect(side).toHaveCSS("background-image", "none");
       await expect(side).toHaveCSS("box-shadow", "none");
       expect((await paint(side)).rawBackground[3]).toBe(255);
-      const canvas = await paint(page.locator(".workspace"));
+      const canvas = await paint(page.locator(".workspace-canvas"));
       expect(canvas.rawBackground).toEqual(
-        mode === "light" ? [255, 255, 255, 255] : [32, 32, 34, 255],
+        mode === "light" ? [255, 255, 255, 255] : [27, 27, 31, 255],
       );
       await other.hover();
       await expect(selected).toHaveCSS("background-image", "none");
@@ -180,21 +180,21 @@ test("原生外观协议与辅助功能保持有效，导航和画布始终使�
     document.querySelector<HTMLElement>(".app")!.dataset.appearance = "dark";
   });
   expect((await paint(page.locator(".sidebar"))).rawBackground).toEqual([
-    36, 36, 36, 255,
+    18, 18, 20, 255,
   ]);
   await expect(page.locator(".app")).toHaveCSS(
     "background-color",
-    "rgb(25, 25, 27)",
+    "rgb(18, 18, 20)",
   );
-  expect((await paint(page.locator(".workspace"))).rawBackground).toEqual([
-    32, 32, 34, 255,
-  ]);
+  expect((await paint(page.locator(".workspace-canvas"))).rawBackground).toEqual(
+    [27, 27, 31, 255],
+  );
   await page.getByRole("button", { name: "隐藏侧边栏", exact: true }).click();
   await expect(page.locator(".sidebar")).toBeHidden();
   await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
   const side = page.locator(".sidebar");
   const selected = side.locator('nav button[aria-current="page"]');
-  const activeSelection = await paint(selected, "#242424");
+  const activeSelection = await paint(selected, "#121214");
   const activeBounds = await selected.boundingBox();
   await page.evaluate(() =>
     (window as any).__materialChange({ active: false }),
@@ -203,18 +203,18 @@ test("原生外观协议与辅助功能保持有效，导航和画布始终使�
     "data-window-active",
     "false",
   );
-  const inactiveSelection = await paint(selected, "#242424");
+  const inactiveSelection = await paint(selected, "#121214");
   expect(inactiveSelection.background).not.toEqual(activeSelection.background);
   expect(inactiveSelection.contrast).toBeGreaterThanOrEqual(4.5);
   expect(await selected.boundingBox()).toEqual(activeBounds);
-  expect((await paint(side)).rawBackground).toEqual([36, 36, 36, 255]);
+  expect((await paint(side)).rawBackground).toEqual([18, 18, 20, 255]);
   await page.evaluate(() =>
     (window as any).__materialChange({
       material: "solid",
       reducedTransparency: true,
     }),
   );
-  expect((await paint(side)).rawBackground).toEqual([36, 36, 36, 255]);
+  expect((await paint(side)).rawBackground).toEqual([18, 18, 20, 255]);
   await page.evaluate(() =>
     (window as any).__materialChange({
       material: "sidebar",
@@ -225,11 +225,11 @@ test("原生外观协议与辅助功能保持有效，导航和画布始终使�
   await cdp.send("Emulation.setEmulatedMedia", {
     features: [{ name: "prefers-reduced-transparency", value: "reduce" }],
   });
-  expect((await paint(side)).rawBackground).toEqual([36, 36, 36, 255]);
+  expect((await paint(side)).rawBackground).toEqual([18, 18, 20, 255]);
   await cdp.send("Emulation.setEmulatedMedia", {
     features: [{ name: "prefers-contrast", value: "more" }],
   });
-  expect((await paint(side)).rawBackground).toEqual([36, 36, 36, 255]);
+  expect((await paint(side)).rawBackground).toEqual([18, 18, 20, 255]);
   await expect
     .poll(() => selected.evaluate((el) => getComputedStyle(el).boxShadow))
     .toContain("inset");
@@ -241,7 +241,7 @@ test("原生外观协议与辅助功能保持有效，导航和画布始终使�
     "more",
   );
   await expect(side).toHaveCSS("background-image", "none");
-  expect((await paint(side)).rawBackground).toEqual([36, 36, 36, 255]);
+  expect((await paint(side)).rawBackground).toEqual([18, 18, 20, 255]);
   await expect
     .poll(() => selected.evaluate((el) => getComputedStyle(el).boxShadow))
     .toContain("inset");

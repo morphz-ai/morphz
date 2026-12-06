@@ -153,10 +153,11 @@ async function geometry(
     })
     .toBeLessThan(2);
   if (mode === "docked") {
+    const w = (await page.locator(".workspace").boundingBox())!;
     const canvas = (await page.locator(".workspace-body").boundingBox())!;
     const p = (await panel.boundingBox())!;
-    expect(canvas.width).toBeGreaterThanOrEqual(639);
-    expect(Math.abs(canvas.x + canvas.width - p.x)).toBeLessThan(2);
+    expect(p.x - w.x).toBeGreaterThanOrEqual(639);
+    expect(Math.abs(canvas.x + canvas.width + 8 - p.x)).toBeLessThan(2);
   }
   expect(await panel.evaluate((el) => el.parentElement?.className)).toBe(
     "workspace",
@@ -480,7 +481,7 @@ test("对象批注和主体活动、设定共用全高列、调宽、焦点和�
   await page.emulateMedia({ colorScheme: "dark" });
   await expect(page.getByRole("button", { name: "隐藏右侧栏" })).toHaveCSS(
     "color",
-    "rgb(244, 244, 246)",
+    "rgb(244, 244, 245)",
   );
   await page.screenshot({ path: "test-results/inspector-docked-dark.png" });
   await page.setViewportSize({ width: 1220, height: 760 });
@@ -652,4 +653,48 @@ test("网页与窄窗检查器、悬浮 Dock 叠放，不改变网页尺寸或�
   ).toBeVisible();
   await expect(await openInput(page)).toHaveValue(draft);
   await finish();
+});
+
+test("760px 窄窗打开长文件名文档时，右栏标题保持单行且文件名正常省略", async ({
+  page,
+}) => {
+  const fixture = await enableExecution(page);
+  const { client } = fixture;
+  await page.setViewportSize({ width: 760, height: 820 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "工作台", exact: true }).click();
+  await seedInspectorObject(
+    page,
+    fixture,
+    "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+  );
+  const finish = await preserveReadOnlyState(page, client);
+  try {
+    await openObjectAnnotations(page);
+    const title = page.locator(".inspector-header > h2");
+    const context = page.locator(".inspector-header > .inspector-context");
+    const header = page.locator(".inspector-header");
+    await expect(title).toHaveText("批注");
+    await expect(title).toHaveCSS("white-space", "nowrap");
+    await expect(context).toHaveCSS("white-space", "nowrap");
+    await expect(context).toHaveCSS("text-overflow", "ellipsis");
+    await expect(context).toHaveCSS("overflow", "hidden");
+    const titleBox = (await title.boundingBox())!;
+    const contextBox = (await context.boundingBox())!;
+    const headerBox = (await header.boundingBox())!;
+    const controlsBox = (await page
+      .locator(".workspace-inspector-controls")
+      .boundingBox())!;
+    expect(titleBox.height).toBeLessThanOrEqual(24);
+    expect(contextBox.width).toBeGreaterThan(20);
+    expect(headerBox.x + headerBox.width).toBeLessThanOrEqual(controlsBox.x);
+    expect(
+      await header.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    expect(
+      await context.evaluate((el) => el.scrollWidth > el.clientWidth),
+    ).toBe(true);
+  } finally {
+    await finish();
+  }
 });

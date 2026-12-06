@@ -74,7 +74,11 @@ test("桌面视觉与真实集合操作：检索、筛选、布局、侧边栏�
       );
       await expect(page.locator(".workspace")).toHaveCSS(
         "background-color",
-        appearance === "亮色" ? "rgb(255, 255, 255)" : "rgb(32, 32, 34)",
+        appearance === "亮色" ? "rgb(236, 236, 239)" : "rgb(18, 18, 20)",
+      );
+      await expect(page.locator(".workspace-canvas")).toHaveCSS(
+        "background-color",
+        appearance === "亮色" ? "rgb(255, 255, 255)" : "rgb(27, 27, 31)",
       );
       await page.screenshot({
         animations: "disabled",

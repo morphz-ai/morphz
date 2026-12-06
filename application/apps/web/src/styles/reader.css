@@ -31,6 +31,7 @@
   padding: 6px 0;
 }
 .reader-ocr-controls summary svg {
+  display: inline-block;
   width: 15px;
   height: 15px;
   vertical-align: middle;

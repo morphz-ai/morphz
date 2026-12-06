@@ -149,7 +149,15 @@
   /* Focus modality: preserve keyboard focus rings while avoiding pointer noise */
   .app button:focus-visible,
   .app a:focus-visible,
-  .connection-screen button:focus-visible {
+  .connection-screen button:focus-visible,
+  .selection-actions button:focus-visible,
+  .reader-selection button:focus-visible {
+    outline: 2px solid var(--studio-accent);
+    outline-offset: 2px;
+  }
+
+  .app :is(input, textarea, select):focus,
+  .connection-screen input:focus {
     outline: 2px solid var(--studio-accent);
     outline-offset: 2px;
   }
@@ -161,18 +169,19 @@
     outline-offset: -2px;
   }
 
-  :root[data-ui-focus="pointer"]
-    :is(.app, .startup, .connection-screen, .selection-actions)
-    :is(button, a, summary, select, [tabindex]):not(input, textarea):focus,
-  :root[data-ui-focus="pointer"]
-    :is(.app, .startup, .connection-screen)
-    input:is([type="checkbox"], [type="radio"], [type="range"]):focus {
-    outline: none;
-  }
-
   .app input::placeholder,
   .app textarea::placeholder {
     color: var(--studio-muted);
     opacity: 1;
   }
+}
+
+/* Pointer focus suppression must beat @layer components focus-visible rings */
+:root[data-ui-focus="pointer"]
+  :is(.app, .startup, .connection-screen, .selection-actions, .reader-selection)
+  :is(button, a, summary, select, [tabindex]):not(input, textarea):focus,
+:root[data-ui-focus="pointer"]
+  :is(.app, .startup, .connection-screen)
+  input:is([type="checkbox"], [type="radio"], [type="range"]):focus {
+  outline: none;
 }
