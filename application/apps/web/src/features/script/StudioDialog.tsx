@@ -1,6 +1,10 @@
-import { useRef, type ReactNode } from "react";
-import { X } from "lucide-react";
-import { useModal } from "../../useModal.js";
+import { type ReactNode } from "react";
+import {
+  Dialog,
+  DialogClose,
+  DialogHeader,
+  DialogTitle,
+} from "../../components/ui/index.js";
 
 export function StudioDialog({
   title,
@@ -13,30 +17,18 @@ export function StudioDialog({
   onClose: () => void;
   compact?: boolean;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useModal(dialog);
   return (
-    <dialog
-      ref={dialog}
-      className={`create-dialog script-dialog${compact ? " script-dialog-compact" : ""}`}
+    <Dialog
+      className={`script-dialog${compact ? " script-dialog-compact" : ""}`}
+      size={compact ? "sm" : "md"}
       aria-label={title}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
+      onClose={onClose}
     >
-      <header>
-        <h2>{title}</h2>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="关闭"
-          onClick={onClose}
-        >
-          <X />
-        </button>
-      </header>
+      <DialogHeader className="items-center">
+        <DialogTitle>{title}</DialogTitle>
+        <DialogClose aria-label="关闭" onClick={onClose} />
+      </DialogHeader>
       {children}
-    </dialog>
+    </Dialog>
   );
 }

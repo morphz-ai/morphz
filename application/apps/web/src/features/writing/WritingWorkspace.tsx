@@ -19,16 +19,19 @@ const hostStyle = style
       display: block;
       container-type: inline-size;
       color-scheme: inherit;
-      --canvas: var(--paper);
-      --panel: var(--side);
-      --line: var(--hairline);
-      --ink: light-dark(#222a2c, #e7edeb);
-      --muted: var(--text-secondary);
-      --quiet: light-dark(#59666b, #a1afac);
-      --ghost: light-dark(#657d7e, #93aba9);
-      --accent: light-dark(#17666b, #9ad8d7);
-      --accent-wash: light-dark(#e1efed, #294240);
-      --warning: var(--approval-ink);
+      --canvas: var(--studio-canvas);
+      --panel: var(--studio-shell);
+      --surface: var(--studio-surface);
+      --line: var(--studio-border);
+      --ink: var(--studio-ink);
+      --muted: var(--studio-ink-secondary);
+      --quiet: var(--studio-muted);
+      --ghost: var(--studio-accent-strong);
+      --hover: var(--studio-hover);
+      --accent: var(--studio-accent);
+      --accent-wash: var(--studio-accent-soft);
+      --warning: var(--studio-approval-ink);
+      --shadow: var(--studio-elevation-modal);
     }
   `);
 

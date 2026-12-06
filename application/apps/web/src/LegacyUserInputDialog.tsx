@@ -1,6 +1,5 @@
 import { useId, useRef } from "react";
 import { MessageSquarePlus, Send, X, LoaderCircle } from "lucide-react";
-import "./user-input-dialog.css";
 
 /** Legacy waits did not save a question body. Say so instead of constructing
  * a question from progress or guessing which task the person meant. */

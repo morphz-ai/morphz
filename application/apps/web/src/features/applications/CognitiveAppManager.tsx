@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import { ChevronRight, Plus, X } from "lucide-react";
+import { ChevronRight, Plus } from "lucide-react";
 import {
   parseCognitiveAppRequest,
   type CognitiveAppCatalogDto,
@@ -23,8 +23,12 @@ import {
   findCognitiveConnectionRetry,
   prepareCognitiveConnection,
 } from "../../data/cognitive-connection-retry.js";
-import { useModal } from "../../useModal.js";
-import "./CognitiveAppManager.css";
+import {
+  Dialog,
+  DialogClose,
+  DialogHeader,
+  DialogTitle,
+} from "../../components/ui/index.js";
 
 type Metadata = CognitiveAppCatalogDto["versions"][number];
 type Identity = { centerId: string; principalId: string; csrfToken: string };
@@ -125,7 +129,6 @@ export function CognitiveAppManager({
   const [connectionAttempt, setConnectionAttempt] =
     useState<ConnectionAttempt | null>(null);
   const [forgetConfirmation, setForgetConfirmation] = useState(false);
-  useModal(dialog, heading);
   useLayoutEffect(() => {
     latest.current = { catalog, management };
   });
@@ -739,28 +742,20 @@ export function CognitiveAppManager({
   }
 
   return (
-    <dialog
+    <Dialog
       ref={dialog}
-      className="create-dialog cognitive-app-manager"
+      className="cognitive-app-manager"
       aria-labelledby={headingId}
-      onCancel={(event) => {
-        event.preventDefault();
-        close();
-      }}
+      initialFocus={heading}
+      onClose={close}
+      size="lg"
     >
-      <header>
-        <h2 id={headingId} ref={heading} tabIndex={-1}>
+      <DialogHeader className="items-center">
+        <DialogTitle id={headingId} ref={heading} tabIndex={-1}>
           管理应用
-        </h2>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="关闭应用管理"
-          onClick={close}
-        >
-          <X />
-        </button>
-      </header>
+        </DialogTitle>
+        <DialogClose aria-label="关闭应用管理" onClick={close} />
+      </DialogHeader>
       {formIdentity === identityKey && (
         <>
           <nav
@@ -1332,7 +1327,7 @@ export function CognitiveAppManager({
           </div>
         </>
       )}
-    </dialog>
+    </Dialog>
   );
 }
 

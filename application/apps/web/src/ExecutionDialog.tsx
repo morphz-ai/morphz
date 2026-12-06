@@ -9,7 +9,7 @@ import {
   executionResultSummary,
 } from "./execution-presentation.js";
 import { useRef } from "react";
-import { X, RefreshCw, FileText } from "lucide-react";
+import { FileText, RefreshCw } from "lucide-react";
 import { executionThreadGroups } from "./execution-thread-groups.js";
 import { executionActivityStatus } from "./execution-activity.js";
 import { ExecutionStatusIcon } from "./ExecutionStatusIcon.js";
@@ -20,6 +20,13 @@ import {
   executionModelLabel,
   executionModelDescription,
 } from "./execution-model.js";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogHeader,
+  DialogTitle,
+} from "./components/ui/index.js";
 export function ExecutionDialog({
   client,
   scope,
@@ -57,15 +64,13 @@ export function ExecutionDialog({
   const content = (
     <>
       {!embedded && (
-        <header>
-          <div>
-            <h2 id="execution-title">执行记录</h2>
-            <p className="muted">{scope.threadId ? "本次执行" : "当前对话"}</p>
+        <DialogHeader className="items-center">
+          <div className="flex items-baseline gap-2 min-w-0">
+            <DialogTitle id="execution-title">执行记录</DialogTitle>
+            <p className="muted text-xs text-muted-foreground">{scope.threadId ? "本次执行" : "当前对话"}</p>
           </div>
-          <button onClick={onClose} aria-label="关闭执行记录">
-            <X />
-          </button>
-        </header>
+          <DialogClose onClick={onClose} aria-label="关闭执行记录" />
+        </DialogHeader>
       )}
       {error && (
         <p role="alert" className="delivery-error">
@@ -303,16 +308,14 @@ export function ExecutionDialog({
         })}
       </div>
       {(snapshot?.nextJobCursor || snapshot?.nextApprovalCursor) && (
-        <button
-          type="button"
-          className="ui-button"
-          data-variant="outline"
-          data-size="sm"
+        <Button
+          variant="outline"
+          size="sm"
           disabled={!!busy}
           onClick={() => void loadMore()}
         >
           加载更多执行记录
-        </button>
+        </Button>
       )}
     </>
   );
@@ -321,16 +324,15 @@ export function ExecutionDialog({
       {content}
     </section>
   ) : (
-    <dialog
+    <Dialog
       ref={dialog}
-      className="create-dialog library-dialog execution-dialog"
+      managedModal={false}
+      className="library-dialog execution-dialog"
       aria-labelledby="execution-title"
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
+      size="lg"
+      onClose={onClose}
     >
       {content}
-    </dialog>
+    </Dialog>
   );
 }

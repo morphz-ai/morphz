@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight, Search } from "lucide-react";
-import "./composer-creation-menu.css";
 
 /** A presented creation intent, never a domain invocation or a grant. The
  * owning Host rechecks its original scope when onSelect is called. */

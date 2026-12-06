@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { ChevronDown, Link2, X } from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
-import "./composer-compact.css";
 
 /** Explain the actual next-input scope; opening it never navigates or sends. */
 export function ComposerScope({

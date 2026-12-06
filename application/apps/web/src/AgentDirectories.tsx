@@ -8,7 +8,6 @@ import {
 } from "../../../packages/core/src/local-files.js";
 import { applicationCall } from "./application-transport.js";
 import { restoreInputToolFocus } from "./input-tool-focus.js";
-import "./agent-directories.css";
 
 export type DirectoryState = {
   scope: string;

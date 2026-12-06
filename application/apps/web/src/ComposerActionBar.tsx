@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import "./composer-compact.css";
 
 /** One row, even in narrow windows. Details belong to the invoked menus. */
 export function ComposerActionBar({

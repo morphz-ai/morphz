@@ -1,5 +1,4 @@
-import { useRef, useState } from "react";
-import { X } from "lucide-react";
+import { useState } from "react";
 import type { Workspace } from "../../../packages/core/src/model.js";
 import { contentOwnershipTitle } from "../../../packages/core/src/content.js";
 import {
@@ -7,7 +6,16 @@ import {
   type CatalogContentEntry,
 } from "./catalog-content-entries.js";
 import type { WorkspaceClient } from "./client.js";
-import { useModal } from "./useModal.js";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Select,
+} from "./components/ui/index.js";
 
 export function ContentMetadata({
   entry,
@@ -32,8 +40,6 @@ export function ContentMetadata({
   const [newProjectTitle, setNewProjectTitle] = useState("");
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const dialog = useRef<HTMLDialogElement>(null);
-  useModal(dialog);
   async function save() {
     setBusy(true);
     setError("");
@@ -74,16 +80,20 @@ export function ContentMetadata({
     }
   }
   const actions = (
-    <footer>
-      <button
-        type="button"
-        className="secondary-action"
-        disabled={busy}
-        onClick={onClose}
-      >
-        取消
-      </button>
-      <button
+    <DialogFooter className={mode === "rename" ? "border-t-0 pt-0 mt-0" : undefined}>
+      {mode === "move" && (
+        <Button
+          variant="secondary"
+          className="secondary-action"
+          disabled={busy}
+          onClick={onClose}
+        >
+          取消
+        </Button>
+      )}
+      <Button
+        type="submit"
+        variant="primary"
         className="primary"
         disabled={
           busy ||
@@ -94,40 +104,31 @@ export function ContentMetadata({
         }
       >
         {busy ? "正在保存…" : "保存"}
-      </button>
-    </footer>
+      </Button>
+    </DialogFooter>
   );
   return (
-    <dialog
-      ref={dialog}
-      className="content-metadata-dialog create-dialog"
+    <Dialog
+      className="content-metadata-dialog"
       aria-label={mode === "rename" ? "重命名内容" : "设置项目"}
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) onClose();
-      }}
+      busy={busy}
+      onClose={onClose}
+      size="sm"
     >
       <form
+        className="flex flex-col gap-3"
         onSubmit={(e) => {
           e.preventDefault();
           void save();
         }}
       >
-        <header>
-          <h2>{mode === "rename" ? "重命名" : "设置项目"}</h2>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="关闭"
-            disabled={busy}
-            onClick={onClose}
-          >
-            <X />
-          </button>
-        </header>
+        <DialogHeader className="items-center">
+          <DialogTitle>{mode === "rename" ? "重命名" : "设置项目"}</DialogTitle>
+          <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
+        </DialogHeader>
         {mode === "rename" ? (
           <div className="dialog-input-row">
-            <input
+            <Input
               aria-label="内容名称"
               placeholder="内容名称"
               value={title}
@@ -139,10 +140,10 @@ export function ContentMetadata({
           </div>
         ) : (
           <>
-            <p className="content-move-title">{original.title}</p>
+            <p className="content-move-title text-[13px] font-medium text-foreground">{original.title}</p>
             <label className="field">
               归属项目
-              <select
+              <Select
                 aria-label="目标项目"
                 value={projectId}
                 disabled={busy}
@@ -162,10 +163,10 @@ export function ContentMetadata({
                     </option>
                   ))}
                 <option value="new">新建项目…</option>
-              </select>
+              </Select>
             </label>
             {projectId === "new" && (
-              <input
+              <Input
                 aria-label="新项目名称"
                 placeholder="新项目名称"
                 value={newProjectTitle}
@@ -177,12 +178,12 @@ export function ContentMetadata({
           </>
         )}
         {error && (
-          <p className="error" role="alert">
+          <p className="form-error error" role="alert">
             {error}
           </p>
         )}
         {mode === "move" && actions}
       </form>
-    </dialog>
+    </Dialog>
   );
 }

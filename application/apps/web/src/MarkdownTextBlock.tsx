@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, CircleAlert } from "lucide-react";
 import { copyText } from "./clipboard-text.js";
 import { Tooltip } from "./ui/Tooltip.js";
-import "./markdown-text-block.css";
 
 export function MarkdownTextBlock({
   children,

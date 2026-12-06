@@ -34,8 +34,15 @@ import {
   type ContentVisit,
 } from "./recent-content.js";
 import type { WorkspaceClient } from "./client.js";
-import { useModal } from "./useModal.js";
 import { useTextQuotes } from "./TextQuotes.js";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./components/ui/index.js";
 import {
   cognitiveAvailabilityReason,
   cognitiveApplicationForPackage,
@@ -597,32 +604,26 @@ function InstallApplication({
   onClose: () => void;
   onInstalled: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  useModal(dialog);
   return (
-    <dialog
-      ref={dialog}
-      className="create-dialog application-install"
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) onClose();
-      }}
+    <Dialog
+      className="application-install"
+      busy={busy}
+      onClose={onClose}
       aria-label="确认安装应用"
+      size="md"
     >
-      <header>
-        <h2>安装 {app.title}</h2>
-        <button aria-label="取消安装" disabled={busy} onClick={onClose}>
-          <X />
-        </button>
-      </header>
-      <p>{applicationDescription(app)}</p>
-      <p className="muted">
+      <DialogHeader className="items-center">
+        <DialogTitle>安装 {app.title}</DialogTitle>
+        <DialogClose aria-label="取消安装" disabled={busy} onClick={onClose} />
+      </DialogHeader>
+      <p className="text-[13px] text-foreground">{applicationDescription(app)}</p>
+      <p className="muted text-xs text-muted-foreground font-mono">
         {app.id} · {app.version}
       </p>
-      <p>包含可执行界面代码</p>
-      <ul>
+      <p className="text-xs font-medium text-foreground">包含可执行界面代码</p>
+      <ul className="list-disc pl-5 text-xs text-ink-secondary space-y-1">
         {app.permissions.map((p) => (
           <li key={p}>
             {
@@ -635,13 +636,14 @@ function InstallApplication({
           </li>
         ))}
       </ul>
-      <p>不能直接访问文件系统、账号、网络、相机或麦克风。</p>
-      {error && <p role="alert">{error}</p>}
-      <footer>
-        <button disabled={busy} onClick={onClose}>
+      <p className="text-xs text-muted-foreground">不能直接访问文件系统、账号、网络、相机或麦克风。</p>
+      {error && <p role="alert" className="form-error">{error}</p>}
+      <DialogFooter>
+        <Button variant="secondary" disabled={busy} onClick={onClose}>
           取消
-        </button>
-        <button
+        </Button>
+        <Button
+          variant="primary"
           className="primary"
           disabled={busy}
           onClick={async () => {
@@ -660,9 +662,9 @@ function InstallApplication({
           }}
         >
           {busy ? "安装中…" : "允许并安装"}
-        </button>
-      </footer>
-    </dialog>
+        </Button>
+      </DialogFooter>
+    </Dialog>
   );
 }
 

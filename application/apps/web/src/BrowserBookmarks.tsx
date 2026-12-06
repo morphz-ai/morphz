@@ -5,7 +5,6 @@ import {
   Library,
   Pencil,
   Trash2,
-  X,
   ArrowLeft,
 } from "lucide-react";
 import type {
@@ -14,7 +13,14 @@ import type {
 } from "../../../packages/core/src/bookmarks.js";
 import { websiteURL } from "../../../packages/core/src/browser.js";
 import type { WorkspaceClient } from "./client.js";
-import { useModal } from "./useModal.js";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogHeader,
+  DialogTitle,
+  Input,
+} from "./components/ui/index.js";
 
 export function BrowserBookmarks({
   client,
@@ -182,7 +188,6 @@ function BookmarkDialog({
   onClose: () => void;
   onOpen: (url: string) => Promise<void>;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [editing, setEditing] = useState(selected);
   const [name, setName] = useState(selected?.title ?? "");
   const [url, setURL] = useState(selected?.url ?? "");
@@ -199,7 +204,6 @@ function BookmarkDialog({
   } | null>(null);
   const pending = useRef(false);
   const listKey = useRef("");
-  useModal(dialog);
   const identityGeneration = client.boot?.csrfToken;
   listKey.current = `${identityGeneration ?? ""}:${query}:${listRevision}:${client.workspaceChangeRevision}`;
   useEffect(() => {
@@ -303,18 +307,18 @@ function BookmarkDialog({
     }
   }
   return createPortal(
-    <dialog
-      ref={dialog}
-      className="browser-bookmarks-dialog create-dialog"
+    <Dialog
+      className="browser-bookmarks-dialog"
       aria-label="浏览器收藏"
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) onClose();
-      }}
+      busy={busy}
+      onClose={onClose}
+      size="md"
     >
-      <header className="dialog-heading">
+      <DialogHeader className="dialog-heading items-center">
         {editing && (
-          <button
+          <Button
+            variant="ghost"
+            size="icon"
             aria-label="返回收藏列表"
             disabled={busy}
             onClick={() => {
@@ -323,16 +327,15 @@ function BookmarkDialog({
               setListRevision((value) => value + 1);
             }}
           >
-            <ArrowLeft />
-          </button>
+            <ArrowLeft className="w-4 h-4" />
+          </Button>
         )}
-        <h2>{editing ? "编辑收藏" : "收藏"}</h2>
-        <button aria-label="关闭收藏" disabled={busy} onClick={onClose}>
-          <X />
-        </button>
-      </header>
+        <DialogTitle className="mr-auto">{editing ? "编辑收藏" : "收藏"}</DialogTitle>
+        <DialogClose aria-label="关闭收藏" disabled={busy} onClick={onClose} />
+      </DialogHeader>
       {editing ? (
         <form
+          className="flex flex-col gap-3"
           onSubmit={(e) => {
             e.preventDefault();
             void run(
@@ -347,9 +350,9 @@ function BookmarkDialog({
             );
           }}
         >
-          <label>
+          <label className="field">
             名称
-            <input
+            <Input
               aria-label="收藏名称"
               required
               maxLength={180}
@@ -357,35 +360,36 @@ function BookmarkDialog({
               onChange={(e) => setName(e.target.value)}
             />
           </label>
-          <label>
+          <label className="field">
             网址
-            <input
+            <Input
               aria-label="收藏网址"
               required
               value={url}
               onChange={(e) => setURL(e.target.value)}
             />
           </label>
-          <div className="bookmark-edit-actions">
-            <button
-              type="button"
+          <div className="bookmark-edit-actions flex items-center justify-end gap-2">
+            <Button
+              variant="secondary"
               disabled={busy}
               onClick={() => remove(editing)}
             >
               移除收藏
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
+              variant="primary"
               className="primary"
               disabled={busy || !name.trim() || !url.trim()}
             >
               {busy ? "保存中…" : "保存"}
-            </button>
+            </Button>
           </div>
         </form>
       ) : (
         <>
-          <input
+          <Input
             type="search"
             aria-label="搜索收藏"
             placeholder="搜索收藏"
@@ -462,7 +466,7 @@ function BookmarkDialog({
           {error}
         </p>
       )}
-    </dialog>,
+    </Dialog>,
     document.querySelector(".workspace") ?? document.body,
   );
 }

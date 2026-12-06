@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
 import type { WorkspaceClient } from "../../client.js";
 import { scopedStorage, draftKey } from "../../local-preferences.js";
-import { useModal } from "../../useModal.js";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Textarea,
+} from "../../components/ui/index.js";
 
 export function CreateDialog({
   kind,
@@ -38,12 +46,10 @@ export function CreateDialog({
           markdown: "",
         })
       : { title: "", markdown: "" };
-  const dialog = useRef<HTMLDialogElement>(null),
-    [title, setTitle] = useState(cached.title),
+  const [title, setTitle] = useState(cached.title),
     [markdown, setMarkdown] = useState(cached.markdown),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  useModal(dialog);
   useEffect(() => {
     if (kind === "document") {
       try {
@@ -87,20 +93,18 @@ export function CreateDialog({
     }
   }
   const heading = (
-    <header className={kind === "document" ? "draft-toolbar" : undefined}>
-      <h2 id="create-title">{kind === "project" ? "新建项目" : "新建文档"}</h2>
-      <button
-        type="button"
-        aria-label="关闭新建窗口"
-        disabled={busy}
-        onClick={onClose}
-      >
-        <X />
-      </button>
-    </header>
+    <DialogHeader className={kind === "document" ? "draft-toolbar items-center" : "items-center"}>
+      <DialogTitle id="create-title">
+        {kind === "project" ? "新建项目" : "新建文档"}
+      </DialogTitle>
+      <DialogClose aria-label="关闭新建窗口" disabled={busy} onClick={onClose} />
+    </DialogHeader>
   );
   const form = (
-    <form onSubmit={(e) => void submit(e)}>
+    <form
+      className={kind === "document" ? "flex flex-col gap-3" : undefined}
+      onSubmit={(e) => void submit(e)}
+    >
       {kind === "document"
         ? toolbarTarget && createPortal(heading, toolbarTarget)
         : heading}
@@ -108,7 +112,7 @@ export function CreateDialog({
         <div>
           <label className="field">
             标题
-            <input
+            <Input
               autoFocus
               aria-label="新对象标题"
               maxLength={180}
@@ -120,7 +124,7 @@ export function CreateDialog({
         </div>
       ) : (
         <div className="dialog-input-row">
-          <input
+          <Input
             aria-label="项目名称"
             placeholder="项目名称"
             maxLength={180}
@@ -128,15 +132,15 @@ export function CreateDialog({
             onChange={(e) => setTitle(e.target.value)}
             required
           />
-          <button className="primary" disabled={busy || !title.trim()}>
+          <Button type="submit" variant="primary" className="primary" disabled={busy || !title.trim()}>
             {busy ? "保存中…" : "创建"}
-          </button>
+          </Button>
         </div>
       )}
       {kind === "document" && (
         <label className="field">
           正文 · Markdown
-          <textarea
+          <Textarea
             aria-label="新文档正文"
             value={markdown}
             onChange={(e) => setMarkdown(e.target.value)}
@@ -151,14 +155,14 @@ export function CreateDialog({
         </div>
       )}
       {kind === "document" && (
-        <footer>
-          <button type="button" onClick={onClose} disabled={busy}>
+        <DialogFooter>
+          <Button variant="secondary" onClick={onClose} disabled={busy}>
             取消
-          </button>
-          <button className="primary" disabled={busy || !title.trim()}>
+          </Button>
+          <Button type="submit" variant="primary" className="primary" disabled={busy || !title.trim()}>
             {busy ? "保存中…" : "创建"}
-          </button>
-        </footer>
+          </Button>
+        </DialogFooter>
       )}
     </form>
   );
@@ -169,16 +173,14 @@ export function CreateDialog({
       </section>
     );
   return (
-    <dialog
-      ref={dialog}
-      className="create-dialog project-dialog"
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) onClose();
-      }}
+    <Dialog
+      className="project-dialog"
+      busy={busy}
+      onClose={onClose}
       aria-labelledby="create-title"
+      size="sm"
     >
       {form}
-    </dialog>
+    </Dialog>
   );
 }

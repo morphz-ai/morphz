@@ -36,6 +36,7 @@ import { useVisibleScriptOverview } from "./useVisibleScriptOverview.js";
 import { useContentDirectory } from "./useContentDirectory.js";
 import { searchPreview } from "./document-presentation.js";
 import { scriptLibraryEntryFromContent } from "./platform-workspace-view.js";
+import { Button, EmptyState, Select } from "./components/ui/index.js";
 
 const listedApps = ["morphz.objects", "morphz.reader", "morphz.script-studio"];
 
@@ -187,16 +188,18 @@ export function ObjectCollection({
     }
   }
   const creation = (
-    <div className="content-actions" role="group" aria-label="创建内容">
-      <button
+    <div className="content-actions flex items-center gap-1.5" role="group" aria-label="创建内容">
+      <Button
+        variant="secondary"
+        size="sm"
         className="secondary-action"
         aria-label="让 Morphz 起草"
         title={`让智能体起草文档 · ${project.title}`}
         onClick={() => onCreate("document")}
       >
-        <FilePlus2 />
+        <FilePlus2 className="w-3.5 h-3.5" />
         <span>起草文档</span>
-      </button>
+      </Button>
       <ComposerOptions
         label="其他内容创作"
         menuLabel="内容创作"
@@ -248,7 +251,7 @@ export function ObjectCollection({
           </div>
           <div className="library-controls">
             {catalog && (
-              <select
+              <Select
                 className="library-scope"
                 aria-label="内容范围"
                 title="查看内容与起草位置"
@@ -267,7 +270,7 @@ export function ObjectCollection({
                       {contentOwnershipTitle(p)}
                     </option>
                   ))}
-              </select>
+              </Select>
             )}
             <label className="search-field" title="查找标题或智能体产物正文">
               <Search />
@@ -317,7 +320,7 @@ export function ObjectCollection({
               ? "正在查找…"
               : `${directory.count ?? visible.length} 项内容`}
           </span>
-          <select
+          <Select
             aria-label="内容排序"
             value={sort}
             onChange={(e) => setSort(e.target.value as ContentSort)}
@@ -327,7 +330,7 @@ export function ObjectCollection({
                 {name}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
         {undo && (
           <div className="content-feedback" role="status">
@@ -673,37 +676,42 @@ export function ObjectCollection({
           !directory.busy &&
           !directory.error &&
           !directory.searchError && (
-            <div className="empty-state">
-              <span className="empty-icon">
-                <Search />
-              </span>
-              <h2>
-                {query || filter !== "all"
+            <EmptyState
+              className="empty-state mt-4"
+              icon={<Search className="w-4 h-4" />}
+              title={
+                query || filter !== "all"
                   ? "没有找到匹配的内容"
-                  : "这个范围内还没有内容"}
-              </h2>
-              {(scope !== "all" || query || filter !== "all") && (
-                <button
-                  className="outline"
-                  onClick={() => {
-                    setFilter("all");
-                    setQuery("");
-                    if (catalog && !directory.count) onScopeChange?.("all");
-                  }}
-                >
-                  显示全部内容
-                </button>
-              )}
-            </div>
+                  : "这个范围内还没有内容"
+              }
+              action={
+                (scope !== "all" || query || filter !== "all") ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="outline"
+                    onClick={() => {
+                      setFilter("all");
+                      setQuery("");
+                      if (catalog && !directory.count) onScopeChange?.("all");
+                    }}
+                  >
+                    显示全部内容
+                  </Button>
+                ) : undefined
+              }
+            />
           )}
         {directory.nextCursor && (
-          <button
-            className="outline content-load-more"
+          <Button
+            variant="outline"
+            size="sm"
+            className="outline content-load-more mt-3"
             disabled={directory.busy}
             onClick={() => void directory.loadMore()}
           >
             继续加载
-          </button>
+          </Button>
         )}
       </div>
       {editing && (

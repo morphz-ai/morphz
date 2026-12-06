@@ -19,6 +19,7 @@ export function AppearanceChoices({
       <div className="mode-options" role="group" aria-label="外观模式">
         {(["system", "light", "dark"] as const).map((mode) => (
           <button
+            type="button"
             key={mode}
             aria-pressed={prefs.appearance === mode}
             onClick={() => onPreference({ appearance: mode })}
@@ -31,6 +32,7 @@ export function AppearanceChoices({
       <div className="color-options" role="group" aria-label="主题色">
         {(["cyan", "iris", "coral", "mono"] as const).map((accent) => (
           <button
+            type="button"
             key={accent}
             aria-pressed={prefs.accent === accent}
             onClick={() => {
@@ -76,6 +78,7 @@ export function AppearanceMenu({
             onAccent={close}
           />
           <button
+            type="button"
             className="appearance-more secondary-action"
             onClick={() => {
               close();

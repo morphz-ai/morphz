@@ -131,7 +131,7 @@ svg {
   justify-content: center;
   gap: 6px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   padding: 6px 8px;
   min-height: 32px;
@@ -417,11 +417,12 @@ dialog {
   background: var(--panel);
   border: 1px solid var(--line);
   box-shadow: var(--shadow);
-  border-radius: 14px;
-  padding: 15px 18px 19px;
+  border-radius: 16px;
+  padding: 16px 20px 20px;
 }
 dialog::backdrop {
-  background: #14211d44;
+  background: oklch(0.15 0 0 / 0.28);
+  backdrop-filter: blur(4px);
 }
 .dialog-heading {
   display: flex;
@@ -485,8 +486,8 @@ dialog::backdrop {
   max-width: 100%;
   border: 1px solid var(--line);
   background: var(--canvas);
-  padding: 6px;
-  border-radius: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
 }
 .setting.toggle {
   flex-direction: row;

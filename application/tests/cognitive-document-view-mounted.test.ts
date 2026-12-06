@@ -423,9 +423,13 @@ test(
             // canonical Host/pane wrapper must retain the old definite height.
             await page.addStyleTag({
               content:
-                readFileSync("apps/web/src/styles.css", "utf8") +
+                readFileSync("apps/web/src/styles/tokens.css", "utf8") +
                 "\n" +
-                readFileSync("apps/web/src/ui.css", "utf8"),
+                readFileSync("apps/web/src/styles/views.css", "utf8") +
+                "\n" +
+                readFileSync("apps/web/src/styles/markdown.css", "utf8") +
+                "\n" +
+                readFileSync("apps/web/src/styles/shell.css", "utf8"),
             });
             const geometry = await page.evaluate(() => {
               const canvas = document

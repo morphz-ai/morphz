@@ -1,16 +1,23 @@
 import { useRef, useState } from "react";
-import { ChevronDown, MessagesSquare, Shield, Target, X } from "lucide-react";
+import { ChevronDown, MessagesSquare, Shield, Target } from "lucide-react";
 import {
   reusableApprovalScopes,
   type ExecutionApprovalControl,
 } from "../../../packages/core/src/execution.js";
 import { ComposerOptions } from "./ComposerOptions.js";
-import { useModal } from "./useModal.js";
 import type {
   ExecutionAttention,
   ExecutionSnapshot,
 } from "../../../packages/core/src/execution.js";
 import type { WorkspaceClient } from "./client.js";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./components/ui/index.js";
 
 export function ApprovalDetails({
   approval,
@@ -285,8 +292,6 @@ function ScopedApprovalConfirmation({
   onClose(): void;
   onConfirm(): Promise<void>;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useModal(dialog);
   const offer = approval.request.lease_offer!;
   const duration = offer.duration_secs;
   const lifetime =
@@ -296,22 +301,17 @@ function ScopedApprovalConfirmation({
         ? `${duration / 60} 分钟`
         : `${duration} 秒`;
   return (
-    <dialog
-      ref={dialog}
-      className="create-dialog execution-control-dialog"
+    <Dialog
+      className="execution-control-dialog"
       aria-label="确认授权范围"
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
+      onClose={onClose}
+      size="sm"
     >
-      <header>
-        <h2>{scope === "objective" ? "在此目标内允许" : "在此会话内允许"}</h2>
-        <button className="icon-button" aria-label="关闭" onClick={onClose}>
-          <X />
-        </button>
-      </header>
-      <p className="muted">
+      <DialogHeader className="items-center">
+        <DialogTitle>{scope === "objective" ? "在此目标内允许" : "在此会话内允许"}</DialogTitle>
+        <DialogClose aria-label="关闭" onClick={onClose} />
+      </DialogHeader>
+      <p className="muted text-[12px] text-muted-foreground">
         仅允许下列范围内的同类操作，批准后 {lifetime}内有效。
       </p>
       <ApprovalDetails
@@ -322,20 +322,21 @@ function ScopedApprovalConfirmation({
           request: { ...approval.request, requested: offer.requested },
         }}
       />
-      <div className="approval-operation">
-        <span>执行节点</span>
-        <code>{offer.target_id}</code>
+      <div className="approval-operation flex items-center justify-between gap-2 rounded-control border border-border bg-surface-subtle px-2.5 py-2 text-xs">
+        <span className="text-muted-foreground">执行节点</span>
+        <code className="font-mono text-foreground">{offer.target_id}</code>
       </div>
-      <footer>
-        <button onClick={onClose}>取消</button>
-        <button
+      <DialogFooter>
+        <Button variant="secondary" onClick={onClose}>取消</Button>
+        <Button
+          variant="primary"
           className="primary"
           disabled={disabled || !(duration > 0)}
           onClick={() => void onConfirm()}
         >
           确认允许
-        </button>
-      </footer>
-    </dialog>
+        </Button>
+      </DialogFooter>
+    </Dialog>
   );
 }

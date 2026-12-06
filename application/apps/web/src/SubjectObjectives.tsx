@@ -32,6 +32,7 @@ import type { ActivityThread } from "./execution-activity.js";
 import type { QuestionObjective } from "./UserInputDialogHost.js";
 import { observeSupplementAttention } from "./supplement-attention.js";
 import { applicationCall } from "./application-transport.js";
+import { Button } from "./components/ui/index.js";
 
 function ObjectiveHeading({
   title,
@@ -69,14 +70,15 @@ function ObjectiveHeading({
       <span className="subject-objective-actions">
         {supplement}
         <Tooltip label="查看目标">
-          <button
+          <Button
+            variant="ghost"
+            size="icon-xs"
             className="icon-button subject-objective-view"
-            data-size="icon-xs"
             aria-label="查看目标"
             onClick={onView}
           >
-            <Eye />
-          </button>
+            <Eye className="w-4 h-4" />
+          </Button>
         </Tooltip>
         {control}
       </span>

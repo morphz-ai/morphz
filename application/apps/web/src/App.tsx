@@ -79,7 +79,6 @@ import {
   WorkspaceNotice,
 } from "./WorkspaceNotice.js";
 import { Tooltip } from "./ui/Tooltip.js";
-import "./features/exchange/composer-collapsed-entry.css";
 import { CollapsedComposerEntry } from "./features/exchange/CollapsedComposerEntry.js";
 import { collapsedComposerState } from "./features/exchange/collapsed-composer-state.js";
 import { TextQuoteDrafts, TextQuoteProvider } from "./TextQuotes.js";
@@ -120,7 +119,6 @@ import {
   sameCognitiveAppApplicationTarget,
   type CognitiveAppApplicationTarget,
 } from "../../../packages/core/src/cognitive-app-application-target.js";
-import "./execution.css";
 import { ProjectConversations } from "./ProjectConversations.js";
 import {
   ProjectMenu,
@@ -2804,16 +2802,18 @@ function WorkspaceApp({
           </div>
         </div>
         <div className="sidebar-navigation">
-          <div className="space-label">{state.name}</div>
-          <button
-            className="sidebar-search"
-            onClick={() => setSearchOpen(true)}
-            aria-label="搜索资料"
-          >
-            <Search />
-            <span>搜索</span>
-            <kbd>{mac ? "⌘K" : "Ctrl+K"}</kbd>
-          </button>
+          <div className="space-label">
+            <span>{state.name}</span>
+            <button
+              type="button"
+              className="sidebar-search"
+              onClick={() => setSearchOpen(true)}
+              aria-label="搜索资料"
+              title={`搜索资料 (${mac ? "⌘K" : "Ctrl+K"})`}
+            >
+              <Search />
+            </button>
+          </div>
           <nav aria-label="主导航">
             {(
               ["dialogue", "inbox", "content", "desk", "projects"] as View[]
@@ -2964,7 +2964,9 @@ function WorkspaceApp({
               }}
             />
           )}
-        <WorkspaceTopbar
+        {inspectorControls}
+        <div className="workspace-canvas">
+          <WorkspaceTopbar
           view={{
             applicationWorkspaceOpen,
             view: prefs.view,
@@ -3002,13 +3004,12 @@ function WorkspaceApp({
           onNavigateView={() => navigate(prefs.view)}
           onOpenProject={() => openProject(project.id)}
           onToggleCollaboration={subjectInspector.toggleCollaboration}
-        />
-        {inspectorControls}
-        <div
-          className="workspace-body"
-          data-execution-open={!!executions || !!subjectView || undefined}
-          data-understanding-open={understandingOpen || undefined}
-        >
+          />
+          <div
+            className="workspace-body"
+            data-execution-open={!!executions || !!subjectView || undefined}
+            data-understanding-open={understandingOpen || undefined}
+          >
           <div
             className="primary-panel"
             data-interaction={
@@ -4297,6 +4298,7 @@ function WorkspaceApp({
           {notice && !conversationVisible && (
             <WorkspaceNotice message={notice} onDismiss={() => setNotice("")} />
           )}
+          </div>
         </div>
         {(executions || subjectView) &&
           !understandingOpen &&

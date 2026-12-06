@@ -1,0 +1,345 @@
+@layer components {
+  /* =========================================================================
+     Exchange Panel, Conversation Stream, Floating Composer & App Dock
+     ========================================================================= */
+  .exchange-panel {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    width: min(var(--ui-reading-width), calc(100% - 48px));
+    min-height: 0;
+    max-height: 100%;
+    margin: 0 auto 10px;
+    container: exchange / inline-size;
+  }
+
+  .exchange-panel[data-open] {
+    --exchange-controls-width: 124px;
+  }
+
+  .exchange-panel:has(> .conversation)[data-open] {
+    --exchange-controls-width: 164px;
+  }
+
+  .exchange-surface {
+    position: relative;
+    z-index: 4;
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+
+  .conversation {
+    width: min(var(--ui-reading-width), calc(100% - 48px));
+    margin: 0 auto;
+    padding: 0 12px 12px;
+    flex: 0 1 30dvh;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    position: relative;
+    container-type: inline-size;
+  }
+
+  .exchange-panel > .conversation {
+    border: 1px solid var(--studio-border);
+    border-radius: 16px;
+    background: var(--studio-canvas);
+    box-shadow: none;
+  }
+
+  .primary-panel[data-interaction="recent"] .exchange-panel > .conversation {
+    background: var(--studio-surface-glass);
+    -webkit-backdrop-filter: var(--studio-popup-blur);
+    backdrop-filter: var(--studio-popup-blur);
+    box-shadow: var(--studio-elevation-floating);
+  }
+
+  .primary-panel[data-dialogue-canvas] .exchange-panel > .conversation {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .primary-panel[data-interaction="history"] > .exchange-surface,
+  .primary-panel[data-interaction="history"] .exchange-surface > .conversation {
+    flex: 1 1 0;
+  }
+
+  .primary-panel[data-interaction="recent"]
+    .conversation:has(.conversation-empty) {
+    flex-basis: auto;
+  }
+
+  .composer-dock {
+    position: relative;
+    padding: 6px 24px 10px;
+  }
+
+  .app .exchange-panel .composer-dock:has(.composer-action-bar) {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+
+  .application-dock-slot {
+    position: absolute;
+    left: 50%;
+    bottom: 100%;
+    padding-bottom: 3px;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: calc(100% - 32px);
+    z-index: 3;
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      opacity var(--motion-surface) var(--motion-ease),
+      visibility var(--motion-surface) var(--motion-ease);
+  }
+
+  .application-dock-slot:not([data-expanded]) {
+    bottom: calc(100% - 3px);
+    padding-bottom: 6px;
+  }
+
+  .application-dock-slot[data-expanded],
+  .application-dock-slot:has(.application-dock-menu:popover-open),
+  .exchange-surface:hover .application-dock-slot,
+  .exchange-surface:focus-within .application-dock-slot {
+    visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .exchange-panel:has(> .exchange-controls-slot):not(:has(> .conversation))
+    > .composer-dock
+    > .application-dock-slot {
+    max-width: calc(100% - 2 * (var(--exchange-controls-width) + 24px));
+  }
+
+  @container exchange (max-width: 360px) {
+    .exchange-panel:has(> .exchange-controls-slot):not(:has(> .conversation))
+      > .composer-dock
+      > .application-dock-slot {
+      left: 16px;
+      transform: none;
+      max-width: calc(100% - var(--exchange-controls-width) - 48px);
+    }
+  }
+
+  .primary-panel:not([data-dialogue-canvas]):not([data-interaction="history"])
+    .library-results {
+    padding-bottom: calc(20px + max(56px, var(--exchange-overlay-height, 0px)));
+  }
+
+  .primary-panel:not([data-dialogue-canvas]):not([data-interaction="history"])
+    > .exchange-surface {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    max-height: 100%;
+    pointer-events: none;
+  }
+
+  .primary-panel:not([data-dialogue-canvas]):not([data-interaction="history"])
+    :is(
+      .exchange-panel[data-open],
+      .composer-reopen,
+      .archived-conversation-note
+    ) {
+    pointer-events: auto;
+  }
+
+  /* Elevated Composer Box */
+  .composer {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px 8px;
+    border: 1px solid var(--studio-border-strong);
+    border-radius: var(--radius-card);
+    background: var(--studio-surface-raised);
+    box-shadow: var(--studio-elevation-floating);
+    transition:
+      border-color var(--motion-feedback) ease,
+      box-shadow var(--motion-feedback) ease;
+  }
+
+  .composer:focus-within {
+    border-color: color-mix(
+      in srgb,
+      var(--studio-accent) 42%,
+      var(--studio-border-strong)
+    );
+  }
+
+  .composer textarea {
+    width: 100%;
+    min-width: 0;
+    min-height: 60px;
+    border: 0;
+    background: transparent;
+    color: var(--studio-ink);
+    padding: 4px;
+    resize: none;
+    line-height: 1.6;
+    font-size: 15px;
+    field-sizing: content;
+    outline: none;
+  }
+
+  .composer-actions,
+  .composer-action-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .composer-action-leading,
+  .composer-action-trailing {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  /* Collapsed Reopen Pill */
+  .composer-reopen {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    padding: 0 12px;
+    border: 1px solid var(--studio-border-strong);
+    border-radius: var(--radius-pill);
+    background: var(--studio-surface-popover);
+    color: var(--studio-ink);
+    font-size: 12.5px;
+    box-shadow: var(--studio-elevation-floating);
+    backdrop-filter: var(--studio-popup-blur);
+  }
+
+  .composer-reopen:hover {
+    background: var(--studio-surface-raised);
+  }
+
+  /* Application Dock — Preserves colored tile identities & bare hover lift */
+  .application-dock {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 8px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--studio-border);
+    background: var(--studio-surface-popover);
+    box-shadow: var(--studio-elevation-floating);
+    backdrop-filter: var(--studio-popup-blur);
+  }
+
+  .application-dock-buttons {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .application-dock-pins {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .application-dock[data-compact] .application-dock-pins {
+    display: none;
+  }
+
+  .application-dock[data-dragging] .application-dock-shortcut svg,
+  .application-dock[data-dragging] .application-dock-shortcut img {
+    transform: none;
+    transition: none;
+  }
+
+  .application-dock-shortcut {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    transition: transform var(--motion-feedback) var(--motion-ease);
+  }
+
+  .application-dock-shortcut:hover:not(:disabled) {
+    transform: translateY(-2px) scale(1.06);
+  }
+
+  .application-dock-shortcut svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .application-dock-shortcut[aria-pressed="true"]::after {
+    content: "";
+    position: absolute;
+    bottom: 1px;
+    left: 50%;
+    width: 4px;
+    height: 4px;
+    transform: translateX(-50%);
+    border-radius: 999px;
+    background: var(--studio-ink);
+  }
+
+  @media (pointer: coarse) {
+    .application-dock-shortcut {
+      width: 44px;
+      height: 44px;
+    }
+  }
+
+  /* Floating Popovers & Menus */
+  .composer-options,
+  .theme-menu,
+  .workspace-options-menu,
+  .selection-actions {
+    border: 1px solid var(--studio-border-strong);
+    border-radius: var(--radius-card);
+    background: var(--studio-surface-popover);
+    color: var(--studio-ink);
+    box-shadow: var(--studio-elevation-popover);
+    backdrop-filter: var(--studio-popup-blur);
+  }
+
+  .composer-options.application-dock-menu {
+    border-radius: 18px;
+    padding: 12px;
+  }
+
+  .application-dock-catalog {
+    display: grid;
+    grid-template-columns: repeat(var(--launcher-columns, 4), minmax(0, 1fr));
+    gap: 10px 8px;
+  }
+
+  @media (max-width: 850px) {
+    .conversation {
+      width: calc(100% - 24px);
+    }
+    .composer-dock {
+      padding-inline: 12px;
+    }
+  }
+}

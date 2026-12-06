@@ -39,6 +39,7 @@ import {
   type TaskArtifact,
 } from "./task-list.js";
 import { useObservedRead } from "./useObservedRead.js";
+import { Button, EmptyState } from "./components/ui/index.js";
 
 export function TaskList({
   state,
@@ -917,25 +918,30 @@ export function TaskList({
         ))}
       </div>
       {!count && (
-        <div className="empty-state">
-          <span className="empty-icon">
-            <Inbox />
-          </span>
-          <h2>
-            {options.query.trim()
+        <EmptyState
+          className="empty-state mt-4"
+          icon={<Inbox className="w-4 h-4" />}
+          title={
+            options.query.trim()
               ? "没有找到匹配的事项"
               : options.status === "completed"
                 ? "还没有已完成事项"
                 : options.status === "open"
                   ? "目前没有待处理事项"
-                  : "没有符合筛选的事项"}
-          </h2>
-          {options.query && (
-            <button onClick={() => onOptions({ ...options, query: "" })}>
-              清除搜索
-            </button>
-          )}
-        </div>
+                  : "没有符合筛选的事项"
+          }
+          action={
+            options.query ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => onOptions({ ...options, query: "" })}
+              >
+                清除搜索
+              </Button>
+            ) : undefined
+          }
+        />
       )}
     </section>
   );

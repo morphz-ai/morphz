@@ -1,8 +1,8 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { FileText, X } from "lucide-react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { FileText } from "lucide-react";
 import type { InputAttachment } from "../../../packages/core/src/model.js";
-import { useModal } from "./useModal.js";
 import { useImagePreviewSize } from "./useImagePreviewSize.js";
+import { Dialog, DialogClose, DialogHeader } from "./components/ui/index.js";
 const PdfAttachment = lazy(() =>
   import("./PdfReader.js").then((m) => ({ default: m.PdfAttachment })),
 );
@@ -48,12 +48,10 @@ function Preview({
   url: string;
   onClose(): void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const imageSize = useImagePreviewSize();
   const isImage = !a.mime || a.mime.startsWith("image/");
   const [text, setText] = useState<string | null>(null),
     [error, setError] = useState("");
-  useModal(dialog);
   useEffect(() => {
     if (!a.mime?.startsWith("text/")) return;
     const abort = new AbortController();
@@ -68,38 +66,35 @@ function Preview({
     return () => abort.abort();
   }, [url, a.mime]);
   return (
-    <dialog
-      ref={dialog}
-      className={`create-dialog attachment-preview-dialog${isImage ? " image-preview-dialog" : ""}`}
+    <Dialog
+      className={`attachment-preview-dialog${isImage ? " image-preview-dialog" : ""}`}
       style={imageSize.style}
       aria-label={`附件预览：${a.name}`}
-      onCancel={onClose}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      lightDismiss
+      size="lg"
+      onClose={onClose}
     >
-      <header>
-        <strong>{a.name}</strong>
-        <button aria-label="关闭附件预览" onClick={onClose}>
-          <X />
-        </button>
-      </header>
+      <DialogHeader className="items-center">
+        <strong className="truncate text-[14px] font-semibold">{a.name}</strong>
+        <DialogClose aria-label="关闭附件预览" onClick={onClose} />
+      </DialogHeader>
       {error ? (
-        <p role="alert">{error}</p>
+        <p role="alert" className="form-error">{error}</p>
       ) : a.mime === "application/pdf" ? (
-        <Suspense fallback={<p>正在打开 PDF…</p>}>
+        <Suspense fallback={<p className="text-muted-foreground">正在打开 PDF…</p>}>
           <PdfAttachment url={url} />
         </Suspense>
       ) : a.mime?.startsWith("text/") ? (
-        <pre>{text ?? "正在读取…"}</pre>
+        <pre className="overflow-auto rounded-control border border-border bg-surface-subtle p-3 text-xs">{text ?? "正在读取…"}</pre>
       ) : (
         <img
           src={url}
           alt={a.name}
+          className="max-h-[75dvh] w-auto rounded-control object-contain"
           onLoad={imageSize.onLoad}
           onError={() => setError("图片不可读取，请检查连接与访问权限。")}
         />
       )}
-    </dialog>
+    </Dialog>
   );
 }

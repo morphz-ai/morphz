@@ -1,5 +1,5 @@
 import { useId, useRef } from "react";
-import { Check, X } from "lucide-react";
+import { Check } from "lucide-react";
 import {
   sameCognitiveAppApplicationTarget,
   type CognitiveAppApplicationTarget,
@@ -10,8 +10,12 @@ import {
   type CognitiveApplicationEntry,
 } from "../../application-presentation.js";
 import { ApplicationImage } from "../../ApplicationIcon.js";
-import { useModal } from "../../useModal.js";
-import "./CognitiveApplicationChoices.css";
+import {
+  Dialog,
+  DialogClose,
+  DialogHeader,
+  DialogTitle,
+} from "../../components/ui/index.js";
 
 /** The same explicit option content is used by Workbench, Launcher/Dock and
  * input association. It selects no first/default connection and performs no IO. */
@@ -140,32 +144,21 @@ export function CognitiveApplicationPicker({
   onClose(): void;
 }) {
   const id = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  useModal(dialog, heading);
   return (
-    <dialog
-      ref={dialog}
-      className="create-dialog cognitive-application-picker"
+    <Dialog
+      className="cognitive-application-picker"
       aria-labelledby={id}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
+      initialFocus={heading}
+      onClose={onClose}
+      size="md"
     >
-      <header>
-        <h2 id={id} ref={heading} tabIndex={-1}>
+      <DialogHeader className="items-center">
+        <DialogTitle id={id} ref={heading} tabIndex={-1}>
           {purpose === "view" ? "打开应用界面" : "本次输入使用的应用"}
-        </h2>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="关闭应用选择"
-          onClick={onClose}
-        >
-          <X />
-        </button>
-      </header>
+        </DialogTitle>
+        <DialogClose aria-label="关闭应用选择" onClick={onClose} />
+      </DialogHeader>
       <div className="cognitive-application-picker-body">
         <CognitiveApplicationChoices
           entries={entries}
@@ -175,6 +168,6 @@ export function CognitiveApplicationPicker({
           onChoose={onChoose}
         />
       </div>
-    </dialog>
+    </Dialog>
   );
 }

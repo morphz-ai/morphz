@@ -1,7 +1,6 @@
 import { BrandMark } from "./BrandMark.js";
 import { ProfileAvatar } from "./ProfileAvatar.js";
 import type { SubjectLogoState, SubjectView } from "./subject-sidebar-model.js";
-import "./subject-logo.css";
 
 export function SubjectLogo({
   presence,

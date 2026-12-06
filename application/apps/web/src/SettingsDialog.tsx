@@ -6,7 +6,6 @@ import {
   Plug,
   Settings2,
   UserRound,
-  X,
 } from "lucide-react";
 import { ProfileEditor } from "./ProfileEditor.js";
 import type { ProfileController } from "./useProfile.js";
@@ -14,10 +13,16 @@ import type { WorkspaceClient } from "./client.js";
 import { ModelSettings } from "./ModelSettings.js";
 import { ConnectionSettings } from "./ConnectionDetails.js";
 import { NotificationPreferences } from "./Notifications.js";
-import { useModal } from "./useModal.js";
 import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
 import { AppearanceChoices } from "./AppearanceControls.js";
 import type { InterfacePreferences } from "./interface-preferences.js";
+import {
+  Dialog,
+  DialogClose,
+  DialogHeader,
+  DialogTitle,
+  Select,
+} from "./components/ui/index.js";
 
 export type SettingsSection =
   | "profile"
@@ -64,10 +69,8 @@ export function SettingsDialog({
   const [notificationBusy, setNotificationBusy] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
   const busy = modelBusy || connectionBusy || notificationBusy || profileBusy;
-  const dialog = useRef<HTMLDialogElement>(null),
-    content = useRef<HTMLDivElement>(null),
+  const content = useRef<HTMLDivElement>(null),
     closeButton = useRef<HTMLButtonElement>(null);
-  useModal(dialog, closeButton, true, visibleProfileMenuTrigger);
   useLayoutEffect(() => {
     if (content.current) content.current.scrollTop = 0;
   }, [active]);
@@ -79,27 +82,24 @@ export function SettingsDialog({
     setActive(section);
   }
   return (
-    <dialog
-      ref={dialog}
-      className="create-dialog settings-dialog"
+    <Dialog
+      className="settings-dialog"
       aria-label="设置"
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) onClose();
-      }}
+      initialFocus={closeButton}
+      fallbackFocus={visibleProfileMenuTrigger}
+      busy={busy}
+      onClose={onClose}
+      size="xl"
     >
-      <header>
-        <h2>设置</h2>
-        <button
+      <DialogHeader className="items-center">
+        <DialogTitle>设置</DialogTitle>
+        <DialogClose
           ref={closeButton}
-          className="icon-button"
           aria-label="关闭设置"
           disabled={busy}
           onClick={onClose}
-        >
-          <X />
-        </button>
-      </header>
+        />
+      </DialogHeader>
       <div className="settings-layout">
         <nav
           className="settings-navigation"
@@ -192,7 +192,7 @@ export function SettingsDialog({
                 <span>
                   阅读字号<small>消息与文档正文，不改变 PDF 或网页。</small>
                 </span>
-                <select
+                <Select
                   aria-label="阅读字号"
                   value={prefs.textSize}
                   onChange={(event) =>
@@ -205,7 +205,7 @@ export function SettingsDialog({
                   <option value="standard">标准</option>
                   <option value="large">较大</option>
                   <option value="larger">更大</option>
-                </select>
+                </Select>
               </label>
               <p className="reading-size-preview" data-size={prefs.textSize}>
                 让内容更容易阅读。Aa 123
@@ -214,7 +214,7 @@ export function SettingsDialog({
                 <span>
                   动画效果<small>减少界面动效和回复文字的渐入。</small>
                 </span>
-                <select
+                <Select
                   aria-label="动画效果"
                   value={prefs.motion}
                   onChange={(event) =>
@@ -226,7 +226,7 @@ export function SettingsDialog({
                 >
                   <option value="system">跟随系统</option>
                   <option value="reduce">减少动画</option>
-                </select>
+                </Select>
               </label>
             </section>
           )}
@@ -244,7 +244,7 @@ export function SettingsDialog({
                       : "Enter 换行，避免长文本误发送。"}
                   </small>
                 </span>
-                <select
+                <Select
                   aria-label="发送快捷键"
                   value={prefs.sendShortcut}
                   onChange={(event) =>
@@ -256,7 +256,7 @@ export function SettingsDialog({
                 >
                   <option value="enter">Enter 发送</option>
                   <option value="mod-enter">{modifier} + Enter 发送</option>
-                </select>
+                </Select>
               </label>
               <h3 className="settings-subheading">常用快捷键</h3>
               <dl className="settings-shortcuts">
@@ -306,6 +306,6 @@ export function SettingsDialog({
           )}
         </div>
       </div>
-    </dialog>
+    </Dialog>
   );
 }

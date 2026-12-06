@@ -1,6 +1,5 @@
 import { MessageSquarePlus } from "lucide-react";
 import type { ActivityThread } from "./execution-activity.js";
-import "./user-input-dialog.css";
 import { observeSupplementAttention } from "./supplement-attention.js";
 
 export function UserInputPreview({

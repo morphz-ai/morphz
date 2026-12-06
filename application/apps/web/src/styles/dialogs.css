@@ -1,0 +1,630 @@
+@layer components {
+  /* =========================================================================
+     Unified Dialog Layouts, Shared Control Metrics & Narrow-Screen Safe Grids
+     ========================================================================= */
+  [data-slot="dialog"][data-size="sm"] {
+    --ui-dialog-width: 380px;
+  }
+
+  [data-slot="dialog"][data-size="md"] {
+    --ui-dialog-width: 460px;
+  }
+
+  [data-slot="dialog"][data-size="lg"] {
+    --ui-dialog-width: 600px;
+  }
+
+  [data-slot="dialog"][data-size="xl"] {
+    --ui-dialog-width: 760px;
+  }
+
+  [data-slot="dialog"][data-size="full"] {
+    --ui-dialog-width: min(960px, calc(100vw - 40px));
+  }
+
+  .app .image-preview-dialog {
+    --preview-chrome-height: 96px;
+    --ui-dialog-width: clamp(
+      360px,
+      calc(
+        min(
+            var(--preview-image-width, 960px),
+            (100dvh - var(--preview-chrome-height)) *
+              var(--preview-image-ratio, 1.6)
+          ) +
+          26px
+      ),
+      1000px
+    );
+  }
+
+  .app .capture-dialog.image-preview-dialog {
+    --preview-chrome-height: 180px;
+  }
+
+  .app .capture-dialog.image-preview-dialog:has(> .error) {
+    --preview-chrome-height: 280px;
+  }
+
+  .app .secondary-action,
+  .app .create-dialog > footer > button:not(.primary),
+  .app .create-dialog > form > footer > button:not(.primary),
+  .app .search-dialog > footer > button,
+  .app .editor-actions > button:not(.primary) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 4px 9px;
+    border: 1px solid var(--studio-control-border);
+    border-radius: var(--radius-control);
+    background: var(--studio-control-fill);
+    color: var(--studio-ink);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 18px;
+    white-space: nowrap;
+    box-shadow: none;
+  }
+
+  .app .secondary-action:hover:not(:disabled),
+  .app .create-dialog > footer > button:not(.primary):hover:not(:disabled),
+  .app .create-dialog > form > footer > button:not(.primary):hover:not(:disabled),
+  .app .search-dialog > footer > button:hover:not(:disabled),
+  .app .editor-actions > button:not(.primary):hover:not(:disabled) {
+    background: var(--studio-hover);
+    border-color: var(--studio-border-strong);
+  }
+
+  .app .secondary-action:active:not(:disabled) {
+    background: var(--studio-selection);
+  }
+
+  .app button.secondary-action.danger,
+  .app .create-dialog button.secondary-action.danger {
+    color: var(--studio-danger);
+  }
+
+  .app button.secondary-action[data-variant="ghost"],
+  .app button.secondary-action[data-variant="ghost"]:hover:not(:disabled),
+  .app .create-dialog button.secondary-action[data-variant="ghost"],
+  .app
+    .create-dialog
+    button.secondary-action[data-variant="ghost"]:hover:not(:disabled) {
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .app button.secondary-action[data-variant="ghost"]:hover:not(:disabled),
+  .app
+    .create-dialog
+    button.secondary-action[data-variant="ghost"]:hover:not(:disabled) {
+    background: var(--studio-hover);
+  }
+
+  .app .create-dialog {
+    background: var(--studio-surface-dialog);
+    border: 1px solid var(--studio-border-strong);
+    border-radius: var(--radius-dialog);
+    box-shadow: var(--studio-elevation-modal);
+    backdrop-filter: var(--studio-popup-blur);
+    color: var(--studio-ink);
+    width: min(var(--ui-dialog-width, 460px), calc(100vw - 40px));
+    max-height: var(--modal-max-height, calc(100dvh - 32px));
+    padding: 4px 12px 12px;
+    overflow: auto;
+  }
+
+  .app .create-dialog::backdrop,
+  .app .search-dialog::backdrop {
+    background: var(--studio-popup-backdrop);
+  }
+
+  .app .create-dialog:not(.search-dialog) {
+    position: fixed;
+    left: var(--modal-center, 50vw);
+    right: auto;
+    margin-left: 0;
+    margin-right: 0;
+    transform: translateX(-50%);
+    max-width: min(
+      var(--modal-max-width, calc(100vw - 32px)),
+      calc(100vw - 32px)
+    );
+  }
+
+  .app .create-dialog:not(.search-dialog, .conversation-search-dialog) {
+    inset-block: 0;
+    margin-block: auto;
+  }
+
+  /* Compact shared control geometry inside dialogs */
+  .app
+    .create-dialog
+    :where(
+      input:not(
+        [type="checkbox"],
+        [type="radio"],
+        [type="range"],
+        [type="file"],
+        [type="color"],
+        [type="hidden"],
+        [type="button"],
+        [type="submit"],
+        [type="reset"],
+        [type="image"]
+      ),
+      select:not([multiple], [size]),
+      textarea
+    ) {
+    min-width: 0;
+    padding: 5px 8px;
+    border-radius: var(--ui-radius-control);
+    font-size: var(--ui-dialog-control-font-size);
+    line-height: 20px;
+  }
+
+  .app
+    .create-dialog
+    :where(
+      input:not(
+        [type="checkbox"],
+        [type="radio"],
+        [type="range"],
+        [type="file"],
+        [type="color"],
+        [type="hidden"],
+        [type="button"],
+        [type="submit"],
+        [type="reset"],
+        [type="image"]
+      ),
+      select:not([multiple], [size])
+    ) {
+    height: var(--ui-dialog-control-height);
+  }
+
+  .app
+    .create-dialog
+    :where(
+      input:not(
+        [type="checkbox"],
+        [type="radio"],
+        [type="range"],
+        [type="file"],
+        [type="color"],
+        [type="hidden"],
+        [type="button"],
+        [type="submit"],
+        [type="reset"],
+        [type="image"]
+      ),
+      select,
+      textarea
+    ):focus {
+    border-color: var(--accent-strong);
+    outline: 2px solid var(--accent-strong);
+    outline-offset: -2px;
+    box-shadow: none;
+  }
+
+  .app
+    .create-dialog
+    :is(
+      .primary,
+      .secondary-action:not(.model-service-button),
+      footer > button,
+      .dialog-actions > button:not(.icon-button),
+      .bookmark-edit-actions > button
+    ) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    white-space: nowrap;
+    min-height: var(--ui-dialog-control-height);
+    padding: 5px 12px;
+    border-radius: var(--ui-radius-control);
+    font-size: var(--ui-dialog-control-font-size);
+    line-height: 20px;
+  }
+
+  @media (pointer: coarse) {
+    .create-dialog {
+      --ui-dialog-control-height: 44px;
+      --ui-dialog-control-font-size: 16px;
+    }
+  }
+
+  .create-dialog > header,
+  .create-dialog > form > header,
+  .document-draft header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: var(--ui-dialog-heading-height);
+    padding: 0;
+    margin: 0 0 4px;
+  }
+
+  .create-dialog > header > div {
+    display: flex;
+    align-items: baseline;
+    min-width: 0;
+    gap: 8px;
+  }
+
+  .create-dialog > header > .dialog-actions {
+    align-items: center;
+    flex-shrink: 0;
+    gap: 4px;
+  }
+
+  .create-dialog > header > :first-child {
+    min-width: 0;
+  }
+
+  .create-dialog > header p,
+  .create-dialog > header small {
+    margin: 0;
+    font-size: 12px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .create-dialog > header > button,
+  .create-dialog > form > header > button,
+  .document-draft header > button {
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    padding: 8px;
+    justify-content: center;
+  }
+
+  .create-dialog > header h2,
+  .create-dialog > form > header h2,
+  .document-draft header h2 {
+    font-size: var(--ui-dialog-heading-size);
+    line-height: 1.4;
+    margin: 0;
+    flex-shrink: 0;
+  }
+
+  .create-dialog > footer,
+  .create-dialog > form > footer {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  /* Common form fields inside dialogs */
+  .app .create-dialog .field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--studio-muted);
+    font-size: 12px;
+    margin: 10px 0;
+  }
+
+  .app .create-dialog .field input,
+  .app .create-dialog .field select,
+  .app .create-dialog .field textarea {
+    width: 100%;
+    color: var(--studio-ink);
+  }
+
+  .create-dialog .dialog-input-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .create-dialog .dialog-input-row > input {
+    flex: 1 1 100px;
+    min-width: 0;
+  }
+
+  .create-dialog .dialog-input-row > :is(button, footer) {
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+
+  .create-dialog .dialog-input-row > footer {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-block: 0;
+    padding: 0;
+    border: 0;
+    background: var(--studio-surface-dialog);
+  }
+
+  .form-error {
+    color: var(--studio-danger);
+    font-size: 12px;
+    line-height: 1.5;
+    padding: 6px 10px;
+    border-radius: var(--radius-control);
+    background: color-mix(in srgb, var(--studio-danger) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--studio-danger) 24%, transparent);
+  }
+
+  /* Voice / Dictation Dialog */
+  .app .voice-dialog {
+    --ui-dialog-width: 640px;
+  }
+
+  /* Settings Dialog: Fixed-height shell on desktop, single-row scrollable nav at <= 560px */
+  .app .settings-dialog {
+    --ui-dialog-width: 760px;
+    container-type: inline-size;
+  }
+
+  .app .settings-dialog[open] {
+    display: flex;
+    flex-direction: column;
+    height: min(480px, var(--modal-max-height, calc(100dvh - 32px)));
+    overflow: hidden;
+  }
+
+  .app .settings-dialog > header {
+    flex-shrink: 0;
+  }
+
+  .settings-layout {
+    display: grid;
+    grid-template-columns: 144px minmax(0, 1fr);
+    gap: 20px;
+    min-height: 0;
+    flex: 1;
+  }
+
+  .settings-navigation {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    align-self: start;
+    padding-right: 12px;
+    border-right: 1px solid var(--studio-hairline);
+  }
+
+  .settings-navigation > button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 32px;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--studio-ink-secondary);
+    font-size: 12.5px;
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  .settings-navigation > button:hover {
+    background: var(--studio-hover);
+    color: var(--studio-ink);
+  }
+
+  .settings-navigation > button[aria-current="page"] {
+    background: var(--studio-accent-soft);
+    color: var(--studio-ink);
+    font-weight: 560;
+  }
+
+  .settings-content {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 2px 4px 2px 2px;
+    margin: -2px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .settings-content > [hidden] {
+    display: none;
+  }
+
+  .settings-content header,
+  .connection-settings > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 32px;
+    margin-bottom: 10px;
+  }
+
+  .settings-content h2,
+  .connection-settings h2 {
+    font-size: 14px;
+    font-weight: 600;
+    margin: 0;
+  }
+
+  .settings-content .notification-preferences {
+    margin: 0;
+    max-width: none;
+  }
+
+  .settings-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 0;
+    margin-top: 10px;
+  }
+
+  .settings-row > span {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    font-size: 13px;
+    color: var(--studio-ink);
+  }
+
+  .settings-row > span small {
+    color: var(--studio-muted);
+    font-size: 11.5px;
+  }
+
+  @container (max-width: 560px) {
+    .settings-layout {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+      gap: 10px;
+    }
+    .settings-navigation {
+      flex-direction: row;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 0 0 8px;
+      border-right: 0;
+      border-bottom: 1px solid var(--studio-hairline);
+      gap: 4px;
+    }
+    .settings-navigation > button {
+      width: auto;
+      flex: 0 0 auto;
+      padding: 5px 10px;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .settings-layout {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+      gap: 10px;
+    }
+    .settings-navigation {
+      flex-direction: row;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 0 0 8px;
+      border-right: 0;
+      border-bottom: 1px solid var(--studio-hairline);
+      gap: 4px;
+    }
+    .settings-navigation > button {
+      width: auto;
+      flex: 0 0 auto;
+      padding: 5px 10px;
+    }
+  }
+
+  /* Quick Search Dialog: Centered across the active workspace region */
+  .app .search-dialog {
+    position: fixed;
+    inset: 14dvh 0 auto var(--workspace-offset, 0px);
+    margin: 0 auto;
+    padding: 0;
+    width: min(640px, calc(100vw - var(--workspace-offset, 0px) - 40px));
+    max-width: calc(100vw - var(--workspace-offset, 0px) - 40px);
+    max-height: min(540px, calc(100dvh - 48px));
+    transform: none;
+    overflow: hidden;
+    border-radius: var(--radius-dialog);
+    border: 1px solid var(--studio-border-strong);
+    background: var(--studio-surface-dialog);
+    box-shadow: var(--studio-elevation-modal);
+    backdrop-filter: var(--studio-popup-blur);
+  }
+
+  .create-dialog .model-settings-heading {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .create-dialog .model-settings-heading h2 {
+    font-size: var(--ui-dialog-heading-size);
+    line-height: 1.4;
+    margin: 0;
+  }
+
+  .create-dialog .model-settings-heading > button {
+    width: 32px;
+    height: 32px;
+    padding: 8px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .model-settings-section-heading h3,
+  .model-account-list strong,
+  .model-enabled-list label > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+
+  /* Model Account List */
+  .model-account-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-x: hidden;
+  }
+
+  .model-account-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .model-account-actions button {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  /* Subject Objective Dialog (Bounded 600px reader modal) */
+  .app .subject-objective-dialog {
+    --ui-dialog-width: 600px;
+  }
+
+  .subject-objective-dialog-text {
+    font-size: var(--ui-detail-body-font-size);
+    line-height: var(--ui-detail-body-line-height);
+    color: var(--studio-ink);
+    overflow-wrap: anywhere;
+  }
+
+  .subject-objective-dialog-text p + p {
+    margin-top: var(--ui-detail-paragraph-gap);
+  }
+}

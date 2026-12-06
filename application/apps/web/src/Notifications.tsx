@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { useModal } from "./useModal.js";
 import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
-import { Bell, X, Settings2 } from "lucide-react";
+import { Bell, Settings2 } from "lucide-react";
 import { z } from "zod";
 import { RequestError, scopedStorage, type WorkspaceClient } from "./client.js";
 import { createRefreshDrain } from "./refresh-drain.js";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogHeader,
+  DialogTitle,
+} from "./components/ui/index.js";
 
 type NotificationReadScope = {
   isCurrent: () => boolean;
@@ -344,8 +350,7 @@ function ScopedNotifications({
       /* Reading a task never depends on local receipt persistence. */
     }
   }
-  const dialog = useRef<HTMLDialogElement>(null),
-    trigger = useRef<HTMLButtonElement>(null),
+  const trigger = useRef<HTMLButtonElement>(null),
     heading = useRef<HTMLHeadingElement>(null),
     current = useRef(client);
   current.current = client;
@@ -422,7 +427,6 @@ function ScopedNotifications({
   useEffect(() => {
     if (open) refresh();
   }, [open]);
-  useModal(dialog, heading, open, visibleProfileMenuTrigger);
   function settings() {
     setOpen(false);
     trigger.current?.focus();
@@ -431,9 +435,11 @@ function ScopedNotifications({
   return (
     <>
       {!hideTrigger && (
-        <button
+        <Button
           ref={trigger}
-          className="icon-button notification-trigger"
+          variant="ghost"
+          size="icon"
+          className="icon-button notification-trigger relative"
           aria-label={`通知${view.unread ? `，${view.unread} 项未读` : ""}`}
           title="通知"
           onClick={() => setOpen(true)}
@@ -444,39 +450,39 @@ function ScopedNotifications({
               {view.unread > 99 ? "99+" : view.unread}
             </span>
           )}
-        </button>
+        </Button>
       )}
       {open && (
-        <dialog
-          className="create-dialog notification-dialog"
+        <Dialog
+          className="notification-dialog"
           aria-label="通知"
-          ref={dialog}
-          onCancel={() => setOpen(false)}
+          initialFocus={heading}
+          fallbackFocus={visibleProfileMenuTrigger}
+          onClose={() => setOpen(false)}
+          size="md"
         >
-          <header>
-            <h2 ref={heading} tabIndex={-1}>
+          <DialogHeader className="items-center">
+            <DialogTitle ref={heading} tabIndex={-1}>
               通知
-            </h2>
-            <button
-              className="icon-button"
-              aria-label="通知设置"
-              onClick={settings}
-            >
-              <Settings2 />
-            </button>
-            <button
-              className="icon-button"
-              aria-label="关闭通知"
-              onClick={() => setOpen(false)}
-            >
-              <X />
-            </button>
-          </header>
-          {(error || loadError) && <p role="alert">{error || loadError}</p>}
+            </DialogTitle>
+            <div className="flex items-center gap-1">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="icon-button"
+                aria-label="通知设置"
+                onClick={settings}
+              >
+                <Settings2 className="w-4 h-4" />
+              </Button>
+              <DialogClose aria-label="关闭通知" onClick={() => setOpen(false)} />
+            </div>
+          </DialogHeader>
+          {(error || loadError) && <p role="alert" className="form-error">{error || loadError}</p>}
           {loadError && (
-            <button className="secondary-action" onClick={refresh}>
+            <Button variant="secondary" size="sm" className="secondary-action self-start" onClick={refresh}>
               重试同步
-            </button>
+            </Button>
           )}
           <div className="notification-list">
             {view.items.map((i) => (
@@ -517,7 +523,7 @@ function ScopedNotifications({
               <p className="notification-empty">暂无通知</p>
             )}
           </div>
-        </dialog>
+        </Dialog>
       )}
     </>
   );

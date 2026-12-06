@@ -15,7 +15,7 @@ import {
 } from "typescript/unstable/ast";
 import { createServer, transformWithOxc } from "vite";
 
-const workflowPath = resolve("apps/web/src/workflow.css"),
+const workflowPath = resolve("apps/web/src/styles/views.css"),
   workflow = readFileSync(workflowPath, "utf8"),
   app = readFileSync(resolve("apps/web/src/App.tsx"), "utf8"),
   main = readFileSync(resolve("apps/web/src/main.tsx"), "utf8"),
@@ -148,7 +148,7 @@ test(
       (match) => match[1]!,
     );
     assert.ok(
-      styles.indexOf("workflow.css") < styles.indexOf("visual-system.css"),
+      styles.indexOf("styles/app.css") < styles.indexOf("styles/views.css"),
     );
     const source = (old: boolean) =>
       fixture
@@ -161,7 +161,7 @@ test(
           styles
             .map(
               (path) =>
-                `import "/src/${path}${old && path === "workflow.css" ? "?dictationBaseline" : ""}";`,
+                `import "/src/${path}${old && path === "styles/views.css" ? "?dictationBaseline" : ""}";`,
             )
             .join("\n"),
         );

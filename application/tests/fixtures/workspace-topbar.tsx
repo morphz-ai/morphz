@@ -12,13 +12,9 @@ import {
   createTopbarPortalLifecycle,
   type TopbarPortalName,
 } from "./workspace-topbar-lifecycle.js";
-import "../../apps/web/src/styles.css";
-import "../../apps/web/src/shell/workspace-topbar-base.css";
-import "../../apps/web/src/ui.css";
-import "../../apps/web/src/shell/workspace-topbar-composition.css";
-import "../../apps/web/src/visual-system.css";
-import "../../apps/web/src/shell/workspace-topbar-packing.css";
-import "../../apps/web/src/inspector.css";
+import "../../apps/web/src/styles/app.css";
+import "../../apps/web/src/styles/views.css";
+import "../../apps/web/src/styles/shell.css";
 
 const baseline = new URLSearchParams(location.search).has("baseline");
 const events: string[] = [],

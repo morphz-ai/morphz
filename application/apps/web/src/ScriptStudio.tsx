@@ -36,7 +36,6 @@ import {
   ScriptStudioNavigation,
   scriptCreateLabels,
 } from "./ScriptStudioNavigation.js";
-import "./script-studio.css";
 import { ScriptStudioLibrary } from "./ScriptStudioLibrary.js";
 import { ComposerOptions, type ComposerOption } from "./ComposerOptions.js";
 import {

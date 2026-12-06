@@ -1,0 +1,419 @@
+/* Authoritative Morphz Desktop Design Tokens — macOS Studio (浮层画布).
+   Single source of truth for shell, inset canvas, surfaces, borders,
+   accents, typography, radii, elevation, z-layers, motion and adaptive contrast. */
+
+@layer base {
+:root {
+  color-scheme: light dark;
+  --font-ui:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif;
+  --font-editorial:
+    "Iowan Old Style", "New York", "Songti SC", "Noto Serif SC", Georgia, serif;
+  --font-mono:
+    ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas,
+    monospace;
+
+  /* Unified type, radius, elevation, motion and z-index scales */
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-md: 14px;
+  --text-lg: 15px;
+  --text-xl: 18px;
+
+  --radius-xs: 5px;
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-canvas: 14px;
+  --radius-dialog: 16px;
+  --radius-pill: 999px;
+
+  --z-base: 1;
+  --z-sticky: 10;
+  --z-inspector: 28;
+  --z-resizer: 30;
+  --z-controls: 32;
+  --z-floating: 40;
+  --z-popover: 110;
+  --z-toast: 160;
+  --z-shield: 1000;
+
+  --motion-feedback: 110ms;
+  --motion-surface: 180ms;
+  --motion-reveal: 220ms;
+  --motion-ease: cubic-bezier(0.2, 0.75, 0.25, 1);
+  --motion-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  --ui-space-1: 4px;
+  --ui-space-2: 8px;
+  --ui-space-3: 12px;
+  --ui-space-4: 16px;
+  --ui-space-6: 24px;
+  --ui-radius-control: var(--radius-control);
+  --ui-radius-panel: var(--radius-card);
+  --ui-reading-width: 760px;
+  --ui-dialog-heading-size: 14px;
+  --ui-dialog-heading-height: 32px;
+  --ui-dialog-control-height: 32px;
+  --ui-dialog-control-font-size: 13px;
+  --ui-detail-body-font-size: 14px;
+  --ui-detail-body-line-height: 1.6;
+  --ui-detail-paragraph-gap: 0.65em;
+}
+
+:root[data-appearance="light"],
+.app[data-appearance="light"] {
+  color-scheme: light;
+}
+
+:root[data-appearance="dark"],
+.app[data-appearance="dark"] {
+  color-scheme: dark;
+}
+
+/* =========================================================================
+   macOS Studio Palette (--studio-* namespace prevents Shadow DOM cycles)
+   ========================================================================= */
+.app,
+.startup,
+.connection-screen,
+.selection-actions {
+  --studio-shell: light-dark(#ececef, #121214);
+  --studio-canvas: light-dark(#ffffff, #1b1b1f);
+  --studio-surface: light-dark(#fafafc, #232328);
+  --studio-surface-subtle: light-dark(#f0f0f4, #2c2c32);
+  --studio-hover: light-dark(#e4e4e9, #2e2e35);
+  --studio-selection: light-dark(#e8e8ee, #36363e);
+
+  --studio-ink: light-dark(#18181b, #f4f4f5);
+  --studio-ink-secondary: light-dark(#4a4a52, #b3b3bc);
+  --studio-muted: light-dark(#71717a, #84848f);
+  --studio-faint: light-dark(#a1a1aa, #6b6b76);
+
+  --studio-border: light-dark(
+    rgba(24, 24, 27, 0.08),
+    rgba(255, 255, 255, 0.08)
+  );
+  --studio-hairline: light-dark(
+    rgba(24, 24, 27, 0.06),
+    rgba(255, 255, 255, 0.06)
+  );
+  --studio-border-strong: light-dark(
+    rgba(24, 24, 27, 0.16),
+    rgba(255, 255, 255, 0.16)
+  );
+
+  --studio-surface-raised: light-dark(#ffffff, #28282e);
+  --studio-surface-glass: light-dark(
+    rgba(252, 252, 254, 0.86),
+    rgba(30, 30, 35, 0.88)
+  );
+  --studio-surface-menu: light-dark(#ffffff, #242429);
+  --studio-popup-solid: light-dark(#ffffff, #242429);
+  --studio-surface-dialog: light-dark(
+    rgba(255, 255, 255, 0.96),
+    rgba(34, 34, 39, 0.96)
+  );
+  --studio-surface-popover: light-dark(
+    rgba(255, 255, 255, 0.94),
+    rgba(34, 34, 39, 0.94)
+  );
+  --studio-control-fill: light-dark(#ffffff, #2b2b31);
+  --studio-control-border: light-dark(
+    rgba(24, 24, 27, 0.12),
+    rgba(255, 255, 255, 0.14)
+  );
+  --studio-popup-line: light-dark(#dcdce2, #41414a);
+  --studio-popup-hairline: light-dark(#ebebf0, #34343c);
+  --studio-popup-control-border: light-dark(#c8c8d0, #555560);
+  --studio-popup-backdrop: light-dark(
+    rgba(24, 24, 27, 0.2),
+    rgba(0, 0, 0, 0.52)
+  );
+  --studio-popup-blur: blur(20px);
+  --studio-material-blur: blur(20px) saturate(1.08);
+
+  --studio-elevation-small: 0 1px 2px
+    light-dark(rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.24));
+  --studio-elevation-canvas:
+    0 2px 14px light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.35)),
+    0 0 0 1px
+      light-dark(rgba(24, 24, 27, 0.07), rgba(255, 255, 255, 0.07));
+  --studio-elevation-floating:
+    0 10px 28px light-dark(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.42)),
+    0 1px 3px light-dark(rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.24));
+  --studio-elevation-popover:
+    0 10px 30px light-dark(rgba(0, 0, 0, 0.11), rgba(0, 0, 0, 0.44)),
+    0 1px 4px light-dark(rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.28));
+  --studio-elevation-modal:
+    0 24px 64px light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.62)),
+    0 2px 8px light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.34));
+  --studio-top-highlight: light-dark(
+    none,
+    inset 0 1px 0 rgba(255, 255, 255, 0.05)
+  );
+
+  --studio-success-ink: light-dark(#187d3d, #70d48c);
+  --studio-approval-ink: light-dark(#8a4e16, #f0b86d);
+  --studio-danger: light-dark(#b4232c, #f28b91);
+  --studio-on-danger: light-dark(#ffffff, #2e0d10);
+
+  /* Default accent: Teal */
+  --studio-accent: light-dark(#0f7b88, #56d0de);
+  --studio-accent-strong: light-dark(#095c66, #39b4c3);
+  --studio-on-accent: light-dark(#ffffff, #0a181a);
+  --studio-accent-soft: light-dark(
+    rgba(15, 123, 136, 0.11),
+    rgba(86, 208, 222, 0.15)
+  );
+  --studio-shadow: light-dark(rgba(0, 0, 0, 0.06), rgba(0, 0, 0, 0.28));
+  --sidebar-width: 260px;
+
+  /* =====================================================================
+     shadcn/ui Semantic Mappings
+     ===================================================================== */
+  --background: var(--studio-canvas);
+  --foreground: var(--studio-ink);
+  --card: var(--studio-surface);
+  --card-foreground: var(--studio-ink);
+  --popover: var(--studio-surface-popover);
+  --popover-foreground: var(--studio-ink);
+  --primary: var(--studio-accent);
+  --primary-foreground: var(--studio-on-accent);
+  --secondary: var(--studio-surface-subtle);
+  --secondary-foreground: var(--studio-ink);
+  --muted-surface: var(--studio-surface-subtle);
+  --muted-foreground: var(--studio-muted);
+  --accent-surface: var(--studio-hover);
+  --accent-foreground: var(--studio-ink);
+  --destructive: var(--studio-danger);
+  --destructive-foreground: var(--studio-on-danger);
+  --border: var(--studio-border);
+  --input: var(--studio-control-border);
+  --ring: var(--studio-accent);
+
+  /* =====================================================================
+     Legacy Morphz Compatibility Aliases (Zero-breakage during migration)
+     ===================================================================== */
+  --bg: var(--studio-shell);
+  --paper: var(--studio-canvas);
+  --side: var(--studio-shell);
+  --soft: var(--studio-surface-subtle);
+  --hover: var(--studio-hover);
+  --selection: var(--studio-selection);
+  --ink: var(--studio-ink);
+  --text-secondary: var(--studio-ink-secondary);
+  --muted: var(--studio-muted);
+  --faint: var(--studio-faint);
+  --line: var(--studio-border);
+  --hairline: var(--studio-hairline);
+  --line-strong: var(--studio-border-strong);
+  --surface: var(--studio-surface);
+  --surface-hover: var(--studio-hover);
+  --surface-raised: var(--studio-surface-raised);
+  --surface-glass: var(--studio-surface-glass);
+  --surface-menu: var(--studio-surface-menu);
+  --popup-solid: var(--studio-popup-solid);
+  --surface-dialog: var(--studio-surface-dialog);
+  --surface-popover: var(--studio-surface-popover);
+  --popup-blur: var(--studio-popup-blur);
+  --popup-line: var(--studio-popup-line);
+  --popup-hairline: var(--studio-popup-hairline);
+  --popup-control-border: var(--studio-popup-control-border);
+  --popup-backdrop: var(--studio-popup-backdrop);
+  --control-fill: var(--studio-control-fill);
+  --control-border: var(--studio-control-border);
+  --surface-control: var(--studio-control-fill);
+  --elevation-small: var(--studio-elevation-small);
+  --elevation-floating: var(--studio-elevation-floating);
+  --elevation-modal: var(--studio-elevation-modal);
+  --elevation-popover: var(--studio-elevation-popover);
+  --material-blur: var(--studio-material-blur);
+  --success-ink: var(--studio-success-ink);
+  --approval-ink: var(--studio-approval-ink);
+  --danger: var(--studio-danger);
+  --on-danger: var(--studio-on-danger);
+  --accent: var(--studio-accent);
+  --accent-strong: var(--studio-accent-strong);
+  --on-accent: var(--studio-on-accent);
+  --tint: var(--studio-accent-soft);
+  --shadow: var(--studio-shadow);
+}
+
+/* 4 Calibrated Brand Accents */
+.app[data-accent="iris"] {
+  --studio-accent: light-dark(#684ed0, #a58cff);
+  --studio-accent-strong: light-dark(#4f36b5, #8f73f5);
+  --studio-on-accent: light-dark(#ffffff, #141024);
+  --studio-accent-soft: light-dark(
+    rgba(104, 78, 208, 0.11),
+    rgba(165, 140, 255, 0.16)
+  );
+}
+
+.app[data-accent="coral"] {
+  --studio-accent: light-dark(#bc5246, #f08a7e);
+  --studio-accent-strong: light-dark(#963b31, #df7164);
+  --studio-on-accent: light-dark(#ffffff, #250f0d);
+  --studio-accent-soft: light-dark(
+    rgba(188, 82, 70, 0.11),
+    rgba(240, 138, 126, 0.16)
+  );
+}
+
+.app[data-accent="mono"] {
+  --studio-accent: light-dark(#272930, #e2e4eb);
+  --studio-accent-strong: light-dark(#111217, #ffffff);
+  --studio-on-accent: light-dark(#ffffff, #141418);
+  --studio-accent-soft: light-dark(
+    rgba(39, 41, 48, 0.09),
+    rgba(226, 228, 235, 0.13)
+  );
+}
+
+.app {
+  --workspace-offset: var(--sidebar-width);
+  --sidebar-base: var(--studio-shell);
+  --sidebar-fill: var(--studio-shell);
+  --sidebar-edge: var(--studio-hairline);
+  --inspector-fill: var(--studio-shell);
+  --inspector-edge: var(--studio-hairline);
+  --nav-hover: var(--studio-hover);
+  --nav-selected: var(--studio-accent-soft);
+  --nav-selected-outline: none;
+  --markdown-link-color: color-mix(
+    in srgb,
+    var(--studio-accent-strong) 86%,
+    var(--studio-ink)
+  );
+  --human-message-fill: light-dark(
+    hsl(from var(--studio-accent) h 76% 90%),
+    color-mix(in srgb, var(--studio-accent) 22%, var(--studio-canvas))
+  );
+  --human-message-hover: color-mix(
+    in srgb,
+    var(--studio-accent-strong) 10%,
+    var(--human-message-fill)
+  );
+  --human-message-pressed: color-mix(
+    in srgb,
+    var(--studio-accent-strong) 15%,
+    var(--human-message-fill)
+  );
+  --brand-mark-fill: light-dark(
+    hsl(from var(--studio-accent) h 84% 52%),
+    var(--studio-accent)
+  );
+}
+
+.app[data-accent="mono"] {
+  --human-message-fill: light-dark(
+    #ececee,
+    color-mix(in srgb, var(--studio-accent) 20%, var(--studio-canvas))
+  );
+  --brand-mark-fill: var(--studio-accent);
+}
+
+/* =========================================================================
+   Accessibility, Transparency & Native Electron Preferences
+   ========================================================================= */
+@media (prefers-reduced-transparency: reduce) {
+  .app,
+  .selection-actions {
+    --studio-surface-glass: var(--studio-surface-raised);
+    --studio-surface-menu: var(--studio-surface-raised);
+    --studio-material-blur: none;
+    --studio-surface-dialog: var(--studio-popup-solid);
+    --studio-surface-popover: var(--studio-popup-solid);
+    --studio-popup-blur: none;
+    --sidebar-fill: var(--sidebar-base);
+  }
+}
+
+@media (prefers-contrast: more) {
+  .app,
+  .selection-actions {
+    --studio-control-border: var(--studio-ink);
+    --studio-border: light-dark(#898992, #8e8e98);
+    --studio-hairline: var(--studio-border);
+    --studio-border-strong: var(--studio-ink);
+    --studio-surface-glass: var(--studio-surface-raised);
+    --studio-surface-menu: var(--studio-surface-raised);
+    --studio-material-blur: none;
+    --studio-surface-dialog: var(--studio-popup-solid);
+    --studio-surface-popover: var(--studio-popup-solid);
+    --studio-popup-blur: none;
+    --studio-popup-line: light-dark(#898989, #989898);
+    --studio-popup-hairline: var(--studio-popup-line);
+    --studio-popup-control-border: var(--studio-ink);
+    --sidebar-fill: var(--sidebar-base);
+    --sidebar-edge: var(--studio-ink);
+    --nav-selected-outline: inset 0 0 0 1px var(--studio-ink);
+    --nav-selected: var(--studio-selection);
+  }
+}
+
+:root:is([data-reduced-transparency="true"], [data-native-contrast="more"])
+  :is(.app, .selection-actions) {
+  --sidebar-fill: var(--sidebar-base);
+  --studio-surface-glass: var(--studio-surface-raised);
+  --studio-material-blur: none;
+  --studio-surface-dialog: var(--studio-popup-solid);
+  --studio-surface-popover: var(--studio-popup-solid);
+  --studio-popup-blur: none;
+}
+
+:root[data-native-contrast="more"] :is(.app, .selection-actions) {
+  --studio-popup-line: light-dark(#898989, #989898);
+  --studio-popup-hairline: var(--studio-popup-line);
+  --studio-popup-control-border: var(--studio-ink);
+}
+
+:root[data-native-contrast="more"] .app {
+  --sidebar-edge: var(--studio-ink);
+  --nav-selected-outline: inset 0 0 0 1px var(--studio-ink);
+  --nav-selected: var(--studio-selection);
+}
+
+:root[data-native-contrast="more"]
+  .app
+  :is(.composer, .exchange-panel > .conversation) {
+  border-color: var(--studio-popup-line);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app *,
+  .app *::before,
+  .app *::after,
+  .app dialog::backdrop {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+:root[data-app-motion="reduce"] .app *,
+:root[data-app-motion="reduce"] .app *::before,
+:root[data-app-motion="reduce"] .app *::after,
+:root[data-app-motion="reduce"] .app dialog::backdrop {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+/* Screenshot selection needs instantaneous final state */
+.app:has(.capture-dialog[data-capturing="true"])
+  :is(.exchange-surface, dialog) {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* Reading text size preferences */
+.app[data-text-size="large"] {
+  --reading-increment: 2px;
+}
+.app[data-text-size="larger"] {
+  --reading-increment: 4px;
+}
+}

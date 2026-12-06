@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { Pause, Play, Square, X } from "lucide-react";
+import { Pause, Play, Square } from "lucide-react";
 import type {
   ExecutionControl,
   ExecutionReadScope,
 } from "../../../../../packages/core/src/execution.js";
 import { Tooltip } from "../../ui/Tooltip.js";
-import { useModal } from "../../useModal.js";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../../components/ui/index.js";
 
 type Thread = {
   id: string;
@@ -173,44 +180,34 @@ function DelegationCancellationConfirmation({
   onClose(): void;
   onSubmit(): Promise<unknown>;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useModal(dialog);
   return (
-    <dialog
-      ref={dialog}
-      className="create-dialog execution-control-dialog"
+    <Dialog
+      className="execution-control-dialog"
       aria-label="停止子智能体"
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) onClose();
-      }}
+      busy={busy}
+      onClose={onClose}
+      size="sm"
     >
-      <header>
-        <h2>停止子智能体</h2>
-        <button
-          className="icon-button"
-          aria-label="关闭"
-          disabled={busy}
-          onClick={onClose}
-        >
-          <X />
-        </button>
-      </header>
-      <p className="muted">
+      <DialogHeader className="items-center">
+        <DialogTitle>停止子智能体</DialogTitle>
+        <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
+      </DialogHeader>
+      <p className="muted text-[12px] text-muted-foreground">
         停止这次委派及其下属子智能体。已完成的操作会保留。
       </p>
-      <footer>
-        <button disabled={busy} onClick={onClose}>
+      <DialogFooter>
+        <Button variant="secondary" disabled={busy} onClick={onClose}>
           取消
-        </button>
-        <button
+        </Button>
+        <Button
+          variant="destructive"
           className="danger"
           disabled={disabled}
           onClick={() => void onSubmit()}
         >
           {busy ? "正在提交…" : "停止子智能体"}
-        </button>
-      </footer>
-    </dialog>
+        </Button>
+      </DialogFooter>
+    </Dialog>
   );
 }

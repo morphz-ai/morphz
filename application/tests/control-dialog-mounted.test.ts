@@ -7,6 +7,8 @@ import { basename, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { build } from "esbuild";
+import postcss from "postcss";
+import tailwindcss from "@tailwindcss/postcss";
 import { chromium, expect } from "@playwright/test";
 import { currentAppCSSImports } from "./fixtures/current-app-css.js";
 import { automaticTestBrowser } from "../scripts/test-capabilities.mjs";
@@ -100,6 +102,19 @@ test(
                   contents: await readFile(args.path),
                   loader: "file",
                 }),
+              );
+              builder.onLoad(
+                { filter: /apps\/web\/src\/styles\/app\.css$/ },
+                async (args) => {
+                  const source = await readFile(args.path, "utf8");
+                  const result = await postcss([tailwindcss()]).process(source, {
+                    from: args.path,
+                  });
+                  return {
+                    contents: result.css,
+                    loader: "css",
+                  };
+                },
               );
               builder.onResolve({ filter: /^\/(?:src|@fs)\// }, ({ path }) => ({
                 path: path.startsWith("/src/")

@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { spaceKind, type Workspace } from "../../../packages/core/src/model.js";
 import type { PlatformContentCount } from "./platform-client.js";
+import { Button, EmptyState, Select } from "./components/ui/index.js";
 const dateLabel = (value: string) =>
   new Date(value).toLocaleDateString("zh-CN", {
     month: "short",
@@ -74,7 +75,7 @@ export function ProjectDirectory({
         ? "已归档"
         : "已删除";
   const scopeControl = (label: string) => (
-    <select
+    <Select
       aria-label={label}
       value={status}
       onChange={(e) => setStatus(e.target.value as ProjectStatus)}
@@ -82,17 +83,17 @@ export function ProjectDirectory({
       <option value="active">使用中</option>
       <option value="archived">已归档</option>
       <option value="deleted">已删除</option>
-    </select>
+    </Select>
   );
   const sortControl = (label: string) => (
-    <select
+    <Select
       aria-label={label}
       value={sort}
       onChange={(e) => setSort(e.target.value)}
     >
       <option value="recent">最近活动</option>
       <option value="name">名称</option>
-    </select>
+    </Select>
   );
   const countsByProject = useMemo(
     () =>
@@ -157,15 +158,17 @@ export function ProjectDirectory({
                 }
               />
             </div>
-            <button
+            <Button
+              variant="secondary"
+              size="sm"
               className="secondary-action"
               onClick={onCreate}
               aria-label="创建项目"
               title="创建项目"
             >
-              <Plus />
+              <Plus className="w-3.5 h-3.5" />
               <span className="toolbar-action-label">新建</span>
-            </button>
+            </Button>
           </div>,
           toolbarTarget,
         )}
@@ -174,31 +177,34 @@ export function ProjectDirectory({
           {storageError}
         </p>
       )}
-      <div className="project-grid">
+      <div className="project-grid grid grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] gap-3">
         {projects.map((p) => {
           const latest = updated(p.id);
           const todo = metrics.get(p.id)!.pendingTasks;
           return (
-            <article key={p.id} className="project-card">
+            <article
+              key={p.id}
+              className="project-card relative flex flex-col rounded-card border border-border bg-card text-card-foreground shadow-small transition-colors duration-100 hover:bg-hover hover:border-border-strong"
+            >
               <ProjectMenu project={p} onAction={onManage} />
               <button
-                className="project-card-open"
+                className="project-card-open flex flex-col gap-2 w-full p-3.5 text-left rounded-card bg-transparent border-0"
                 aria-label={`打开项目：${p.title}`}
                 onClick={() => onOpen(p.id)}
               >
-                <span className="project-card-top">
-                  <span className="project-folder">
-                    <Folder />
+                <span className="project-card-top flex items-center justify-between pr-8">
+                  <span className="project-folder inline-flex h-8 w-8 items-center justify-center rounded-control bg-brand-soft text-brand-strong">
+                    <Folder className="w-4 h-4" />
                   </span>
-                  <ArrowUpRight />
+                  <ArrowUpRight className="w-4 h-4 text-muted-foreground opacity-60" />
                 </span>
-                <h2>{p.title}</h2>
-                <p>
+                <h2 className="text-[14px] font-semibold leading-snug text-foreground truncate pr-2">{p.title}</h2>
+                <p className="text-[12px] text-ink-secondary">
                   {countsByProject.get(p.id) ?? 0} 项内容
                   {todo ? " · " + todo + " 项待推进" : ""}
                 </p>
-                <span className="project-card-bottom">
-                  <Clock3 />
+                <span className="project-card-bottom inline-flex items-center gap-1.5 pt-1 text-[11px] text-muted-foreground tabular-nums">
+                  <Clock3 className="w-3.5 h-3.5" />
                   {"最近活动 " + dateLabel(latest)}
                 </span>
               </button>
@@ -207,48 +213,55 @@ export function ProjectDirectory({
         })}
       </div>
       {!projects.length && (
-        <div className="empty-state">
-          <Search />
-          <h2>
-            {query.trim()
+        <EmptyState
+          className="empty-state mt-4"
+          icon={<Search className="w-4 h-4" />}
+          title={
+            query.trim()
               ? `在${statusLabel}项目中未找到结果`
               : status === "archived"
                 ? "没有已归档项目"
                 : status === "deleted"
                   ? "没有已删除项目"
-                  : "还没有项目"}
-          </h2>
-          <div className="empty-state-actions">
-            {query.trim() && (
-              <button
-                className="secondary-action"
-                onClick={() => {
-                  setQuery("");
-                  searchInput.current?.focus();
-                }}
-              >
-                清除搜索
-              </button>
-            )}
-            {status !== "active" ? (
-              <button
-                className="secondary-action"
-                onClick={() => {
-                  setStatus("active");
-                  setQuery("");
-                  searchInput.current?.focus();
-                }}
-              >
-                查看使用中的项目
-              </button>
-            ) : !query.trim() ? (
-              <button className="secondary-action" onClick={onCreate}>
-                <Plus />
-                新建项目
-              </button>
-            ) : null}
-          </div>
-        </div>
+                  : "还没有项目"
+          }
+          action={
+            <div className="empty-state-actions flex items-center gap-2">
+              {query.trim() && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="secondary-action"
+                  onClick={() => {
+                    setQuery("");
+                    searchInput.current?.focus();
+                  }}
+                >
+                  清除搜索
+                </Button>
+              )}
+              {status !== "active" ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="secondary-action"
+                  onClick={() => {
+                    setStatus("active");
+                    setQuery("");
+                    searchInput.current?.focus();
+                  }}
+                >
+                  查看使用中的项目
+                </Button>
+              ) : !query.trim() ? (
+                <Button variant="secondary" size="sm" className="secondary-action" onClick={onCreate}>
+                  <Plus className="w-3.5 h-3.5" />
+                  新建项目
+                </Button>
+              ) : null}
+            </div>
+          }
+        />
       )}
     </section>
   );

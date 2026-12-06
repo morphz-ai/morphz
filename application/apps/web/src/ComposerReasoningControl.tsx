@@ -6,7 +6,6 @@ import {
   reasoningLabels,
   type ReasoningEffort,
 } from "../../../packages/core/src/inference.js";
-import "./composer-reasoning.css";
 
 /** An ordinal control over existing Runtime values, not a new effort protocol.
  * Inherited and incompatible values deliberately have no selected rail point. */

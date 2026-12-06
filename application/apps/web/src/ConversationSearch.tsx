@@ -5,8 +5,8 @@ import type {
   ConversationSearchPage,
   ConversationSearchHit,
 } from "../../../packages/core/src/conversation-search.js";
-import { useModal } from "./useModal.js";
 import { searchPreview } from "./document-presentation.js";
+import { Dialog } from "./components/ui/index.js";
 
 /** Disposable, identity-bound read task. Does not write a draft, select a
  * Session, subscribe to output, or treat a bounded page as all history. */
@@ -36,7 +36,6 @@ export function ConversationSearch({
         y > bounds.bottom)
     );
   };
-  useModal(dialog, input);
   const [query, setQuery] = useState(""),
     [result, setResult] = useState<ConversationSearchPage | null>(null);
   const [error, setError] = useState(""),
@@ -131,10 +130,13 @@ export function ConversationSearch({
     onReveal(hit.messageId);
   };
   return (
-    <dialog
+    <Dialog
       ref={dialog}
-      className="create-dialog conversation-search-dialog"
+      className="conversation-search-dialog"
       aria-label="查找当前对话"
+      initialFocus={input}
+      size="lg"
+      onClose={onClose}
       onPointerDown={(e) => {
         backdropPointer.current =
           e.button === 0 &&
@@ -155,10 +157,6 @@ export function ConversationSearch({
           e.stopPropagation();
           onClose();
         }
-      }}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
       }}
       onKeyDown={(e) => {
         if (
@@ -280,6 +278,6 @@ export function ConversationSearch({
           </button>
         )}
       </div>
-    </dialog>
+    </Dialog>
   );
 }

@@ -1,11 +1,19 @@
-import { useModal } from "./useModal.js";
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { Scan, X } from "lucide-react";
+import { Scan } from "lucide-react";
 import type { WorkspaceClient } from "./client.js";
 import type { InputAttachment } from "../../../packages/core/src/model.js";
 import { syncNativeBrowserLayout } from "./native-browser-layout.js";
 import { useImagePreviewSize } from "./useImagePreviewSize.js";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+} from "./components/ui/index.js";
 export function CaptureDialog({
   client,
   projectId,
@@ -25,8 +33,7 @@ export function CaptureDialog({
   onClose(): void;
   onSaved(id: string): void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null),
-    selectButton = useRef<HTMLButtonElement>(null),
+  const selectButton = useRef<HTMLButtonElement>(null),
     epoch = useRef(0),
     [picture, setPicture] = useState<{
       mime: "image/png";
@@ -48,7 +55,6 @@ export function CaptureDialog({
     setPreview(url);
     return () => URL.revokeObjectURL(url);
   }, [picture]);
-  useModal(dialog);
   useEffect(() => {
     // A live UI update must not discard a selected image or start another capture.
     if (picture) return;
@@ -174,46 +180,42 @@ export function CaptureDialog({
     }
   }
   return (
-    <dialog
-      ref={dialog}
-      className={`create-dialog capture-dialog${picture ? " image-preview-dialog" : ""}`}
+    <Dialog
+      className={`capture-dialog${picture ? " image-preview-dialog" : ""}`}
       style={imageSize.style}
       data-capturing={busy ? "true" : undefined}
       aria-label="截图输入"
+      size="lg"
       onCancel={(e) => {
         e.preventDefault();
         if (busy) void cancelSelection();
         else if (!saving) onClose();
       }}
+      onClose={onClose}
     >
-      <header>
-        <div>
-          <h2>截图</h2>
-          {artifactId && <small>当前对象 · v{artifactRevision}</small>}
+      <DialogHeader className="items-center">
+        <div className="flex items-baseline gap-2 min-w-0">
+          <DialogTitle>截图</DialogTitle>
+          {artifactId && <small className="text-muted-foreground">当前对象 · v{artifactRevision}</small>}
         </div>
-        <div className="dialog-actions">
-          <button
+        <div className="dialog-actions flex items-center gap-1.5 shrink-0">
+          <Button
             ref={selectButton}
+            variant="secondary"
+            size="sm"
             className="capture-start secondary-action"
             disabled={!window.morphzDesktop?.capture || busy || saving}
             title={`按住 ${/Mac/.test(navigator.platform) ? "Option" : "Alt"} 点击隐藏 Morphz`}
             onClick={(event) => void select(false, event.altKey)}
           >
-            <Scan />
+            <Scan className="w-4 h-4" />
             {busy ? "截图中…" : picture ? "重新划区" : "开始划区"}
-          </button>
-          <button
-            className="icon-button"
-            aria-label="关闭截图输入"
-            disabled={saving}
-            onClick={onClose}
-          >
-            <X />
-          </button>
+          </Button>
+          <DialogClose aria-label="关闭截图输入" disabled={saving} onClick={onClose} />
         </div>
-      </header>
+      </DialogHeader>
       {!window.morphzDesktop?.capture && (
-        <p>请在桌面应用中截图，或使用导入图片。</p>
+        <p className="text-xs text-muted-foreground">请在桌面应用中截图，或使用导入图片。</p>
       )}
       {picture && (
         <div className="image-preview-frame">
@@ -226,15 +228,15 @@ export function CaptureDialog({
         </div>
       )}
       {error && (
-        <p role="alert" className="error">
+        <p role="alert" className="form-error error">
           {error}
         </p>
       )}
-      <footer>
+      <DialogFooter>
         {picture && (
           <label className="capture-title">
             <span>名称</span>
-            <input
+            <Input
               aria-label="截图标题"
               maxLength={180}
               value={title}
@@ -244,31 +246,34 @@ export function CaptureDialog({
           </label>
         )}
         <div className="capture-confirm-actions">
-          <button
+          <Button
+            variant="secondary"
             className="secondary-action"
             disabled={saving}
             onClick={onClose}
           >
             取消
-          </button>
-          <button
+          </Button>
+          <Button
+            variant={onAttach ? "secondary" : "primary"}
             className={onAttach ? "secondary-action" : "primary"}
             disabled={!picture || busy || saving || !title.trim()}
             onClick={() => void save()}
           >
             {saving ? "保存中…" : "保存到内容"}
-          </button>
+          </Button>
           {onAttach && (
-            <button
+            <Button
+              variant="primary"
               className="primary"
               disabled={!picture || busy || saving}
               onClick={() => void save(true)}
             >
               添加到消息
-            </button>
+            </Button>
           )}
         </div>
-      </footer>
-    </dialog>
+      </DialogFooter>
+    </Dialog>
   );
 }

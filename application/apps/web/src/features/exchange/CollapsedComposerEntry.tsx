@@ -7,7 +7,6 @@ import {
   Unplug,
 } from "lucide-react";
 import type { CollapsedComposerState } from "./collapsed-composer-state.js";
-import "./composer-collapsed-entry.css";
 
 export function CollapsedComposerEntry({
   buttonRef,

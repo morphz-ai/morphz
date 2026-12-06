@@ -7,37 +7,11 @@ import {
 import { parseCognitiveAppObjectLocator } from "../../packages/core/src/cognitive-app-object-locator.js";
 // Same production stylesheet order as main.tsx, without importing main's
 // second root initializer. This fixture owns no alternate UI stylesheet.
-import "../../apps/web/src/ui/controls/base.css";
-import "../../apps/web/src/styles.css";
-import "../../apps/web/src/shell/window-frame-base.css";
-import "../../apps/web/src/shell/workspace-topbar-base.css";
-import "../../apps/web/src/features/pdf/pdf-reading-base.css";
-import "../../apps/web/src/ui/controls/adaptive.css";
-import "../../apps/web/src/features/browser/browser-controls.css";
-import "../../apps/web/src/ui/dialog-frame.css";
-import "../../apps/web/src/ui/controls/metrics.css";
-import "../../apps/web/src/ui.css";
-import "../../apps/web/src/shell/window-frame-composition.css";
-import "../../apps/web/src/shell/workspace-topbar-composition.css";
-import "../../apps/web/src/ui/popup-surface.css";
-import "../../apps/web/src/workflow.css";
-import "../../apps/web/src/ui/dialog-surface.css";
-import "../../apps/web/src/ui/controls/surfaces.css";
-import "../../apps/web/src/visual-system.css";
-import "../../apps/web/src/shell/workspace-topbar-packing.css";
-import "../../apps/web/src/features/pdf/pdf-reading-adaptive.css";
-import "../../apps/web/src/features/exchange/exchange-controls.css";
-import "../../apps/web/src/exchange-layout.css";
-import "../../apps/web/src/inspector.css";
-import "../../apps/web/src/task-list.css";
-import "../../apps/web/src/content-catalog.css";
-import "../../apps/web/src/browser-bookmarks.css";
-import "../../apps/web/src/text-quotes.css";
-import "../../apps/web/src/profile-avatar.css";
-import "../../apps/web/src/personality-profile.css";
-import "../../apps/web/src/execution-activity.css";
-import "../../apps/web/src/execution-thread-groups.css";
-import "../../apps/web/src/application-icons.css";
+import "../../apps/web/src/styles/app.css";
+import "../../apps/web/src/styles/views.css";
+import "../../apps/web/src/styles/exchange.css";
+import "../../apps/web/src/styles/dialogs.css";
+import "../../apps/web/src/styles/shell.css";
 
 // Full production App + useWorkspace + navigation + Conversation are imported
 // below. Only the logical application bridge is controlled. These replies are

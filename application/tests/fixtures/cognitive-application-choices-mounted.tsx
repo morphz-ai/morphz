@@ -5,17 +5,10 @@ import type { CognitiveAppApplicationTarget } from "../../packages/core/src/cogn
 import { initialWorkspace } from "../../packages/core/src/model.js";
 import { projectApplicationPresentation } from "../../apps/web/src/application-presentation.js";
 import { CognitiveApplicationPicker } from "../../apps/web/src/features/applications/CognitiveApplicationChoices.js";
-import "../../apps/web/src/ui/controls/base.css";
-import "../../apps/web/src/styles.css";
-import "../../apps/web/src/ui/controls/adaptive.css";
-import "../../apps/web/src/ui/dialog-frame.css";
-import "../../apps/web/src/ui/controls/metrics.css";
-import "../../apps/web/src/ui.css";
-import "../../apps/web/src/ui/popup-surface.css";
-import "../../apps/web/src/ui/dialog-surface.css";
-import "../../apps/web/src/ui/controls/surfaces.css";
-import "../../apps/web/src/visual-system.css";
-import "../../apps/web/src/application-icons.css";
+import "../../apps/web/src/styles/app.css";
+import "../../apps/web/src/styles/views.css";
+import "../../apps/web/src/styles/dialogs.css";
+import "../../apps/web/src/styles/shell.css";
 
 // Actual React/native dialog/shared focus and option rendering only. This leaf
 // has no client/transport, so it does not claim full App/SQL/native acceptance.

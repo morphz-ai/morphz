@@ -248,6 +248,80 @@ export class DiscussionMarks<Q> {
       this.paint();
     });
   };
+  private clipBounds(root: HTMLElement) {
+    let top = 0,
+      bottom = innerHeight,
+      left = 0,
+      right = innerWidth;
+    for (
+      let parent = root.parentElement;
+      parent && parent !== document.body;
+      parent = parent.parentElement
+    ) {
+      const style = getComputedStyle(parent);
+      const rect = parent.getBoundingClientRect();
+      if (/^(auto|scroll|hidden|clip)$/.test(style.overflowY)) {
+        top = Math.max(top, rect.top);
+        bottom = Math.min(bottom, rect.bottom);
+      }
+      if (/^(auto|scroll|hidden|clip)$/.test(style.overflowX)) {
+        left = Math.max(left, rect.left);
+        right = Math.min(right, rect.right);
+      }
+    }
+    return { top, bottom, left, right };
+  }
+  private visibleRangeRect(
+    range: Range,
+    clip: { top: number; bottom: number; left: number; right: number },
+  ) {
+    const rects = [...range.getClientRects()].filter(
+      (r) => r.width > 0 && r.height > 0,
+    );
+    const visible = rects.find(
+      (r) => r.bottom > clip.top && r.top < clip.bottom,
+    );
+    if (visible) return { rect: visible, inClip: true };
+    if (rects[0]) return { rect: rects[0], inClip: false };
+    const bound = range.getBoundingClientRect();
+    if (bound.width > 0 && bound.height > 0)
+      return {
+        rect: bound,
+        inClip: bound.bottom > clip.top && bound.top < clip.bottom,
+      };
+    return null;
+  }
+  private blockLineRight(
+    root: HTMLElement,
+    anchorRange: Range,
+    y: number,
+    hitSize: number,
+    fallbackRight: number,
+  ) {
+    const start = anchorRange.startContainer;
+    const host =
+      (start instanceof Element ? start : start.parentElement)?.closest(
+        "p, li, blockquote, h1, h2, h3, h4, h5, h6, pre, td, th",
+      ) ?? root;
+    const container = root.contains(host) ? host : root;
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    const measure = document.createRange();
+    let lineRight = 0;
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+      measure.selectNodeContents(node);
+      for (const r of measure.getClientRects()) {
+        if (
+          r.width > 0 &&
+          r.height > 0 &&
+          r.bottom > y + 1 &&
+          r.top < y + hitSize - 1
+        )
+          lineRight = Math.max(lineRight, r.right);
+      }
+    }
+    return lineRight > 0 ? lineRight : fallbackRight;
+  }
   private paint() {
     this.marks = [];
     this.clickRanges = [];
@@ -261,23 +335,67 @@ export class DiscussionMarks<Q> {
         continue;
       }
       const box = root.getBoundingClientRect();
-      if (!box.width || box.bottom <= 0 || box.top >= innerHeight) continue;
+      const clip = this.clipBounds(root);
+      if (
+        !box.width ||
+        box.bottom <= clip.top ||
+        box.top >= clip.bottom ||
+        box.right <= clip.left ||
+        box.left >= clip.right
+      )
+        continue;
       root.setAttribute("data-discussion-marked", "true");
       let unread: DiscussionMark | undefined;
+      let unreadRange: Range | undefined;
+      let fallbackRange: Range | undefined;
       for (const item of page.items) {
         const range = this.owner.range(root, item);
         if (range) {
           ranges.push(range);
+          fallbackRange ??= range;
           const hit = { range, source, id: item.id };
           if (this.unread.has(item.id)) {
             unread ??= item;
+            unreadRange ??= range;
             unreadRanges.push(range);
             this.clickRanges.unshift(hit);
           } else this.clickRanges.push(hit);
         }
       }
       const first = unread ?? page.items[0]!;
+      const anchorRange = unreadRange ?? fallbackRange;
+      const anchor = anchorRange
+        ? this.visibleRangeRect(anchorRange, clip)
+        : null;
       const hitSize = matchMedia("(pointer: coarse)").matches ? 44 : 24;
+      const rawY = anchor
+        ? anchor.rect.top + (anchor.rect.height - hitSize) / 2
+        : box.top;
+      const inBoxY = Math.min(
+        Math.max(box.top, box.bottom - hitSize),
+        Math.max(box.top, rawY),
+      );
+      const minY = clip.top + 4;
+      const maxY = Math.max(minY, clip.bottom - hitSize - 4);
+      const y = Math.min(maxY, Math.max(minY, inBoxY));
+      const maxX = Math.min(clip.right, box.right) - hitSize - 4;
+      const x =
+        anchorRange && anchor?.inClip
+          ? Math.min(
+              maxX,
+              Math.max(
+                clip.left,
+                this.blockLineRight(
+                  root,
+                  anchorRange,
+                  y,
+                  hitSize,
+                  anchor.rect.right,
+                ) + 8,
+              ),
+            )
+          : maxX;
+      if (x < clip.left) continue;
       this.marks.push({
         key: `${source.key}:${this.ids.get(root)}`,
         id: first.id,
@@ -285,8 +403,8 @@ export class DiscussionMarks<Q> {
         count: page.items.length,
         more: page.more,
         ...(unread ? { unread: true } : {}),
-        x: Math.min(innerWidth - hitSize - 4, box.right - hitSize - 4),
-        y: Math.max(0, box.top),
+        x,
+        y,
         preview: first.preview,
       });
     }

@@ -1,0 +1,969 @@
+@layer components {
+.reader-library {
+  padding: 16px 24px 32px;
+  overflow: auto;
+  height: 100%;
+}
+.primary-panel:not([data-interaction="history"]) .reader-library {
+  padding-bottom: calc(32px + max(56px, var(--exchange-overlay-height, 0px)));
+}
+.reader-ocr-controls {
+  max-width: 1000px;
+  margin: 12px auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+  background: var(--soft);
+}
+.reader-ocr-controls summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.reader-ocr-controls:not([open]) {
+  margin: 8px auto 0;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+}
+.reader-ocr-controls:not([open]) summary {
+  width: fit-content;
+  padding: 6px 0;
+}
+.reader-ocr-controls summary svg {
+  width: 15px;
+  height: 15px;
+  vertical-align: middle;
+  margin-right: 6px;
+}
+.reader-ocr-controls p {
+  color: var(--muted);
+  margin: 8px 0 0;
+}
+.reader-ocr-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.reader-ocr-actions select {
+  max-width: 200px;
+}
+.reader-ocr-controls button {
+  min-height: 30px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.reader-ocr-correction {
+  margin-top: 10px;
+}
+.reader-ocr-correction select {
+  max-width: 100%;
+  margin: 8px 0;
+}
+.reader-ocr-correction textarea {
+  display: block;
+  width: 100%;
+  margin: 0 0 8px;
+}
+.reader-ocr-correction small {
+  margin-left: 10px;
+  color: var(--muted);
+}
+.reader-ocr-compare {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.reader-ocr-compare .reader-text {
+  width: 100%;
+  padding: 16px;
+}
+.reader-ocr-compare .reader-text pre {
+  white-space: pre-wrap;
+  font: inherit;
+}
+.reader-ocr-original {
+  min-width: 0;
+  position: sticky;
+  top: 8px;
+}
+.reader-pdf-page {
+  position: relative;
+}
+.reader-ocr-box {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.reader-ocr-box polygon {
+  fill: color-mix(in srgb, var(--studio-approval-ink) 20%, transparent);
+  stroke: var(--studio-approval-ink);
+  stroke-width: 2;
+}
+.reader-pdf-page:has(.pdf-page[aria-busy="true"]) .reader-ocr-box {
+  visibility: hidden;
+}
+@media (max-width: 850px) {
+  .reader-ocr-compare {
+    grid-template-columns: 1fr;
+  }
+  .reader-ocr-original {
+    position: static;
+  }
+}
+.reader-library-header,
+.reader-toolbar,
+.reader-panel-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.reader-format-note {
+  margin: 0;
+  padding: 6px 18px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.reader-library-header {
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.reader-library h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 16px;
+}
+.reader-library-count {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.reader-library-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 420px;
+  flex: 1 1 140px;
+  min-width: 120px;
+  margin-left: auto;
+}
+.reader-library-search input {
+  min-width: 0;
+  width: 100%;
+}
+.reader-library-search > svg {
+  width: 16px;
+  flex: none;
+  color: var(--muted);
+}
+.reader-books {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
+  list-style: none;
+  gap: 12px;
+  padding: 0;
+  margin: 0;
+}
+.reader-books li > button {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  width: 100%;
+  min-height: 112px;
+  gap: 16px;
+  padding: 16px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.reader-books li > button:hover {
+  border-color: var(--accent);
+  background: var(--tint);
+}
+.reader-book-info {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+}
+.reader-book-info strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+}
+.reader-book-info small {
+  color: var(--muted);
+}
+.reader-book-spine {
+  width: 44px;
+  height: 65px;
+  background: var(--tint);
+  color: var(--accent-strong);
+  display: grid;
+  place-items: center;
+  border-radius: 3px 8px 8px 3px;
+  border-left: 3px solid var(--accent);
+}
+.reader-books li > button > svg {
+  width: 16px;
+  color: var(--muted);
+}
+.reader-privacy {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 22px 0 0;
+}
+.reader-privacy summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.reader-privacy p {
+  margin: 8px 0 0;
+}
+.reader-empty {
+  padding: 48px 20px;
+  text-align: center;
+  color: var(--muted);
+}
+.reader-empty > svg {
+  width: 38px;
+  height: 38px;
+  color: var(--accent);
+}
+.reading-app {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--paper);
+  color: var(--ink);
+  position: relative;
+}
+.reader-status {
+  position: absolute;
+  bottom: 16px;
+  right: 20px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 12px;
+  box-shadow: var(--studio-elevation-small);
+}
+.reader-status button {
+  padding: 4px 8px;
+  color: var(--accent-strong);
+}
+.reader-status .icon-button {
+  width: 26px;
+  height: 26px;
+  padding: 4px;
+}
+.reading-app[data-theme="paper"] {
+  --paper: #f7f0e1;
+  --ink: #302b23;
+  --muted: #796f5d;
+  --line: #dcd2bd;
+  --soft: #eee5d3;
+  --tint: #e7e2cc;
+  --accent-strong: color-mix(in srgb, var(--accent) 60%, #14262b);
+  color-scheme: light;
+}
+.reading-app[data-theme="night"] {
+  --paper: #1e2125;
+  --ink: #dbd8d0;
+  --muted: #aaa9a4;
+  --line: #383c43;
+  --soft: #272b30;
+  --tint: #303e42;
+  --accent-strong: color-mix(in srgb, var(--accent) 55%, #fff);
+  color-scheme: dark;
+}
+.reader-toolbar {
+  min-height: 46px;
+  flex: none;
+  border-bottom: 1px solid var(--line);
+  padding: 4px 12px;
+  gap: 6px;
+}
+.reader-toolbar h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reader-toolbar .icon-button {
+  width: 32px;
+  height: 32px;
+  padding: 6px;
+  border-radius: 7px;
+}
+.reader-toolbar button[aria-expanded="true"] {
+  background: var(--tint);
+  color: var(--accent-strong);
+}
+.reader-page-count {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  margin-right: 8px;
+}
+.reader-layout {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  position: relative;
+}
+.reader-panel {
+  width: 234px;
+  flex: none;
+  padding: 12px;
+  border-right: 1px solid var(--line);
+  background: var(--paper);
+  overflow: auto;
+}
+.reader-panel-heading {
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.reader-panel-heading .icon-button {
+  padding: 5px;
+}
+.reader-panel nav {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.reader-panel nav button {
+  text-align: left;
+  padding: 8px 10px;
+  border: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.reader-panel nav button[aria-current] {
+  color: var(--accent-strong);
+  background: var(--tint);
+  box-shadow: inset 2px 0 var(--accent);
+}
+.reader-viewport {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 28px;
+  position: relative;
+}
+.reader-stage {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+}
+.reading-app[data-paginated] .reader-stage {
+  padding-bottom: 56px;
+}
+.reader-viewport[data-layout="pages"] {
+  overflow: hidden;
+  scrollbar-width: none;
+  scroll-padding: 0;
+  touch-action: pan-y pinch-zoom;
+}
+.reader-viewport[data-layout="pages"]::-webkit-scrollbar {
+  display: none;
+}
+.reader-page-flow {
+  width: var(--reader-flow-width, 100%);
+  padding: var(--reader-page-inset, 24px) var(--reader-page-gutter, 36px);
+}
+.reader-page-flow .reader-text {
+  max-width: none;
+  width: var(--reader-column-width);
+  height: var(--reader-page-height);
+  margin: 0;
+  padding: 0;
+  columns: var(--reader-column-width);
+  column-gap: var(--reader-page-gap);
+  column-fill: auto;
+  line-height: 1.8;
+  orphans: 2;
+  widows: 2;
+}
+.reader-page-flow .reader-text h1 {
+  font-size: 1.35em;
+}
+.reader-page-flow .reader-text :is(h1, h2, h3) {
+  break-after: avoid;
+}
+.reader-page-flow .reader-text img {
+  max-height: var(--reader-page-height);
+  object-fit: contain;
+  break-inside: avoid;
+}
+.reader-page-flow .reader-text :is(td, th) {
+  border: 0;
+}
+.reader-page-flow .reader-text ::selection {
+  background: var(--tint);
+  color: var(--ink);
+}
+.reader-page-turn {
+  position: absolute;
+  top: calc(50% - 40px);
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 110ms;
+}
+.reader-page-previous {
+  left: 2px;
+}
+.reader-page-next {
+  right: 2px;
+}
+.reader-stage:is(:hover, :focus-within) .reader-page-turn:not(:disabled) {
+  opacity: 1;
+}
+.reader-page-position {
+  display: flex;
+  justify-content: center;
+  gap: 16px;
+  flex: none;
+  min-width: 0;
+  padding: 4px 36px;
+  color: var(--muted);
+  font:
+    12px/1.5 system-ui,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.reader-page-position > span:first-child {
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (hover: none) {
+  .reader-page-turn:not(:disabled) {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reader-page-turn {
+    transition: none;
+  }
+}
+.reader-viewport:focus-visible {
+  outline-offset: -3px;
+}
+.reader-text {
+  max-width: 40em;
+  margin: 0 auto;
+  padding: 28px clamp(20px, 5vw, 64px) 24px;
+  line-height: 1.95;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.reader-text h1 {
+  font-size: 1.45em;
+  margin: 0 0 1em;
+}
+.reader-text h2,
+.reader-text h3 {
+  font-size: 1.15em;
+  margin: 1.4em 0 0.6em;
+}
+.reader-text p {
+  margin: 0 0 0.9em;
+}
+.reader-text img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 16px auto;
+}
+.reader-text pre {
+  white-space: pre-wrap;
+  font: inherit;
+}
+.reader-text table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85em;
+}
+.reader-text td,
+.reader-text th {
+  border: 1px solid var(--line);
+  padding: 6px 10px;
+}
+.reader-text a {
+  color: var(--accent-strong);
+  text-decoration: underline;
+}
+.reader-text.reader-pdf {
+  max-width: 1040px;
+  padding: 20px;
+  line-height: normal;
+}
+.reader-navigation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 12px 24px 40px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.reader-navigation > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reader-navigation button {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+.reader-loading,
+.reader-scan-notice {
+  margin: 20px 28px;
+  color: var(--muted);
+}
+.reader-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.reader-settings label {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 5px;
+}
+.reader-settings label > input[type="range"],
+.reader-settings select {
+  width: 100%;
+}
+.reader-settings p,
+.reader-mark-list > p {
+  font-size: 12px;
+  color: var(--muted);
+}
+.reader-secondary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  gap: 7px;
+  border: 1px solid var(--line);
+  padding: 8px;
+}
+.reader-mark {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 0;
+  display: flex;
+  align-items: flex-start;
+}
+.reader-mark > button:first-child {
+  display: block;
+  text-align: left;
+  padding: 0;
+  flex: 1;
+  min-width: 0;
+}
+.reader-mark small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+.reader-mark blockquote {
+  margin: 6px 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--accent);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.reader-mark p {
+  font-size: 12px;
+  margin: 5px 0;
+  white-space: pre-wrap;
+}
+.reader-mark .icon-button {
+  padding: 4px;
+  width: 30px;
+  height: 30px;
+}
+.reader-mark-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 5px;
+}
+.reader-selection {
+  position: fixed;
+  z-index: 160;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: max-content;
+  max-width: min(440px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  padding: 5px;
+  background: var(--studio-popup-solid);
+  color: var(--studio-ink);
+  border: 1px solid var(--studio-border-strong);
+  border-radius: 10px;
+  box-shadow: var(--studio-elevation-popover);
+}
+.reader-selection-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.reader-selected-mark {
+  border-bottom: 1px solid var(--studio-border);
+  padding-bottom: 5px;
+  margin-bottom: 3px;
+}
+.reader-selected-mark > p {
+  margin: 6px 9px 8px;
+  max-height: 100px;
+  overflow: auto;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+.reader-mark-colors {
+  display: flex;
+  gap: 2px;
+  padding-right: 7px;
+}
+.reader-selection .reader-mark-colors button {
+  width: 29px;
+  height: 29px;
+  padding: 6px;
+}
+.reader-mark-colors button > span {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: var(--mark-color);
+  border: 1px solid var(--studio-border);
+}
+.reader-mark-colors button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+.reader-mark-colors [data-color="yellow"] {
+  --mark-color: #e3b72c;
+}
+.reader-mark-colors [data-color="green"] {
+  --mark-color: #66b38c;
+}
+.reader-mark-colors [data-color="blue"] {
+  --mark-color: #5d9dc7;
+}
+.reader-mark-colors [data-color="pink"] {
+  --mark-color: #cd77a7;
+}
+.reader-selection button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+  padding: 7px 9px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  border-radius: 6px;
+}
+.reader-selection button:focus-visible {
+  outline: 2px solid var(--studio-accent);
+  outline-offset: -2px;
+}
+.reader-selection button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.reader-selection button:hover {
+  background: var(--studio-accent-soft);
+}
+.reader-selection svg {
+  width: 17px;
+  height: 17px;
+}
+.reader-note-dialog {
+  --ui-dialog-width: 440px;
+}
+.reader-note-dialog header,
+.reader-note-dialog footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.reader-note-dialog header h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.reader-note-dialog blockquote {
+  margin: 14px 0;
+  max-height: 110px;
+  overflow: auto;
+  color: var(--muted);
+  padding-left: 10px;
+  border-left: 2px solid var(--accent);
+}
+.reader-note-dialog textarea {
+  width: 100%;
+  min-height: 92px;
+}
+.reader-note-dialog footer {
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+@media (max-width: 800px) {
+  .reader-panel {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: min(270px, 85%);
+    z-index: 3;
+    box-shadow: 8px 0 25px var(--studio-border);
+  }
+  .reader-library {
+    padding: 12px;
+  }
+  .reader-text {
+    padding: 22px;
+  }
+}
+@media (max-width: 600px) {
+  .reader-library-header {
+    flex-wrap: nowrap;
+  }
+  .reader-library-search {
+    min-width: 0;
+  }
+  .reader-library-count {
+    display: none;
+  }
+  .reader-library-header > button {
+    flex: none;
+  }
+}
+.composer-reading-context {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  color: var(--text-secondary);
+  margin-bottom: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.composer-reading-context details {
+  flex: 1;
+  min-width: 0;
+}
+.composer-reading-context summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  min-height: 24px;
+}
+.composer-reading-context summary span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-reading-context summary svg {
+  flex: 0 0 auto;
+}
+.composer-reading-context summary:hover {
+  color: var(--ink);
+}
+.composer-reading-context details[open] .reading-context-chevron {
+  transform: rotate(180deg);
+}
+.reading-context-preview {
+  padding: 4px 8px;
+  max-height: 160px;
+  overflow: auto;
+}
+.reading-context-preview blockquote {
+  white-space: pre-wrap;
+  margin: 6px 0;
+  border-left: 2px solid var(--line);
+  padding-left: 8px;
+}
+.reading-context-restore {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+/* PDF pages use document white independently of the application theme. Text spans
+   mirror PDF.js geometry; no PDF scripts, forms, links or embedded attachments run. */
+.pdf-reader {
+  margin-top: 24px;
+  min-width: 0;
+}
+.pdf-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.pdf-controls label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.pdf-controls select {
+  min-width: 62px;
+}
+.pdf-page {
+  position: relative;
+  background: white;
+  color: oklch(0.2 0 0);
+  box-shadow: var(--studio-elevation-small);
+  margin: 0 auto;
+}
+.pdf-page canvas {
+  display: block;
+}
+.pdf-text-layer {
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.pdf-text-layer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0 0;
+  user-select: text;
+}
+.pdf-text-layer > :not(.markedContent),
+.pdf-text-layer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x))
+    scale(var(--min-font-size-inv));
+}
+.pdf-text-layer .markedContent {
+  display: contents;
+}
+.pdf-text-layer ::selection {
+  background: color-mix(in srgb, var(--studio-accent) 32%, transparent);
+}
+.pdf-extracted {
+  margin-top: 20px;
+  font-size: 13px;
+}
+.pdf-extracted summary {
+  cursor: pointer;
+}
+.pdf-extracted p {
+  white-space: pre-wrap;
+  line-height: 1.75;
+  user-select: text;
+}
+
+.app .pdf-reader {
+  background: var(--bg);
+}
+
+/* Reading tools belong to the existing window bar, not a second page header. */
+.app .object-paper.pdf-paper {
+  max-width: 952px;
+  padding: 8px 16px 16px;
+}
+.app .pdf-paper .pdf-reader {
+  margin-top: 0;
+}
+.app .pdf-toolbar-slot .pdf-controls {
+  flex-wrap: nowrap;
+  gap: 2px;
+  margin: 0;
+}
+.app .pdf-toolbar-slot .pdf-controls button {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 4px;
+}
+.app .pdf-toolbar-slot label {
+  gap: 4px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.app .pdf-toolbar-slot select {
+  width: auto;
+  min-width: 44px;
+  height: 28px;
+  padding: 3px 4px;
+  background: transparent;
+  border-color: transparent;
+}
+.app .pdf-file-info {
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.app .pdf-file-info p {
+  margin: 6px 0;
+}
+
+}

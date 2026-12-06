@@ -1,4 +1,3 @@
-import { useModal } from "./useModal.js";
 import {
   useEffect,
   useImperativeHandle,
@@ -20,6 +19,14 @@ import {
   LoaderCircle,
   Info,
 } from "lucide-react";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./components/ui/index.js";
 import {
   scopedStorage,
   type SpeechScope,
@@ -59,9 +66,7 @@ export function SpeechDialog({
   onClose(): void;
   onInsert(text: string): void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null),
-    consentDialog = useRef<HTMLDialogElement>(null),
-    capture = useRef<SpeechCapture | null>(null),
+  const capture = useRef<SpeechCapture | null>(null),
     timer = useRef<ReturnType<typeof setInterval> | null>(null),
     alive = useRef(true),
     epoch = useRef(0);
@@ -145,8 +150,6 @@ export function SpeechDialog({
       if (alive.current && token === epoch.current) setPhase("idle");
     }
   }
-  useModal(dialog, undefined, !inlineTarget);
-  useModal(consentDialog, undefined, !!inlineTarget && consentOpen);
   useEffect(() => {
     onRecording?.(phase === "recording");
   }, [phase]);
@@ -335,33 +338,34 @@ export function SpeechDialog({
       !error;
   if (inlineTarget && consentOpen)
     return (
-      <dialog
-        ref={consentDialog}
-        className="create-dialog dictation-consent"
+      <Dialog
+        className="dictation-consent"
         aria-label="语音输入授权"
-        onCancel={(event) => {
-          event.preventDefault();
+        size="sm"
+        onClose={() => {
           setConsentOpen(false);
           onClose();
         }}
       >
-        <header>
-          <h2>使用{service?.label}识别录音</h2>
-        </header>
-        <p>
+        <DialogHeader>
+          <DialogTitle>使用{service?.label}识别录音</DialogTitle>
+        </DialogHeader>
+        <p className="text-[13px] leading-relaxed text-ink-secondary">
           录音持续分段发送至{service?.label}，可能消耗服务额度。
           停止、关闭或离开输入区后结束收音。授权将记在本机，可随时撤销。
         </p>
-        <footer>
-          <button
+        <DialogFooter>
+          <Button
+            variant="secondary"
             onClick={() => {
               setConsentOpen(false);
               onClose();
             }}
           >
             暂不启用
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="primary"
             className="primary"
             disabled={!service}
             onClick={() => {
@@ -377,10 +381,12 @@ export function SpeechDialog({
             }}
           >
             允许并开始听写
-          </button>
-        </footer>
+          </Button>
+        </DialogFooter>
         {service && storage.readLocal(consentKey(service.provider), false) && (
-          <button
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => {
               try {
                 storage.writeLocal(consentKey(service.provider), false);
@@ -393,10 +399,10 @@ export function SpeechDialog({
             }}
           >
             撤销一键听写授权
-          </button>
+          </Button>
         )}
-        {error && <p role="alert">{error}</p>}
-      </dialog>
+        {error && <p role="alert" className="form-error">{error}</p>}
+      </Dialog>
     );
   if (inlineTarget)
     return createPortal(
@@ -485,34 +491,31 @@ export function SpeechDialog({
       inlineTarget,
     );
   return (
-    <dialog
-      ref={dialog}
-      className="create-dialog voice-dialog"
+    <Dialog
+      className="voice-dialog"
       aria-label="录音转文字"
-      onCancel={(e) => {
-        e.preventDefault();
+      size="lg"
+      onClose={() => {
         cancel();
         onClose();
       }}
     >
-      <header>
-        <div>
-          <h2>录音转文字</h2>
-          <small>
+      <DialogHeader className="items-center">
+        <div className="flex items-baseline gap-2 min-w-0">
+          <DialogTitle>录音转文字</DialogTitle>
+          <small className="text-muted-foreground truncate">
             {title}
             {scope.revision ? " · v" + scope.revision : ""}
           </small>
         </div>
-        <button
+        <DialogClose
           aria-label="关闭录音转文字"
           onClick={() => {
             cancel();
             onClose();
           }}
-        >
-          <X />
-        </button>
-      </header>
+        />
+      </DialogHeader>
       <SpeechServiceDetails client={client} mode="dictate" />
       {configured === false && <p role="status">尚未配置语音服务。</p>}
       <div className="voice-recorder" data-recording={phase === "recording"}>
@@ -644,7 +647,7 @@ export function SpeechDialog({
           放入输入框
         </button>
       </footer>
-    </dialog>
+    </Dialog>
   );
 }
 

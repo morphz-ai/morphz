@@ -5,14 +5,21 @@ import {
   Pause,
   Play,
   Square,
-  X,
 } from "lucide-react";
 import type { ExecutionActivity } from "../../../../../packages/core/src/conversation.js";
 import type { ScheduleControl } from "../../../../../packages/core/src/schedule-control.js";
 import type { WorkspaceClient } from "../../client.js";
 import { applicationCall } from "../../application-transport.js";
 import { ComposerOptions } from "../../ComposerOptions.js";
-import { useModal } from "../../useModal.js";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+} from "../../components/ui/index.js";
 
 type Schedule = NonNullable<ExecutionActivity["schedules"]>[number];
 export function RuntimeScheduleActions({
@@ -150,8 +157,6 @@ function ScheduleEditor({
     intervalSeconds: number | null;
   }): Promise<void>;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useModal(dialog);
   const date = new Date(row.notBefore ?? Date.now());
   const [time, setTime] = useState(
     new Date(date.getTime() - date.getTimezoneOffset() * 60000)
@@ -166,26 +171,17 @@ function ScheduleEditor({
     (!interval ||
       (Number.isSafeInteger(Number(interval)) && Number(interval) > 0));
   return (
-    <dialog
-      ref={dialog}
-      className="create-dialog execution-control-dialog"
+    <Dialog
+      className="execution-control-dialog"
       aria-label={cancel ? "取消安排" : "调整定时任务"}
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) onClose();
-      }}
+      busy={busy}
+      onClose={onClose}
+      size="sm"
     >
-      <header>
-        <h2>{cancel ? "取消安排" : "调整时间"}</h2>
-        <button
-          className="icon-button"
-          aria-label="关闭"
-          disabled={busy}
-          onClick={onClose}
-        >
-          <X />
-        </button>
-      </header>
+      <DialogHeader className="items-center">
+        <DialogTitle>{cancel ? "取消安排" : "调整时间"}</DialogTitle>
+        <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
+      </DialogHeader>
       <details className="execution-control-intent">
         <summary>
           <span>{row.intent}</span>
@@ -194,12 +190,12 @@ function ScheduleEditor({
         <p>{row.intent}</p>
       </details>
       {cancel ? (
-        <p className="muted">取消这条安排。已执行的操作会保留。</p>
+        <p className="muted text-xs text-muted-foreground">取消这条安排。已执行的操作会保留。</p>
       ) : (
-        <div className="execution-control-fields">
-          <label>
+        <div className="execution-control-fields flex flex-col gap-2.5">
+          <label className="field">
             执行时间
-            <input
+            <Input
               type="datetime-local"
               step="1"
               aria-label="执行时间"
@@ -208,9 +204,9 @@ function ScheduleEditor({
               disabled={busy}
             />
           </label>
-          <label>
+          <label className="field">
             重复间隔（秒，留空为单次）
-            <input
+            <Input
               type="number"
               min="1"
               step="1"
@@ -223,15 +219,16 @@ function ScheduleEditor({
         </div>
       )}
       {error && (
-        <p role="alert" className="delivery-error">
+        <p role="alert" className="form-error delivery-error">
           {error}
         </p>
       )}
-      <footer>
-        <button disabled={busy} onClick={onClose}>
+      <DialogFooter>
+        <Button variant="secondary" disabled={busy} onClick={onClose}>
           返回
-        </button>
-        <button
+        </Button>
+        <Button
+          variant={cancel ? "destructive" : "primary"}
           className={cancel ? "danger" : "primary"}
           disabled={disabled || (!cancel && !valid)}
           onClick={() =>
@@ -246,8 +243,8 @@ function ScheduleEditor({
           }
         >
           {busy ? "正在提交…" : cancel ? "取消安排" : "保存"}
-        </button>
-      </footer>
-    </dialog>
+        </Button>
+      </DialogFooter>
+    </Dialog>
   );
 }

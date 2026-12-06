@@ -2,9 +2,9 @@ import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { SafeMarkdown } from "../../apps/web/src/SafeMarkdown.js";
 import { initialWorkspace } from "../../packages/core/src/model.js";
-import "../../apps/web/src/styles.css";
-import "../../apps/web/src/ui.css";
-import "../../apps/web/src/visual-system.css";
+import "../../apps/web/src/styles/app.css";
+import "../../apps/web/src/styles/views.css";
+import "../../apps/web/src/styles/markdown.css";
 
 const source = [
   "# 文档标题",

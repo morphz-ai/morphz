@@ -73,7 +73,6 @@ import {
   type QuoteSelection,
 } from "./text-quote-dom.js";
 import { observeTextQuoteLayout } from "./text-quote-layout.js";
-import "./comment-discussions.css";
 import { positionTextPopover } from "../../../packages/core/src/text-popover-layout.js";
 
 const responseLabels = {

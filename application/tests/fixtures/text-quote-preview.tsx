@@ -2,10 +2,9 @@ import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { SentTextQuotes } from "../../apps/web/src/TextQuotes.js";
 import type { TextQuote } from "../../packages/core/src/text-quotes.js";
-import "../../apps/web/src/styles.css";
-import "../../apps/web/src/ui.css";
-import "../../apps/web/src/visual-system.css";
-import "../../apps/web/src/text-quotes.css";
+import "../../apps/web/src/styles/app.css";
+import "../../apps/web/src/styles/views.css";
+import "../../apps/web/src/styles/shell.css";
 
 const text =
   "这种固定消息提醒可以不经过模型求值；只有“到时候查天气，再提醒我是否带伞”这样的动态任务，才需要唤醒 Agent 执行。\n\n" +

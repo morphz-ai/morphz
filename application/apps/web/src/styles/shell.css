@@ -1,0 +1,895 @@
+@layer components {
+  /* =========================================================================
+     macOS Studio Shell: Neutral Shell + Inset Floating Center Canvas
+     ========================================================================= */
+  .app {
+    position: relative;
+    display: grid;
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+    height: 100dvh;
+    min-height: 420px;
+    overflow: hidden;
+    background: var(--studio-shell);
+    color: var(--studio-ink);
+    font-size: var(--text-base);
+    line-height: 1.6;
+  }
+
+  .app.sidebar-hidden {
+    --workspace-offset: 0px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app.sidebar-hidden .sidebar {
+    display: none;
+  }
+
+  /* Left Navigation Sidebar sits cleanly on the shell */
+  .sidebar {
+    position: relative;
+    container: sidebar / inline-size;
+    background: var(--studio-shell);
+    padding: 0 12px 14px;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: auto;
+    scrollbar-width: thin;
+    user-select: none;
+  }
+
+  .app[data-desktop="mac"] .sidebar::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: var(--sidebar-width);
+    height: 47px;
+    -webkit-app-region: drag;
+  }
+
+  .sidebar-header {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 52px;
+    flex-shrink: 0;
+    gap: 8px;
+    margin-top: 47px;
+    margin-bottom: 6px;
+  }
+
+  .app[data-desktop="mac"] .sidebar-header .wordmark {
+    margin-top: 0;
+    min-height: 44px;
+  }
+
+  @media (min-width: 561px) {
+    .app.sidebar-compact .sidebar {
+      padding-inline: 10px;
+    }
+    .app.sidebar-compact .sidebar-header {
+      flex-direction: column;
+      gap: 4px;
+      margin-bottom: 12px;
+    }
+    .app.sidebar-compact .space-label,
+    .app.sidebar-compact .sidebar-section {
+      display: none;
+    }
+  }
+
+  .sidebar-tools {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+    -webkit-app-region: no-drag;
+  }
+
+  .wordmark {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-height: 44px;
+    padding: 0 6px;
+    border-radius: var(--radius-control);
+    font-size: 16px;
+    font-weight: 650;
+    color: var(--studio-ink);
+    background: transparent;
+    border: 0;
+  }
+
+  .brand-mark {
+    width: 20px;
+    height: 20px;
+    color: var(--brand-mark-fill);
+  }
+
+  .sidebar-navigation {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    gap: 4px;
+  }
+
+  .space-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 4px 10px;
+    font-size: var(--text-xs);
+    font-weight: 550;
+    color: var(--studio-muted);
+    letter-spacing: 0.01em;
+  }
+
+  .space-label > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .space-label > .sidebar-search {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--studio-muted);
+    transition:
+      background-color var(--motion-feedback) ease,
+      color var(--motion-feedback) ease;
+  }
+
+  .space-label > .sidebar-search:hover:not(:disabled) {
+    background: var(--studio-hover);
+    color: var(--studio-ink);
+  }
+
+  .space-label > .sidebar-search svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  .sidebar-navigation nav {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .sidebar-navigation nav > button {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    min-height: 32px;
+    padding: 5px 10px;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--studio-ink-secondary);
+    font-size: 13px;
+    font-weight: 450;
+    text-align: left;
+    transition:
+      background-color var(--motion-feedback) ease,
+      color var(--motion-feedback) ease;
+  }
+
+  .sidebar-navigation nav > button:hover {
+    background: var(--studio-hover);
+    color: var(--studio-ink);
+  }
+
+  .sidebar-navigation nav > button[aria-current="page"] {
+    background: var(--nav-selected);
+    box-shadow: var(--nav-selected-outline);
+    color: var(--studio-ink);
+    font-weight: 560;
+  }
+
+  .sidebar-navigation nav > button[aria-current="page"] .navigation-icon {
+    color: var(--studio-accent);
+  }
+
+  .sidebar-navigation nav > button small {
+    margin-left: auto;
+    padding: 1px 6px;
+    border-radius: var(--radius-pill);
+    background: var(--studio-surface-subtle);
+    color: var(--studio-muted);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+  }
+
+  .sidebar-section {
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .section-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 10px;
+    font-size: var(--text-xs);
+    font-weight: 550;
+    color: var(--studio-muted);
+  }
+
+  .section-label > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    border: 0;
+    background: transparent;
+    color: var(--studio-muted);
+  }
+
+  .section-label > button:hover {
+    background: var(--studio-hover);
+    color: var(--studio-ink);
+  }
+
+  .sidebar-project-list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    scrollbar-width: thin;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .sidebar-project-row,
+  .sidebar-project-heading,
+  .project-conversation-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 30px;
+    border-radius: var(--radius-control);
+  }
+
+  .sidebar-project-heading,
+  .project-conversation-row {
+    padding: 4px 8px;
+    font-size: 12.5px;
+    color: var(--studio-ink-secondary);
+    transition: background-color var(--motion-feedback) ease;
+  }
+
+  .sidebar-project-heading:hover,
+  .project-conversation-row:hover {
+    background: var(--studio-hover);
+    color: var(--studio-ink);
+  }
+
+  .sidebar-project-heading[aria-current="page"],
+  .project-conversation-row[aria-current="page"],
+  .sidebar-project-heading[data-active="true"],
+  .project-conversation-row[data-active="true"] {
+    background: var(--nav-selected);
+    color: var(--studio-ink);
+    font-weight: 550;
+  }
+
+  .sidebar-bottom {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--studio-hairline);
+    flex-shrink: 0;
+  }
+
+  /* Resize Handles */
+  .sidebar-resizer {
+    position: absolute;
+    left: calc(var(--sidebar-width) - 4px);
+    top: 0;
+    bottom: 0;
+    width: 8px;
+    z-index: var(--z-resizer);
+    cursor: ew-resize;
+    touch-action: none;
+    user-select: none;
+    -webkit-app-region: no-drag;
+  }
+
+  .app :is(.sidebar-resizer, .inspector-resizer)::after {
+    content: "";
+    position: absolute;
+    top: 12px;
+    bottom: 12px;
+    left: 3px;
+    width: 1px;
+    background: transparent;
+    pointer-events: none;
+    transition: background-color 160ms ease;
+  }
+
+  .app :is(.sidebar-resizer, .inspector-resizer):hover::after,
+  .app :is(.sidebar-resizer, .inspector-resizer):focus-visible::after,
+  .app .inspector-resizer:active::after,
+  .app[data-sidebar-resizing] .sidebar-resizer::after {
+    background: var(--studio-border-strong);
+  }
+
+  .app :is(.sidebar-resizer, .inspector-resizer):focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+
+  .sidebar-resize-shield {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-shield);
+    cursor: ew-resize;
+    touch-action: none;
+    user-select: none;
+    -webkit-app-region: no-drag;
+  }
+
+  /* =========================================================================
+     Workspace & Elevated Floating Inset Canvas
+     ========================================================================= */
+  .app .workspace {
+    position: relative;
+    --inspector-controls-space: 64px;
+    --inspector-toolbar-height: 48px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    min-width: 0;
+    min-height: 0;
+    background: var(--studio-shell);
+  }
+
+  .app .workspace[data-inspector-mode="docked"] {
+    grid-template-columns: minmax(0, 1fr) var(--inspector-width);
+  }
+
+  /* Elevated Inset Canvas container wrapping Topbar + Body */
+  .app .workspace > .workspace-canvas {
+    position: relative;
+    grid-column: 1;
+    grid-row: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--inspector-toolbar-height) minmax(0, 1fr);
+    min-width: 0;
+    min-height: 0;
+    margin: 0 8px 8px 0;
+    border-radius: var(--radius-canvas);
+    background: var(--studio-canvas);
+    box-shadow: var(--studio-elevation-canvas);
+    overflow: visible;
+  }
+
+  .app.sidebar-hidden .workspace > .workspace-canvas {
+    margin-left: 8px;
+  }
+
+  .app:is(.application-immersive, .application-browser-workspace)
+    .workspace {
+    --inspector-toolbar-height: 52px;
+  }
+
+  .app:is(.application-immersive, .application-browser-workspace)
+    .workspace
+    > .workspace-canvas {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .app:is(.application-immersive, .application-browser-workspace)
+    .workspace
+    .workspace-body {
+    grid-row: 1;
+    border-radius: var(--radius-canvas);
+  }
+
+  /* Workspace Topbar inside the Inset Canvas */
+  .app .workspace-canvas > .topbar {
+    position: relative;
+    grid-column: 1;
+    grid-row: 1;
+    display: flex;
+    align-items: center;
+    height: var(--inspector-toolbar-height);
+    gap: 8px;
+    padding-inline: 14px;
+    border-bottom: 1px solid var(--studio-hairline);
+    border-radius: var(--radius-canvas) var(--radius-canvas) 0 0;
+    background: var(--studio-canvas);
+    user-select: none;
+    min-width: 0;
+    container-type: inline-size;
+  }
+
+  .app .workspace:not([data-inspector-mode="docked"]) .workspace-canvas > .topbar,
+  .app .workspace:not([data-inspector-mode="docked"]) .browser-toolbar {
+    padding-right: var(--inspector-controls-space);
+  }
+
+  .app .workspace:not([data-inspector-mode="docked"]) > .workspace-inspector-controls {
+    top: calc(
+      (var(--inspector-toolbar-height) - var(--inspector-controls-height, 32px)) / 2
+    );
+    right: 20px;
+  }
+
+  .app .workspace > .workspace-inspector-controls {
+    position: absolute;
+    top: calc(
+      (var(--inspector-toolbar-height) - var(--inspector-controls-height, 32px)) / 2
+    );
+    right: 12px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    z-index: var(--z-controls);
+    -webkit-app-region: no-drag;
+  }
+
+  .app .sidebar-visibility-toggle,
+  .app .inspector-header > .sidebar-visibility-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 7px;
+    border-radius: var(--radius-control);
+    color: var(--studio-muted);
+  }
+
+  .app .sidebar-visibility-toggle:hover:not(:disabled) {
+    background: var(--studio-hover);
+    color: var(--studio-ink);
+  }
+
+  .app .sidebar-visibility-toggle > svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .app
+    .workspace-inspector-controls
+    .sidebar-visibility-toggle[aria-expanded="true"] {
+    color: var(--studio-ink);
+    background: var(--studio-hover);
+  }
+
+  /* Sidebar toggle remains at exact 16px from sidebar right edge when open */
+  .app:not(.sidebar-hidden) .sidebar-toggle {
+    position: absolute;
+    right: calc(100% + 16px);
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 2;
+  }
+
+  .app[data-desktop="mac"] .topbar {
+    -webkit-app-region: drag;
+  }
+
+  .app[data-desktop="mac"] .topbar::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 6px;
+    z-index: 3;
+    -webkit-app-region: drag;
+  }
+
+  .app[data-desktop="mac"].sidebar-hidden .topbar {
+    padding-left: 94px;
+  }
+
+  .app[data-desktop="mac"]
+    .topbar
+    :is(
+      button,
+      input,
+      textarea,
+      select,
+      a,
+      summary,
+      [role="tab"],
+      [contenteditable="true"],
+      .search-field,
+      .workspace-options-menu
+    ) {
+    -webkit-app-region: no-drag;
+  }
+
+  .navigation-history {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .navigation-history button:disabled {
+    opacity: 0.28;
+  }
+
+  .breadcrumb {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--studio-muted);
+    font-size: 12px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .topbar:has(.page-toolbar-slot:not([hidden])) .breadcrumb {
+    flex: 0 0 auto;
+  }
+
+  .topbar .toolbar-title,
+  .topbar .toolbar-title button {
+    margin: 0;
+    padding-block: 0;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--studio-ink);
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+
+  .breadcrumb > strong {
+    color: var(--studio-ink);
+    font-weight: 550;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .breadcrumb button {
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--studio-muted);
+    padding: 4px 6px;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    border: 0;
+  }
+
+  .breadcrumb button:hover {
+    color: var(--studio-ink);
+    background: var(--studio-hover);
+  }
+
+  .application-toolbar-slot {
+    display: flex;
+    flex: 1 1 0;
+    align-items: center;
+    min-width: 0;
+    overflow: hidden;
+    gap: 8px;
+  }
+
+  .page-toolbar-slot {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    min-width: 0;
+    gap: 8px;
+  }
+
+  .topbar .application-strip {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 0;
+    padding: 0;
+    border-bottom: 0;
+  }
+
+  .topbar .application-tabs {
+    min-width: 0;
+    flex: 1 1 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .detail-toolbar-slot {
+    display: flex;
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    padding-left: 6px;
+  }
+
+  /* Canvas Body clips rounded bottom corners cleanly */
+  .app .workspace-canvas > .workspace-body {
+    grid-column: 1;
+    grid-row: 2;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    min-height: 0;
+    border-radius: 0 0 var(--radius-canvas) var(--radius-canvas);
+    overflow: hidden;
+    background: var(--studio-canvas);
+  }
+
+  .workspace-body > .primary-panel {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .primary-panel > main {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    padding: 20px 24px 28px;
+  }
+
+  .primary-panel > main.application-canvas {
+    padding: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .object-surface {
+    height: 100%;
+    min-height: 0;
+  }
+
+  /* =========================================================================
+     Right Morphz Subject Inspector (Shell Surface + Zero Tab Overlap)
+     ========================================================================= */
+  .app .workspace > .workspace-inspector {
+    position: relative;
+    inset: auto;
+    grid-column: 2;
+    grid-row: 1;
+    display: flex;
+    flex-direction: column;
+    width: var(--inspector-width);
+    max-width: 100%;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: var(--studio-shell);
+    box-shadow: none;
+    font-size: 13px;
+    z-index: var(--z-inspector);
+  }
+
+  .app .workspace > .workspace-inspector[data-inspector-mode="overlay"] {
+    grid-column: 1 / -1;
+    position: absolute;
+    inset: 0 0 0 auto;
+    border-left: 1px solid var(--studio-border);
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.22);
+  }
+
+  .app .workspace-inspector > .inspector-header {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    flex: 0 0 var(--inspector-toolbar-height);
+    height: var(--inspector-toolbar-height);
+    min-height: var(--inspector-toolbar-height);
+    gap: 6px;
+    padding: 0 var(--inspector-controls-space) 0 10px;
+    border-bottom: 1px solid var(--studio-hairline);
+    background: transparent;
+    overflow: hidden;
+    min-width: 0;
+    -webkit-app-region: drag;
+  }
+
+  .app .subject-sidebar .inspector-header > .subject-tabs {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 100%;
+    margin: 0;
+    padding: 3px;
+    position: static;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-app-region: no-drag;
+  }
+
+  .app .subject-tabs {
+    display: flex;
+    align-items: center;
+    background: var(--studio-surface-subtle);
+    border: 1px solid var(--studio-border);
+    border-radius: var(--radius-pill);
+    gap: 2px;
+  }
+
+  .app .subject-tabs > button {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 28px;
+    height: 28px;
+    padding: 4px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--studio-muted);
+    transition:
+      background-color var(--motion-feedback) ease,
+      color var(--motion-feedback) ease;
+  }
+
+  .app .subject-tabs > button[aria-selected="true"] {
+    background: var(--studio-canvas);
+    color: var(--studio-ink);
+    box-shadow: var(--studio-elevation-small);
+  }
+
+  .app .subject-tabs > button:hover {
+    color: var(--studio-ink);
+  }
+
+  .app .workspace-inspector > .inspector-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    overflow-wrap: anywhere;
+    padding: 12px;
+  }
+
+  .inspector-resizer {
+    position: absolute;
+    left: -4px;
+    top: 0;
+    bottom: 0;
+    width: 8px;
+    cursor: col-resize;
+    touch-action: none;
+    z-index: 2;
+    -webkit-app-region: no-drag;
+  }
+
+  /* Coarse pointer & Narrow Viewport Adaptations */
+  @media (pointer: coarse) {
+    .app .workspace {
+      --inspector-controls-height: 44px;
+      --inspector-controls-space: 72px;
+    }
+    .app .workspace-inspector-controls > button,
+    .app .sidebar-visibility-toggle,
+    .app .icon-button {
+      min-height: 44px;
+      min-width: 44px;
+    }
+  }
+
+  @media (min-width: 561px) {
+    .app.sidebar-compact .sidebar-toggle {
+      position: static;
+      transform: none;
+    }
+    .app.sidebar-compact[data-desktop="mac"] .topbar {
+      padding-left: calc(max(0px, 94px - var(--sidebar-width)) + 14px);
+    }
+  }
+
+  @media (max-width: 560px) {
+    .app,
+    .app.sidebar-hidden {
+      --workspace-offset: 0px;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+    .app .sidebar {
+      display: flex;
+      padding: 0 12px 8px;
+      border-bottom: 1px solid var(--studio-border);
+      overflow: visible;
+    }
+    .sidebar-header {
+      margin-top: 0;
+    }
+    .app[data-desktop="mac"] .sidebar-header {
+      margin-top: 47px;
+    }
+    .sidebar-navigation {
+      flex: 0 0 auto;
+    }
+    .sidebar-navigation nav {
+      flex-direction: row;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      gap: 4px;
+    }
+    .sidebar-navigation nav > button {
+      width: auto;
+      flex: 0 0 auto;
+      padding: 5px 10px;
+    }
+    .app .workspace > .workspace-canvas,
+    .app.sidebar-hidden .workspace > .workspace-canvas {
+      grid-template-rows: auto minmax(0, 1fr);
+      margin: 0;
+      border-radius: 0;
+      box-shadow: none;
+    }
+    .app .workspace-canvas > .topbar {
+      height: auto;
+      min-height: var(--inspector-toolbar-height);
+      flex-wrap: wrap;
+      padding-block: 6px;
+      border-radius: 0;
+    }
+    .app .workspace-canvas > .workspace-body {
+      border-radius: 0;
+    }
+    .space-label,
+    .sidebar-section,
+    .sidebar-bottom,
+    .app .sidebar-toggle {
+      display: none;
+    }
+    .breadcrumb {
+      display: none;
+    }
+  }
+
+  /* Startup & Connection Screens */
+  .startup,
+  .connection-screen {
+    min-height: 100dvh;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    background: var(--studio-shell);
+    color: var(--studio-ink);
+  }
+}

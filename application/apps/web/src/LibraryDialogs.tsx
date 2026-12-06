@@ -3,10 +3,10 @@ import { Search, MessageSquareQuote } from "lucide-react";
 import type { SearchResult } from "../../../packages/core/src/retrieval.js";
 import type { WorkspaceClient } from "./client.js";
 import { ObjectIcon } from "./ui/ObjectIcon.js";
-import { useModal } from "./useModal.js";
 import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
 import { searchPreview } from "./document-presentation.js";
 import { projectDisplayLabel } from "./project-display-label.js";
+import { Button, Dialog } from "./components/ui/index.js";
 
 export function SearchDocuments({
   client,
@@ -61,7 +61,6 @@ export function SearchDocuments({
   search.current = client.search;
   const listContentPage = useRef(client.listContentPage);
   listContentPage.current = client.listContentPage;
-  useModal(dialog, searchInput, true, visibleProfileMenuTrigger);
   useEffect(() => {
     if (query.trim()) return;
     const abort = new AbortController();
@@ -150,10 +149,14 @@ export function SearchDocuments({
     else onOpen(item.id, item.revision);
   };
   return (
-    <dialog
+    <Dialog
       ref={dialog}
       className="search-dialog"
       aria-label="搜索资料"
+      initialFocus={searchInput}
+      fallbackFocus={visibleProfileMenuTrigger}
+      size="lg"
+      onClose={onClose}
       onPointerDown={(e) => {
         backdropPointer.current =
           e.button === 0 &&
@@ -195,10 +198,6 @@ export function SearchDocuments({
           e.preventDefault();
           openSelected();
         }
-      }}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
       }}
     >
       <div className="workspace-search-controls">
@@ -358,23 +357,27 @@ export function SearchDocuments({
         )}
       </div>
       {result && (offset > 0 || result.hasMore) && (
-        <footer>
-          <button
+        <footer className="flex items-center justify-between gap-2 px-3 py-2 border-t border-border">
+          <Button
+            variant="secondary"
+            size="sm"
             disabled={offset === 0}
             onClick={() => setOffset(Math.max(0, offset - 20))}
           >
             上一页
-          </button>
-          <span className="muted">第 {Math.floor(offset / 20) + 1} 页</span>
-          <button
+          </Button>
+          <span className="muted text-xs">第 {Math.floor(offset / 20) + 1} 页</span>
+          <Button
+            variant="secondary"
+            size="sm"
             disabled={!result.hasMore}
             onClick={() => setOffset(offset + 20)}
           >
             下一页
-          </button>
+          </Button>
         </footer>
       )}
-    </dialog>
+    </Dialog>
   );
 }
 

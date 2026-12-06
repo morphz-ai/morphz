@@ -12,7 +12,6 @@ import type {
 } from "../../../packages/core/src/user-input.js";
 import { userInputAnswerText } from "../../../packages/core/src/user-input.js";
 import { Tooltip } from "./ui/Tooltip.js";
-import "./user-input-dialog.css";
 
 export type UserInputDialogProps = {
   title: string;

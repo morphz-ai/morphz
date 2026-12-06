@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Archive, ArchiveRestore, Pencil, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, Pencil, Trash2 } from "lucide-react";
 import type { Workspace } from "../../../packages/core/src/model.js";
 import {
   projectStatus,
@@ -7,7 +7,15 @@ import {
 } from "../../../packages/core/src/projects.js";
 import type { WorkspaceClient } from "./client.js";
 import { ComposerOptions } from "./ComposerOptions.js";
-import { useModal } from "./useModal.js";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+} from "./components/ui/index.js";
 
 export type ProjectAction = "rename" | "archive" | "restore" | "delete";
 export const projectActionLabel = {
@@ -72,12 +80,10 @@ export function ProjectActionDialog({
   onClose: () => void;
   onSaved: (id: string, action: ProjectAction) => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null),
-    pending = useRef(false);
+  const pending = useRef(false);
   const [name, setName] = useState(project.title),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  useModal(dialog);
   const state: Workspace = client.boot!.workspace;
   const count =
     (client.taskCounts.find((entry) => entry.projectId === project.id)?.total ??
@@ -117,35 +123,27 @@ export function ProjectActionDialog({
     }
   }
   return (
-    <dialog
-      ref={dialog}
-      className="create-dialog project-dialog"
+    <Dialog
+      className="project-dialog"
       aria-labelledby="project-action-title"
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) onClose();
-      }}
+      busy={busy}
+      onClose={onClose}
+      size="sm"
     >
       <form
+        className={action === "rename" ? undefined : "flex flex-col gap-3"}
         onSubmit={(e) => {
           e.preventDefault();
           void save();
         }}
       >
-        <header>
-          <h2 id="project-action-title">{projectActionLabel[action]}</h2>
-          <button
-            type="button"
-            aria-label="关闭项目操作"
-            disabled={busy}
-            onClick={onClose}
-          >
-            <X />
-          </button>
-        </header>
+        <DialogHeader className="items-center">
+          <DialogTitle id="project-action-title">{projectActionLabel[action]}</DialogTitle>
+          <DialogClose aria-label="关闭项目操作" disabled={busy} onClick={onClose} />
+        </DialogHeader>
         {action === "rename" ? (
           <div className="dialog-input-row">
-            <input
+            <Input
               aria-label="项目名称"
               placeholder="项目名称"
               value={name}
@@ -153,31 +151,33 @@ export function ProjectActionDialog({
               required
               onChange={(e) => setName(e.target.value)}
             />
-            <button className="primary" disabled={busy || !name.trim()}>
+            <Button type="submit" variant="primary" className="primary" disabled={busy || !name.trim()}>
               保存
-            </button>
+            </Button>
           </div>
         ) : (
           <>
-            <p className="project-action-subject">{project.title}</p>
-            <p className="project-action-description">
+            <p className="project-action-subject text-[13px] font-medium text-foreground">{project.title}</p>
+            <p className="project-action-description text-[12px] leading-relaxed text-muted-foreground">
               {action === "delete"
                 ? `${conversations} 个会话、${count} 项内容与事项随项目移到“已删除”，可恢复。不会删除外部原文件。`
                 : action === "archive"
                   ? "从日常列表收起，历史与内容保留；恢复后继续工作。"
                   : "恢复到项目列表，保留原会话、内容与草稿。"}
             </p>
-            <footer>
-              <button type="button" disabled={busy} onClick={onClose}>
+            <DialogFooter>
+              <Button variant="secondary" disabled={busy} onClick={onClose}>
                 取消
-              </button>
-              <button
+              </Button>
+              <Button
+                type="submit"
+                variant={action === "delete" ? "destructive" : "primary"}
                 className={action === "delete" ? "danger" : "primary"}
                 disabled={busy}
               >
                 {busy ? "保存中…" : projectActionLabel[action]}
-              </button>
-            </footer>
+              </Button>
+            </DialogFooter>
           </>
         )}
         {error && (
@@ -186,6 +186,6 @@ export function ProjectActionDialog({
           </p>
         )}
       </form>
-    </dialog>
+    </Dialog>
   );
 }

@@ -5,7 +5,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -13,8 +12,14 @@ import type { Workspace } from "../../../packages/core/src/model.js";
 import type { PlatformContent } from "./platform-client.js";
 import type { WorkspaceClient } from "./client.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
-import { useModal } from "./useModal.js";
 import { Tooltip } from "./ui/Tooltip.js";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogHeader,
+  DialogTitle,
+} from "./components/ui/index.js";
 import {
   pngBase64,
   renderSharePictures,
@@ -22,7 +27,6 @@ import {
   type ShareImageTemplate,
   type SharePicture,
 } from "./message-share-image.js";
-import "./message-share.css";
 
 export type MessageShareContent = {
   text: string;
@@ -67,7 +71,6 @@ export function MessageShareDialog({
     centerId: client.boot!.centerId,
     principalId: client.boot!.principalId,
   });
-  useModal(dialog, close);
   useEffect(() => {
     // Only an explicit preview/page action resets this local scrollport. Runtime
     // updates neither replace the frozen picture nor move the conversation.
@@ -175,12 +178,16 @@ export function MessageShareDialog({
   }
   const picture = pictures[page];
   return createPortal(
-    <dialog
+    <Dialog
       ref={dialog}
-      className="create-dialog message-share-dialog"
+      className="message-share-dialog"
       aria-label="分享图片"
       data-quote-ignore="true"
       data-expanded={zoomed}
+      initialFocus={close}
+      busy={!!busy}
+      size="lg"
+      onClose={onClose}
       style={
         picture
           ? ({
@@ -188,21 +195,19 @@ export function MessageShareDialog({
             } as CSSProperties)
           : undefined
       }
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) onClose();
-      }}
     >
-      <header>
-        <h2>分享图片</h2>
+      <DialogHeader className="items-center">
+        <DialogTitle>分享图片</DialogTitle>
         <div
           className="message-share-templates"
           role="group"
           aria-label="图片模板"
         >
           {shareImageTemplates.map(({ id, label }) => (
-            <button
+            <Button
               key={id}
+              size="xs"
+              variant={template === id ? "secondary" : "ghost"}
               aria-pressed={template === id}
               disabled={!!busy}
               onClick={() => {
@@ -214,19 +219,16 @@ export function MessageShareDialog({
               }}
             >
               {label}
-            </button>
+            </Button>
           ))}
         </div>
-        <button
+        <DialogClose
           ref={close}
-          className="icon-button"
           aria-label="关闭分享图片"
           disabled={!!busy}
           onClick={onClose}
-        >
-          <X />
-        </button>
-      </header>
+        />
+      </DialogHeader>
       {!picture && generating ? (
         <p role="status" className="message-share-generating muted">
           正在生成图片…
@@ -385,7 +387,7 @@ export function MessageShareDialog({
           )}
         </div>
       </div>
-    </dialog>,
+    </Dialog>,
     document.querySelector(".primary-panel") ?? document.body,
   );
 }

@@ -7,7 +7,6 @@ import { ComposerOptions } from "./ComposerOptions.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { composerSettingsSummary } from "./composer-settings-summary.js";
 import { ComposerSessionPermissions } from "./ComposerSessionPermissions.js";
-import "./composer-compact.css";
 
 export type ComposerExecutionSettingsProps = {
   model?: string;

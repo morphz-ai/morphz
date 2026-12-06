@@ -146,7 +146,12 @@ export function Tooltip({
           id={id}
           role="tooltip"
           popover="manual"
-          className={["ui-tooltip", className].filter(Boolean).join(" ")}
+          className={[
+            "ui-tooltip fixed inset-auto m-0 rounded-[7px] border border-[var(--studio-popup-line)] bg-[var(--studio-popup-solid)] px-2 py-1 text-[12px] leading-[1.5] text-foreground shadow-popover pointer-events-auto [-webkit-app-region:no-drag] [overflow-wrap:anywhere] backdrop:hidden",
+            className,
+          ]
+            .filter(Boolean)
+            .join(" ")}
           onPointerEnter={clearTimers}
           onPointerLeave={leave}
           onClick={(event) => {

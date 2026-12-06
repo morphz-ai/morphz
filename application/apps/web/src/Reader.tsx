@@ -56,8 +56,15 @@ import {
   readerMarksAtSourceSpan,
 } from "./reader-dom.js";
 import type { ReadingContextChange, ReadingFocus } from "./ReadingContext.js";
-import { useModal } from "./useModal.js";
-import "./reader.css";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Textarea,
+} from "./components/ui/index.js";
 import {
   readingBaseSection,
   readingPage,
@@ -2288,40 +2295,30 @@ function NoteDialog({
   onClose: () => void;
   onSave: (body: string) => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null),
-    input = useRef<HTMLTextAreaElement>(null),
+  const input = useRef<HTMLTextAreaElement>(null),
     [body, setBody] = useState(initial);
-  useModal(ref, input);
   return (
-    <dialog
-      ref={ref}
-      className="create-dialog reader-note-dialog"
+    <Dialog
+      className="reader-note-dialog"
       aria-labelledby="reader-note-title"
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) onClose();
-      }}
+      initialFocus={input}
+      busy={busy}
+      onClose={onClose}
+      size="md"
     >
       <form
+        className="flex flex-col gap-3"
         onSubmit={(e) => {
           e.preventDefault();
           if (body.trim()) onSave(body);
         }}
       >
-        <header>
-          <h2 id="reader-note-title">{initial ? "编辑批注" : "添加批注"}</h2>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="关闭"
-            disabled={busy}
-            onClick={onClose}
-          >
-            <X />
-          </button>
-        </header>
-        <blockquote>{quote}</blockquote>
-        <textarea
+        <DialogHeader className="items-center">
+          <DialogTitle id="reader-note-title">{initial ? "编辑批注" : "添加批注"}</DialogTitle>
+          <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
+        </DialogHeader>
+        <blockquote className="rounded-control border-l-2 border-brand bg-surface-subtle px-3 py-2 text-xs text-ink-secondary">{quote}</blockquote>
+        <Textarea
           ref={input}
           aria-label="批注内容"
           placeholder="记下你的理解或疑问…"
@@ -2330,15 +2327,15 @@ function NoteDialog({
           value={body}
           onChange={(e) => setBody(e.target.value)}
         />
-        <footer>
-          <button type="button" disabled={busy} onClick={onClose}>
+        <DialogFooter>
+          <Button variant="secondary" disabled={busy} onClick={onClose}>
             取消
-          </button>
-          <button className="primary" disabled={busy || !body.trim()}>
+          </Button>
+          <Button type="submit" variant="primary" className="primary" disabled={busy || !body.trim()}>
             {busy ? "保存中…" : "保存批注"}
-          </button>
-        </footer>
+          </Button>
+        </DialogFooter>
       </form>
-    </dialog>
+    </Dialog>
   );
 }

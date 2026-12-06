@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { X, RefreshCw, Settings2 } from "lucide-react";
+import { RefreshCw, Settings2 } from "lucide-react";
 import { ModelSettings } from "./ModelSettings.js";
 import type { WorkspaceClient } from "./client.js";
 import { RequestError } from "./client.js";
-import { useModal } from "./useModal.js";
 import type { ConnectionDetails as Details } from "../../../packages/core/src/connection.js";
+import {
+  Dialog,
+  DialogClose,
+  DialogHeader,
+  DialogTitle,
+} from "./components/ui/index.js";
 export function ConnectionDetails({
   client,
   onClose,
@@ -12,20 +17,17 @@ export function ConnectionDetails({
   client: WorkspaceClient;
   onClose: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
-  useModal(dialog, closeButton);
   const [modelBusy, setModelBusy] = useState(false);
   const [models, setModels] = useState(false);
   return (
-    <dialog
-      ref={dialog}
-      className="create-dialog connection-dialog"
+    <Dialog
+      className="connection-dialog"
       aria-label={models ? "模型设置" : "连接详情"}
-      onCancel={(event) => {
-        if (modelBusy) event.preventDefault();
-        else onClose();
-      }}
+      initialFocus={closeButton}
+      busy={modelBusy}
+      onClose={onClose}
+      size="md"
     >
       {models ? (
         <ModelSettings
@@ -48,7 +50,7 @@ export function ConnectionDetails({
           onBusy={setModelBusy}
         />
       )}
-    </dialog>
+    </Dialog>
   );
 }
 
@@ -217,9 +219,9 @@ export function ConnectionSettings({
   };
   return (
     <div ref={body} className="connection-settings">
-      <header>
-        <h2>{embedded ? "智能体连接" : "连接详情"}</h2>
-        <div className="dialog-actions">
+      <DialogHeader className="items-center">
+        <DialogTitle>{embedded ? "智能体连接" : "连接详情"}</DialogTitle>
+        <div className="dialog-actions flex items-center gap-1.5">
           <button
             ref={checkButton}
             className="secondary-action"
@@ -230,18 +232,15 @@ export function ConnectionSettings({
             {busy ? "检查中…" : !client.online ? "重新连接" : "检查连接"}
           </button>
           {!embedded && (
-            <button
+            <DialogClose
               ref={closeButton}
-              className="icon-button"
               aria-label="关闭连接详情"
               disabled={busy && editing}
               onClick={onClose}
-            >
-              <X />
-            </button>
+            />
           )}
         </div>
-      </header>
+      </DialogHeader>
       <dl className="connection-facts">
         <dt>应用数据</dt>
         <dd>{client.online ? "可访问" : "暂不可访问"}</dd>

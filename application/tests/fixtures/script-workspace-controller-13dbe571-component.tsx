@@ -62,7 +62,7 @@ import {
   ScriptStudioNavigation,
   scriptCreateLabels,
 } from "../../apps/web/src/ScriptStudioNavigation.js";
-import "../../apps/web/src/script-studio.css";
+import "../../apps/web/src/styles/script-studio.css";
 import { ScriptStudioLibrary } from "../../apps/web/src/ScriptStudioLibrary.js";
 import { ComposerOptions } from "../../apps/web/src/ComposerOptions.js";
 

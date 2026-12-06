@@ -16,7 +16,6 @@ import {
   type ApplicationPresentationEntry,
   type CognitiveApplicationEntry,
 } from "./application-presentation.js";
-import "./application-dock.css";
 import { useApplicationDockInteraction } from "./use-application-dock.js";
 
 export function ApplicationDock({

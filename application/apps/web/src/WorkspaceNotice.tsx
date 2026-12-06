@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
 import { RotateCw, X } from "lucide-react";
-import "./workspace-notice.css";
 
 /** A read failure belongs only to its still-selected authorized conversation. */
 export function ConversationHistoryNotice({

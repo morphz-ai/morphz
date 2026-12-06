@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/postcss";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 function pdfAssets() {
@@ -55,6 +56,11 @@ function pdfAssets() {
 export default defineConfig({
   root: "apps/web",
   plugins: [react(), pdfAssets()],
+  css: {
+    postcss: {
+      plugins: [tailwindcss()],
+    },
+  },
   // A running bundled desktop can still request a lazy chunk from its loaded
   // build. Keep content-addressed assets across local rebuilds; deleting them
   // would blank that window when it first opens a PDF before a full reload.

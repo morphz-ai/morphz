@@ -1,0 +1,276 @@
+@layer components {
+  /* =========================================================================
+     Markdown Prose, Document Body & Copyable Code Blocks
+     ========================================================================= */
+  .conversation-message > p,
+  .reply-content {
+    font-size: 15px;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+  }
+
+  .reply-content p {
+    font-size: inherit;
+    line-height: inherit;
+    white-space: normal;
+    margin-bottom: 12px;
+  }
+
+  .reply-content > :last-child {
+    margin-bottom: 0;
+  }
+
+  .conversation .reply-content {
+    line-height: 1.65;
+    color: var(--studio-ink);
+  }
+
+  .document-body {
+    font-size: 15px;
+    line-height: 1.95;
+    color: var(--studio-ink);
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
+  .conversation
+    .reply-content
+    > :is(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote) {
+    max-inline-size: 70ch;
+  }
+
+  .conversation .reply-content p {
+    margin-block: 0 0.75em;
+  }
+
+  .document-body p {
+    margin: 16px 0;
+  }
+
+  .conversation .reply-content :is(h1, h2, h3, h4, h5, h6),
+  .document-body :is(h1, h2, h3, h4, h5, h6) {
+    margin-block: 1.4em 0.5em;
+    line-height: 1.4;
+    font-weight: 600;
+    text-wrap: pretty;
+  }
+
+  .conversation .reply-content h1 {
+    font-size: 1.4em;
+  }
+  .conversation .reply-content h2 {
+    font-size: 1.2em;
+  }
+  .conversation .reply-content h3 {
+    font-size: 1.067em;
+  }
+  .conversation .reply-content :is(h4, h5, h6) {
+    font-size: 1em;
+  }
+
+  .document-body h1 {
+    font-size: 27px;
+  }
+  .document-body h2 {
+    font-size: 21px;
+  }
+  .document-body h3 {
+    font-size: 17px;
+  }
+
+  .app:is([data-text-size="large"], [data-text-size="larger"])
+    :is(.document-body, .conversation-message > p, .reply-content) {
+    font-size: calc(15px + var(--reading-increment));
+  }
+  .app:is([data-text-size="large"], [data-text-size="larger"])
+    :is(.document-body, .reply-content)
+    pre {
+    font-size: calc(12px + var(--reading-increment));
+  }
+  .app:is([data-text-size="large"], [data-text-size="larger"]) .document-body h1 {
+    font-size: calc(27px + var(--reading-increment));
+  }
+  .app:is([data-text-size="large"], [data-text-size="larger"]) .document-body h2 {
+    font-size: calc(21px + var(--reading-increment));
+  }
+  .app:is([data-text-size="large"], [data-text-size="larger"]) .document-body h3 {
+    font-size: calc(17px + var(--reading-increment));
+  }
+
+  .conversation .reply-content strong,
+  .document-body strong {
+    font-weight: 600;
+  }
+
+  .conversation .reply-content :is(ul, ol),
+  .document-body :is(ul, ol) {
+    margin-block: 0 0.85em;
+    padding-inline-start: 1.5em;
+  }
+
+  .conversation .reply-content li,
+  .document-body li {
+    margin-block: 0.3em;
+  }
+
+  .conversation .reply-content li > p,
+  .document-body li > p {
+    margin-block: 0.35em;
+  }
+
+  .conversation .reply-content li > :is(ul, ol),
+  .document-body li > :is(ul, ol) {
+    margin-block: 0.35em 0;
+  }
+
+  .conversation .reply-content li::marker {
+    color: var(--studio-ink-secondary);
+  }
+
+  .conversation .reply-content blockquote,
+  .document-body blockquote {
+    margin-block: 0.85em;
+    margin-inline: 0;
+    padding-inline: 0.85em 0;
+    border-inline-start: 2px solid var(--studio-border-strong);
+    color: var(--studio-ink-secondary);
+  }
+
+  .conversation .reply-content :not(pre) > code,
+  .document-body :not(pre) > code {
+    padding: 0.1em 0.35em;
+    border-radius: var(--radius-xs);
+    background: var(--studio-surface-subtle);
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+    overflow-wrap: anywhere;
+  }
+
+  .conversation .reply-content a,
+  .document-body a {
+    color: var(--markdown-link-color);
+    text-underline-offset: 2px;
+  }
+
+  .conversation .reply-content hr,
+  .document-body hr {
+    margin-block: 1.4em;
+    border: 0;
+    border-block-start: 1px solid var(--studio-border);
+  }
+
+  .conversation .reply-content > :first-child {
+    margin-block-start: 0;
+  }
+  .conversation .reply-content > :last-child,
+  .conversation .reply-content blockquote > :last-child {
+    margin-block-end: 0;
+  }
+  .conversation .reply-content blockquote > :first-child {
+    margin-block-start: 0;
+  }
+
+  .markdown-table-scroll {
+    max-width: 100%;
+    overflow-x: auto;
+    margin-block: 0.9em;
+    border: 1px solid var(--studio-border);
+    border-radius: var(--radius-control);
+  }
+
+  .markdown-table-scroll table {
+    width: 100%;
+    min-width: var(--markdown-table-min-width, 100%);
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+
+  .markdown-table-scroll :is(th, td) {
+    padding: 0.5em 0.75em;
+    line-height: 1.55;
+    text-align: left;
+    border-bottom: 1px solid var(--studio-hairline);
+  }
+
+  .markdown-table-scroll th {
+    font-weight: 600;
+    background: var(--studio-surface-subtle);
+  }
+
+  .markdown-code-block {
+    position: relative;
+    min-width: 0;
+    max-width: 100%;
+    margin: 1em 0;
+    border: 1px solid var(--studio-border);
+    border-radius: var(--radius-card);
+    background: var(--studio-surface);
+  }
+
+  .app .markdown-code-block > pre {
+    margin: 0;
+    padding: 12px 14px;
+    max-width: 100%;
+    min-width: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: normal;
+    overflow-x: hidden;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.6;
+  }
+
+  .app .markdown-code-block[data-copyable] > pre {
+    padding-top: 14px;
+    padding-right: 44px;
+  }
+
+  .app .markdown-code-block > pre > code {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    white-space: inherit;
+    overflow-wrap: inherit;
+  }
+
+  .app .markdown-code-copy {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    min-height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--studio-muted);
+  }
+
+  .app .markdown-code-copy:hover {
+    background: var(--studio-hover);
+    color: var(--studio-ink);
+  }
+
+  .app .markdown-code-copy[data-state="copied"] {
+    color: var(--studio-success-ink);
+  }
+
+  .app .markdown-code-copy[data-state="error"] {
+    color: var(--studio-danger);
+  }
+
+  @media (pointer: coarse) {
+    .app .markdown-code-copy {
+      width: 44px;
+      height: 44px;
+    }
+    .app .markdown-code-block[data-copyable] > pre {
+      padding-right: 60px;
+    }
+  }
+}

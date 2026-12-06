@@ -25,7 +25,6 @@ import type { DirectoryState } from "./AgentDirectories.js";
 import { ApprovalCard } from "./ApprovalCard.js";
 import { SubjectSchedules } from "./SubjectSchedules.js";
 import { subjectStatus, type SubjectView } from "./subject-sidebar-model.js";
-import "./subject-sidebar.css";
 import { ProfileEditor } from "./ProfileEditor.js";
 import { PersistentDetails } from "./PersistentDetails.js";
 import { ProfileAvatar } from "./ProfileAvatar.js";

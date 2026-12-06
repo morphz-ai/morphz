@@ -11,7 +11,6 @@ import {
   Pencil,
   Play,
   Trash2,
-  X,
 } from "lucide-react";
 import type { ExecutionActivity } from "../../../packages/core/src/conversation.js";
 import type { InputContinuation } from "../../../packages/core/src/continuation.js";
@@ -29,8 +28,16 @@ import {
 import { ExecutionStatusIcon } from "./ExecutionStatusIcon.js";
 import { objectiveDetailStatus } from "./subject-sidebar-model.js";
 import { Tooltip } from "./ui/Tooltip.js";
-import { useModal } from "./useModal.js";
 import type { QuestionObjective } from "./UserInputDialogHost.js";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Textarea,
+} from "./components/ui/index.js";
 
 type Goal = NonNullable<ExecutionActivity["objectives"]>[number];
 type Thread = ExecutionActivity["threads"][number];
@@ -143,7 +150,6 @@ export function SubjectObjectiveDialog({
   >("");
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
-  useModal(dialog, body);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -379,9 +385,9 @@ export function SubjectObjectiveDialog({
     delete: "删除这个目标？",
   }[view];
   return (
-    <dialog
+    <Dialog
       ref={dialog}
-      className="create-dialog subject-objective-dialog"
+      className="subject-objective-dialog"
       aria-labelledby={titleId}
       aria-describedby={
         view === "delete" || view === "edit" ? descriptionId : undefined
@@ -389,6 +395,9 @@ export function SubjectObjectiveDialog({
       data-view={view}
       data-confirmation={view === "delete"}
       aria-busy={!!busy}
+      initialFocus={body}
+      managedModal
+      size="lg"
       closedby={view === "reading" && !busy ? "any" : "closerequest"}
       onCancel={(event) => {
         event.stopPropagation();
@@ -401,11 +410,11 @@ export function SubjectObjectiveDialog({
       }}
       onClose={onClose}
     >
-      <header>
-        <div className="subject-objective-dialog-heading">
-          <h2 id={titleId}>{title}</h2>
+      <DialogHeader className="items-start">
+        <div className="subject-objective-dialog-heading flex flex-col gap-0.5 min-w-0">
+          <DialogTitle id={titleId}>{title}</DialogTitle>
           {view === "reading" && (
-            <p className="muted" role="status">
+            <p className="muted text-xs text-muted-foreground" role="status">
               {feedback ||
                 (statusFresh
                   ? objectiveDetailStatus(
@@ -418,7 +427,7 @@ export function SubjectObjectiveDialog({
           )}
         </div>
         <div
-          className="subject-objective-toolbar"
+          className="subject-objective-toolbar flex items-center gap-1 shrink-0"
           role="group"
           aria-label="目标操作"
         >
@@ -522,17 +531,15 @@ export function SubjectObjectiveDialog({
             )
           )}
           <Tooltip label="关闭目标">
-            <button
+            <DialogClose
               className="icon-button"
               aria-label="关闭目标"
               disabled={!!busy}
               onClick={onClose}
-            >
-              <X />
-            </button>
+            />
           </Tooltip>
         </div>
-      </header>
+      </DialogHeader>
       {view === "reading" && (
         <div
           ref={body}
@@ -567,9 +574,9 @@ export function SubjectObjectiveDialog({
           <p id={descriptionId} className="subject-objective-hint">
             修改目标内容，不改变已有执行记录或自动恢复已暂停的目标。
           </p>
-          <textarea
+          <Textarea
             ref={editor}
-            className="subject-objective-editor"
+            className="subject-objective-editor min-h-[min(140px,32vh)] max-h-[min(44vh,340px)]"
             aria-label="目标内容"
             value={text}
             disabled={!!busy}
@@ -642,19 +649,21 @@ export function SubjectObjectiveDialog({
         </p>
       )}
       {(view === "delete" || view === "edit") && (
-        <footer
+        <DialogFooter
           role="group"
           aria-label={view === "delete" ? "删除目标确认" : "编辑目标操作"}
         >
-          <button
+          <Button
             ref={cancel}
+            variant="secondary"
             className="secondary-action"
             disabled={!!busy}
             onClick={() => changeView("reading")}
           >
             {view === "delete" ? "保留目标" : "取消"}
-          </button>
-          <button
+          </Button>
+          <Button
+            variant={view === "delete" ? "destructive" : "primary"}
             className={`primary${view === "delete" ? " danger" : ""}`}
             disabled={
               disabled ||
@@ -672,9 +681,9 @@ export function SubjectObjectiveDialog({
               : view === "delete"
                 ? "确认删除"
                 : "保存修改"}
-          </button>
-        </footer>
+          </Button>
+        </DialogFooter>
       )}
-    </dialog>
+    </Dialog>
   );
 }

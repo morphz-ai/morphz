@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { createServer, transformWithOxc } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/postcss";
 import { chromium } from "@playwright/test";
 import sharp from "sharp";
 
@@ -14,11 +15,9 @@ const fixtureModule = `
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ProfileAvatar } from '/src/ProfileAvatar.tsx';
-import '/src/styles.css';
-import '/src/ui.css';
-import '/src/visual-system.css';
-import '/src/profile-avatar.css';
-import '/src/subject-logo.css';
+import '/src/styles/app.css';
+import '/src/styles/views.css';
+import '/src/styles/shell.css';
 const image = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="48" height="48"%3E%3Cpath fill="%239eadbc" d="M0 0h48v48H0z"/%3E%3C/svg%3E';
 const animatedImage = '__ANIMATED_IMAGE__';
 function Fixture() {
@@ -77,6 +76,7 @@ test(
     const server = await createServer({
       configFile: false,
       root: resolve("apps/web"),
+      css: { postcss: { plugins: [tailwindcss()] } },
       plugins: [
         react(),
         {
