@@ -382,6 +382,13 @@ fn strict_model_json_preserves_numeric_tokens_and_literal_private_markers() {
             );
         }
     }
+    assert_eq!(
+        parse_strict_json(
+            r#"{"\u0024serde_json::private::RawValue":{"$serde_json::private::Number":1.5}}"#
+        )
+        .unwrap(),
+        json!({"$serde_json::private::RawValue": {"$serde_json::private::Number": 1.5}})
+    );
 }
 
 #[test]
@@ -392,6 +399,7 @@ fn strict_model_json_keeps_grammar_duplicate_and_scalar_boundaries() {
         r#"{"nested":[{"x":1.5,"x":2}]}"#,
         r#"{"$serde_json::private::Number":"1","$serde_json::private::Number":"2"}"#,
         r#"{"$serde_json::private::RawValue":"1","$serde_json::private::RawValue":"2"}"#,
+        r#"{"$serde_json::private::RawValue":"1","\u0024serde_json::private::RawValue":2}"#,
         r#""\ud800""#,
         r#""\x41""#,
         "[1,]",
@@ -404,6 +412,11 @@ fn strict_model_json_keeps_grammar_duplicate_and_scalar_boundaries() {
         "\u{a0}1",
         "1\u{a0}",
         "1 2",
+        "[12 34]",
+        "[123true]",
+        r#"{"x":0"y":1}"#,
+        r#"{"x" 1}"#,
+        "[1,,2]",
         "```json\n1.5\n```",
     ] {
         assert!(parse_strict_json(text).is_err(), "{text:?}");

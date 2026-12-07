@@ -15,75 +15,114 @@ type Definitions = BTreeMap<String, TypeDefinition>;
 /// Reject duplicate object keys instead of silently accepting the last value.
 /// Used for model result text; ordinary Value adapters cannot recover discarded keys.
 pub fn parse_strict_json(text: &str) -> Result<Value, serde_json::Error> {
-    use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
-    use serde_json::value::RawValue;
+    use serde::de::{self, Deserialize};
 
-    // serde_json's default budget rejects entry into the 128th container.
-    // RawValue scans iteratively without that budget; fresh child deserializers
-    // must therefore share this explicit limit instead of resetting it.
+    // Parse container delimiters ourselves so serde_json's internal Number and
+    // RawValue representations can never affect the meaning of a JSON key.
+    // Bounded recursion matches serde_json's ordinary container depth limit.
     const MAX_CONTAINER_DEPTH: usize = 127;
-    struct ContainerVisitor {
-        depth: usize,
+    type Error = serde_json::Error;
+    struct Parser<'a> {
+        remaining: &'a str,
     }
-    impl<'de> Visitor<'de> for ContainerVisitor {
-        type Value = Value;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("one strict JSON container")
+
+    impl<'a> Parser<'a> {
+        fn peek(&mut self) -> Option<u8> {
+            self.remaining = self.remaining.trim_start_matches([' ', '\t', '\r', '\n']);
+            self.remaining.as_bytes().first().copied()
         }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
-            let mut values = Vec::new();
-            while let Some(raw) = seq.next_element::<&RawValue>()? {
-                values.push(materialize(raw, self.depth).map_err(de::Error::custom)?);
+
+        fn consume(&mut self, token: u8) -> bool {
+            if self.peek() == Some(token) {
+                self.remaining = &self.remaining[1..];
+                true
+            } else {
+                false
             }
-            Ok(Value::Array(values))
         }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-            let mut values = Map::new();
-            while let Some(key) = map.next_key::<String>()? {
-                if values.contains_key(&key) {
-                    return Err(de::Error::custom(format!("duplicate JSON field {key:?}")));
+
+        // Typed scalar decoding validates escapes and number grammar, retaining
+        // the selected serde_json precision without the generic Value visitor.
+        fn scalar<T: Deserialize<'a>>(&mut self) -> Result<T, Error> {
+            let mut stream = serde_json::Deserializer::from_str(self.remaining).into_iter::<T>();
+            let value = stream
+                .next()
+                .ok_or_else(|| de::Error::custom("expected a JSON scalar"))??;
+            self.remaining = &self.remaining[stream.byte_offset()..];
+            Ok(value)
+        }
+
+        fn container<T>(
+            &mut self,
+            close: u8,
+            output: &mut T,
+            mut item: impl FnMut(&mut Self, &mut T) -> Result<(), Error>,
+        ) -> Result<(), Error> {
+            self.remaining = &self.remaining[1..];
+            if self.consume(close) {
+                return Ok(());
+            }
+            loop {
+                item(self, output)?;
+                if self.consume(close) {
+                    return Ok(());
                 }
-                let raw = map.next_value::<&RawValue>()?;
-                values.insert(
-                    key,
-                    materialize(raw, self.depth).map_err(de::Error::custom)?,
-                );
+                if !self.consume(b',') {
+                    return Err(de::Error::custom(
+                        "expected a comma or end of JSON container",
+                    ));
+                }
             }
-            Ok(Value::Object(values))
+        }
+
+        fn value(&mut self, depth: usize) -> Result<Value, Error> {
+            match self.peek() {
+                Some(b'{' | b'[') if depth >= MAX_CONTAINER_DEPTH => {
+                    Err(de::Error::custom("recursion limit exceeded"))
+                }
+                Some(b'{') => {
+                    let mut fields = Map::new();
+                    self.container(b'}', &mut fields, |parser, fields| {
+                        if parser.peek() != Some(b'"') {
+                            return Err(de::Error::custom("expected a JSON object key"));
+                        }
+                        let key: String = parser.scalar()?;
+                        if fields.contains_key(&key) {
+                            return Err(de::Error::custom(format!("duplicate JSON field {key:?}")));
+                        }
+                        if !parser.consume(b':') {
+                            return Err(de::Error::custom(
+                                "expected a colon after JSON object key",
+                            ));
+                        }
+                        fields.insert(key, parser.value(depth + 1)?);
+                        Ok(())
+                    })?;
+                    Ok(Value::Object(fields))
+                }
+                Some(b'[') => {
+                    let mut values = Vec::new();
+                    self.container(b']', &mut values, |parser, values| {
+                        values.push(parser.value(depth + 1)?);
+                        Ok(())
+                    })?;
+                    Ok(Value::Array(values))
+                }
+                Some(b'-' | b'0'..=b'9') => self.scalar().map(Value::Number),
+                Some(b'"') => self.scalar().map(Value::String),
+                Some(b't' | b'f') => self.scalar().map(Value::Bool),
+                Some(b'n') => self.scalar::<()>().map(|()| Value::Null),
+                _ => Err(de::Error::custom("expected a JSON value")),
+            }
         }
     }
 
-    fn materialize(raw: &RawValue, depth: usize) -> Result<Value, serde_json::Error> {
-        let text = raw.get();
-        match text.as_bytes().first() {
-            Some(b'{' | b'[') => {
-                if depth >= MAX_CONTAINER_DEPTH {
-                    return Err(de::Error::custom("recursion limit exceeded"));
-                }
-                let mut decoder = serde_json::Deserializer::from_str(text);
-                let visitor = ContainerVisitor { depth: depth + 1 };
-                let value = if text.starts_with('{') {
-                    decoder.deserialize_map(visitor)?
-                } else {
-                    decoder.deserialize_seq(visitor)?
-                };
-                decoder.end()?;
-                Ok(value)
-            }
-            Some(b'-' | b'0'..=b'9') => text.parse().map(Value::Number),
-            Some(b'"') => serde_json::from_str(text).map(Value::String),
-            Some(b't' | b'f') => serde_json::from_str(text).map(Value::Bool),
-            Some(b'n') => serde_json::from_str::<()>(text).map(|()| Value::Null),
-            _ => Err(de::Error::custom("expected a JSON value")),
-        }
+    let mut parser = Parser { remaining: text };
+    let value = parser.value(0)?;
+    if parser.peek().is_some() {
+        return Err(de::Error::custom("trailing characters after JSON value"));
     }
-
-    // Select semantics by the original JSON token, never deserialize_any's
-    // synthetic map representation for arbitrary-precision numbers. Literal
-    // private Number/RawValue marker keys remain ordinary object fields.
-    // Borrowed subtrees avoid copies; rescanning is bounded by the depth above.
-    let raw = serde_json::from_str::<&RawValue>(text)?;
-    materialize(raw, 0)
+    Ok(value)
 }
 
 /// Reject authority-bearing types, including those nested inside declared data types.
