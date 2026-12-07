@@ -3,6 +3,7 @@ import {
   test,
   expect,
   type ElectronApplication,
+  type Locator,
   type Page,
 } from "@playwright/test";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
@@ -19,6 +20,45 @@ async function mainVisible(app: ElectronApplication) {
         .find((window) => window.webContents.getURL() === "morphz://app/")
         ?.isVisible() ?? false,
   );
+}
+
+async function focusMain(app: ElectronApplication) {
+  await app.evaluate(({ app, BrowserWindow }) => {
+    const main = BrowserWindow.getAllWindows().find(
+      (window) => window.webContents.getURL() === "morphz://app/",
+    );
+    if (!main?.isVisible())
+      throw new Error("截图操作前主窗口必须已恢复可见");
+    if (!main.isFocused()) {
+      app.focus({ steal: true });
+      main.focus();
+    }
+  });
+  await expect
+    .poll(
+      () =>
+        app.evaluate(
+          ({ BrowserWindow }) =>
+            BrowserWindow.getAllWindows()
+              .find((window) => window.webContents.getURL() === "morphz://app/")
+              ?.isFocused() ?? false,
+        ),
+      { message: "原生截图回归需要已解锁的 macOS 前台窗口" },
+    )
+    .toBe(true);
+}
+
+async function clickCapture(
+  app: ElectronApplication,
+  button: Locator,
+  alt = false,
+) {
+  await expect(button).toBeEnabled();
+  // Playwright injects DOM input into background WebContents, unlike a person
+  // returning to the window. Establish the native precondition of each new
+  // gesture; never refocus the main window while a capture is underway.
+  await focusMain(app);
+  await button.click(alt ? { modifiers: ["Alt"] } : undefined);
 }
 
 async function picker(app: ElectronApplication): Promise<Page> {
@@ -128,7 +168,7 @@ test("真实 Electron：Option 截图仅隐藏主窗口，选完、取消、失�
       .toBe(true);
     page = app.windows().find((page) => page.url() === "morphz://app/")!;
     // Observe native focus and the existing renderer error presentation only.
-    // Do not wrap capture.select, change focus, or repair the tested gesture.
+    // These observers do not wrap capture.select or intervene in a capture.
     await app.evaluate(({ app, BrowserWindow }) => {
       const events: unknown[] = [];
       (globalThis as any).__captureWindowDiagnostic = events;
@@ -198,32 +238,13 @@ test("真实 Electron：Option 截图仅隐藏主窗口，选完、取消、失�
       });
       record("observed");
     });
-    await app.evaluate(({ app, BrowserWindow }) => {
-      app.focus({ steal: true });
-      BrowserWindow.getAllWindows()
-        .find((window) => window.webContents.getURL() === "morphz://app/")!
-        .focus();
-    });
-    await expect
-      .poll(
-        () =>
-          app!.evaluate(
-            ({ BrowserWindow }) =>
-              BrowserWindow.getAllWindows()
-                .find(
-                  (window) => window.webContents.getURL() === "morphz://app/",
-                )
-                ?.isFocused() ?? false,
-          ),
-        { message: "原生截图回归需要已解锁的 macOS 前台窗口" },
-      )
-      .toBe(true);
+    await focusMain(app);
     const input = await openInput(page);
     await input.fill("Electron 截图隔离回归：保留草稿");
     const add = page.getByRole("button", { name: "新建或添加", exact: true });
     await add.click();
     const trigger = page.getByRole("button", { name: "截图输入", exact: true });
-    await trigger.click({ modifiers: ["Alt"] });
+    await clickCapture(app, trigger, true);
     const firstPicker = await picker(app);
     expect(await mainVisible(app)).toBe(false);
     // Auxiliary-window activation must not restore the main window into the shot.
@@ -267,14 +288,14 @@ test("真实 Electron：Option 截图仅隐藏主窗口，选完、取消、失�
     });
 
     const retry = dialog.getByRole("button", { name: "重新划区", exact: true });
-    await retry.click();
+    await clickCapture(app, retry);
     const normalPicker = await picker(app);
     expect(await mainVisible(app)).toBe(true);
     await selectRegion(normalPicker, diagnosticErrors);
     await expect(dialog.getByAltText("待确认的截图")).toBeVisible();
     expect(await reads()).toEqual([{ visible: false }, { visible: true }]);
 
-    await retry.click({ modifiers: ["Alt"] });
+    await clickCapture(app, retry, true);
     const cancelledPicker = await picker(app);
     expect(await mainVisible(app)).toBe(false);
     await cancelledPicker.keyboard.press("Escape").catch((error) => {
@@ -291,7 +312,7 @@ test("真实 Electron：Option 截图仅隐藏主窗口，选完、取消、失�
     await app.evaluate(() => {
       (globalThis as any).__captureWindowFixture.fail = true;
     });
-    await retry.click({ modifiers: ["Alt"] });
+    await clickCapture(app, retry, true);
     await selectRegion(await picker(app), diagnosticErrors);
     await expect(dialog.getByRole("alert")).toContainText("截图未成功");
     expect(await mainVisible(app)).toBe(true);
@@ -301,7 +322,7 @@ test("真实 Electron：Option 截图仅隐藏主窗口，选完、取消、失�
     await expect(add).toBeFocused();
 
     await add.click();
-    await trigger.click({ modifiers: ["Alt"] });
+    await clickCapture(app, trigger, true);
     await picker(app);
     await recordState("before-intentional-main-close");
     rendererEvents = await page
