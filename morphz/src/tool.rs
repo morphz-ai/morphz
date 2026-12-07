@@ -251,7 +251,7 @@ pub(in crate::tool) use self::background_tasks::{
 };
 pub(in crate::tool) use self::core::{approval_context, broker_from_config, extend_causal_route};
 pub(in crate::tool) use self::exec::boundary_remediation;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(in crate::tool) use self::exec::configure_noninteractive_process;
 #[cfg(all(test, unix))]
 pub(in crate::tool) use self::exec::exited_group_is_proven_after_denial;

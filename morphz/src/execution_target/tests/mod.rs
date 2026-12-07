@@ -17,9 +17,9 @@ use super::managed_ssh_backend::{
     managed_ssh_file_tool_command, managed_ssh_posix_remote_command,
     validate_managed_ssh_endpoint_for_transfer, MANAGED_SSH_FILE_TOOL_SCRIPT,
 };
-use super::routing_and_policy::{
-    build_managed_ssh_exec_arguments, shell_quote, shell_quote_remote_path,
-};
+#[cfg(unix)]
+use super::routing_and_policy::shell_quote;
+use super::routing_and_policy::{build_managed_ssh_exec_arguments, shell_quote_remote_path};
 use super::*;
 use crate::approval::ApprovalAction;
 use crate::config::ManagedSshTargetConfig;
@@ -40,6 +40,8 @@ use zeroize::Zeroizing;
 
 #[cfg(windows)]
 fn decode_windows_managed_ssh_arguments(command: &str) -> Vec<String> {
+    use base64::Engine as _;
+
     let encoded = command
         .strip_prefix("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ")
         .expect("Windows Managed SSH command must use PowerShell EncodedCommand");
