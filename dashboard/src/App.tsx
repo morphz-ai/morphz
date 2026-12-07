@@ -10652,18 +10652,6 @@ export default function App() {
         </div>
 
         <footer className="composer-area">
-          {view === 'dialogue' && (conversationLayout === 'split' ? (showJumpToLatestConversation || showJumpToLatestExecution) : showJumpToLatestConversation) && (
-            <button
-              className="scroll-to-latest-button"
-              type="button"
-              onClick={jumpToLatestMessages}
-              aria-label={t('conversation.jumpToLatest')}
-              title={t('conversation.jumpToLatest')}
-            >
-              <ArrowDown size={14} aria-hidden="true" />
-              <span>{t('conversation.jumpToLatest')}</span>
-            </button>
-          )}
           <div
             className={`composer-control-strip ${composerPendingApprovals.length > 0 ? 'has-approval' : ''}`}
             data-policy-open={mobileComposerControlsOpen ? 'true' : 'false'}
@@ -10964,33 +10952,46 @@ export default function App() {
               </div>
             </div>
           </div>
-          <Composer
-            questionContainerRef={setQuestionComposerSlot}
-            selectionRequest={selectionRequest}
-            onSelectionRequestHandled={consumeSelectionRequest}
-            directedCandidates={[
-              ...composerThreads.filter(canSteerThread).map(item => ({ destination: threadDestination(item), label: `${shortId(item.thread.id)} · ${threadAssignment(item) ?? t('steering.intentUnknown')}`, sessionId: item.thread.session_id })),
-              ...runningObjectives.filter(item => item.coordinator_session_id === selectedSessionId).map(item => ({ destination: objectiveReplyDestination(item), label: `${shortId(item.id)} · ${item.stated_objective}`, sessionId: item.coordinator_session_id })),
-            ]}
-            key={`${status?.principal_id ?? 'principal'}:${selectedSessionId || 'unbound'}`}
-            inputRef={composerInputRef}
-            principalId={status?.principal_id ?? ''}
-            selectedSessionId={selectedSessionId}
-            sending={sending}
-            readOnly={observingForeignPrincipal}
-            quotes={quotes}
-            activeQuoteId={activeQuoteId}
-            t={t}
-            onActiveQuoteIdChange={setActiveQuoteId}
-            onRemoveQuote={removeQuote}
-            onUpdateQuoteComment={updateQuoteComment}
-            onSend={sendMessage}
-            onError={setError}
-            modelInputPolicy={status?.model_input}
-            sessionCandidates={sessions}
-            currentAgentId={selectedAgentId}
-            currentContextId={selectedContextId}
-          />
+          <div className="composer-box-anchor">
+            {view === 'dialogue' && (conversationLayout === 'split' ? (showJumpToLatestConversation || showJumpToLatestExecution) : showJumpToLatestConversation) && (
+              <button
+                className="scroll-to-latest-button"
+                type="button"
+                onClick={jumpToLatestMessages}
+                aria-label={t('conversation.jumpToLatest')}
+                title={t('conversation.jumpToLatest')}
+              >
+                <ArrowDown size={15} strokeWidth={2} aria-hidden="true" />
+              </button>
+            )}
+            <Composer
+              questionContainerRef={setQuestionComposerSlot}
+              selectionRequest={selectionRequest}
+              onSelectionRequestHandled={consumeSelectionRequest}
+              directedCandidates={[
+                ...composerThreads.filter(canSteerThread).map(item => ({ destination: threadDestination(item), label: `${shortId(item.thread.id)} · ${threadAssignment(item) ?? t('steering.intentUnknown')}`, sessionId: item.thread.session_id })),
+                ...runningObjectives.filter(item => item.coordinator_session_id === selectedSessionId).map(item => ({ destination: objectiveReplyDestination(item), label: `${shortId(item.id)} · ${item.stated_objective}`, sessionId: item.coordinator_session_id })),
+              ]}
+              key={`${status?.principal_id ?? 'principal'}:${selectedSessionId || 'unbound'}`}
+              inputRef={composerInputRef}
+              principalId={status?.principal_id ?? ''}
+              selectedSessionId={selectedSessionId}
+              sending={sending}
+              readOnly={observingForeignPrincipal}
+              quotes={quotes}
+              activeQuoteId={activeQuoteId}
+              t={t}
+              onActiveQuoteIdChange={setActiveQuoteId}
+              onRemoveQuote={removeQuote}
+              onUpdateQuoteComment={updateQuoteComment}
+              onSend={sendMessage}
+              onError={setError}
+              modelInputPolicy={status?.model_input}
+              sessionCandidates={sessions}
+              currentAgentId={selectedAgentId}
+              currentContextId={selectedContextId}
+            />
+          </div>
           <div className="composer-footer-row">
             <div className="shortcut-row"><span>{t('composer.shortcuts.send')}</span><span>{t('composer.shortcuts.newline')}</span><span>{t('composer.shortcuts.tasks')}</span><span>{t('composer.shortcuts.mind')}</span><span>{t('composer.shortcuts.back')}</span></div>
             <div className="composer-telemetry" aria-label={t('nav.runtime')}>

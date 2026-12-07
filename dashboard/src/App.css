@@ -4059,37 +4059,37 @@ button.history-hint:disabled { cursor: wait; opacity: .7; }
   padding: 0 max(var(--space-xl), var(--morphz-safe-right)) max(14px, var(--morphz-safe-bottom)) max(var(--space-xl), var(--morphz-safe-left));
   background: linear-gradient(180deg, transparent 0%, var(--bg) 18%);
 }
+.composer-box-anchor {
+  position: relative;
+}
 .scroll-to-latest-button {
   position: absolute;
   z-index: 18;
+  top: 0;
   left: 50%;
-  bottom: calc(100% + 10px);
   display: inline-flex;
+  width: 32px;
+  height: 32px;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 34px;
-  padding: 0 13px;
+  padding: 0;
   border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--surface-elevated, var(--surface)) 94%, transparent);
+  border-radius: 50%;
+  background: var(--surface-elevated, var(--surface));
   color: var(--text-soft);
-  font: 600 11px/1 var(--sans);
-  white-space: nowrap;
-  box-shadow: var(--shadow-sm);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  transform: translateX(-50%);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--shadow-color, #000) 12%, transparent);
+  transform: translate(-50%, -50%);
   cursor: pointer;
-  transition: border-color .15s ease, background .15s ease, color .15s ease, transform .15s ease;
+  transition: border-color .15s ease, background .15s ease, color .15s ease, transform .15s ease, box-shadow .15s ease;
 }
 .scroll-to-latest-button:hover {
   border-color: var(--accent);
   background: var(--surface);
   color: var(--accent-strong);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--shadow-color, #000) 16%, transparent);
 }
 .scroll-to-latest-button:active {
-  transform: translateX(-50%) scale(0.97);
+  transform: translate(-50%, -50%) scale(0.94);
 }
 .scroll-to-latest-button:focus-visible {
   outline: 2px solid var(--accent);
@@ -4942,9 +4942,8 @@ button.objective-steering-button:disabled { cursor: default; opacity: .45; }
     line-height: 1.4;
   }
   .scroll-to-latest-button {
-    min-height: 36px;
-    padding: 0 14px;
-    bottom: calc(100% + 8px);
+    width: 34px;
+    height: 34px;
     touch-action: manipulation;
   }
 }

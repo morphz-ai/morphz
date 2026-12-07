@@ -874,11 +874,18 @@ test('runtime overview exposes the Session history sharing policy honestly', () 
   )
 })
 
-test('jump-to-latest button anchors above composer, snaps without smooth scroll, and supports mobile touch', () => {
+test('jump-to-latest button anchors as an icon circle on the composer top edge and supports mobile touch', () => {
+  const anchorMatch = /<div className="composer-box-anchor">[\s\S]*?<Composer\b/s.exec(appSource)
+  assert.ok(anchorMatch, 'composer must be wrapped inside .composer-box-anchor')
   assert.match(
-    appSource,
-    /className="scroll-to-latest-button"[\s\S]*?onClick=\{jumpToLatestMessages\}[\s\S]*?t\('conversation\.jumpToLatest'\)/s,
-    'dialogue composer must render an accessible jump-to-latest button',
+    anchorMatch[0],
+    /className="scroll-to-latest-button"[\s\S]*?onClick=\{jumpToLatestMessages\}[\s\S]*?aria-label=\{t\('conversation\.jumpToLatest'\)\}[\s\S]*?<ArrowDown\b/s,
+    'dialogue composer must render an accessible icon-only jump-to-latest button on the composer top edge',
+  )
+  assert.doesNotMatch(
+    anchorMatch[0],
+    /<button[^>]*className="scroll-to-latest-button"[^>]*>[\s\S]*?<span>/s,
+    'jump-to-latest button must stay icon-only without visible text inside the circle',
   )
   assert.match(
     appSource,
@@ -894,8 +901,8 @@ test('jump-to-latest button anchors above composer, snaps without smooth scroll,
   )
   assert.match(
     appCss,
-    /\.scroll-to-latest-button\s*\{[^}]*position:\s*absolute;[^}]*bottom:\s*calc\(100%\s*\+\s*10px\);/s,
-    'jump-to-latest button must anchor just above .composer-area',
+    /\.composer-box-anchor\s*\{\s*position:\s*relative;\s*\}[\s\S]*?\.scroll-to-latest-button\s*\{[^}]*position:\s*absolute;[^}]*top:\s*0;[^}]*left:\s*50%;[^}]*border-radius:\s*50%;[^}]*transform:\s*translate\(-50%,\s*-50%\);/s,
+    'jump-to-latest button must be a circle centered directly on the top border of the composer',
   )
   assert.match(
     appCss,
