@@ -38,7 +38,7 @@ REQUIRED_JOBS = {
         "Classify changes and verify CI admission", "Application affected checks",
         "Shared application full Node inventory",
         "Complete Linux Node inventory (1/2)", "Complete Linux Node inventory (2/2)",
-        "Complete Web browser inventory (1/2)", "Complete Web browser inventory (2/2)",
+        *{f"Complete Web browser inventory ({index}/4)" for index in range(1, 5)},
         "Shared application and Web", "Application storage (PostgreSQL)",
         "Embedded Desktop (macOS)", "Cognitive application and actual Runtime contracts",
         "Application and Runtime contract",

@@ -3,6 +3,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import tomllib
@@ -221,6 +222,29 @@ class ReleaseCiTests(unittest.TestCase):
                 next(job for job in changed if job["name"] == name)["conclusion"] = conclusion
                 with self.subTest(name=name, conclusion=conclusion), self.assertRaises(CI.AdmissionError):
                     CI.verify_jobs(pages(changed), run(), "application.yml")
+
+    def test_release_admission_requires_the_actual_browser_matrix(self):
+        workflow = (ROOT / ".github/workflows/application.yml").read_text()
+        browser = re.search(r"(?ms)^  web-browser:\n(.*?)(?=^  [\w-]+:|\Z)", workflow)[1]
+        title = re.search(r"(?m)^    name: (Complete Web browser inventory .+)$", browser)[1]
+        indices = json.loads(re.search(r"(?m)^        shard: (\[[^\n]+\])$", browser)[1])
+        self.assertEqual(indices, list(range(1, len(indices) + 1)))
+        self.assertGreater(len(indices), 1)
+        expected = {title.replace("${{ matrix.shard }}", str(index)) for index in indices}
+        required = {name for name in CI.REQUIRED_JOBS["application.yml"]
+                    if name.startswith("Complete Web browser inventory ")}
+        self.assertEqual(expected, required)
+
+        inventory = jobs("application.yml")
+        CI.verify_jobs(pages(inventory), run(), "application.yml")
+        for name in expected:
+            omitted = [job for job in inventory if job["name"] != name]
+            with self.subTest(name=name, case="missing"), self.assertRaises(CI.AdmissionError):
+                CI.verify_jobs(pages(omitted), run(), "application.yml")
+            failed = [{**job, "conclusion": "failure"} if job["name"] == name else job
+                      for job in inventory]
+            with self.subTest(name=name, case="failure"), self.assertRaises(CI.AdmissionError):
+                CI.verify_jobs(pages(failed), run(), "application.yml")
 
     def test_full_verifier_admits_main_and_checks_exact_main_runs(self):
         def fetch(endpoint):
