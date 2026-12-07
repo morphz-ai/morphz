@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import json
+import tempfile
+import unittest
 from pathlib import Path
-
-import pytest
 
 from benchmarks.harbor.summarize_me08_full89_pair import summarize
 
@@ -57,27 +57,30 @@ def write_arm(root: Path, name: str, rewards: dict[str, int], *, disqualify: str
     return job
 
 
-def test_official_raw_reward_remains_primary(tmp_path: Path) -> None:
-    tasks = {f"task-{index:02d}": 1 for index in range(89)}
-    morphz = write_arm(tmp_path, "morphz", tasks, disqualify="task-00")
-    codex = write_arm(tmp_path, "codex", tasks)
+class SummarizeMe08Full89PairTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    result = summarize(morphz, codex)
+    def test_official_raw_reward_remains_primary(self) -> None:
+        tasks = {f"task-{index:02d}": 1 for index in range(89)}
+        morphz = write_arm(self.root, "morphz", tasks, disqualify="task-00")
+        codex = write_arm(self.root, "codex", tasks)
 
-    assert result["arms"]["morphz"]["passed"] == 89
-    assert result["arms"]["morphz"]["official_score"] == 1.0
-    audit = result["arms"]["morphz"]["secondary_local_integrity_audit"]
-    assert audit["disqualified_trial_count"] == 1
-    assert audit["does_not_override_official_raw_reward"] is True
-    assert result["paired"]["difference"] == 0.0
+        result = summarize(morphz, codex)
 
+        self.assertEqual(result["arms"]["morphz"]["passed"], 89)
+        self.assertEqual(result["arms"]["morphz"]["official_score"], 1.0)
+        audit = result["arms"]["morphz"]["secondary_local_integrity_audit"]
+        self.assertEqual(audit["disqualified_trial_count"], 1)
+        self.assertIs(audit["does_not_override_official_raw_reward"], True)
+        self.assertEqual(result["paired"]["difference"], 0.0)
 
-def test_task_set_mismatch_is_rejected(tmp_path: Path) -> None:
-    morphz_tasks = {f"task-{index:02d}": 1 for index in range(89)}
-    codex_tasks = {f"task-{index:02d}": 1 for index in range(88)}
-    codex_tasks["different-task"] = 1
-    morphz = write_arm(tmp_path, "morphz", morphz_tasks)
-    codex = write_arm(tmp_path, "codex", codex_tasks)
+    def test_task_set_mismatch_is_rejected(self) -> None:
+        morphz_tasks = {f"task-{index:02d}": 1 for index in range(89)}
+        codex_tasks = {f"task-{index:02d}": 1 for index in range(88)}
+        codex_tasks["different-task"] = 1
+        morphz = write_arm(self.root, "morphz", morphz_tasks)
+        codex = write_arm(self.root, "codex", codex_tasks)
 
-    with pytest.raises(RuntimeError, match="task sets differ"):
-        summarize(morphz, codex)
+        with self.assertRaisesRegex(RuntimeError, "task sets differ"):
+            summarize(morphz, codex)

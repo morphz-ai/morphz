@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
@@ -24,14 +25,45 @@ from benchmarks.harbor.run_benchmark import (
     provider_prompt_cache_strategy,
     require_docker_network_capacity,
     require_contextdb_toolchain,
+    require_harness_source,
     runtime_provider_config,
     runtime_provider_model,
     runtime_version,
+    sha256_file,
     verify_contextdb_binary,
 )
 
 
 class ContextDBToolchainTest(unittest.TestCase):
+    def test_bound_harness_source_drift_is_rejected_before_provider_lookup(self) -> None:
+        profile = "dialectical-practice-v0.1"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "candidate.hns"
+            source.write_text("original", encoding="utf-8")
+            harness = {"path": source.name, "source_sha256": sha256_file(source)}
+            lock = {
+                "runtime": {
+                    "git_commit": "a" * 40, "build_git_commit": "a" * 40,
+                    "binary_sha256": "b" * 64, "watcher_sha256": "c" * 64,
+                    "cognitive_store_contract": CONTEXTDB_CONTRACT,
+                },
+                "harness_profiles": {profile: harness},
+            }
+            lockfile = root / "runtime.lock.json"
+            lockfile.write_text(json.dumps(lock), encoding="utf-8")
+            with patch("benchmarks.harbor.run_benchmark.REPO_ROOT", root):
+                self.assertEqual(require_harness_source(lock, profile), harness)
+                source.write_text("modified", encoding="utf-8")
+                from benchmarks.harbor import run_benchmark
+
+                argv = ["run_benchmark", "preflight", "--toolchain-lock", str(lockfile),
+                        "--harness-mode", "bound", "--harness-profile", profile]
+                with patch("sys.argv", argv), patch.object(run_benchmark, "runtime_provider_config") as provider:
+                    with self.assertRaisesRegex(RuntimeError, "mismatched source; no trials started"):
+                        run_benchmark.main()
+                    provider.assert_not_called()
+
     def test_historical_lock_cannot_launch_current_adapter(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "historical"):
             require_contextdb_toolchain(json.loads(LOCK_PATH.read_text(encoding="utf-8")))

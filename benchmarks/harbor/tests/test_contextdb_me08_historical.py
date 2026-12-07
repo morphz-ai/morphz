@@ -114,6 +114,7 @@ class ContextDbMe08HistoricalTest(unittest.TestCase):
                 "terminal_bench": {"task_count": 89},
                 "model": {"physical_model": "gpt-5.6-sol"},
                 "permissions": {"mode": "full_access"},
+                "harness_profiles": {"historical": {"source_sha256": "frozen"}},
             }
             contextdb = runner.build_toolchain_lock(
                 base,
@@ -129,6 +130,8 @@ class ContextDbMe08HistoricalTest(unittest.TestCase):
                 contextdb["runtime"]["binary_sha256"],
                 runner.sha256_file(binary),
             )
+            self.assertNotIn("harness_profiles", contextdb)
+            self.assertIn("historical", base["harness_profiles"])
 
     def test_comparison_flags_failure_on_historically_stable_task(self) -> None:
         tasks = ["task-a", "task-b"]

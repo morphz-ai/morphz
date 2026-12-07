@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -12,6 +13,16 @@ from benchmarks.harbor.harness_intervention_gate import (
 
 
 ROOT = Path(__file__).parents[3]
+REVIEWED_SOURCE_COMMIT = "56099ffd6c41c2009dd07931c1fd186d1bda4116"
+
+
+def _archived_harness(name: str) -> str:
+    # The working sources were upgraded to the current HNS grammar. These
+    # published reviews must keep checking the exact original bytes instead.
+    return subprocess.run(
+        ["git", "show", f"{REVIEWED_SOURCE_COMMIT}:morphz-evals/harnesses/{name}"],
+        cwd=ROOT, capture_output=True, check=True,
+    ).stdout.decode("utf-8")
 
 
 def _review_for(source: str, units: list[dict[str, object]]) -> dict[str, object]:
@@ -41,9 +52,8 @@ def _unit(scope: str, classification: str) -> dict[str, object]:
 
 class HarnessInterventionGateTest(unittest.TestCase):
     def test_closed_v0_4_is_reviewed_but_not_eligible_for_another_model_run(self) -> None:
-        source_path = ROOT / "morphz-evals/harnesses/terminal-task-v0.4.0.hns"
         review_path = ROOT / "benchmarks/harbor/terminal_task_v0_4_intervention_audit.json"
-        source = source_path.read_text(encoding="utf-8")
+        source = _archived_harness("terminal-task-v0.4.0.hns")
         review = json.loads(review_path.read_text(encoding="utf-8"))
 
         report = evaluate_intervention(source, review)
@@ -60,21 +70,25 @@ class HarnessInterventionGateTest(unittest.TestCase):
         self.assertFalse(source_path.exists())
 
     def test_dialectical_practice_arm_passes_the_same_intervention_gate(self) -> None:
-        source_path = (
-            ROOT
-            / "morphz-evals/harnesses/terminal-task-dialectical-practice.hns"
-        )
         review_path = (
             ROOT
             / "benchmarks/harbor/terminal_task_dialectical_practice_intervention_review.json"
         )
 
         report = evaluate_intervention(
-            source_path.read_text(encoding="utf-8"),
+            _archived_harness("terminal-task-dialectical-practice.hns"),
             json.loads(review_path.read_text(encoding="utf-8")),
         )
 
         self.assertTrue(report["eligible_for_model_run"])
+
+    def test_updated_hns_source_cannot_borrow_an_archived_review(self) -> None:
+        name = "terminal-task-dialectical-practice.hns"
+        source = (ROOT / "morphz-evals/harnesses" / name).read_text(encoding="utf-8")
+        review_path = ROOT / "benchmarks/harbor/terminal_task_dialectical_practice_intervention_review.json"
+        review = json.loads(review_path.read_text(encoding="utf-8"))
+        with self.assertRaisesRegex(InterventionReviewError, "source digest does not match review"):
+            evaluate_intervention(source, review)
 
     def test_small_optional_state_candidate_can_pass_the_static_gate(self) -> None:
         source = """(manifest

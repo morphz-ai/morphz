@@ -226,6 +226,17 @@ def selected_harness(lock: dict[str, object], profile: str) -> dict[str, object]
     return harness
 
 
+def require_harness_source(lock: dict[str, object], profile: str) -> dict[str, object]:
+    harness = selected_harness(lock, profile)
+    path = harness.get("path")
+    if not isinstance(path, str) or not path:
+        raise RuntimeError(f"Frozen Harness profile {profile} does not name a source file")
+    source = REPO_ROOT / path
+    if not source.is_file() or sha256_file(source) != harness.get("source_sha256"):
+        raise RuntimeError(f"Frozen Harness profile {profile} has a missing or mismatched source; no trials started")
+    return harness
+
+
 def resolve_minim4_proxy_credential(host: str) -> str:
     if host != "mini-m4.local":
         raise RuntimeError(f"No benchmark credential helper is defined for provider host `{host}`")
@@ -810,6 +821,11 @@ def main() -> int:
         raise RuntimeError(f"Toolchain lock does not exist: {toolchain_lock}")
     lock = json.loads(toolchain_lock.read_text(encoding="utf-8"))
     require_contextdb_toolchain(lock)
+    harness: dict[str, object] | None = None
+    if args.harness_mode == "bound":
+        if args.harness_profile is None:
+            raise RuntimeError("--harness-mode bound requires --harness-profile")
+        harness = require_harness_source(lock, args.harness_profile)
     base_url, protocol, credential = runtime_provider_config(lock)
     provider_model = runtime_provider_model(lock)
     if protocol != "openai-responses":
@@ -830,11 +846,6 @@ def main() -> int:
         return 0
     if args.dataset_path is not None and not args.dataset_path.is_dir():
         raise RuntimeError(f"Local Terminal-Bench task directory is missing: {args.dataset_path}")
-    harness: dict[str, object] | None = None
-    if args.harness_mode == "bound":
-        if args.harness_profile is None:
-            raise RuntimeError("--harness-mode bound requires --harness-profile")
-        harness = selected_harness(lock, args.harness_profile)
     command = harbor_command(args, lock)
     expected_trial_count, expected_tasks = expected_job_shape(args, lock)
     count_error = expected_trial_count_error(args, expected_trial_count)

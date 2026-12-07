@@ -58,5 +58,8 @@ CLIProxyAPI 订阅路由、云节点和 Terminal-Bench 2.1 digest。
 3. `validate`、专用单元测试、格式检查和 diff-check 全部通过；
 4. 云节点没有残留的正式 benchmark 容器或 launcher。
 
-云端入口为 `benchmarks/harbor/run_me08_current_cloud.sh`。入口仅在进程内读取服务器现有
-CLIProxyAPI 的第一个 `api-keys`，不打印该值，也不把它写入实验产物或 systemd unit 环境。
+v4 复现须使用冻结 v4 协议的提交 `37cd2f00` 和当时的二进制。
+旧云端包装脚本 `benchmarks/harbor/run_me08_current_cloud.sh` 已退出当前分支，
+可在保留它的历史提交 `09477921` 中查阅。
+后续 v6 论文运行的准确启动提交记录在其冻结 `launcher_manifest.json` 中，可用
+`python3 -m benchmarks.harbor.run_me08_postfix_all89_morphz validate` 只读核对。

@@ -184,6 +184,18 @@ export paths above). Service wrappers can set `MORPHZ_HARBOR_TOOLCHAIN_LOCK`
 in their environment. Frozen historical runners must use their original
 checkout; a new lock does not convert their old results to ContextDB.
 
+The archived ME-08 v6 paper run can be checked without running any model:
+`python3 -m benchmarks.harbor.run_me08_postfix_all89_morphz validate`.
+The validator compares the original Git inputs at `09477921` to the SHA-256
+values in the preserved launch manifest. Use that exact checkout and its
+original binaries to replay v6, not the current ContextDB launcher.
+The historical Harness intervention reviews likewise bind their saved source
+at `56099ffd`, not today's HNS files. Use a checkout with those commits for the
+archive checks; shallow or source-only snapshots cannot verify them.
+New ContextDB locks do not inherit historical Harness profiles. A bound run
+requires its own reviewed lock entry with a matching source digest; the
+launcher rejects a mismatch before looking up provider credentials.
+
 ## Gates and runs
 
 The launcher reuses the existing host Morphz `custom` provider and credential

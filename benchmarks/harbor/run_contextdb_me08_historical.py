@@ -291,6 +291,9 @@ def build_toolchain_lock(
     watcher: Path,
 ) -> dict[str, Any]:
     lock = json.loads(json.dumps(base))
+    # The archived baseline's Harness reviews and artifacts bind its original
+    # source and Runtime. A new Runtime lock does not confer that approval.
+    lock.pop("harness_profiles", None)
     lock["runtime"] = {
         "git_tag": f"contextdb-final-{commit[:12]}",
         "git_commit": commit,
