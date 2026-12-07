@@ -1,4 +1,3 @@
-import { z } from "zod";
 import {
   DomainError,
   isContentArtifact,
@@ -6,18 +5,9 @@ import {
   type Workspace,
 } from "./model.js";
 import type { ScriptProduction } from "./script-studio.js";
+import type { ContentRef } from "./content-ref.js";
 
-export const contentRefSchema = z
-  .object({
-    kind: z.enum(["artifact", "script"]),
-    id: z
-      .string()
-      .min(1)
-      .max(100)
-      .regex(/^[a-zA-Z0-9_-]+$/),
-  })
-  .strict();
-export type ContentRef = z.infer<typeof contentRefSchema>;
+export { contentRefSchema, type ContentRef } from "./content-ref.js";
 export type ContentEntry =
   | { kind: "artifact"; value: Artifact }
   | { kind: "script"; value: ScriptProduction };

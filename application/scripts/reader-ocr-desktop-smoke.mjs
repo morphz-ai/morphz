@@ -436,6 +436,19 @@ try {
   );
   console.log(JSON.stringify(report));
 } catch (error) {
+  const pdfRendering = await page?.evaluate(() => {
+    const book = document.querySelector(".reading-app");
+    return book && {
+      pages: [...book.querySelectorAll(".pdf-page")].slice(0, 5).map((page) => ({
+        busy: page.getAttribute("aria-busy"),
+        width: page.getBoundingClientRect().width,
+        canvasWidth: page.querySelector("canvas")?.width,
+        textRuns: page.querySelector(".pdf-text-layer")?.childElementCount,
+      })),
+      states: [...book.querySelectorAll("[role=alert], [role=status]")]
+        .slice(0, 8).map((state) => state.textContent?.slice(0, 180)),
+    };
+  }).catch(() => undefined);
   await page
     ?.screenshot({ path: join(fixture, "ocr-failure.png") })
     .catch(() => {});
@@ -448,6 +461,7 @@ try {
         phaseElapsedMilliseconds: Date.now() - phaseStarted,
         elapsedMilliseconds: Date.now() - fixtureStarted,
         phaseTimings,
+        pdfRendering,
       },
       null,
       2,

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { contentRefSchema } from "./content.js";
+import { contentRefSchema } from "./content-ref.js";
 import { scriptLocationSchema } from "./script-delivery.js";
 import {
   scriptGenerationSchema,
