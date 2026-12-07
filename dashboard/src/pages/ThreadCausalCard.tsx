@@ -15,6 +15,7 @@ import type {
   ThreadRecord,
 } from '../scheduler/types'
 import { formatTime, shortId, statusLabel, summarizeToolCall, threadKindLabel } from '../app/presentation'
+import { threadJobCount } from '../scheduler/model'
 import { canSteerThread, threadAssignment } from '../app/steering'
 import { copyTextToClipboard } from '../utils/clipboard'
 import { currentQuestion } from '../app/userInput'
@@ -314,7 +315,7 @@ export function ThreadCausalCard({
             {thread.supervision.thread_group_id ? ` · ${t('work.causal.group')} ${shortId(thread.supervision.thread_group_id, 18)}` : ''}
           </small>
         </div>
-        <span className="causal-counts">{snapshot.activations.length}A · {snapshot.activations.reduce((sum, item) => sum + item.jobs.length, 0)}J</span>
+        <span className="causal-counts">{snapshot.activations.length}A · {threadJobCount(snapshot)}J</span>
         <em>{statusLabel(thread.delivery_status, t)}</em>
         <ChevronDown size={14} />
       </summary>

@@ -13,6 +13,7 @@ export interface PresentedToolCall {
   arguments: string
   arguments_chars?: number
   truncated?: boolean
+  targetIds?: string[]
 }
 
 export type ConversationEventKind = 'user' | 'agent' | 'coordination' | 'background' | 'progress' | 'reasoning' | 'system'
@@ -263,12 +264,24 @@ export function assistantToolCalls(payload: Record<string, unknown>): PresentedT
     const name = typeof nameValue === 'string' ? nameValue.trim() : ''
     if (!id || !name || seen.has(id)) continue
     seen.add(id)
+    const rawTargetIds = [
+      call.source_target_id,
+      call.destination_target_id,
+      ...(Array.isArray(call.target_ids) ? call.target_ids : []),
+      call.target_id,
+      call.execution_target_id,
+    ]
+      .filter((item): item is string => typeof item === 'string')
+      .map(item => item.trim())
+      .filter(item => item.length > 0 && item !== 'target-default')
+    const targetIds = rawTargetIds.length > 0 ? [...new Set(rawTargetIds)] : undefined
     calls.push({
       id,
       name,
       arguments: typeof argumentsValue === 'string' ? argumentsValue : '{}',
       arguments_chars: typeof call.arguments_chars === 'number' ? call.arguments_chars : undefined,
       truncated: typeof call.truncated === 'boolean' ? call.truncated : undefined,
+      ...(targetIds ? { targetIds } : {}),
     })
   }
   if (rejectedContextTxCallIds(payload).length === 0) return calls

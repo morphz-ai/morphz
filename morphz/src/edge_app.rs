@@ -47,6 +47,7 @@ pub struct BootstrapEdgeNodeOptions {
     pub workspace: PathBuf,
     pub workers: usize,
     pub full_access: bool,
+    pub lock_workspace: bool,
     pub credential_path: PathBuf,
     pub receipt_path: PathBuf,
 }
@@ -61,6 +62,8 @@ pub struct EdgeBootstrapReceipt {
     pub workspace: PathBuf,
     pub workers: usize,
     pub full_access: bool,
+    #[serde(default)]
+    pub lock_workspace: bool,
     pub credential_path: PathBuf,
 }
 
@@ -71,12 +74,13 @@ pub struct EdgeNodeStatus {
     pub credential_path: PathBuf,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RunEdgeNodeOptions {
     pub credential_path: PathBuf,
     pub target_id: Option<String>,
     pub target_name: Option<String>,
     pub workers: Option<usize>,
+    pub lock_workspace: bool,
 }
 
 pub struct RunningEdgeNode {
@@ -190,6 +194,7 @@ pub async fn bootstrap_edge_node(
         workspace,
         workers: options.workers.max(1),
         full_access: options.full_access,
+        lock_workspace: options.lock_workspace,
         credential_path: options.credential_path,
     };
     save_edge_bootstrap_receipt(&options.receipt_path, &receipt)?;
@@ -380,6 +385,7 @@ pub async fn start_edge_node(
             EdgeWorkerConfig {
                 worker_id: format!("{}-{}-{index}", credentials.node_id, std::process::id()),
                 lease_seconds: app_config.edge_execution.default_command_lease.as_secs(),
+                lock_workspace: options.lock_workspace,
                 ..Default::default()
             },
         );
@@ -402,7 +408,13 @@ pub async fn build_standalone_edge_runtime(
 ) -> Result<(MorphzRuntime, AppConfig), EdgeNodeError> {
     let state_dir = standalone_edge_state_dir()?;
     std::fs::create_dir_all(&state_dir)?;
-    let config = standalone_edge_config(source, &state_dir, protected_paths);
+    let mut config = standalone_edge_config(source, &state_dir, protected_paths);
+    let artifact_dir = PathBuf::from(&config.background_task.artifact_dir);
+    std::fs::create_dir_all(&artifact_dir)?;
+    let artifact_dir_text = artifact_dir.to_string_lossy().into_owned();
+    if !config.permissions.read_roots.contains(&artifact_dir_text) {
+        config.permissions.read_roots.push(artifact_dir_text);
+    }
     let runtime = MorphzRuntime::builder(config.clone(), Arc::new(EdgeOfflineClient))
         .identity(RuntimeIdentity {
             agent_id: "morphz-edge".to_string(),
@@ -410,9 +422,23 @@ pub async fn build_standalone_edge_runtime(
             principal_id: "morphz-edge-local".to_string(),
         })
         .database_path(config.storage.sqlite.path.clone())
+        .approval_provider(Arc::new(EdgeFailFastApprovalProvider))
         .build()
         .await?;
     Ok((runtime, config))
+}
+
+pub fn standalone_edge_artifact_dir(state_dir: &Path) -> PathBuf {
+    let dir_name = state_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("{name}-artifacts"))
+        .unwrap_or_else(|| "morphz-edge-artifacts".to_string());
+    match state_dir.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        Some(parent) => parent.join(&dir_name),
+        None => std::env::temp_dir().join(&dir_name),
+    }
 }
 
 pub fn standalone_edge_config(
@@ -425,9 +451,16 @@ pub fn standalone_edge_config(
     config.storage.sqlite.path = state_dir.join("runtime.db").to_string_lossy().into_owned();
     config.permissions = source.permissions.clone();
     config.permissions.auto_review_model = None;
+    if config.permissions.reviewer == crate::permission::ReviewerKind::AutoReview {
+        config.permissions.reviewer = crate::permission::ReviewerKind::User;
+    }
+    if config.permissions.mode == crate::permission::PermissionMode::AutoReview {
+        config.permissions.mode = crate::permission::PermissionMode::RequestApproval;
+    }
     config.background_task = source.background_task.clone();
-    config.background_task.artifact_dir =
-        state_dir.join("artifacts").to_string_lossy().into_owned();
+    config.background_task.artifact_dir = standalone_edge_artifact_dir(state_dir)
+        .to_string_lossy()
+        .into_owned();
     config.edge_execution = source.edge_execution.clone();
     config.managed_ssh = source.managed_ssh.clone();
     for path in protected_paths
@@ -472,7 +505,22 @@ fn edge_advertisement_metadata() -> serde_json::Value {
     })
 }
 
-struct EdgeOfflineClient;
+pub(crate) struct EdgeFailFastApprovalProvider;
+
+#[async_trait::async_trait]
+impl crate::approval::ApprovalProvider for EdgeFailFastApprovalProvider {
+    async fn review(
+        &self,
+        _request: &crate::approval::ApprovalRequest,
+    ) -> Result<crate::approval::ApprovalDecision, Box<dyn std::error::Error + Send + Sync>> {
+        Err(
+            "morphz-edge is headless; permission review must be escalated to the control plane"
+                .into(),
+        )
+    }
+}
+
+pub(crate) struct EdgeOfflineClient;
 
 #[async_trait::async_trait]
 impl Client for EdgeOfflineClient {
@@ -555,6 +603,20 @@ mod tests {
             .permissions
             .protected_paths
             .contains(&protected.to_string_lossy().into_owned()));
+        assert!(config
+            .permissions
+            .protected_paths
+            .contains(&directory.path().to_string_lossy().into_owned()));
+        let expected_artifact_dir = standalone_edge_artifact_dir(directory.path());
+        assert_eq!(
+            PathBuf::from(&config.background_task.artifact_dir),
+            expected_artifact_dir
+        );
+        assert!(
+            !expected_artifact_dir.starts_with(directory.path()),
+            "Edge exec archive directory must stay outside protected state_dir: {}",
+            expected_artifact_dir.display()
+        );
     }
 
     #[test]
@@ -570,6 +632,7 @@ mod tests {
             workspace: directory.path().to_path_buf(),
             workers: 4,
             full_access: false,
+            lock_workspace: false,
             credential_path: directory.path().join("credentials.json"),
         };
 
@@ -609,6 +672,7 @@ mod tests {
                 workspace: workspace.clone(),
                 workers: 3,
                 full_access: false,
+                lock_workspace: false,
                 credential_path: credential_path.clone(),
                 receipt_path: receipt_path.clone(),
             },
@@ -633,6 +697,7 @@ mod tests {
                 workspace: receipt.workspace,
                 workers: 1,
                 full_access: false,
+                lock_workspace: false,
                 credential_path,
                 receipt_path: directory.path().join("bootstrap-receipt.json"),
             },
@@ -642,5 +707,55 @@ mod tests {
         assert!(replay.to_string().contains("already has an Edge identity"));
         assert_eq!(codes.lock().await.len(), 1);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn standalone_edge_runtime_normalizes_auto_review_and_fails_fast() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let mut config = AppConfig::default();
+        config.permissions.mode = crate::permission::PermissionMode::AutoReview;
+        config.permissions.workspace_root = workspace.to_string_lossy().into_owned();
+        let state_dir = directory.path().join("edge-state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let edge_config = standalone_edge_config(&config, &state_dir, std::iter::empty::<PathBuf>());
+
+        let runtime = MorphzRuntime::builder(edge_config.clone(), Arc::new(EdgeOfflineClient))
+            .database_path(edge_config.storage.sqlite.path.clone())
+            .approval_provider(Arc::new(EdgeFailFastApprovalProvider))
+            .build()
+            .await
+            .unwrap();
+        let profile = &runtime.config().permissions;
+        assert_eq!(profile.mode, crate::permission::PermissionMode::RequestApproval);
+        assert_eq!(profile.reviewer, crate::permission::ReviewerKind::User);
+
+        let request = crate::approval::ApprovalRequest {
+            approval_id: "edge-auto-review-test".to_string(),
+            context_id: "ctx-1".to_string(),
+            session_id: "sess-1".to_string(),
+            attempt_id: "attempt-1".to_string(),
+            thread_id: "thread-1".to_string(),
+            root_turn_id: "turn-1".to_string(),
+            trigger_event_id: "evt-1".to_string(),
+            trigger_sequence: 1,
+            model_alias: None,
+            action: crate::approval::ApprovalAction::Shell {
+                command: "ls".to_string(),
+                cwd: workspace,
+            },
+            requested: crate::approval::CapabilityDelta::default(),
+            justification: "test fail-fast".to_string(),
+            lease_offer: None,
+        };
+        let err = runtime
+            .review_edge_tool_permission(&request)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("control plane"),
+            "unexpected error: {err}"
+        );
     }
 }

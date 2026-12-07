@@ -1073,6 +1073,7 @@
     "historyHint": "Scroll up to load {{count}} earlier messages",
     "historyMore": "Load earlier chat history",
     "historyLoading": "Loading earlier chat history…",
+    "jumpToLatest": "Jump to latest",
     "steeringDraft": "Draft preserved · continuing with new input (not final)",
     "search": {
       "placeholder": "Search chat history…",
@@ -1116,6 +1117,7 @@
     "threadJobs_one": "{{count}} Execution Job",
     "threadJobs_other": "{{count}} Execution Jobs",
     "threadToolChain": "Tool call chain",
+    "threadToolChainLoading": "Loading Execution Jobs…",
     "threadToolChainEmpty": "The Thread exists but has not produced a tool call yet.",
     "threadToolChainHint": "Open the complete causal chain",
     "toolCalls": {
@@ -1542,6 +1544,9 @@
     "send": "Send",
     "inputAriaLabel": "Message input",
     "cancelTitle": "Cancel current Session execution",
+    "controlsToggle": "Controls",
+    "controlsExpand": "Show permission, target and model controls",
+    "controlsCollapse": "Hide permission, target and model controls",
     "modes": {
       "menu": "Choose how to send",
       "defaultHint": "Send with the configured default behavior",

@@ -27,17 +27,26 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 
 use crate::approval::{
-    ApprovalAction, ApprovalScope, CapabilityDelta, CAPABILITY_LEASE_OBJECTIVE_REQUEST_KEY,
+    ApprovalAction, ApprovalDecision, ApprovalRequest, ApprovalScope, CapabilityDelta,
+    CAPABILITY_LEASE_OBJECTIVE_REQUEST_KEY,
 };
+use crate::approval_authority::stable_approval_identity;
 use crate::config::ManagedSshTargetConfig;
+use crate::event::InMemoryEventBus;
 use crate::llm::ToolDefinition;
 use crate::memory::{
-    EdgeCommandStatus, EdgeExecutionStore, ExecutionJobMutation, ExecutionJobRecord,
-    ExecutionJobStatus, ExecutionJobStore, ExecutionJobTerminal, ExecutionRetrySafety,
+    ApprovalMutation, ApprovalStatus, EdgeCommandMutation, EdgeCommandRecord, EdgeCommandStatus,
+    EdgeExecutionStore, ExecutionJobMutation, ExecutionJobRecord, ExecutionJobStatus,
+    ExecutionJobStore, ExecutionJobTerminal, ExecutionRetrySafety,
     ExecutionTargetAuthorizationStore, ExecutionTargetFilter, ExecutionTargetKind,
     ExecutionTargetRecord, ExecutionTargetRegistration, ExecutionTargetStatus,
-    ExecutionTargetStore, NewEdgeCommand, NewExecutionJob,
+    ExecutionTargetStore, NewApprovalRequest, NewEdgeCommand, NewExecutionJob, RuntimeStore,
 };
+pub use crate::memory::{
+    EDGE_APPROVAL_WAIT_CLAIMED_BY, EDGE_EXECUTION_AUTHORITY_KEY,
+    EDGE_PENDING_APPROVAL_ESCALATION_KEY,
+};
+use crate::permission::{ApprovalPolicy, ApprovalRequirement, DurableApprovalGrant, PermissionMode, ReviewerKind};
 use crate::tool::{
     Tool, ToolExecutionClass, ToolExecutionResult, ToolExecutionRouting, CURRENT_PRINCIPAL_ID,
 };
@@ -1738,7 +1747,7 @@ pub fn remote_target_approval_requirement(
         .map(std::path::PathBuf::from);
     let mut requested = CapabilityDelta::default();
     match tool_name {
-        "read" | "list_files" | "search" => {
+        "read" | "list_files" | "search" | "list_skills" => {
             if let Some(path) = path.clone() {
                 requested.read_roots.push(path);
             }
@@ -1996,7 +2005,694 @@ impl ExecutionTargetBackend for InProcessLocalBackend {
             )
             .into());
         }
-        tool.execute_result(arguments).await
+        crate::tool::CURRENT_EXECUTION_TARGET_ID
+            .scope(Some(context.target.id.clone()), tool.execute_result(arguments))
+            .await
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EdgeExecutionAuthority {
+    pub permission_mode: PermissionMode,
+    pub full_access: bool,
+    pub policy_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_grant: Option<DurableApprovalGrant>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EdgeApprovalEscalation {
+    pub requirement: ApprovalRequirement,
+    pub edge_policy_digest: String,
+    pub workspace_root: String,
+    pub escalated_at: chrono::DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EdgeEscalationResolution {
+    Requeued,
+    Cancelled(String),
+}
+
+#[derive(Clone)]
+pub struct EdgeApprovalCoordinator {
+    services: crate::orchestrator::orchestrator::DurableApprovalServices,
+    store: Arc<dyn RuntimeStore>,
+    bus: Arc<InMemoryEventBus>,
+    job_lease_secs: i64,
+}
+
+impl EdgeApprovalCoordinator {
+    pub fn new(
+        services: crate::orchestrator::orchestrator::DurableApprovalServices,
+        store: Arc<dyn RuntimeStore>,
+        bus: Arc<InMemoryEventBus>,
+        job_lease_secs: u64,
+    ) -> Self {
+        Self {
+            services,
+            store,
+            bus,
+            job_lease_secs: i64::try_from(job_lease_secs.max(1)).unwrap_or(120),
+        }
+    }
+
+    pub fn current_authority(
+        &self,
+        session_id: &str,
+        approval_grant: Option<DurableApprovalGrant>,
+    ) -> EdgeExecutionAuthority {
+        let (permission_mode, full_access, policy_digest) =
+            crate::tool::CURRENT_SESSION_ID.sync_scope(session_id.to_string(), || {
+                let profile = self.services.broker.profile();
+                (
+                    profile.effective_mode(),
+                    profile.full_access(),
+                    self.services.broker.policy_digest(),
+                )
+            });
+        EdgeExecutionAuthority {
+            permission_mode,
+            full_access,
+            policy_digest,
+            approval_grant,
+        }
+    }
+
+    fn job_lease_expiry(&self) -> chrono::DateTime<Utc> {
+        Utc::now() + chrono::Duration::seconds(self.job_lease_secs)
+    }
+
+    async fn requeue_waiting_command(
+        &self,
+        job_id: &str,
+        initial_revision: u64,
+        authority: EdgeExecutionAuthority,
+    ) -> Result<(), TargetExecutionError> {
+        let authority_value = serde_json::to_value(authority)?;
+        let mut expected_revision = initial_revision;
+        for _ in 0..4 {
+            match self
+                .store
+                .requeue_edge_command_with_authority(
+                    job_id,
+                    expected_revision,
+                    authority_value.clone(),
+                )
+                .await?
+            {
+                EdgeCommandMutation::Updated(_) => return Ok(()),
+                EdgeCommandMutation::Conflict { current }
+                    if current.status == EdgeCommandStatus::Queued =>
+                {
+                    return Ok(());
+                }
+                EdgeCommandMutation::Conflict { current }
+                    if current.claimed_by.as_deref() == Some(EDGE_APPROVAL_WAIT_CLAIMED_BY) =>
+                {
+                    expected_revision = current.revision;
+                }
+                EdgeCommandMutation::Conflict { current } => {
+                    return Err(format!(
+                        "Edge Command '{}' left approval wait unexpectedly (r{} / {:?})",
+                        current.job_id, current.revision, current.status
+                    )
+                    .into());
+                }
+                EdgeCommandMutation::NotFound => {
+                    return Err(format!("Edge Command '{}' disappeared during requeue", job_id).into());
+                }
+            }
+        }
+        Err(format!("Edge Command '{}' remained in revision contention during requeue", job_id).into())
+    }
+
+    async fn cancel_waiting_command(
+        &self,
+        job_id: &str,
+        initial_revision: u64,
+        reason: &str,
+    ) -> Result<(), TargetExecutionError> {
+        let mut expected_revision = initial_revision;
+        for _ in 0..4 {
+            match self
+                .store
+                .cancel_waiting_edge_command(job_id, expected_revision, reason.to_string())
+                .await?
+            {
+                EdgeCommandMutation::Updated(_) => return Ok(()),
+                EdgeCommandMutation::Conflict { current }
+                    if current.status == EdgeCommandStatus::Cancelled =>
+                {
+                    return Ok(());
+                }
+                EdgeCommandMutation::Conflict { current }
+                    if current.claimed_by.as_deref() == Some(EDGE_APPROVAL_WAIT_CLAIMED_BY) =>
+                {
+                    expected_revision = current.revision;
+                }
+                EdgeCommandMutation::Conflict { current } => {
+                    return Err(format!(
+                        "Edge Command '{}' left approval wait unexpectedly during cancel (r{} / {:?})",
+                        current.job_id, current.revision, current.status
+                    )
+                    .into());
+                }
+                EdgeCommandMutation::NotFound => {
+                    return Err(format!("Edge Command '{}' disappeared during cancel", job_id).into());
+                }
+            }
+        }
+        Err(format!("Edge Command '{}' remained in revision contention during cancel", job_id).into())
+    }
+
+    async fn restore_claim_if_waiting(
+        &self,
+        job_id: &str,
+        worker_id: &str,
+        claim_token: &str,
+    ) -> Result<(), TargetExecutionError> {
+        let Some(latest_job) = self.store.get_execution_job(job_id).await? else {
+            return Err(format!("Execution Job '{}' disappeared while restoring claim", job_id).into());
+        };
+        if latest_job.status == ExecutionJobStatus::WaitingApproval {
+            match self
+                .services
+                .execution_approvals
+                .restore_waiting_job_claim(
+                    &latest_job.id,
+                    latest_job.revision,
+                    worker_id,
+                    claim_token,
+                    self.job_lease_expiry(),
+                )
+                .await?
+            {
+                ExecutionJobMutation::Updated(_) | ExecutionJobMutation::Existing(_) => {}
+                ExecutionJobMutation::Conflict { current }
+                | ExecutionJobMutation::Rejected { current, .. } => {
+                    if !(current.status == ExecutionJobStatus::Running
+                        && current.claim_token.as_deref() == Some(claim_token))
+                    {
+                        return Err(format!(
+                            "Could not restore claim on Execution Job '{}' (r{} / {:?})",
+                            current.id, current.revision, current.status
+                        )
+                        .into());
+                    }
+                }
+                ExecutionJobMutation::NotFound => {
+                    return Err(format!("Execution Job '{}' disappeared during restore", job_id).into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn resolve_escalation(
+        &self,
+        context: &TargetExecutionContext,
+        command: &EdgeCommandRecord,
+        escalation: EdgeApprovalEscalation,
+    ) -> Result<EdgeEscalationResolution, TargetExecutionError> {
+        crate::tool::CURRENT_SESSION_ID
+            .scope(
+                context.job.session_id.clone(),
+                self.resolve_escalation_scoped(context, command, escalation),
+            )
+            .await
+    }
+
+    async fn resolve_escalation_scoped(
+        &self,
+        context: &TargetExecutionContext,
+        command: &EdgeCommandRecord,
+        escalation: EdgeApprovalEscalation,
+    ) -> Result<EdgeEscalationResolution, TargetExecutionError> {
+        let Some(latest_job) = self.store.get_execution_job(&context.job.id).await? else {
+            let reason = "Execution Job disappeared during control-plane approval".to_string();
+            let _ = self
+                .cancel_waiting_command(&command.job_id, command.revision, &reason)
+                .await;
+            return Ok(EdgeEscalationResolution::Cancelled(reason));
+        };
+        if latest_job.status.is_terminal() || latest_job.cancel_requested_at.is_some() {
+            let reason = latest_job
+                .cancel_reason
+                .clone()
+                .unwrap_or_else(|| "Execution Job was cancelled before approval completed".to_string());
+            self.cancel_waiting_command(&command.job_id, command.revision, &reason)
+                .await?;
+            return Ok(EdgeEscalationResolution::Cancelled(reason));
+        }
+
+        let live_profile = self.services.broker.profile();
+        if live_profile.full_access() {
+            self.requeue_waiting_command(
+                &command.job_id,
+                command.revision,
+                self.current_authority(&context.job.session_id, None),
+            )
+            .await?;
+            return Ok(EdgeEscalationResolution::Requeued);
+        }
+        if live_profile.approval_policy == ApprovalPolicy::Never
+            || live_profile.reviewer == ReviewerKind::Deny
+        {
+            let reason = "Control-plane permission Profile forbids capability expansion".to_string();
+            self.cancel_waiting_command(&command.job_id, command.revision, &reason)
+                .await?;
+            return Ok(EdgeEscalationResolution::Cancelled(reason));
+        }
+
+        let thread = self
+            .store
+            .get_thread(&latest_job.thread_id)
+            .await?
+            .ok_or_else(|| format!("Thread '{}' disappeared during Edge approval", latest_job.thread_id))?;
+        let activation = self
+            .store
+            .get_thread_activation(&latest_job.activation_id)
+            .await?
+            .ok_or_else(|| {
+                format!(
+                    "Thread Activation '{}' disappeared during Edge approval",
+                    latest_job.activation_id
+                )
+            })?;
+        let objective_scope_id = crate::orchestrator::orchestrator::active_objective_scope_id(
+            Some(self.store.as_ref()),
+            &thread,
+        )
+        .await?;
+
+        if let Some(principal_id) = latest_job.initiating_principal_id.as_deref() {
+            if let Some(grant) = crate::orchestrator::orchestrator::covering_capability_lease_grant(
+                &self.services,
+                &escalation.requirement,
+                principal_id,
+                &thread,
+                objective_scope_id.as_deref(),
+                &context.target,
+            )
+            .await?
+            {
+                self.requeue_waiting_command(
+                    &command.job_id,
+                    command.revision,
+                    self.current_authority(&context.job.session_id, Some(grant)),
+                )
+                .await?;
+                return Ok(EdgeEscalationResolution::Requeued);
+            }
+        }
+
+        let original_worker_id = latest_job
+            .claimed_by
+            .clone()
+            .unwrap_or_else(|| "runtime".to_string());
+        let original_claim_token = latest_job
+            .claim_token
+            .clone()
+            .ok_or("Running Edge Execution Job is missing its claim token for approval park")?;
+
+        let action = serde_json::to_value(&escalation.requirement.action)?;
+        let requested = serde_json::to_value(&escalation.requirement.requested)?;
+        let lease_offer = crate::orchestrator::orchestrator::build_capability_lease_offer(
+            &self.services,
+            &escalation.requirement,
+            latest_job.initiating_principal_id.as_deref(),
+            true,
+            &latest_job.agent_id,
+            &thread,
+            objective_scope_id.as_deref(),
+            &latest_job.target_id,
+            &context.target.policy_digest,
+        );
+        let identity = stable_approval_identity(
+            &latest_job.id,
+            &action,
+            &requested,
+            &self.services.broker.policy_digest(),
+        )?;
+        let new_approval = NewApprovalRequest {
+            id: identity.approval_id,
+            job_id: latest_job.id.clone(),
+            request_digest: identity.request_digest,
+            policy_digest: identity.policy_digest,
+            action,
+            requested,
+            justification: escalation.requirement.justification.clone(),
+            pending_status: self.services.broker.pending_approval_status(),
+        };
+        let raw_event = crate::orchestrator::orchestrator::build_approval_request_event(
+            crate::orchestrator::orchestrator::ApprovalRequestEventMeta {
+                job_id: &latest_job.id,
+                activation_id: &latest_job.activation_id,
+                thread_id: &latest_job.thread_id,
+                context_id: &latest_job.context_id,
+                session_id: &latest_job.session_id,
+                tool_call_id: &latest_job.tool_call_id,
+                tool_name: &latest_job.tool_name,
+                target_id: &latest_job.target_id,
+                request: &latest_job.request,
+                attempt_id: &latest_job.activation_id,
+                root_turn_id: &activation.root_turn_id,
+                trigger_event_id: &activation.trigger_event_id,
+                trigger_sequence: activation.trigger_sequence,
+                initiating_principal_id: latest_job.initiating_principal_id.as_deref(),
+            },
+            &new_approval,
+        );
+        let request_event =
+            crate::orchestrator::orchestrator::restore_approval_request_event(
+                self.store.as_ref(),
+                raw_event,
+            )
+            .await?;
+
+        let (mut job, mut approval, created) =
+            crate::orchestrator::orchestrator::execution_approval_records(
+                self.services
+                    .execution_approvals
+                    .park_running_job_for_edge_approval(
+                        &latest_job.id,
+                        &original_claim_token,
+                        new_approval,
+                        &request_event,
+                    )
+                    .await?,
+                "park Edge job for control-plane approval",
+            )?;
+        if created || approval.status.is_pending() {
+            self.bus.dispatch_persisted(request_event).await?;
+        }
+
+        if approval.status.is_pending() {
+            let review_request = ApprovalRequest {
+                approval_id: approval.id.clone(),
+                context_id: job.context_id.clone(),
+                session_id: job.session_id.clone(),
+                attempt_id: job.activation_id.clone(),
+                thread_id: job.thread_id.clone(),
+                root_turn_id: activation.root_turn_id.clone(),
+                trigger_event_id: activation.trigger_event_id.clone(),
+                trigger_sequence: activation.trigger_sequence,
+                model_alias: activation.model_alias.clone(),
+                action: escalation.requirement.action.clone(),
+                requested: escalation.requirement.requested.clone(),
+                justification: escalation.requirement.justification.clone(),
+                lease_offer: lease_offer.clone(),
+            };
+            let mut decision = None;
+            if approval.status == ApprovalStatus::PendingAuto {
+                let escalation_reason =
+                    match self.services.broker.review_automatic(&review_request).await {
+                        Ok(ApprovalDecision::AskHuman { rationale, .. }) => Some(format!(
+                            "automatic reviewer requested human review: {rationale}"
+                        )),
+                        Ok(reviewed) => {
+                            decision = Some(reviewed);
+                            None
+                        }
+                        Err(error) => {
+                            Some(format!("automatic reviewer could not complete: {error}"))
+                        }
+                    };
+                if let Some(reason) = escalation_reason {
+                    tracing::warn!(
+                        approval_id = %approval.id,
+                        job_id = %job.id,
+                        reason,
+                        event_code = "runtime.edge.approval.auto_review_escalated",
+                        "Control-plane automatic approval review for Edge job escalated to human review"
+                    );
+                    let commit = self
+                        .services
+                        .approvals
+                        .commit_approval_escalation_to_human(&approval.id, approval.revision, &reason)
+                        .await?;
+                    approval = match commit.mutation {
+                        ApprovalMutation::Updated(record)
+                        | ApprovalMutation::Existing(record)
+                        | ApprovalMutation::Conflict { current: record, .. }
+                        | ApprovalMutation::Rejected { current: record, .. } => record,
+                        ApprovalMutation::NotFound => {
+                            return Err(format!(
+                                "Approval '{}' disappeared while escalating Edge review to human",
+                                approval.id
+                            )
+                            .into());
+                        }
+                        ApprovalMutation::Created(_) => {
+                            return Err(
+                                "Approval escalation unexpectedly created a new authority".into(),
+                            );
+                        }
+                    };
+                    if commit.event_created {
+                        if let Some(escalation_event) = commit.event {
+                            self.bus.dispatch_persisted(escalation_event).await?;
+                        }
+                    }
+                }
+            }
+
+            if approval.status == ApprovalStatus::PendingHuman && decision.is_none() {
+                if let Some(latest_approval) =
+                    self.services.approvals.get_approval(&approval.id).await?
+                {
+                    if !latest_approval.status.is_pending() {
+                        approval = latest_approval;
+                    }
+                }
+            }
+
+            if approval.status == ApprovalStatus::PendingHuman && decision.is_none() {
+                let mut review_fut =
+                    std::pin::pin!(self.services.broker.review_human(&review_request));
+                let mut check_tick = tokio::time::interval(Duration::from_millis(200));
+                check_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                check_tick.tick().await;
+                loop {
+                    tokio::select! {
+                        reviewed = &mut review_fut => {
+                            decision = Some(reviewed?);
+                            break;
+                        }
+                        _ = check_tick.tick() => {
+                            if let Some(latest_approval) =
+                                self.services.approvals.get_approval(&approval.id).await?
+                            {
+                                if !latest_approval.status.is_pending() {
+                                    approval = latest_approval;
+                                    break;
+                                }
+                            }
+                            if self.services.broker.profile().full_access() {
+                                let commit = self
+                                    .services
+                                    .approvals
+                                    .commit_approval_cancellation(
+                                        &approval.id,
+                                        approval.revision,
+                                        "superseded by live full_access permission mode",
+                                    )
+                                    .await?;
+                                if commit.event_created {
+                                    if let Some(event) = commit.event {
+                                        let _ = self.bus.dispatch_persisted(event).await;
+                                    }
+                                }
+                                let cancelled = matches!(
+                                    &commit.mutation,
+                                    ApprovalMutation::Updated(record) | ApprovalMutation::Existing(record)
+                                        if record.status == ApprovalStatus::Cancelled
+                                );
+                                if !cancelled {
+                                    match commit.mutation {
+                                        ApprovalMutation::Conflict { current, .. }
+                                        | ApprovalMutation::Rejected { current, .. }
+                                            if !current.status.is_pending() =>
+                                        {
+                                            approval = current;
+                                            break;
+                                        }
+                                        _ => {}
+                                    }
+                                } else {
+                                    let _ = self.restore_claim_if_waiting(
+                                        &job.id,
+                                        &original_worker_id,
+                                        &original_claim_token,
+                                    ).await?;
+                                    self.requeue_waiting_command(
+                                        &command.job_id,
+                                        command.revision,
+                                        self.current_authority(&context.job.session_id, None),
+                                    ).await?;
+                                    return Ok(EdgeEscalationResolution::Requeued);
+                                }
+                            }
+                            if let Some(latest_job) = self.store.get_execution_job(&job.id).await? {
+                                if latest_job.cancel_requested_at.is_some() || latest_job.status.is_terminal() {
+                                    let reason = latest_job.cancel_reason.clone().unwrap_or_else(|| {
+                                        "Execution Job was cancelled while waiting for human approval"
+                                            .to_string()
+                                    });
+                                    let commit = self
+                                        .services
+                                        .approvals
+                                        .commit_approval_cancellation(
+                                            &approval.id,
+                                            approval.revision,
+                                            &reason,
+                                        )
+                                        .await?;
+                                    if commit.event_created {
+                                        if let Some(event) = commit.event {
+                                            let _ = self.bus.dispatch_persisted(event).await;
+                                        }
+                                    }
+                                    self.restore_claim_if_waiting(
+                                        &job.id,
+                                        &original_worker_id,
+                                        &original_claim_token,
+                                    )
+                                    .await?;
+                                    self.cancel_waiting_command(
+                                        &command.job_id,
+                                        command.revision,
+                                        &reason,
+                                    )
+                                    .await?;
+                                    return Ok(EdgeEscalationResolution::Cancelled(reason));
+                                }
+                                job = latest_job;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if decision.is_some() {
+                if let Some(latest_approval) =
+                    self.services.approvals.get_approval(&approval.id).await?
+                {
+                    if !latest_approval.status.is_pending() {
+                        approval = latest_approval;
+                        decision = None;
+                    }
+                }
+            }
+
+            if let Some(decision) = decision {
+                let resolution = crate::orchestrator::orchestrator::approval_resolution_from_decision(
+                    decision,
+                    lease_offer.as_ref(),
+                )?;
+                let commit = self
+                    .services
+                    .approvals
+                    .commit_approval_decision(&approval.id, approval.revision, resolution)
+                    .await?;
+                let (updated, _changed) =
+                    crate::orchestrator::orchestrator::approval_record_from_mutation(
+                        commit.mutation,
+                        "persist Edge approval decision",
+                    )?;
+                approval = updated;
+                if commit.event_created {
+                    if let Some(decision_event) = commit.event {
+                        self.bus.dispatch_persisted(decision_event).await?;
+                    }
+                }
+            }
+        }
+
+        crate::orchestrator::orchestrator::ensure_approved_capability_lease(
+            &self.services,
+            &approval,
+            lease_offer.as_ref(),
+            objective_scope_id.as_deref(),
+        )
+        .await?;
+
+        match approval.status {
+            ApprovalStatus::Allowed => {
+                let latest_job = self
+                    .store
+                    .get_execution_job(&job.id)
+                    .await?
+                    .ok_or_else(|| format!("Execution Job '{}' disappeared before grant claim", job.id))?;
+                if latest_job.cancel_requested_at.is_some() || latest_job.status.is_terminal() {
+                    let reason = latest_job.cancel_reason.clone().unwrap_or_else(|| {
+                        "Execution Job was cancelled before Edge execution resumed".to_string()
+                    });
+                    self.restore_claim_if_waiting(
+                        &latest_job.id,
+                        &original_worker_id,
+                        &original_claim_token,
+                    )
+                    .await?;
+                    self.cancel_waiting_command(&command.job_id, command.revision, &reason)
+                        .await?;
+                    return Ok(EdgeEscalationResolution::Cancelled(reason));
+                }
+                let grant_id = approval
+                    .grant_id
+                    .clone()
+                    .ok_or("Allowed Edge Approval is missing persisted grant_id")?;
+                let (_claimed_job, consumed_approval, _) =
+                    crate::orchestrator::orchestrator::execution_approval_records(
+                        self.services
+                            .execution_approvals
+                            .claim_execution_job_with_grant(
+                                &latest_job.id,
+                                latest_job.revision,
+                                &approval.id,
+                                approval.revision,
+                                &original_worker_id,
+                                &original_claim_token,
+                                self.job_lease_expiry(),
+                            )
+                            .await?,
+                        "consume Edge approval grant and restore claim",
+                    )?;
+                let grant = DurableApprovalGrant {
+                    approval_id: consumed_approval.id,
+                    grant_id,
+                    policy_digest: consumed_approval.policy_digest,
+                    action: escalation.requirement.action,
+                    requested: escalation.requirement.requested,
+                };
+                self.requeue_waiting_command(
+                    &command.job_id,
+                    command.revision,
+                    self.current_authority(&context.job.session_id, Some(grant)),
+                )
+                .await?;
+                Ok(EdgeEscalationResolution::Requeued)
+            }
+            ApprovalStatus::Denied | ApprovalStatus::Cancelled => {
+                let reason = approval
+                    .rationale
+                    .clone()
+                    .or(approval.cancel_reason.clone())
+                    .unwrap_or_else(|| "Approval did not authorize this Edge operation".to_string());
+                self.restore_claim_if_waiting(&job.id, &original_worker_id, &original_claim_token)
+                    .await?;
+                self.cancel_waiting_command(&command.job_id, command.revision, &reason)
+                    .await?;
+                Ok(EdgeEscalationResolution::Cancelled(reason))
+            }
+            ApprovalStatus::PendingAuto | ApprovalStatus::PendingHuman => Err(format!(
+                "Edge Approval '{}' remained in state {} after reviewer hand-off",
+                approval.id,
+                approval.status.as_str()
+            )
+            .into()),
+        }
     }
 }
 
@@ -2008,6 +2704,7 @@ pub struct EdgeNodeBackend {
     store: Arc<dyn EdgeExecutionStore>,
     kind: ExecutionTargetKind,
     poll_interval: std::time::Duration,
+    approval_coordinator: Option<Arc<EdgeApprovalCoordinator>>,
 }
 
 impl EdgeNodeBackend {
@@ -2016,6 +2713,7 @@ impl EdgeNodeBackend {
             store,
             kind: ExecutionTargetKind::EdgeNode,
             poll_interval: std::time::Duration::from_millis(250),
+            approval_coordinator: None,
         }
     }
 
@@ -2024,11 +2722,17 @@ impl EdgeNodeBackend {
             store,
             kind: ExecutionTargetKind::ManagedSsh,
             poll_interval: std::time::Duration::from_millis(250),
+            approval_coordinator: None,
         }
     }
 
     pub fn with_poll_interval(mut self, interval: std::time::Duration) -> Self {
         self.poll_interval = interval.max(std::time::Duration::from_millis(25));
+        self
+    }
+
+    pub fn with_approval_coordinator(mut self, coordinator: Arc<EdgeApprovalCoordinator>) -> Self {
+        self.approval_coordinator = Some(coordinator);
         self
     }
 }
@@ -2051,6 +2755,20 @@ impl ExecutionTargetBackend for EdgeNodeBackend {
                 context.target.id
             )
         })?;
+        let mut route = edge_command_route_from_job(&context.job)?;
+        if let Some(coordinator) = &self.approval_coordinator {
+            let grant = crate::permission::CURRENT_DURABLE_APPROVAL
+                .try_with(Clone::clone)
+                .ok()
+                .flatten();
+            let authority = coordinator.current_authority(&context.job.session_id, grant);
+            if let Some(map) = route.as_object_mut() {
+                map.insert(
+                    EDGE_EXECUTION_AUTHORITY_KEY.to_string(),
+                    serde_json::to_value(authority)?,
+                );
+            }
+        }
         self.store
             .create_edge_command(NewEdgeCommand {
                 job_id: context.job.id.clone(),
@@ -2058,7 +2776,7 @@ impl ExecutionTargetBackend for EdgeNodeBackend {
                 provider_node_id: provider_node_id.to_string(),
                 tool_name: tool.name().to_string(),
                 arguments: arguments.to_string(),
-                route: edge_command_route_from_job(&context.job)?,
+                route,
             })
             .await?;
         loop {
@@ -2086,12 +2804,41 @@ impl ExecutionTargetBackend for EdgeNodeBackend {
                         .unwrap_or_else(|| "Edge tool failed".to_string())
                         .into());
                 }
-                EdgeCommandStatus::Cancelled => return Err("Edge tool was cancelled".into()),
+                EdgeCommandStatus::Cancelled => {
+                    return Err(command
+                        .error
+                        .unwrap_or_else(|| "Edge tool was cancelled".to_string())
+                        .into());
+                }
                 EdgeCommandStatus::Lost => {
                     return Err(command
                         .error
                         .unwrap_or_else(|| "Edge tool outcome is unknown".to_string())
                         .into());
+                }
+                EdgeCommandStatus::Claimed
+                    if command.claimed_by.as_deref() == Some(EDGE_APPROVAL_WAIT_CLAIMED_BY) =>
+                {
+                    let Some(coordinator) = &self.approval_coordinator else {
+                        return Err(
+                            "Edge Node escalated an approval request, but EdgeNodeBackend has no EdgeApprovalCoordinator configured"
+                                .into(),
+                        );
+                    };
+                    let raw_escalation = command
+                        .route
+                        .get(EDGE_PENDING_APPROVAL_ESCALATION_KEY)
+                        .cloned()
+                        .ok_or("Escalated Edge Command is missing approval escalation payload")?;
+                    let escalation: EdgeApprovalEscalation =
+                        serde_json::from_value(raw_escalation)?;
+                    match coordinator
+                        .resolve_escalation(context, &command, escalation)
+                        .await?
+                    {
+                        EdgeEscalationResolution::Requeued => continue,
+                        EdgeEscalationResolution::Cancelled(reason) => return Err(reason.into()),
+                    }
                 }
                 EdgeCommandStatus::Queued
                 | EdgeCommandStatus::Claimed
@@ -3182,7 +3929,7 @@ impl ExecutionTargetBackend for ManagedSshBackend {
         }
         if !matches!(
             tool.name(),
-            "exec" | "read" | "write" | "edit" | "list_files" | "search"
+            "exec" | "read" | "write" | "edit" | "list_files" | "search" | "list_skills"
         ) {
             return Err(format!(
                 "Managed SSH Target '{}' does not implement the remote execution protocol for tool '{}'",
@@ -3266,11 +4013,12 @@ impl ExecutionTargetBackend for ManagedSshBackend {
                 }
                 result
             }
-            "read" | "write" | "edit" | "list_files" | "search" => {
+            "read" | "write" | "edit" | "list_files" | "search" | "list_skills" => {
                 execute_managed_ssh_file_tool(
                     &endpoint,
                     &authentication,
                     context.target.workspace_root.as_deref(),
+                    Some(context.target.id.as_str()),
                     tool.name(),
                     arguments,
                     tool.max_model_input_attachment_bytes(),
@@ -4977,6 +5725,140 @@ def search_tool(args, workspace_root):
             break
     return json.dumps({"query": args["query"], "count": len(matches), "visited": visited, "scanned_bytes": scanned_bytes, "truncated": truncated, "matches": matches}, ensure_ascii=False, indent=2)
 
+def unquote_frontmatter_value(value):
+    trimmed = value.strip()
+    if len(trimmed) >= 2 and (
+        (trimmed.startswith('"') and trimmed.endswith('"'))
+        or (trimmed.startswith("'") and trimmed.endswith("'"))
+    ):
+        return trimmed[1:-1]
+    return trimmed
+
+def parse_skill_frontmatter(default_name, content):
+    name = default_name
+    description = "No detailed description"
+    if not content.startswith("---"):
+        return (name, description)
+    stripped = content[3:]
+    end_idx = stripped.find("---")
+    if end_idx < 0:
+        return (name, description)
+    lines = stripped[:end_idx].splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if ":" not in line:
+            index += 1
+            continue
+        raw_key, raw_value = line.split(":", 1)
+        key = raw_key.strip()
+        value = raw_value.strip()
+        if key == "name":
+            parsed = unquote_frontmatter_value(value)
+            if parsed:
+                name = parsed
+        elif key == "description":
+            if value in (">", "|-", "|", ">-"):
+                literal = value.startswith("|")
+                parts = []
+                index += 1
+                while index < len(lines):
+                    continuation = lines[index]
+                    if not continuation.strip():
+                        index += 1
+                        continue
+                    if not continuation.startswith(" ") and not continuation.startswith("\t"):
+                        index -= 1
+                        break
+                    parts.append(continuation.strip())
+                    index += 1
+                parsed = ("\n" if literal else " ").join(parts)
+                if parsed:
+                    description = parsed
+            else:
+                parsed = unquote_frontmatter_value(value)
+                if parsed:
+                    description = parsed
+        index += 1
+    return (name, description)
+
+def list_skills_tool(args, target_id):
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        raise ValueError("list_skills arguments must be a JSON object")
+    if args:
+        raise ValueError("unknown argument(s) for list_skills: {}".format(", ".join(sorted(args.keys()))))
+    resolved_target_id = target_id or "managed-ssh"
+    home = os.environ.get("HOME") or (os.environ.get("USERPROFILE") if os.name == "nt" else None)
+    roots = []
+    if home:
+        roots.append(os.path.join(home, ".agents", "skills"))
+        roots.append(os.path.join(home, ".morphz", "skills"))
+    scanned_roots = []
+    skills = []
+    for skills_dir in roots:
+        if not os.path.exists(skills_dir):
+            scanned_roots.append({"path": skills_dir, "exists": False, "readable": False})
+            continue
+        try:
+            names = sorted(os.listdir(skills_dir))
+        except OSError as error:
+            scanned_roots.append({
+                "path": skills_dir,
+                "exists": True,
+                "readable": False,
+                "error": str(error),
+            })
+            continue
+        root_entry = {"path": skills_dir, "exists": True, "readable": True}
+        for entry in names:
+            entry_path = os.path.join(skills_dir, entry)
+            if not os.path.isdir(entry_path):
+                continue
+            skill_md = os.path.join(entry_path, "SKILL.md")
+            if not os.path.exists(skill_md):
+                continue
+            try:
+                with open(skill_md, "r", encoding="utf-8") as handle:
+                    content = handle.read()
+            except (OSError, UnicodeError) as error:
+                if "error" not in root_entry:
+                    root_entry["error"] = "failed to read '{}': {}".format(skill_md, error)
+                continue
+            name, description = parse_skill_frontmatter(entry, content)
+            skills.append({
+                "name": name,
+                "description": description,
+                "path": skill_md,
+                "target_id": resolved_target_id,
+            })
+        scanned_roots.append(root_entry)
+    skills.sort(key=lambda item: (item["name"], item["path"]))
+    has_root_error = any("error" in root for root in scanned_roots)
+    if not roots:
+        status = "home_unavailable"
+        guidance = "HOME is not configured on Target '{}', so Skill directories cannot be located.".format(resolved_target_id)
+    elif skills and has_root_error:
+        status = "partial"
+        guidance = "Some Skill directories on Target '{}' were unreadable, while {} Skill(s) were discovered. Use read with target='{}' on SKILL.md and keep execution on the same Target.".format(resolved_target_id, len(skills), resolved_target_id)
+    elif skills:
+        status = "ok"
+        guidance = "Select the item most relevant to the current intent and use read with target='{}' on its SKILL.md path. Keep discovery, reading, and execution on Target '{}'. Do not preload every Skill.".format(resolved_target_id, resolved_target_id)
+    elif has_root_error:
+        status = "unreadable"
+        guidance = "Skill directories on Target '{}' could not be scanned due to filesystem errors (see scanned_roots); this does not prove no Skills are installed.".format(resolved_target_id)
+    else:
+        status = "empty"
+        guidance = "No Skills were found in scanned_roots on Target '{}'. Claim that a capability is missing only if the direct tools in this turn also cannot satisfy the intent.".format(resolved_target_id)
+    return json.dumps({
+        "status": status,
+        "target_id": resolved_target_id,
+        "scanned_roots": scanned_roots,
+        "skills": skills,
+        "guidance": guidance,
+    }, ensure_ascii=False)
+
 try:
     request = json.load(sys.stdin)
     operation = request["operation"]
@@ -4992,6 +5874,8 @@ try:
         result = list_files_tool(arguments, workspace_root)
     elif operation == "search":
         result = search_tool(arguments, workspace_root)
+    elif operation == "list_skills":
+        result = list_skills_tool(arguments, request.get("target_id"))
     else:
         raise ValueError("unsupported Managed SSH core tool '{}'".format(operation))
     emit(True, output=result)
@@ -5003,6 +5887,7 @@ async fn execute_managed_ssh_file_tool(
     endpoint: &ManagedSshEndpoint,
     authentication: &ManagedSshAuthentication,
     workspace_root: Option<&str>,
+    target_id: Option<&str>,
     operation: &str,
     arguments: &str,
     max_model_input_attachment_bytes: Option<usize>,
@@ -5012,6 +5897,7 @@ async fn execute_managed_ssh_file_tool(
         "operation": operation,
         "arguments": arguments,
         "workspace_root": workspace_root,
+        "target_id": target_id,
         "max_model_input_attachment_bytes": max_model_input_attachment_bytes,
     }))?;
     let command = managed_ssh_file_tool_command();
@@ -5231,6 +6117,17 @@ impl ExecutionTargetDispatcher {
         {
             return Err(Box::new(ExecutionTargetRequired));
         }
+        if tool.execution_routing() == ToolExecutionRouting::TargetInspection
+            && !target.status.accepts_jobs()
+        {
+            return Err(format!(
+                "Execution Target '{}' is currently {} and cannot execute '{}'",
+                target.id,
+                target.status.as_str(),
+                tool.name()
+            )
+            .into());
+        }
         self.ensure_target_authorized(
             &target,
             job.initiating_principal_id.as_deref(),
@@ -5295,6 +6192,31 @@ impl ExecutionTargetDispatcher {
         context_id: &str,
         thread_id: &str,
     ) -> Result<ExecutionTargetRecord, TargetExecutionError> {
+        self.validate_for_tool_with_routing(
+            target_id,
+            tool_name,
+            ToolExecutionRouting::ThreadTarget,
+            arguments,
+            principal_id,
+            agent_id,
+            context_id,
+            thread_id,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn validate_for_tool_with_routing(
+        &self,
+        target_id: &str,
+        tool_name: &str,
+        routing: ToolExecutionRouting,
+        arguments: &str,
+        principal_id: Option<&str>,
+        agent_id: &str,
+        context_id: &str,
+        thread_id: &str,
+    ) -> Result<ExecutionTargetRecord, TargetExecutionError> {
         let target = self
             .targets
             .get_execution_target(target_id)
@@ -5308,7 +6230,8 @@ impl ExecutionTargetDispatcher {
             })?;
         self.ensure_target_authorized(&target, principal_id, agent_id, context_id, thread_id)
             .await?;
-        let durable_offline_queue = target.status == ExecutionTargetStatus::Offline
+        let durable_offline_queue = routing != ToolExecutionRouting::TargetInspection
+            && target.status == ExecutionTargetStatus::Offline
             && (target.kind == ExecutionTargetKind::EdgeNode
                 || (target.kind == ExecutionTargetKind::ManagedSsh
                     && target.provider_node_id.is_some()));
@@ -5644,7 +6567,7 @@ fn shell_command_programs(command: &str) -> Vec<String> {
     programs
 }
 
-fn ensure_target_authorized_for_principal(
+pub(crate) fn ensure_target_authorized_for_principal(
     target: &ExecutionTargetRecord,
     principal_id: Option<&str>,
 ) -> Result<(), TargetExecutionError> {
@@ -5833,6 +6756,7 @@ fn runtime_managed_ssh_registration_for_host(
             "edit".to_string(),
             "list_files".to_string(),
             "search".to_string(),
+            "list_skills".to_string(),
             crate::artifact::ARTIFACT_TRANSFER_TOOL_NAME.to_string(),
         ],
         metadata: serde_json::json!({
@@ -7306,6 +8230,7 @@ mod tests {
                 "edit",
                 "list_files",
                 "search",
+                "list_skills",
                 "transfer"
             ]
         );
@@ -8682,5 +9607,136 @@ mod tests {
         assert!(validate_archive_relative_path(Path::new("/absolute")).is_err());
         assert!(validate_archive_link_target(Path::new("../../secret")).is_err());
         assert!(validate_archive_link_target(Path::new("nested/file")).is_ok());
+    }
+
+    #[test]
+    fn managed_ssh_protocol_supports_list_skills() {
+        let python = std::process::Command::new("python3")
+            .arg("--version")
+            .output();
+        if !python.is_ok_and(|output| output.status.success()) {
+            return;
+        }
+        let fake_home = tempfile::TempDir::new().unwrap();
+        let pdf_dir = fake_home.path().join(".agents").join("skills").join("pdf");
+        std::fs::create_dir_all(&pdf_dir).unwrap();
+        std::fs::write(
+            pdf_dir.join("SKILL.md"),
+            "---\nname: pdf\ndescription: >\n  Read and edit PDF documents.\n---\n# PDF\n",
+        )
+        .unwrap();
+
+        let request = serde_json::json!({
+            "operation": "list_skills",
+            "target_id": "target-ssh-prod",
+            "arguments": {}
+        });
+        let mut child = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(MANAGED_SSH_FILE_TOOL_SCRIPT)
+            .env("HOME", fake_home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(
+            child.stdin.as_mut().unwrap(),
+            serde_json::to_string(&request).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(envelope["ok"], true);
+        let payload: serde_json::Value =
+            serde_json::from_str(envelope["output"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["status"], "ok");
+        assert_eq!(payload["target_id"], "target-ssh-prod");
+        assert_eq!(payload["skills"].as_array().unwrap().len(), 1);
+        assert_eq!(payload["skills"][0]["name"], "pdf");
+        assert_eq!(
+            payload["skills"][0]["description"],
+            "Read and edit PDF documents."
+        );
+        assert_eq!(payload["skills"][0]["target_id"], "target-ssh-prod");
+        let roots = payload["scanned_roots"].as_array().unwrap();
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots[0]["exists"], true);
+        assert_eq!(roots[0]["readable"], true);
+        assert_eq!(roots[1]["exists"], false);
+    }
+
+    #[tokio::test]
+    async fn validate_for_tool_with_routing_rejects_offline_edge_for_target_inspection() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(
+            crate::memory::sqlite::SqliteStore::new(
+                temp.path().join("target-inspection.sqlite").to_str().unwrap(),
+            )
+            .await
+            .unwrap(),
+        );
+        store
+            .register_execution_target(ExecutionTargetRegistration {
+                id: "edge-offline".to_string(),
+                owner_principal_id: Some("principal-1".to_string()),
+                provider_node_id: Some("node-1".to_string()),
+                kind: ExecutionTargetKind::EdgeNode,
+                name: "Offline Edge".to_string(),
+                status: ExecutionTargetStatus::Offline,
+                platform: Some("linux-x86_64".to_string()),
+                workspace_root: Some("/workspace".to_string()),
+                capabilities: vec!["exec".to_string(), "list_skills".to_string()],
+                metadata: serde_json::json!({}),
+                policy_digest: "digest".to_string(),
+                last_seen_at: None,
+            })
+            .await
+            .unwrap();
+        let dispatcher = ExecutionTargetDispatcher::new(
+            store.clone() as Arc<dyn ExecutionTargetStore>,
+            store.clone() as Arc<dyn ExecutionTargetAuthorizationStore>,
+        );
+        dispatcher.register_backend(Arc::new(InProcessLocalBackend));
+        dispatcher.register_backend(Arc::new(EdgeNodeBackend::new(
+            store as Arc<dyn EdgeExecutionStore>,
+        )));
+
+        dispatcher
+            .validate_for_tool(
+                "edge-offline",
+                "exec",
+                "{}",
+                Some("principal-1"),
+                "agent-1",
+                "ctx-1",
+                "thread-1",
+            )
+            .await
+            .expect("ThreadTarget durable exec may still queue on an offline Edge Node");
+
+        let err = dispatcher
+            .validate_for_tool_with_routing(
+                "edge-offline",
+                "list_skills",
+                ToolExecutionRouting::TargetInspection,
+                "{}",
+                Some("principal-1"),
+                "agent-1",
+                "ctx-1",
+                "thread-1",
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("offline"),
+            "TargetInspection on an offline Edge Node must reject immediately, got: {err}"
+        );
     }
 }

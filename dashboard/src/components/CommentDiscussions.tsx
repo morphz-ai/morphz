@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { MessageMarkdown } from './MessageMarkdown'
 import { discussionResponseRows, type CommentDiscussionController } from '../../../application/packages/core/src/comment-discussion-controller'
 import { StreamStatus } from './StreamStatus'
+import { shouldSubmitOnEnter } from '../app/dashboardViewport'
 import type { DashboardDiscussionSource } from './useCommentDiscussions'
 import {discussionRange,type DiscussionMarks} from '../../../application/packages/core/src/discussion-marks-dom'
 import {observeTextPopover,positionTextPopover,type TextAnchor} from '../../../application/packages/core/src/text-popover-layout'
@@ -98,7 +99,7 @@ export function CommentDiscussionPanel({controller,point,readOnly}:{controller:C
     {view.error&&<div className="discussion-error" role="alert">{view.error}<button type="button" onClick={()=>view.pending?void controller.send():controller.retryRead()}>{t('discussion.retry')}</button></div>}
     <div className="discussion-compose">
       {!view.submitted&&<label className="discussion-publish"><input type="checkbox" checked={view.publish} disabled={!!view.pending||readOnly} onChange={event=>controller.publish(event.target.checked)}/>{t('discussion.publish')}</label>}
-      <form className="composer" onSubmit={event=>{event.preventDefault();void controller.send()}}><span className="composer-prompt" aria-hidden="true">›</span><textarea key={view.id} autoFocus rows={1} maxLength={10000} aria-label={t('discussion.input')} placeholder={t(view.submitted?'discussion.followup':'discussion.placeholder')} disabled={readOnly||!!view.pending} value={view.draft} onChange={event=>controller.draft(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.nativeEvent.isComposing){event.preventDefault();void controller.send()}}}/>
+      <form className="composer" onSubmit={event=>{event.preventDefault();void controller.send()}}><span className="composer-prompt" aria-hidden="true">›</span><textarea key={view.id} autoFocus rows={1} maxLength={10000} enterKeyHint={shouldSubmitOnEnter() ? undefined : 'enter'} aria-label={t('discussion.input')} placeholder={t(view.submitted?'discussion.followup':'discussion.placeholder')} disabled={readOnly||!!view.pending} value={view.draft} onChange={event=>controller.draft(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.nativeEvent.isComposing&&(shouldSubmitOnEnter()||event.ctrlKey||event.metaKey)){event.preventDefault();void controller.send()}}}/>
         <button type="submit" className="send-button discussion-send" disabled={view.sending||!!view.pending||!view.sourceReady||!view.draft.trim()||readOnly} aria-label={t('discussion.send')} title={t('discussion.send')}><Send size={15}/></button>
       </form>
     </div>

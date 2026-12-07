@@ -90,10 +90,57 @@ export function actionableSchedulerJobs(snapshot: SchedulerSnapshot | null): Sch
     .flatMap(activation => activation.jobs)
 }
 
+export interface PendingHumanApprovalEntry {
+  approval: ApprovalRecord
+  sessionId: string
+  threadId: string
+  activationId: string
+  targetId?: string
+  toolName?: string
+  initiatingPrincipalId?: string
+  allowsReusableApproval: boolean
+  hasObjectiveScope: boolean
+}
+
+export function pendingHumanApprovalEntries(snapshot: SchedulerSnapshot | null): PendingHumanApprovalEntry[] {
+  if (!snapshot) return []
+  const byId = new Map<string, PendingHumanApprovalEntry>()
+  for (const item of snapshot.pending_approvals ?? []) {
+    if (item.approval.status !== 'pending_human') continue
+    byId.set(item.approval.id, {
+      approval: item.approval,
+      sessionId: item.session_id,
+      threadId: item.thread_id,
+      activationId: item.activation_id,
+      targetId: item.target_id,
+      toolName: item.tool_name,
+      initiatingPrincipalId: item.initiating_principal_id,
+      allowsReusableApproval: item.allows_reusable_approval,
+      hasObjectiveScope: item.has_objective_scope,
+    })
+  }
+  for (const row of actionableSchedulerJobs(snapshot)) {
+    if (row.approval?.status !== 'pending_human') continue
+    const req = row.job.request && typeof row.job.request === 'object' && !Array.isArray(row.job.request)
+      ? (row.job.request as Record<string, unknown>)
+      : undefined
+    byId.set(row.approval.id, {
+      approval: row.approval,
+      sessionId: row.job.session_id,
+      threadId: row.job.thread_id,
+      activationId: row.job.activation_id,
+      targetId: row.job.target_id,
+      toolName: row.job.tool_name,
+      initiatingPrincipalId: row.job.initiating_principal_id,
+      allowsReusableApproval: req ? req.approval_scope !== 'once' : true,
+      hasObjectiveScope: Boolean(req && typeof req._morphz_capability_lease_objective_id === 'string'),
+    })
+  }
+  return Array.from(byId.values())
+}
+
 export function pendingHumanApprovals(snapshot: SchedulerSnapshot | null): ApprovalRecord[] {
-  return actionableSchedulerJobs(snapshot)
-    .flatMap(job => job.approval ? [job.approval] : [])
-    .filter(approval => approval.status === 'pending_human')
+  return pendingHumanApprovalEntries(snapshot).map(entry => entry.approval)
 }
 
 /// Non-terminal Jobs whose causal owner cannot receive a result, or whose
@@ -222,14 +269,18 @@ export function attentionDeliveryKey(snapshot: SchedulerThreadSnapshot): string 
   ].join(':')
 }
 
+export function threadJobCount(thread: SchedulerThreadSnapshot): number {
+  const loaded = thread.activations.reduce((sum, activation) => sum + activation.jobs.length, 0)
+  return Math.max(loaded, thread.job_count ?? 0)
+}
+
 /**
  * Pure dialogue is already visible in the message stream. Once a DialogueTurn
  * owns an ExecutionJob, however, hiding the Thread also hides the physical work
  * reported by the authoritative Scheduler summary.
  */
 export function threadCarriesExecution(thread: SchedulerThreadSnapshot): boolean {
-  return thread.thread.kind !== 'dialogue_turn'
-    || thread.activations.some(activation => activation.jobs.length > 0)
+  return thread.thread.kind !== 'dialogue_turn' || threadJobCount(thread) > 0
 }
 
 /**

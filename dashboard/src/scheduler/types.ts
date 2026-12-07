@@ -186,6 +186,7 @@ export interface SchedulerThreadSnapshot {
   intent?: string | null
   thread: ThreadRecord
   phase: 'idle' | 'runnable' | 'running' | 'waiting'
+  job_count?: number
   outcome?: ThreadOutcomeRecord
   pending_signals: ThreadSignalRecord[]
   activations: SchedulerActivationSnapshot[]
@@ -404,6 +405,18 @@ export interface SchedulerAdmissionSnapshot {
   context_deferred: number
 }
 
+export interface SchedulerPendingApprovalSnapshot {
+  approval: ApprovalRecord
+  session_id: string
+  thread_id: string
+  activation_id: string
+  target_id?: string
+  tool_name?: string
+  initiating_principal_id?: string
+  allows_reusable_approval: boolean
+  has_objective_scope: boolean
+}
+
 export interface SchedulerSnapshot {
   context_id: string
   generated_at: string
@@ -426,4 +439,5 @@ export interface SchedulerSnapshot {
   orphan_signals: ThreadSignalRecord[]
   orphan_jobs: SchedulerJobSnapshot[]
   orphan_approvals: ApprovalRecord[]
+  pending_approvals?: SchedulerPendingApprovalSnapshot[]
 }

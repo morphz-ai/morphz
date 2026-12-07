@@ -13,7 +13,7 @@ use crate::memory::{
     ArtifactTransferExecutionRecord, ExecutionJobContextCounts, ExecutionJobFilter,
     ExecutionJobMonitorRecord, ExecutionJobMutation, ExecutionJobRecord, ExecutionJobStatus,
     ExecutionJobStore, ExecutionJobTerminal, ExecutionRetrySafety, NewArtifactTransferExecution,
-    NewExecutionJob, ThreadKind,
+    NewExecutionJob, PendingApprovalJobScope, ThreadKind,
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value as JsonValue;
@@ -512,6 +512,44 @@ impl ExecutionJobStore for PostgresStore {
             .iter()
             .map(|r| r.get("id"))
             .collect())
+    }
+    async fn list_pending_approval_job_scopes(
+        &self,
+        context_id: &str,
+        job_ids: &[String],
+    ) -> Result<Vec<PendingApprovalJobScope>, StoreError> {
+        if job_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut scopes = Vec::new();
+        for chunk in job_ids.chunks(100) {
+            let rows = sqlx::query(
+                r#"SELECT id, activation_id, thread_id, session_id, target_id, tool_name,
+                          initiating_principal_id,
+                          COALESCE(NOT (jsonb_typeof(request_json) = 'object' AND (request_json ->> 'approval_scope') = 'once'), TRUE) AS allows_reusable_approval,
+                          COALESCE(jsonb_typeof(request_json) = 'object' AND jsonb_typeof(request_json -> '_morphz_capability_lease_objective_id') = 'string', FALSE) AS has_objective_scope
+                   FROM execution_jobs
+                   WHERE context_id = $1 AND id = ANY($2)"#,
+            )
+            .bind(context_id)
+            .bind(chunk)
+            .fetch_all(&self.pool)
+            .await?;
+            for row in rows {
+                scopes.push(PendingApprovalJobScope {
+                    job_id: row.get("id"),
+                    activation_id: row.get("activation_id"),
+                    thread_id: row.get("thread_id"),
+                    session_id: row.get("session_id"),
+                    target_id: row.get("target_id"),
+                    tool_name: row.get("tool_name"),
+                    initiating_principal_id: row.get("initiating_principal_id"),
+                    allows_reusable_approval: row.get("allows_reusable_approval"),
+                    has_objective_scope: row.get("has_objective_scope"),
+                });
+            }
+        }
+        Ok(scopes)
     }
     async fn ensure_artifact_transfer_execution(
         &self,

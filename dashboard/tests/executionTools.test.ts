@@ -12,6 +12,7 @@ import {
   nextCloudSandboxSleepCheckAtMs,
   resolveCloudSandboxPhase,
   resolveExecutionTargetStatus,
+  toolCallTargetIds,
   type ToolTimelineEvent,
 } from '../src/app/executionTools.ts'
 import { assistantToolCalls } from '../src/app/presentation.ts'
@@ -619,4 +620,150 @@ test('filterRevokedEdgeTargets removes orphaned offline targets for revoked node
     filterRevokedEdgeTargets(targets, revokedNodeIds, 'target-node_selected_revoked-workspace').map(item => item.id),
     ['target-default', 'target-node_live-workspace', 'target-node_selected_revoked-workspace', 'target-ssh-1'],
   )
+})
+
+test('implicit remote read and search calls inherit resolved target_id from Tool Output', () => {
+  const timeline = buildToolTimeline([{
+    timestamp: '2026-12-07T00:30:00Z',
+    topic: 'chat/assistant_call',
+    payload: {
+      tool_calls: [{
+        id: 'call-read-implicit',
+        type: 'function',
+        function: { name: 'read', arguments: '{"path":"/workspace/ch13.txt"}' },
+      }, {
+        id: 'call-search-implicit',
+        type: 'function',
+        function: { name: 'search', arguments: '{"query":"书肆"}' },
+      }],
+    },
+  }, {
+    timestamp: '2026-12-07T00:30:01Z',
+    type: 'tool_output',
+    topic: 'chat/tool_output',
+    payload: {
+      tool_call_id: 'call-read-implicit',
+      tool_name: 'read',
+      target_id: 'target-edge-sandbox',
+      tool_status: 'success',
+      text: 'ok',
+    },
+  }, {
+    timestamp: '2026-12-07T00:30:02Z',
+    type: 'tool_output',
+    topic: 'chat/tool_output',
+    payload: {
+      tool_call_id: 'call-search-implicit',
+      tool_name: 'search',
+      target_id: 'target-edge-sandbox',
+      tool_status: 'success',
+      text: 'ok',
+    },
+  }])
+
+  assert.deepEqual(toolCallTargetIds(timeline[0]!), ['target-edge-sandbox'])
+  assert.deepEqual(toolCallTargetIds(timeline[1]!), ['target-edge-sandbox'])
+})
+
+test('running physical call keeps complete arguments from assistant_call and target_id from selection preview', () => {
+  const completeArgs = JSON.stringify({ path: '/workspace/ch14.txt', content: 'x'.repeat(5_000) })
+  const timeline = buildToolTimeline([{
+    timestamp: '2026-12-07T00:31:00Z',
+    topic: 'chat/assistant_call',
+    payload: {
+      tool_calls: [{
+        id: 'call-write-running',
+        type: 'function',
+        function: { name: 'write', arguments: completeArgs },
+      }],
+    },
+  }, {
+    timestamp: '2026-12-07T00:31:01Z',
+    topic: 'runtime/tool_calls_selected',
+    payload: {
+      calls: [{
+        id: 'call-write-running',
+        name: 'write',
+        arguments: '{"path":"/workspace/ch14.txt","content":"truncated"',
+        arguments_chars: 5030,
+        truncated: true,
+        target_id: 'target-edge-sandbox',
+      }],
+    },
+  }])
+
+  assert.equal(timeline.length, 1)
+  assert.equal(timeline[0]?.status, 'running')
+  assert.equal(timeline[0]?.arguments, completeArgs)
+  assert.deepEqual(toolCallTargetIds(timeline[0]!), ['target-edge-sandbox'])
+})
+
+test('local target-default execution does not display a remote badge, while deduplicating transfer endpoints and out-of-order pages', () => {
+  const localTimeline = buildToolTimeline([{
+    timestamp: '2026-12-07T00:32:00Z',
+    type: 'tool_output',
+    topic: 'chat/tool_output',
+    payload: {
+      tool_call_id: 'call-local-read',
+      tool_name: 'read',
+      target_id: 'target-default',
+      tool_status: 'success',
+      text: 'ok',
+    },
+  }])
+  assert.deepEqual(toolCallTargetIds(localTimeline[0]!), [])
+
+  const transferAndOutOfOrder = buildToolTimeline([{
+    timestamp: '2026-12-07T00:32:02Z',
+    type: 'tool_output',
+    topic: 'runtime/artifact_transfer_completed',
+    payload: {
+      tool_call_id: 'call-transfer-dedup',
+      tool_name: 'transfer',
+      target_id: 'target-dest',
+      source: { target_id: 'target-src', path: '/a' },
+      destination: { target_id: 'target-dest', path: '/b' },
+      tool_status: 'success',
+      text: 'done',
+    },
+  }, {
+    timestamp: '2026-12-07T00:32:01Z',
+    topic: 'chat/assistant_call',
+    payload: {
+      tool_calls: [{
+        id: 'call-transfer-dedup',
+        type: 'function',
+        function: {
+          name: 'transfer',
+          arguments: '{"source":{"target_id":"target-src","path":"/a"},"destination":{"target_id":"target-dest","path":"/b"}}',
+        },
+      }],
+    },
+  }, {
+    timestamp: '2026-12-07T00:32:04Z',
+    type: 'tool_output',
+    topic: 'chat/tool_output',
+    payload: {
+      tool_call_id: 'call-out-of-order',
+      tool_name: 'read',
+      target_id: 'target-edge-mac',
+      tool_status: 'success',
+      text: 'ok',
+    },
+  }, {
+    timestamp: '2026-12-07T00:32:03Z',
+    topic: 'chat/assistant_call',
+    payload: {
+      tool_calls: [{
+        id: 'call-out-of-order',
+        type: 'function',
+        function: { name: 'read', arguments: '{"path":"/tmp/x"}' },
+      }],
+    },
+  }])
+
+  const transfer = transferAndOutOfOrder.find(item => item.id === 'call-transfer-dedup')!
+  const outOfOrder = transferAndOutOfOrder.find(item => item.id === 'call-out-of-order')!
+  assert.deepEqual(toolCallTargetIds(transfer), ['target-src', 'target-dest'])
+  assert.deepEqual(toolCallTargetIds(outOfOrder), ['target-edge-mac'])
 })

@@ -13,13 +13,14 @@ use crate::execution::{
 use crate::llm::{ModelAttachment, ToolDefinition};
 use crate::memory::{
     stable_thread_id, EdgeOutputStream, EventStore, ExecutionJobFilter, ExecutionJobRecord,
-    ExecutionJobStatus, ExecutionJobStore, ExecutionRetrySafety, NewObjective, NewRuntimeTimer,
-    NewSchedule, NewScheduledObjective, NewThread, NewThreadGroup, NewThreadGroupMember,
-    NewThreadGroupPlan, ObjectiveStatus, ObjectiveStore, ObjectiveWaitCondition, QueryFilter,
-    RuntimeTimerKind, RuntimeTimerRecord, ScheduleMutation, ScheduleRecord, ScheduleStatus,
-    ScheduledObjectiveWaitBinding, SessionSignalClaim, SessionStatus, SessionStore,
-    ThreadGroupPolicy, ThreadKind, ThreadLifecycle, ThreadLifetime, ThreadPromotionMutation,
-    ThreadPromotionRequest, ThreadRecord, ThreadSupervision, ThreadSupervisorKind,
+    ExecutionJobStatus, ExecutionJobStore, ExecutionRetrySafety, ExecutionTargetAuthorizationStore,
+    ExecutionTargetStore, NewObjective, NewRuntimeTimer, NewSchedule, NewScheduledObjective,
+    NewThread, NewThreadGroup, NewThreadGroupMember, NewThreadGroupPlan, ObjectiveStatus,
+    ObjectiveStore, ObjectiveWaitCondition, QueryFilter, RuntimeTimerKind, RuntimeTimerRecord,
+    ScheduleMutation, ScheduleRecord, ScheduleStatus, ScheduledObjectiveWaitBinding,
+    SessionSignalClaim, SessionStatus, SessionStore, ThreadGroupPolicy, ThreadKind,
+    ThreadLifecycle, ThreadLifetime, ThreadPromotionMutation, ThreadPromotionRequest, ThreadRecord,
+    ThreadStore, ThreadSupervision, ThreadSupervisorKind,
 };
 use crate::objective::TYPE_OBJECTIVE_CONTROL;
 use crate::orchestrator::context::{ContextEngine, ContextViewManifest};
@@ -161,6 +162,7 @@ tokio::task_local! {
     pub static CURRENT_ATTEMPT_ID: String;
     pub static CURRENT_CAUSAL_ROUTE: Option<ToolCausalRoute>;
     pub static CURRENT_EXECUTION_JOB: Option<ToolExecutionJobContext>;
+    pub static CURRENT_EXECUTION_TARGET_ID: Option<String>;
     pub static CURRENT_TOOL_OUTPUT_SINK: Option<tokio::sync::mpsc::Sender<ToolOutputChunk>>;
     /// A central Runtime reserves this durable child identity before an Edge
     /// worker may spawn an explicitly backgrounded exec process. The Edge
@@ -177,6 +179,13 @@ tokio::task_local! {
     /// It lets the host-owned OpenSSH client read the user's SSH configuration
     /// without making that configuration available to model-authored Shell.
     pub static CURRENT_RUNTIME_MANAGED_SSH: bool;
+    /// When true, secret aliases on Edge `exec` are validated and resolved by
+    /// the central Runtime Secret Store rather than the Edge node's local store.
+    pub(crate) static CURRENT_EDGE_REMOTE_SECRETS_DELEGATED: bool;
+    /// Authorized per-command secret environment values materialized on demand
+    /// from the Runtime Secret Store for one Edge `exec` invocation.
+    pub(crate) static CURRENT_EDGE_MATERIALIZED_SECRETS:
+        std::collections::HashMap<String, zeroize::Zeroizing<String>>;
 }
 
 #[derive(Debug, Clone)]
@@ -643,6 +652,7 @@ pub enum ToolExecutionClass {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolExecutionRouting {
     ThreadTarget,
+    TargetInspection,
     ArtifactTransfer,
 }
 
@@ -711,21 +721,30 @@ impl Registry {
             .values()
             .map(|entry| {
                 let mut definition = entry.definition.clone();
-                if entry.tool.execution_class() == ToolExecutionClass::PhysicalJob
-                    && entry.tool.execution_routing() == ToolExecutionRouting::ThreadTarget
-                {
-                    if let Some(properties) = definition
-                        .parameters
-                        .get_mut("properties")
-                        .and_then(serde_json::Value::as_object_mut)
-                    {
-                        properties.insert(
-                            "target".to_string(),
-                            serde_json::json!({
-                                "type": "string",
-                                "description": "Optional Execution Target ID. Omitting it on the first action of an unbound Thread binds target-default; an already bound Thread inherits its Target. An explicit conflicting value is rejected. Use schedule_tx.spawn for work on another Target."
-                            }),
-                        );
+                if entry.tool.execution_class() == ToolExecutionClass::PhysicalJob {
+                    let target_description = match entry.tool.execution_routing() {
+                        ToolExecutionRouting::ThreadTarget => Some(
+                            "Optional Execution Target ID. Omitting it on the first action of an unbound Thread binds target-default; an already bound Thread inherits its Target. An explicit conflicting value is rejected. Use schedule_tx.spawn for work on another Target.",
+                        ),
+                        ToolExecutionRouting::TargetInspection => Some(
+                            "Optional Execution Target ID to inspect (including 'target-default' for the Runtime host or any authorized Edge/SSH Target). Omitting it inspects the current Thread's bound Target, then the Session's default Target, then 'target-default'. Inspecting another Target never rebinds the current Thread.",
+                        ),
+                        ToolExecutionRouting::ArtifactTransfer => None,
+                    };
+                    if let Some(description) = target_description {
+                        if let Some(properties) = definition
+                            .parameters
+                            .get_mut("properties")
+                            .and_then(serde_json::Value::as_object_mut)
+                        {
+                            properties.insert(
+                                "target".to_string(),
+                                serde_json::json!({
+                                    "type": "string",
+                                    "description": description
+                                }),
+                            );
+                        }
                     }
                 }
                 definition
@@ -8199,7 +8218,32 @@ impl ExecuteCommandTool {
         &self,
         names: &[String],
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        for name in validate_secret_env_names(names)? {
+        let validated = validate_secret_env_names(names)?;
+        if validated.is_empty() {
+            return Ok(());
+        }
+        if CURRENT_EDGE_REMOTE_SECRETS_DELEGATED
+            .try_with(|delegated| *delegated)
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        if let Ok(missing) = CURRENT_EDGE_MATERIALIZED_SECRETS.try_with(|secrets| {
+            validated
+                .iter()
+                .find(|name| !secrets.contains_key(name.as_str()))
+                .cloned()
+        }) {
+            if let Some(name) = missing {
+                return Err(format!(
+                    "secret_env '{}' was not materialized by the Runtime Secret Store for this Edge command",
+                    name
+                )
+                .into());
+            }
+            return Ok(());
+        }
+        for name in validated {
             if !self.secret_store.contains_alias(&name)? {
                 return Err(format!(
                     "secret_env '{}' does not exist in the Secret Store or Runtime bootstrap environment",
@@ -8265,7 +8309,7 @@ fn requested_capability_delta(
     Ok(delta)
 }
 
-fn validate_secret_env_names(
+pub(crate) fn validate_secret_env_names(
     names: &[String],
 ) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
     let mut validated = Vec::new();
@@ -8285,6 +8329,13 @@ fn validate_secret_env_names(
         }
     }
     Ok(validated)
+}
+
+pub(crate) fn exec_requested_secret_env(
+    arguments: &str,
+) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
+    let args: ExecuteCommandArgs = serde_json::from_str(arguments)?;
+    validate_secret_env_names(&args.requested_permissions.secret_env)
 }
 
 fn canonicalize_permission_roots(
@@ -8875,6 +8926,17 @@ impl Tool for ExecuteCommandTool {
         let managed_command = prepare_managed_shell_command(&args.command, args.background)?;
         let command = managed_command.command.as_str();
         let profile = self.permissions.profile();
+        if profile.enforce_protected_paths {
+            let cwd_input = args.cwd.as_deref().unwrap_or(".");
+            let resolved_cwd = profile.resolve_candidate(cwd_input)?;
+            if resolved_cwd.protected {
+                return Err(format!(
+                    "exec.cwd '{}' matches a protected_paths rule that cannot be overridden",
+                    cwd_input
+                )
+                .into());
+            }
+        }
         if profile.sandbox_mode != SandboxMode::WorkspaceWrite {
             return Ok(None);
         }
@@ -9164,7 +9226,24 @@ impl Tool for ExecuteCommandTool {
         let secret_session_id = session_id.clone();
         let secrets_to_inject =
             executable_secret_aliases(runtime_managed_ssh, &approved_secret_env);
-        let resolved_secret_env =
+        let resolved_secret_env = if secrets_to_inject.is_empty() {
+            Vec::new()
+        } else if let Ok(materialized) = CURRENT_EDGE_MATERIALIZED_SECRETS.try_with(|secrets| {
+            secrets_to_inject
+                .iter()
+                .map(|name| {
+                    let value = secrets.get(name.as_str()).ok_or_else(|| {
+                        format!(
+                            "secret_env '{}' was not materialized by the Runtime Secret Store for this Edge command",
+                            name
+                        )
+                    })?;
+                    Ok((name.clone(), value.as_str().to_string()))
+                })
+                .collect::<Result<Vec<(String, String)>, String>>()
+        }) {
+            materialized?
+        } else {
             tokio::task::spawn_blocking(move || -> Result<Vec<(String, String)>, String> {
                 secrets_to_inject
                     .into_iter()
@@ -9189,7 +9268,8 @@ impl Tool for ExecuteCommandTool {
             .await
             .map_err(|error| {
                 format!("Secret Store blocking task terminated unexpectedly: {error}")
-            })??;
+            })??
+        };
         let mut injected_secret_values = Vec::with_capacity(resolved_secret_env.len());
         for (name, value) in resolved_secret_env {
             cmd.env(&name, &value);
@@ -10599,16 +10679,71 @@ impl Tool for DelegateTool {
 // ==========================================
 // 7. ListSkillsTool: conventional automatic skill discovery.
 // ==========================================
-pub struct ListSkillsTool;
+#[derive(Default)]
+pub struct ListSkillsTool {
+    permissions: Option<Arc<PermissionBroker>>,
+    #[cfg(test)]
+    roots_override: Option<Vec<PathBuf>>,
+}
+
+impl ListSkillsTool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn new_with_permissions(permissions: Arc<PermissionBroker>) -> Self {
+        Self {
+            permissions: Some(permissions),
+            #[cfg(test)]
+            roots_override: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_roots_for_test(mut self, roots: Vec<PathBuf>) -> Self {
+        self.roots_override = Some(roots);
+        self
+    }
+}
 
 pub struct ListSecretsTool {
     secret_store: Arc<crate::secret_store::SecretStore>,
+    session_store: Option<Arc<dyn SessionStore>>,
+    thread_store: Option<Arc<dyn ThreadStore>>,
+    target_store: Option<Arc<dyn ExecutionTargetStore>>,
+    target_authorizations: Option<Arc<dyn ExecutionTargetAuthorizationStore>>,
 }
 
 impl ListSecretsTool {
     pub fn new(secret_store: Arc<crate::secret_store::SecretStore>) -> Self {
-        Self { secret_store }
+        Self {
+            secret_store,
+            session_store: None,
+            thread_store: None,
+            target_store: None,
+            target_authorizations: None,
+        }
     }
+
+    pub fn with_target_scope(
+        mut self,
+        session_store: Arc<dyn SessionStore>,
+        thread_store: Arc<dyn ThreadStore>,
+        target_store: Arc<dyn ExecutionTargetStore>,
+        target_authorizations: Arc<dyn ExecutionTargetAuthorizationStore>,
+    ) -> Self {
+        self.session_store = Some(session_store);
+        self.thread_store = Some(thread_store);
+        self.target_store = Some(target_store);
+        self.target_authorizations = Some(target_authorizations);
+        self
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListSecretsArgs {
+    target: Option<String>,
 }
 
 #[async_trait::async_trait]
@@ -10624,10 +10759,15 @@ impl Tool for ListSecretsTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "List managed-secret aliases and scope metadata available to the current Context and Session. This tool never returns secret values. To run a command with a secret, put only its alias in exec.requested_permissions.secret_env; the Runtime will review the request and inject the value into that one child process.".to_string(),
+            description: "List managed-secret aliases and scope metadata available to the current Context, Session, and Execution Target. This tool never returns secret values. Omit target to inspect secrets scoped to the current Thread/Session Execution Target, or pass an authorized target ID to inspect secrets scoped to a specific Target. To run a command with a secret, put only its alias in exec.requested_permissions.secret_env; the Runtime will review the request and inject the value into that one child process.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "Optional Execution Target ID whose target-scoped secrets to include. Defaults to the current Thread's bound Target, then the Session's default Target."
+                    }
+                },
                 "additionalProperties": false
             }),
         }
@@ -10635,22 +10775,121 @@ impl Tool for ListSecretsTool {
 
     async fn execute(
         &self,
-        _arguments: &str,
+        arguments: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        let args: ListSecretsArgs = if arguments.trim().is_empty() {
+            ListSecretsArgs::default()
+        } else {
+            serde_json::from_str(arguments)?
+        };
         let context_id = CURRENT_CONTEXT_ID.try_with(Clone::clone).ok();
         let session_id = CURRENT_SESSION_ID.try_with(Clone::clone).ok();
         let objective_id = CURRENT_OBJECTIVE_ID.try_with(Clone::clone).ok().flatten();
         let execution_job = CURRENT_EXECUTION_JOB.try_with(Clone::clone).ok().flatten();
+        let causal_route = CURRENT_CAUSAL_ROUTE.try_with(Clone::clone).ok().flatten();
+        let principal_id = CURRENT_PRINCIPAL_ID.try_with(Clone::clone).ok().flatten();
+
+        let thread = match (causal_route.as_ref(), self.thread_store.as_ref()) {
+            (Some(route), Some(store)) => store.get_thread(&route.thread_id).await?,
+            _ => None,
+        };
+        let session = match (session_id.as_deref(), self.session_store.as_ref()) {
+            (Some(id), Some(store)) => store.get_session(id).await?,
+            _ => None,
+        };
+
+        let resolved_target_id = if let Some(explicit) = args.target {
+            if explicit.trim().is_empty() {
+                return Err("list_secrets.target must not be empty".into());
+            }
+            if let Some(target_store) = self.target_store.as_ref() {
+                let target = target_store
+                    .get_execution_target(&explicit)
+                    .await?
+                    .ok_or_else(|| format!("Execution Target '{explicit}' does not exist"))?;
+                crate::execution_target::ensure_target_authorized_for_principal(
+                    &target,
+                    principal_id.as_deref(),
+                )?;
+                if let (Some(owner), Some(authorizations)) = (
+                    target.owner_principal_id.as_deref(),
+                    self.target_authorizations.as_ref(),
+                ) {
+                    if authorizations
+                        .has_execution_target_authorization_history(&target.id)
+                        .await?
+                    {
+                        let agent_id = thread
+                            .as_ref()
+                            .map(|record| record.agent_id.as_str())
+                            .or_else(|| session.as_ref().map(|record| record.agent_id.as_str()));
+                        let ctx_id = context_id
+                            .as_deref()
+                            .or_else(|| thread.as_ref().map(|record| record.context_id.as_str()))
+                            .or_else(|| session.as_ref().map(|record| record.context_id.as_str()));
+                        let tid = causal_route
+                            .as_ref()
+                            .map(|route| route.thread_id.as_str())
+                            .or_else(|| thread.as_ref().map(|record| record.id.as_str()));
+                        let authorized = match (agent_id, ctx_id, tid) {
+                            (Some(agent_id), Some(ctx_id), Some(tid)) => {
+                                authorizations
+                                    .has_active_execution_target_authorization(
+                                        &target.id, owner, agent_id, ctx_id, tid,
+                                    )
+                                    .await?
+                            }
+                            _ => false,
+                        };
+                        if !authorized {
+                            return Err(format!(
+                                "Execution Target '{}' is in scoped authorization mode, but the current Agent/Context/Thread has no valid authorization",
+                                target.id
+                            )
+                            .into());
+                        }
+                    }
+                }
+            }
+            Some(explicit)
+        } else if let Some(job_target) = execution_job.as_ref().map(|job| job.target_id.clone()) {
+            Some(job_target)
+        } else if let Some(thread_target) = thread.as_ref().and_then(|record| record.target_id.clone())
+        {
+            Some(thread_target)
+        } else if let Some(session_target) = session
+            .as_ref()
+            .and_then(|record| record.default_target_id.clone())
+        {
+            Some(session_target)
+        } else if let Some(target_store) = self.target_store.as_ref() {
+            match target_store
+                .get_execution_target(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
+                .await?
+            {
+                Some(local)
+                    if local.status.accepts_jobs()
+                        && local.capabilities.iter().any(|name| name == "exec") =>
+                {
+                    Some(local.id)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
         let secrets = self
             .secret_store
             .list_authorized(crate::secret_store::SecretUseContext {
                 context_id: context_id.as_deref(),
                 session_id: session_id.as_deref(),
                 objective_id: objective_id.as_deref(),
-                target_id: execution_job.as_ref().map(|job| job.target_id.as_str()),
+                target_id: resolved_target_id.as_deref(),
             })?;
         Ok(crate::local_time::localized_runtime_json(serde_json::json!({
             "status": if secrets.is_empty() { "empty" } else { "ok" },
+            "target_id": resolved_target_id,
             "secrets": secrets,
             "value_backend": self.secret_store.backend_id(),
             "guidance": "This contains aliases only. Do not request, read, or echo values; put the required aliases in exec.requested_permissions.secret_env."
@@ -10664,6 +10903,16 @@ struct SkillCatalogEntry {
     name: String,
     description: String,
     path: String,
+    target_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct ScannedSkillRoot {
+    path: String,
+    exists: bool,
+    readable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
 fn unquote_frontmatter_value(value: &str) -> String {
@@ -10742,15 +10991,77 @@ fn parse_skill_frontmatter(default_name: &str, content: &str) -> (String, String
 
 async fn discover_skills_in_roots(
     roots: &[PathBuf],
-) -> Result<Vec<SkillCatalogEntry>, Box<dyn std::error::Error + Send + Sync>> {
+    target_id: &str,
+    permissions: Option<&PermissionBroker>,
+) -> Result<(Vec<SkillCatalogEntry>, Vec<ScannedSkillRoot>), Box<dyn std::error::Error + Send + Sync>>
+{
     let mut skills = Vec::new();
+    let mut scanned_roots = Vec::new();
     for skills_dir in roots {
+        let root_display = skills_dir.to_string_lossy().into_owned();
+        if let Some(broker) = permissions {
+            match broker
+                .profile()
+                .inspect_path(&root_display, FilesystemAccess::Read)
+            {
+                Ok(crate::permission::PathDecision::Allowed(_)) => {}
+                Ok(crate::permission::PathDecision::Denied(reason)) => {
+                    scanned_roots.push(ScannedSkillRoot {
+                        path: root_display,
+                        exists: skills_dir.exists(),
+                        readable: false,
+                        error: Some(reason),
+                    });
+                    continue;
+                }
+                Ok(crate::permission::PathDecision::NeedsApproval { .. }) => {
+                    scanned_roots.push(ScannedSkillRoot {
+                        path: root_display,
+                        exists: skills_dir.exists(),
+                        readable: false,
+                        error: Some(
+                            "path is outside configured read_roots for this Target".to_string(),
+                        ),
+                    });
+                    continue;
+                }
+                Err(error) => {
+                    scanned_roots.push(ScannedSkillRoot {
+                        path: root_display,
+                        exists: false,
+                        readable: false,
+                        error: Some(error.to_string()),
+                    });
+                    continue;
+                }
+            }
+        }
         if !skills_dir.exists() {
+            scanned_roots.push(ScannedSkillRoot {
+                path: root_display,
+                exists: false,
+                readable: false,
+                error: None,
+            });
             continue;
         }
         let mut entries = match tokio::fs::read_dir(skills_dir).await {
             Ok(entries) => entries,
-            Err(_) => continue,
+            Err(error) => {
+                scanned_roots.push(ScannedSkillRoot {
+                    path: root_display,
+                    exists: true,
+                    readable: false,
+                    error: Some(error.to_string()),
+                });
+                continue;
+            }
+        };
+        let mut root_record = ScannedSkillRoot {
+            path: root_display,
+            exists: true,
+            readable: true,
+            error: None,
         };
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
@@ -10761,7 +11072,54 @@ async fn discover_skills_in_roots(
             if !skill_md_path.exists() {
                 continue;
             }
-            let content = tokio::fs::read_to_string(&skill_md_path).await?;
+            let skill_md_display = skill_md_path.to_string_lossy().into_owned();
+            if let Some(broker) = permissions {
+                match broker
+                    .profile()
+                    .inspect_path(&skill_md_display, FilesystemAccess::Read)
+                {
+                    Ok(crate::permission::PathDecision::Allowed(_)) => {}
+                    Ok(crate::permission::PathDecision::Denied(reason)) => {
+                        if root_record.error.is_none() {
+                            root_record.error = Some(format!(
+                                "skipped '{}': {reason}",
+                                skill_md_path.display()
+                            ));
+                        }
+                        continue;
+                    }
+                    Ok(crate::permission::PathDecision::NeedsApproval { .. }) => {
+                        if root_record.error.is_none() {
+                            root_record.error = Some(format!(
+                                "skipped '{}': path is outside configured read_roots",
+                                skill_md_path.display()
+                            ));
+                        }
+                        continue;
+                    }
+                    Err(error) => {
+                        if root_record.error.is_none() {
+                            root_record.error = Some(format!(
+                                "skipped '{}': {error}",
+                                skill_md_path.display()
+                            ));
+                        }
+                        continue;
+                    }
+                }
+            }
+            let content = match tokio::fs::read_to_string(&skill_md_path).await {
+                Ok(content) => content,
+                Err(error) => {
+                    if root_record.error.is_none() {
+                        root_record.error = Some(format!(
+                            "failed to read '{}': {error}",
+                            skill_md_path.display()
+                        ));
+                    }
+                    continue;
+                }
+            };
             let default_name = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -10770,17 +11128,23 @@ async fn discover_skills_in_roots(
             skills.push(SkillCatalogEntry {
                 name,
                 description,
-                path: skill_md_path.to_string_lossy().into_owned(),
+                path: skill_md_display,
+                target_id: target_id.to_string(),
             });
         }
+        scanned_roots.push(root_record);
     }
     skills.sort_by(|left, right| {
         left.name
             .cmp(&right.name)
             .then_with(|| left.path.cmp(&right.path))
     });
-    Ok(skills)
+    Ok((skills, scanned_roots))
 }
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListSkillsArgs {}
 
 #[async_trait::async_trait]
 impl Tool for ListSkillsTool {
@@ -10789,43 +11153,110 @@ impl Tool for ListSkillsTool {
     }
 
     fn execution_class(&self) -> ToolExecutionClass {
-        ToolExecutionClass::LogicalInline
+        ToolExecutionClass::PhysicalJob
+    }
+
+    fn execution_routing(&self) -> ToolExecutionRouting {
+        ToolExecutionRouting::TargetInspection
+    }
+
+    fn retry_safety(&self) -> ExecutionRetrySafety {
+        ExecutionRetrySafety::Idempotent
     }
 
     fn definition(&self) -> ToolDefinition {
         let params_json = serde_json::json!({
             "type": "object",
-            "properties": {}
+            "properties": {},
+            "additionalProperties": false
         });
 
         ToolDefinition {
             name: "list_skills".to_string(),
-            description: "Discover the installed Skill capability catalog on demand. Call this before claiming that a capability is unavailable when the Function Calling tools offered in this turn do not directly satisfy the intent or a direct capability has clearly failed. It returns a compact name/description/path index. Select the most relevant item, use read to open its SKILL.md, and follow it to invoke the actual tool. Do not preload every Skill.".to_string(),
+            description: "Discover the installed Skill capability catalog on the active or specified Execution Target. Defaults to the current Thread/Session Execution Target; pass an optional target (including 'target-default' for the Runtime host) to inspect another authorized Target without rebinding the Thread. Returns target_id, scanned_roots, and a compact name/description/path index. Select the most relevant item, use read with the same target on its SKILL.md, and execute tools on that same Target. Do not preload every Skill.".to_string(),
             parameters: params_json,
         }
     }
 
     async fn execute(
         &self,
-        _arguments: &str,
+        arguments: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        let _: ListSkillsArgs = if arguments.trim().is_empty() {
+            ListSkillsArgs::default()
+        } else {
+            serde_json::from_str(arguments)?
+        };
+        let target_id = CURRENT_EXECUTION_TARGET_ID
+            .try_with(Clone::clone)
+            .ok()
+            .flatten()
+            .or_else(|| {
+                CURRENT_EXECUTION_JOB
+                    .try_with(Clone::clone)
+                    .ok()
+                    .flatten()
+                    .map(|job| job.target_id)
+            })
+            .unwrap_or_else(|| crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string());
+
         let mut paths_to_scan = Vec::new();
-        if let Ok(home) = std::env::var("HOME") {
-            let home_path = std::path::Path::new(&home);
-            paths_to_scan.push(home_path.join(".agents").join("skills"));
-            paths_to_scan.push(home_path.join(".morphz").join("skills"));
+        #[cfg(test)]
+        if let Some(roots) = self.roots_override.as_ref() {
+            paths_to_scan.extend(roots.iter().cloned());
         }
-        let skills = discover_skills_in_roots(&paths_to_scan).await?;
-        Ok(serde_json::json!({
-            "status": if skills.is_empty() { "empty" } else { "ok" },
-            "skills": skills,
-            "guidance": if paths_to_scan.is_empty() {
-                "HOME is not configured, so Skill directories cannot be located."
-            } else if skills.is_empty() {
-                "The current Skill directories are empty. Claim that a capability is missing only if the direct tools in this turn also cannot satisfy the intent."
-            } else {
-                "Select the item most relevant to the current intent and use read on its SKILL.md path. Do not preload every Skill."
+        if paths_to_scan.is_empty() {
+            let home = std::env::var_os("HOME").filter(|value| !value.is_empty());
+            #[cfg(windows)]
+            let home = home.or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()));
+            if let Some(home) = home {
+                let home_path = Path::new(&home);
+                paths_to_scan.push(home_path.join(".agents").join("skills"));
+                paths_to_scan.push(home_path.join(".morphz").join("skills"));
             }
+        }
+        let (skills, scanned_roots) = discover_skills_in_roots(
+            &paths_to_scan,
+            &target_id,
+            self.permissions.as_deref(),
+        )
+        .await?;
+        let has_root_error = scanned_roots.iter().any(|root| root.error.is_some());
+        let status = if paths_to_scan.is_empty() {
+            "home_unavailable"
+        } else if !skills.is_empty() && has_root_error {
+            "partial"
+        } else if !skills.is_empty() {
+            "ok"
+        } else if has_root_error {
+            "unreadable"
+        } else {
+            "empty"
+        };
+        let guidance = match status {
+            "home_unavailable" => format!(
+                "HOME is not configured on Target '{target_id}', so Skill directories cannot be located."
+            ),
+            "partial" => format!(
+                "Some Skill directories on Target '{target_id}' were unreadable, while {} Skill(s) were discovered. Use read with target='{target_id}' on SKILL.md and keep execution on the same Target.",
+                skills.len()
+            ),
+            "ok" => format!(
+                "Select the item most relevant to the current intent and use read with target='{target_id}' on its SKILL.md path. Keep discovery, reading, and execution on Target '{target_id}'. Do not preload every Skill."
+            ),
+            "unreadable" => format!(
+                "Skill directories on Target '{target_id}' could not be scanned due to filesystem or permission errors (see scanned_roots); this does not prove no Skills are installed."
+            ),
+            _ => format!(
+                "No Skills were found in scanned_roots on Target '{target_id}'. Claim that a capability is missing only if the direct tools in this turn also cannot satisfy the intent."
+            ),
+        };
+        Ok(serde_json::json!({
+            "status": status,
+            "target_id": target_id,
+            "scanned_roots": scanned_roots,
+            "skills": skills,
+            "guidance": guidance,
         })
         .to_string())
     }
@@ -10853,7 +11284,7 @@ mod tests {
         ActivationStore as _, NewAgent, NewCognitiveContext, NewPrincipal, NewSchedule, NewSession,
         NewThreadActivation, ScheduleStore as _, SessionDirectoryStore as _, SessionMountKind,
         SessionStore, ThreadGroupStore as _, ThreadLifecycle, ThreadMutation, ThreadSignalStatus,
-        ThreadStore as _, TimerStore,
+        TimerStore,
     };
     use crate::permission::PermissionMode;
     use crate::test_sqlite::TempSqliteDb;
@@ -11052,9 +11483,13 @@ Body
             .unwrap();
         }
 
-        let skills = discover_skills_in_roots(&[tmp.path().to_path_buf()])
-            .await
-            .unwrap();
+        let (skills, scanned_roots) =
+            discover_skills_in_roots(&[tmp.path().to_path_buf()], "edge-test", None)
+                .await
+                .unwrap();
+        assert_eq!(scanned_roots.len(), 1);
+        assert!(scanned_roots[0].exists);
+        assert!(scanned_roots[0].readable);
         assert_eq!(
             skills
                 .iter()
@@ -11064,8 +11499,385 @@ Body
         );
         let encoded = serde_json::to_value(&skills).unwrap();
         assert_eq!(encoded[0]["description"], "First capability");
+        assert_eq!(encoded[0]["target_id"], "edge-test");
         assert!(std::path::Path::new(encoded[0]["path"].as_str().unwrap())
             .ends_with(std::path::Path::new("a-first").join("SKILL.md")));
+    }
+
+    #[tokio::test]
+    async fn list_skills_reports_target_id_scanned_roots_and_enforces_permission_boundaries() {
+        let temp = TempDir::new().unwrap();
+        let workspace = temp.path().join("workspace");
+        let skills_root = temp.path().join("skills");
+        let missing_root = temp.path().join("missing-skills");
+        std::fs::create_dir_all(workspace.join(".morphz")).unwrap();
+        std::fs::create_dir_all(skills_root.join("pdf")).unwrap();
+        std::fs::write(
+            skills_root.join("pdf").join("SKILL.md"),
+            "---\nname: pdf\ndescription: Process PDFs\n---\n",
+        )
+        .unwrap();
+        let secret_file = workspace.join(".env.local");
+        std::fs::write(&secret_file, "SECRET=top-secret\n").unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(skills_root.join("escape")).unwrap();
+            std::os::unix::fs::symlink(
+                &secret_file,
+                skills_root.join("escape").join("SKILL.md"),
+            )
+            .unwrap();
+        }
+
+        let config = PermissionConfig {
+            mode: PermissionMode::AutoReview,
+            workspace_root: workspace.to_string_lossy().into_owned(),
+            read_only_outside_workspace: true,
+            protected_paths: vec![".env.local".to_string()],
+            ..Default::default()
+        };
+        let broker = broker_from_config(Arc::new(config));
+        let tool = Arc::new(
+            ListSkillsTool::new_with_permissions(Arc::clone(&broker))
+                .with_roots_for_test(vec![skills_root.clone(), missing_root.clone()]),
+        );
+
+        assert_eq!(tool.execution_class(), ToolExecutionClass::PhysicalJob);
+        assert_eq!(
+            tool.execution_routing(),
+            ToolExecutionRouting::TargetInspection
+        );
+        let registry = Registry::new();
+        registry.register(tool.clone());
+        assert!(registry
+            .physical_tool_names()
+            .iter()
+            .any(|name| name == "list_skills"));
+        let def = registry
+            .definitions()
+            .into_iter()
+            .find(|entry| entry.name == "list_skills")
+            .unwrap();
+        assert!(def.parameters["properties"].get("target").is_some());
+
+        let result = CURRENT_EXECUTION_TARGET_ID
+            .scope(Some("edge-linux-1".to_string()), tool.execute("{}"))
+            .await
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(payload["target_id"], "edge-linux-1");
+        assert_eq!(payload["skills"].as_array().unwrap().len(), 1);
+        assert_eq!(payload["skills"][0]["name"], "pdf");
+        assert_eq!(payload["skills"][0]["target_id"], "edge-linux-1");
+        let roots = payload["scanned_roots"].as_array().unwrap();
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots[0]["exists"], true);
+        assert_eq!(roots[0]["readable"], true);
+        assert_eq!(roots[1]["exists"], false);
+        assert_eq!(roots[1]["readable"], false);
+        #[cfg(unix)]
+        {
+            assert_eq!(payload["status"], "partial");
+            assert!(roots[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("protected_paths"));
+        }
+
+        let locked_config = PermissionConfig {
+            mode: PermissionMode::Custom,
+            workspace_root: workspace.to_string_lossy().into_owned(),
+            read_only_outside_workspace: false,
+            sandbox_mode: SandboxMode::WorkspaceWrite,
+            ..Default::default()
+        };
+        let locked_broker = broker_from_config(Arc::new(locked_config));
+        let locked_tool = ListSkillsTool::new_with_permissions(locked_broker)
+            .with_roots_for_test(vec![skills_root]);
+        let locked_payload: serde_json::Value = serde_json::from_str(
+            &CURRENT_EXECUTION_TARGET_ID
+                .scope(Some("edge-locked".to_string()), locked_tool.execute("{}"))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(locked_payload["status"], "unreadable");
+        assert_eq!(locked_payload["target_id"], "edge-locked");
+        assert_eq!(locked_payload["scanned_roots"][0]["readable"], false);
+        assert!(locked_payload["scanned_roots"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("read_roots"));
+    }
+
+    struct InMemorySecretBackendForTest {
+        values: std::sync::Mutex<HashMap<String, String>>,
+    }
+
+    impl crate::secret_store::SecretValueBackend for InMemorySecretBackendForTest {
+        fn backend_id(&self) -> &'static str {
+            "in_memory_test"
+        }
+
+        fn storage_kind(&self) -> &'static str {
+            "memory"
+        }
+
+        fn put(&self, locator: &str, value: &str) -> Result<(), String> {
+            self.values
+                .lock()
+                .unwrap()
+                .insert(locator.to_string(), value.to_string());
+            Ok(())
+        }
+
+        fn get(&self, locator: &str) -> Result<Option<String>, String> {
+            Ok(self.values.lock().unwrap().get(locator).cloned())
+        }
+
+        fn delete(&self, locator: &str) -> Result<bool, String> {
+            Ok(self.values.lock().unwrap().remove(locator).is_some())
+        }
+    }
+
+    #[tokio::test]
+    async fn list_secrets_resolves_thread_session_and_authorized_explicit_target_scope() {
+        use crate::memory::{
+            ExecutionTargetAuthorizationScope, ExecutionTargetAuthorizationStore as _,
+            ExecutionTargetKind, ExecutionTargetRegistration, ExecutionTargetStatus,
+            ExecutionTargetStore as _, NewExecutionTargetAuthorization,
+        };
+        let database = TempSqliteDb::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(database.path().to_string_lossy().as_ref())
+                .await
+                .unwrap(),
+        );
+        store
+            .create_agent_bundle(
+                NewAgent {
+                    id: "agent-secret".to_string(),
+                    title: "Secret Agent".to_string(),
+                    root_context_id: "context-secret".to_string(),
+                },
+                NewCognitiveContext {
+                    id: "context-secret".to_string(),
+                    agent_id: "agent-secret".to_string(),
+                    title: "Secret Context".to_string(),
+                },
+                NewSession {
+                    id: "session-secret".to_string(),
+                    agent_id: "agent-secret".to_string(),
+                    context_id: "context-secret".to_string(),
+                    parent_session_id: None,
+                    title: "Secret Session".to_string(),
+                    mount_kind: SessionMountKind::NewBlankContext,
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .update_session(
+                "session-secret",
+                crate::memory::SessionUpdate {
+                    default_target_id: Some(Some("edge-session".to_string())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let bound_thread = store
+            .ensure_thread(NewThread {
+                response_annotations: crate::response_annotations::Protocol::Off,
+                model_alias: None,
+                reasoning_effort: None,
+                id: "thread-bound".to_string(),
+                agent_id: "agent-secret".to_string(),
+                context_id: "context-secret".to_string(),
+                session_id: "session-secret".to_string(),
+                initiating_principal_id: Some("principal-a".to_string()),
+                root_turn_id: "turn-bound".to_string(),
+                kind: ThreadKind::Execution,
+                executor_kind: "llm".to_string(),
+                executor_id: None,
+                target_id: None,
+                supervision: ThreadSupervision::runtime("test"),
+            })
+            .await
+            .unwrap();
+        store
+            .bind_thread_target(&bound_thread.id, bound_thread.revision, "edge-thread")
+            .await
+            .unwrap();
+        store
+            .ensure_thread(NewThread {
+                response_annotations: crate::response_annotations::Protocol::Off,
+                model_alias: None,
+                reasoning_effort: None,
+                id: "thread-unbound".to_string(),
+                agent_id: "agent-secret".to_string(),
+                context_id: "context-secret".to_string(),
+                session_id: "session-secret".to_string(),
+                initiating_principal_id: Some("principal-a".to_string()),
+                root_turn_id: "turn-unbound".to_string(),
+                kind: ThreadKind::Execution,
+                executor_kind: "llm".to_string(),
+                executor_id: None,
+                target_id: None,
+                supervision: ThreadSupervision::runtime("test"),
+            })
+            .await
+            .unwrap();
+        for (target_id, owner) in [
+            ("edge-session", "principal-a"),
+            ("edge-thread", "principal-a"),
+            ("edge-explicit", "principal-a"),
+            ("edge-scoped", "principal-a"),
+            ("edge-foreign", "principal-b"),
+        ] {
+            store
+                .register_execution_target(ExecutionTargetRegistration {
+                    id: target_id.to_string(),
+                    owner_principal_id: Some(owner.to_string()),
+                    provider_node_id: Some(format!("node-{target_id}")),
+                    kind: ExecutionTargetKind::EdgeNode,
+                    name: target_id.to_string(),
+                    status: ExecutionTargetStatus::Online,
+                    platform: Some("linux-x86_64".to_string()),
+                    workspace_root: Some("/workspace".to_string()),
+                    capabilities: vec!["exec".to_string()],
+                    metadata: serde_json::json!({}),
+                    policy_digest: "digest".to_string(),
+                    last_seen_at: None,
+                })
+                .await
+                .unwrap();
+        }
+        store
+            .authorize_execution_target(NewExecutionTargetAuthorization {
+                id: "auth-edge-scoped".to_string(),
+                target_id: "edge-scoped".to_string(),
+                owner_principal_id: "principal-a".to_string(),
+                scope: ExecutionTargetAuthorizationScope::Context,
+                scope_id: "other-context".to_string(),
+            })
+            .await
+            .unwrap();
+
+        let secret_dir = TempDir::new().unwrap();
+        let secrets = Arc::new(
+            crate::secret_store::SecretStore::new(
+                secret_dir.path().join("secrets.json"),
+                Arc::new(InMemorySecretBackendForTest {
+                    values: Default::default(),
+                }),
+            )
+            .unwrap(),
+        );
+        secrets
+            .put(
+                "EDGE_SESSION_TOKEN",
+                "v1",
+                crate::secret_store::SecretScopeKind::ExecutionTarget,
+                Some("edge-session".to_string()),
+            )
+            .unwrap();
+        secrets
+            .put(
+                "EDGE_THREAD_TOKEN",
+                "v2",
+                crate::secret_store::SecretScopeKind::ExecutionTarget,
+                Some("edge-thread".to_string()),
+            )
+            .unwrap();
+        secrets
+            .put(
+                "EDGE_EXPLICIT_TOKEN",
+                "v3",
+                crate::secret_store::SecretScopeKind::ExecutionTarget,
+                Some("edge-explicit".to_string()),
+            )
+            .unwrap();
+        secrets
+            .put(
+                "EDGE_FOREIGN_TOKEN",
+                "v4",
+                crate::secret_store::SecretScopeKind::ExecutionTarget,
+                Some("edge-foreign".to_string()),
+            )
+            .unwrap();
+
+        let tool = ListSecretsTool::new(secrets).with_target_scope(
+            store.clone() as Arc<dyn SessionStore>,
+            store.clone() as Arc<dyn ThreadStore>,
+            store.clone() as Arc<dyn ExecutionTargetStore>,
+            store as Arc<dyn ExecutionTargetAuthorizationStore>,
+        );
+
+        async fn run_in_thread(
+            tool: &ListSecretsTool,
+            thread_id: &str,
+            args: &str,
+        ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+            let route = ToolCausalRoute {
+                thread_id: thread_id.to_string(),
+                activation_id: "act-1".to_string(),
+                model_attempt_id: None,
+                root_turn_id: "turn-1".to_string(),
+                trigger_event_id: "evt-1".to_string(),
+                trigger_sequence: 1,
+            };
+            CURRENT_SESSION_ID
+                .scope(
+                    "session-secret".to_string(),
+                    CURRENT_CONTEXT_ID.scope(
+                        "context-secret".to_string(),
+                        CURRENT_PRINCIPAL_ID.scope(
+                            Some("principal-a".to_string()),
+                            CURRENT_CAUSAL_ROUTE.scope(
+                                Some(route),
+                                CURRENT_EXECUTION_JOB.scope(None, tool.execute(args)),
+                            ),
+                        ),
+                    ),
+                )
+                .await
+        }
+
+        let bound_payload: serde_json::Value = serde_json::from_str(
+            &run_in_thread(&tool, "thread-bound", "{}").await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(bound_payload["target_id"], "edge-thread");
+        assert_eq!(bound_payload["secrets"][0]["name"], "EDGE_THREAD_TOKEN");
+
+        let unbound_payload: serde_json::Value = serde_json::from_str(
+            &run_in_thread(&tool, "thread-unbound", "{}").await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(unbound_payload["target_id"], "edge-session");
+        assert_eq!(unbound_payload["secrets"][0]["name"], "EDGE_SESSION_TOKEN");
+
+        let explicit_payload: serde_json::Value = serde_json::from_str(
+            &run_in_thread(&tool, "thread-unbound", r#"{"target":"edge-explicit"}"#)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(explicit_payload["target_id"], "edge-explicit");
+        assert_eq!(explicit_payload["secrets"][0]["name"], "EDGE_EXPLICIT_TOKEN");
+
+        let foreign_err = run_in_thread(&tool, "thread-unbound", r#"{"target":"edge-foreign"}"#)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(foreign_err.contains("not authorized"));
+
+        let scoped_err = run_in_thread(&tool, "thread-unbound", r#"{"target":"edge-scoped"}"#)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(scoped_err.contains("scoped authorization"));
     }
 
     #[tokio::test]

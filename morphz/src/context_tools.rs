@@ -172,6 +172,10 @@ impl Tool for RecallTool {
         "recall"
     }
 
+    fn execution_class(&self) -> ToolExecutionClass {
+        ToolExecutionClass::LogicalInline
+    }
+
     fn retry_safety(&self) -> ExecutionRetrySafety {
         ExecutionRetrySafety::Idempotent
     }
@@ -1745,5 +1749,34 @@ mod tests {
         assert_eq!(offset, Some(800));
         assert!(preview.contains("LANTERN-731"));
         assert_eq!(preview.chars().count(), 500);
+    }
+
+    #[tokio::test]
+    async fn recall_is_logical_inline_and_excludes_target_schema_injection() {
+        let tmp = TempDir::new().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp.path().join("recall-class.sqlite").to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let engine = Arc::new(ContextEngine::new(
+            Arc::clone(&store) as Arc<dyn EventStore>,
+            OrchestratorConfig::default(),
+        ));
+        let tool = Arc::new(RecallTool::new(engine));
+        assert_eq!(tool.execution_class(), ToolExecutionClass::LogicalInline);
+
+        let registry = crate::tool::Registry::new();
+        registry.register(tool);
+        assert!(registry.physical_tool_names().is_empty());
+        let def = registry
+            .definitions()
+            .into_iter()
+            .find(|entry| entry.name == "recall")
+            .unwrap();
+        assert!(
+            def.parameters["properties"].get("target").is_none(),
+            "LogicalInline recall must not receive physical target routing schema"
+        );
     }
 }

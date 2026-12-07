@@ -30,7 +30,9 @@ use crate::memory::{
     EventStore, ExecutionApprovalMutation, ExecutionApprovalStore, ExecutionJobContextCounts,
     ExecutionJobFilter, ExecutionJobMonitorRecord, ExecutionJobMutation, ExecutionJobRecord,
     ExecutionJobStatus, ExecutionJobStore, ExecutionJobTerminal, ExecutionNodeMutation,
-    ExecutionNodeRecord, ExecutionNodeStatus, ExecutionRetrySafety,
+    ExecutionNodeRecord, ExecutionNodeStatus, ExecutionRetrySafety, PendingApprovalJobScope,
+    EDGE_APPROVAL_WAIT_CLAIMED_BY, EDGE_EXECUTION_AUTHORITY_KEY,
+    EDGE_PENDING_APPROVAL_ESCALATION_KEY,
     ExecutionTargetAuthorizationFilter, ExecutionTargetAuthorizationMutation,
     ExecutionTargetAuthorizationRecord, ExecutionTargetAuthorizationScope,
     ExecutionTargetAuthorizationStatus, ExecutionTargetAuthorizationStore, ExecutionTargetFilter,
@@ -16103,7 +16105,8 @@ impl ThreadStore for SqliteStore {
              OR EXISTS(SELECT 1 FROM thread_signals s WHERE s.thread_id=t.id AND s.status='pending')) AS runnable,
             (EXISTS(SELECT 1 FROM scheduler_dependencies d WHERE d.owner_kind='thread' AND d.owner_id=t.id AND d.owner_generation=t.generation AND d.required=TRUE AND d.status='pending')
              OR EXISTS(SELECT 1 FROM execution_jobs j WHERE j.thread_id=t.id AND j.status='waiting_approval')
-             OR EXISTS(SELECT 1 FROM schedules s WHERE s.thread_id=t.id AND s.status IN ('queued','paused'))) AS waiting
+             OR EXISTS(SELECT 1 FROM schedules s WHERE s.thread_id=t.id AND s.status IN ('queued','paused'))) AS waiting,
+            (SELECT COUNT(*) FROM execution_jobs j WHERE j.context_id=t.context_id AND j.thread_id=t.id) AS job_count
             FROM threads t WHERE t.context_id="#,
         );
         query.push_bind(context_id).push(" AND t.id IN (");
@@ -16120,6 +16123,7 @@ impl ThreadStore for SqliteStore {
                 running: row.get("running"),
                 runnable: row.get("runnable"),
                 waiting: row.get("waiting"),
+                job_count: usize::try_from(row.get::<i64, _>("job_count")).unwrap_or(0),
                 schedule_intent: row.get("schedule_intent"),
             })
             .collect())
@@ -24492,12 +24496,14 @@ impl EdgeExecutionStore for SqliteStore {
                         WHERE provider_node_id = ? AND status = 'queued') AS has_queued,
                  (SELECT COUNT(*) FROM edge_execution_commands
                   WHERE provider_node_id = ?
-                    AND status IN ('claimed', 'cancel_requested')) AS active"#,
+                    AND status IN ('claimed', 'cancel_requested')
+                    AND COALESCE(claimed_by, '') <> ?) AS active"#,
         )
         .bind(provider_node_id)
         .bind(&now_text)
         .bind(provider_node_id)
         .bind(provider_node_id)
+        .bind(EDGE_APPROVAL_WAIT_CLAIMED_BY)
         .fetch_one(&self.pool)
         .await?;
         let has_expired = readiness.get::<i64, _>("has_expired") != 0;
@@ -24526,9 +24532,10 @@ impl EdgeExecutionStore for SqliteStore {
         .execute(&mut *tx)
         .await?;
         let active = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM edge_execution_commands WHERE provider_node_id = ? AND status IN ('claimed', 'cancel_requested')",
+            "SELECT COUNT(*) FROM edge_execution_commands WHERE provider_node_id = ? AND status IN ('claimed', 'cancel_requested') AND COALESCE(claimed_by, '') <> ?",
         )
         .bind(provider_node_id)
+        .bind(EDGE_APPROVAL_WAIT_CLAIMED_BY)
         .fetch_one(&mut *tx)
         .await?;
         if usize::try_from(active)? >= max_in_flight {
@@ -24818,6 +24825,232 @@ impl EdgeExecutionStore for SqliteStore {
             commands_marked_lost: lost,
         })
     }
+
+    async fn escalate_edge_command_approval(
+        &self,
+        job_id: &str,
+        expected_revision: u64,
+        claim_token: &str,
+        escalation: JsonValue,
+    ) -> Result<EdgeCommandMutation, Box<dyn std::error::Error + Send + Sync>> {
+        if claim_token.trim().is_empty() {
+            return Err("escalate Edge Command claim_token 不能为空".into());
+        }
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE edge_execution_commands SET revision = revision WHERE job_id = ?")
+            .bind(job_id)
+            .execute(&mut *tx)
+            .await?;
+        let Some(row) = sqlx::query("SELECT * FROM edge_execution_commands WHERE job_id = ?")
+            .bind(job_id)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
+            tx.commit().await?;
+            return Ok(EdgeCommandMutation::NotFound);
+        };
+        let current = edge_command_from_row(&row)?;
+        if current.status == EdgeCommandStatus::Claimed
+            && current.claimed_by.as_deref() == Some(EDGE_APPROVAL_WAIT_CLAIMED_BY)
+            && current.route.get(EDGE_PENDING_APPROVAL_ESCALATION_KEY) == Some(&escalation)
+        {
+            tx.commit().await?;
+            return Ok(EdgeCommandMutation::Updated(current));
+        }
+        if current.revision != expected_revision
+            || current.claim_token.as_deref() != Some(claim_token)
+            || current.status != EdgeCommandStatus::Claimed
+        {
+            tx.commit().await?;
+            return Ok(EdgeCommandMutation::Conflict { current });
+        }
+        if current.side_effect_started_at.is_some() {
+            tx.rollback().await?;
+            return Err("Edge Command 已进入副作用边界，不能再回传控制面审批".into());
+        }
+        let mut route = match current.route {
+            JsonValue::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        route.insert(EDGE_PENDING_APPROVAL_ESCALATION_KEY.to_string(), escalation);
+        let route_json = serde_json::to_string(&JsonValue::Object(route))?;
+        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        let updated = sqlx::query(
+            r#"UPDATE edge_execution_commands
+               SET revision = revision + 1,
+                   claimed_by = ?,
+                   claim_token = NULL,
+                   lease_expires_at = NULL,
+                   progress = 'waiting for control-plane approval',
+                   route_json = ?,
+                   updated_at = ?
+               WHERE job_id = ? AND revision = ? AND status = 'claimed'
+                 AND claim_token = ? AND side_effect_started_at IS NULL"#,
+        )
+        .bind(EDGE_APPROVAL_WAIT_CLAIMED_BY)
+        .bind(route_json)
+        .bind(&now)
+        .bind(job_id)
+        .bind(i64::try_from(expected_revision)?)
+        .bind(claim_token)
+        .execute(&mut *tx)
+        .await?;
+        let row = sqlx::query("SELECT * FROM edge_execution_commands WHERE job_id = ?")
+            .bind(job_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let current = edge_command_from_row(&row)?;
+        tx.commit().await?;
+        if updated.rows_affected() == 1 {
+            self.edge_command_notify.notify_waiters();
+            Ok(EdgeCommandMutation::Updated(current))
+        } else {
+            Ok(EdgeCommandMutation::Conflict { current })
+        }
+    }
+
+    async fn requeue_edge_command_with_authority(
+        &self,
+        job_id: &str,
+        expected_revision: u64,
+        authority: JsonValue,
+    ) -> Result<EdgeCommandMutation, Box<dyn std::error::Error + Send + Sync>> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE edge_execution_commands SET revision = revision WHERE job_id = ?")
+            .bind(job_id)
+            .execute(&mut *tx)
+            .await?;
+        let Some(row) = sqlx::query("SELECT * FROM edge_execution_commands WHERE job_id = ?")
+            .bind(job_id)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
+            tx.commit().await?;
+            return Ok(EdgeCommandMutation::NotFound);
+        };
+        let current = edge_command_from_row(&row)?;
+        if current.revision != expected_revision
+            || current.status != EdgeCommandStatus::Claimed
+            || current.claimed_by.as_deref() != Some(EDGE_APPROVAL_WAIT_CLAIMED_BY)
+        {
+            tx.commit().await?;
+            return Ok(EdgeCommandMutation::Conflict { current });
+        }
+        let mut route = match current.route {
+            JsonValue::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        route.remove(EDGE_PENDING_APPROVAL_ESCALATION_KEY);
+        route.insert(EDGE_EXECUTION_AUTHORITY_KEY.to_string(), authority);
+        let route_json = serde_json::to_string(&JsonValue::Object(route))?;
+        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        let updated = sqlx::query(
+            r#"UPDATE edge_execution_commands
+               SET revision = revision + 1,
+                   status = 'queued',
+                   claimed_by = NULL,
+                   claim_token = NULL,
+                   lease_expires_at = NULL,
+                   progress = 'control-plane approval granted; queued for Edge execution',
+                   route_json = ?,
+                   updated_at = ?
+               WHERE job_id = ? AND revision = ? AND status = 'claimed' AND claimed_by = ?"#,
+        )
+        .bind(route_json)
+        .bind(&now)
+        .bind(job_id)
+        .bind(i64::try_from(expected_revision)?)
+        .bind(EDGE_APPROVAL_WAIT_CLAIMED_BY)
+        .execute(&mut *tx)
+        .await?;
+        let row = sqlx::query("SELECT * FROM edge_execution_commands WHERE job_id = ?")
+            .bind(job_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let current = edge_command_from_row(&row)?;
+        tx.commit().await?;
+        if updated.rows_affected() == 1 {
+            self.edge_command_notify.notify_waiters();
+            Ok(EdgeCommandMutation::Updated(current))
+        } else {
+            Ok(EdgeCommandMutation::Conflict { current })
+        }
+    }
+
+    async fn cancel_waiting_edge_command(
+        &self,
+        job_id: &str,
+        expected_revision: u64,
+        error: String,
+    ) -> Result<EdgeCommandMutation, Box<dyn std::error::Error + Send + Sync>> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE edge_execution_commands SET revision = revision WHERE job_id = ?")
+            .bind(job_id)
+            .execute(&mut *tx)
+            .await?;
+        let Some(row) = sqlx::query("SELECT * FROM edge_execution_commands WHERE job_id = ?")
+            .bind(job_id)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
+            tx.commit().await?;
+            return Ok(EdgeCommandMutation::NotFound);
+        };
+        let current = edge_command_from_row(&row)?;
+        if current.revision != expected_revision
+            || !matches!(
+                current.status,
+                EdgeCommandStatus::Claimed | EdgeCommandStatus::CancelRequested
+            )
+            || current.claimed_by.as_deref() != Some(EDGE_APPROVAL_WAIT_CLAIMED_BY)
+        {
+            tx.commit().await?;
+            return Ok(EdgeCommandMutation::Conflict { current });
+        }
+        let mut route = match current.route {
+            JsonValue::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        route.remove(EDGE_PENDING_APPROVAL_ESCALATION_KEY);
+        let route_json = serde_json::to_string(&JsonValue::Object(route))?;
+        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        let updated = sqlx::query(
+            r#"UPDATE edge_execution_commands
+               SET revision = revision + 1,
+                   status = 'cancelled',
+                   claimed_by = NULL,
+                   claim_token = NULL,
+                   lease_expires_at = NULL,
+                   error = ?,
+                   finished_at = ?,
+                   route_json = ?,
+                   updated_at = ?
+               WHERE job_id = ? AND revision = ?
+                 AND status IN ('claimed', 'cancel_requested')
+                 AND claimed_by = ?"#,
+        )
+        .bind(error)
+        .bind(&now)
+        .bind(route_json)
+        .bind(&now)
+        .bind(job_id)
+        .bind(i64::try_from(expected_revision)?)
+        .bind(EDGE_APPROVAL_WAIT_CLAIMED_BY)
+        .execute(&mut *tx)
+        .await?;
+        let row = sqlx::query("SELECT * FROM edge_execution_commands WHERE job_id = ?")
+            .bind(job_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let current = edge_command_from_row(&row)?;
+        tx.commit().await?;
+        if updated.rows_affected() == 1 {
+            self.edge_command_notify.notify_waiters();
+            Ok(EdgeCommandMutation::Updated(current))
+        } else {
+            Ok(EdgeCommandMutation::Conflict { current })
+        }
+    }
 }
 
 fn validate_new_execution_job(
@@ -25008,6 +25241,53 @@ impl ExecutionJobStore for SqliteStore {
             .iter()
             .map(|r| r.get("id"))
             .collect())
+    }
+    async fn list_pending_approval_job_scopes(
+        &self,
+        context_id: &str,
+        job_ids: &[String],
+    ) -> Result<Vec<PendingApprovalJobScope>, Box<dyn std::error::Error + Send + Sync>> {
+        if job_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut scopes = Vec::new();
+        for chunk in job_ids.chunks(100) {
+            let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                r#"SELECT id, activation_id, thread_id, session_id, target_id, tool_name,
+                          initiating_principal_id,
+                          CASE WHEN json_valid(request_json)
+                                AND json_extract(request_json, '$.approval_scope') = 'once'
+                               THEN 0 ELSE 1 END AS allows_reusable_approval,
+                          CASE WHEN json_valid(request_json)
+                                AND json_type(request_json, '$._morphz_capability_lease_objective_id') = 'text'
+                               THEN 1 ELSE 0 END AS has_objective_scope
+                   FROM execution_jobs
+                   WHERE context_id = "#,
+            );
+            query.push_bind(context_id).push(" AND id IN (");
+            {
+                let mut ids = query.separated(",");
+                for id in chunk {
+                    ids.push_bind(id);
+                }
+            }
+            query.push(")");
+            let rows = query.build().fetch_all(&self.pool).await?;
+            for row in rows {
+                scopes.push(PendingApprovalJobScope {
+                    job_id: row.get("id"),
+                    activation_id: row.get("activation_id"),
+                    thread_id: row.get("thread_id"),
+                    session_id: row.get("session_id"),
+                    target_id: row.get("target_id"),
+                    tool_name: row.get("tool_name"),
+                    initiating_principal_id: row.get("initiating_principal_id"),
+                    allows_reusable_approval: row.get::<i64, _>("allows_reusable_approval") != 0,
+                    has_objective_scope: row.get::<i64, _>("has_objective_scope") != 0,
+                });
+            }
+        }
+        Ok(scopes)
     }
     async fn ensure_artifact_transfer_execution(
         &self,
@@ -27639,9 +27919,14 @@ fn approval_event_payload_str<'a>(
         .ok_or_else(|| format!("Approval request Event 缺少非空字符串字段 '{key}'").into())
 }
 
-fn validate_approval_request_event(
+fn validate_approval_request_event_fields(
     event: &Event,
-    job: &NewExecutionJob,
+    job_id: &str,
+    activation_id: &str,
+    thread_id: &str,
+    context_id: &str,
+    session_id: &str,
+    tool_call_id: &str,
     approval: &NewApprovalRequest,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if event.id.trim().is_empty() || event.actor.trim().is_empty() {
@@ -27654,14 +27939,14 @@ fn validate_approval_request_event(
     }
     for (key, expected) in [
         ("approval_id", approval.id.as_str()),
-        ("job_id", job.id.as_str()),
+        ("job_id", job_id),
         ("request_digest", approval.request_digest.as_str()),
         ("policy_digest", approval.policy_digest.as_str()),
-        ("activation_id", job.activation_id.as_str()),
-        ("thread_id", job.thread_id.as_str()),
-        ("context_id", job.context_id.as_str()),
-        ("session_id", job.session_id.as_str()),
-        ("tool_call_id", job.tool_call_id.as_str()),
+        ("activation_id", activation_id),
+        ("thread_id", thread_id),
+        ("context_id", context_id),
+        ("session_id", session_id),
+        ("tool_call_id", tool_call_id),
     ] {
         if approval_event_payload_str(event, key)? != expected {
             return Err(format!("Approval request Event 字段 '{key}' 与权威记录不一致").into());
@@ -27678,6 +27963,23 @@ fn validate_approval_request_event(
         return Err("Approval request Event 的 action/requested/justification 与请求不一致".into());
     }
     Ok(())
+}
+
+fn validate_approval_request_event(
+    event: &Event,
+    job: &NewExecutionJob,
+    approval: &NewApprovalRequest,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    validate_approval_request_event_fields(
+        event,
+        &job.id,
+        &job.activation_id,
+        &job.thread_id,
+        &job.context_id,
+        &job.session_id,
+        &job.tool_call_id,
+        approval,
+    )
 }
 
 fn validate_persisted_approval_authority(
@@ -27949,6 +28251,268 @@ impl ExecutionApprovalStore for SqliteStore {
             job: updated_job,
             approval: updated_approval,
         })
+    }
+
+    async fn park_running_job_for_edge_approval(
+        &self,
+        job_id: &str,
+        expected_claim_token: &str,
+        approval: NewApprovalRequest,
+        request_event: &Event,
+    ) -> Result<ExecutionApprovalMutation, Box<dyn std::error::Error + Send + Sync>> {
+        if expected_claim_token.trim().is_empty() {
+            return Err("park_running_job_for_edge_approval claim_token 不能为空".into());
+        }
+        if approval.job_id != job_id {
+            return Err("Approval job_id 与 Execution Job id 不一致".into());
+        }
+        validate_new_approval_request(&approval)?;
+
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE execution_jobs SET revision = revision WHERE id = ?")
+            .bind(job_id)
+            .execute(&mut *tx)
+            .await?;
+        let Some(job_row) = sqlx::query("SELECT * FROM execution_jobs WHERE id = ?")
+            .bind(job_id)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
+            tx.commit().await?;
+            return Ok(ExecutionApprovalMutation::NotFound);
+        };
+        let job = execution_job_from_row(&job_row)?;
+        validate_approval_request_event_fields(
+            request_event,
+            &job.id,
+            &job.activation_id,
+            &job.thread_id,
+            &job.context_id,
+            &job.session_id,
+            &job.tool_call_id,
+            &approval,
+        )?;
+        if job.status == ExecutionJobStatus::WaitingApproval {
+            if let Some(existing_row) =
+                sqlx::query("SELECT * FROM approval_requests WHERE id = ?")
+                    .bind(&approval.id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+            {
+                let existing = approval_from_row(&existing_row)?;
+                let event_created =
+                    append_event_idempotent_in_transaction(&mut tx, request_event).await?;
+                tx.commit().await?;
+                if event_created {
+                    return Ok(ExecutionApprovalMutation::Created {
+                        job,
+                        approval: existing,
+                    });
+                }
+                return Ok(ExecutionApprovalMutation::Existing {
+                    job,
+                    approval: existing,
+                });
+            }
+        }
+        if job.status == ExecutionJobStatus::Running
+            && job.claim_token.as_deref() != Some(expected_claim_token)
+        {
+            tx.commit().await?;
+            return Ok(ExecutionApprovalMutation::Conflict {
+                job: Some(job),
+                approval: None,
+                reason: "Execution Job claim token 已失效".to_string(),
+            });
+        }
+        if job.status != ExecutionJobStatus::Running || job.cancel_requested_at.is_some() {
+            tx.commit().await?;
+            return Ok(ExecutionApprovalMutation::Rejected {
+                job: Some(job),
+                approval: None,
+                reason: "Execution Job 不处于可转为等待审批的 running 状态".to_string(),
+            });
+        }
+
+        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        sqlx::query(
+            r#"UPDATE approval_requests
+               SET revision = revision + 1,
+                   status = 'cancelled',
+                   grant_id = NULL,
+                   cancel_reason = 'superseded by Edge canonical capability requirement',
+                   cancelled_at = ?,
+                   updated_at = ?
+               WHERE job_id = ? AND status IN ('pending_auto', 'pending_human', 'allowed') AND id <> ?"#,
+        )
+        .bind(&now)
+        .bind(&now)
+        .bind(job_id)
+        .bind(&approval.id)
+        .execute(&mut *tx)
+        .await?;
+
+        let parked = sqlx::query(
+            r#"UPDATE execution_jobs
+               SET revision = revision + 1,
+                   status = 'waiting_approval',
+                   claimed_by = NULL,
+                   claim_token = NULL,
+                   lease_expires_at = NULL,
+                   approval_ref = NULL,
+                   updated_at = ?
+               WHERE id = ? AND revision = ? AND status = 'running'
+                 AND claim_token = ? AND cancel_requested_at IS NULL"#,
+        )
+        .bind(&now)
+        .bind(job_id)
+        .bind(i64::try_from(job.revision)?)
+        .bind(expected_claim_token)
+        .execute(&mut *tx)
+        .await?;
+        if parked.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Ok(ExecutionApprovalMutation::Conflict {
+                job: self.get_execution_job(job_id).await?,
+                approval: None,
+                reason: "Execution Job 在转入 waiting_approval 时发生并发修改".to_string(),
+            });
+        }
+
+        let (approval_record, approval_created) =
+            match ensure_approval_in_transaction(&mut tx, &approval).await? {
+                ApprovalMutation::Created(record) => (record, true),
+                ApprovalMutation::Existing(record) => (record, false),
+                ApprovalMutation::Conflict { current, reason } => {
+                    tx.rollback().await?;
+                    return Ok(ExecutionApprovalMutation::Conflict {
+                        job: self.get_execution_job(job_id).await?,
+                        approval: Some(current),
+                        reason,
+                    });
+                }
+                ApprovalMutation::Rejected { current, reason } => {
+                    tx.rollback().await?;
+                    return Ok(ExecutionApprovalMutation::Rejected {
+                        job: self.get_execution_job(job_id).await?,
+                        approval: Some(current),
+                        reason,
+                    });
+                }
+                ApprovalMutation::Updated(_) | ApprovalMutation::NotFound => {
+                    tx.rollback().await?;
+                    return Err("Approval ensure 返回了不可能的状态".into());
+                }
+            };
+        let event_created =
+            append_event_idempotent_in_transaction(&mut tx, request_event).await?;
+        let updated_job = execution_job_from_row(
+            &sqlx::query("SELECT * FROM execution_jobs WHERE id = ?")
+                .bind(job_id)
+                .fetch_one(&mut *tx)
+                .await?,
+        )?;
+        tx.commit().await?;
+        if approval_created || event_created {
+            Ok(ExecutionApprovalMutation::Created {
+                job: updated_job,
+                approval: approval_record,
+            })
+        } else {
+            Ok(ExecutionApprovalMutation::Existing {
+                job: updated_job,
+                approval: approval_record,
+            })
+        }
+    }
+
+    async fn restore_waiting_job_claim(
+        &self,
+        job_id: &str,
+        expected_job_revision: u64,
+        worker_id: &str,
+        claim_token: &str,
+        lease_expires_at: DateTime<Utc>,
+    ) -> Result<ExecutionJobMutation, Box<dyn std::error::Error + Send + Sync>> {
+        if worker_id.trim().is_empty() || claim_token.trim().is_empty() {
+            return Err("restore_waiting_job_claim worker_id/claim_token 不能为空".into());
+        }
+        let now = Utc::now();
+        if lease_expires_at <= now {
+            return Err("restore_waiting_job_claim lease 必须在未来".into());
+        }
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE execution_jobs SET revision = revision WHERE id = ?")
+            .bind(job_id)
+            .execute(&mut *tx)
+            .await?;
+        let Some(row) = sqlx::query("SELECT * FROM execution_jobs WHERE id = ?")
+            .bind(job_id)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
+            tx.commit().await?;
+            return Ok(ExecutionJobMutation::NotFound);
+        };
+        let job = execution_job_from_row(&row)?;
+        if job.status == ExecutionJobStatus::Running
+            && job.claimed_by.as_deref() == Some(worker_id)
+            && job.claim_token.as_deref() == Some(claim_token)
+        {
+            tx.commit().await?;
+            return Ok(ExecutionJobMutation::Existing(job));
+        }
+        if job.revision != expected_job_revision {
+            tx.commit().await?;
+            return Ok(ExecutionJobMutation::Conflict { current: job });
+        }
+        if job.status != ExecutionJobStatus::WaitingApproval {
+            tx.commit().await?;
+            return Ok(ExecutionJobMutation::Rejected {
+                current: job,
+                reason: "Execution Job 不处于 waiting_approval 状态，无法恢复 Claim".to_string(),
+            });
+        }
+        let now_text = now.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        let lease_text = lease_expires_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        let restored = sqlx::query(
+            r#"UPDATE execution_jobs
+               SET revision = revision + 1,
+                   status = 'running',
+                   claimed_by = ?,
+                   claim_token = ?,
+                   lease_expires_at = ?,
+                   heartbeat_at = ?,
+                   updated_at = ?
+               WHERE id = ? AND revision = ? AND status = 'waiting_approval'"#,
+        )
+        .bind(worker_id)
+        .bind(claim_token)
+        .bind(lease_text)
+        .bind(&now_text)
+        .bind(&now_text)
+        .bind(job_id)
+        .bind(i64::try_from(expected_job_revision)?)
+        .execute(&mut *tx)
+        .await?;
+        if restored.rows_affected() != 1 {
+            let current = execution_job_from_row(
+                &sqlx::query("SELECT * FROM execution_jobs WHERE id = ?")
+                    .bind(job_id)
+                    .fetch_one(&mut *tx)
+                    .await?,
+            )?;
+            tx.commit().await?;
+            return Ok(ExecutionJobMutation::Conflict { current });
+        }
+        let updated = execution_job_from_row(
+            &sqlx::query("SELECT * FROM execution_jobs WHERE id = ?")
+                .bind(job_id)
+                .fetch_one(&mut *tx)
+                .await?,
+        )?;
+        tx.commit().await?;
+        Ok(ExecutionJobMutation::Updated(updated))
     }
 }
 
@@ -45448,6 +46012,12 @@ mod tests {
                 "EXPLAIN QUERY PLAN SELECT j.* FROM execution_jobs j JOIN threads t ON t.id = j.thread_id AND t.status = 'open' WHERE j.tool_name = 'exec/background' AND j.status IN ('succeeded', 'failed', 'cancelled', 'lost') AND j.result_event_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM thread_signals s WHERE s.event_id = j.result_event_id) ORDER BY j.finished_at, j.id",
                 "idx_execution_jobs_tool_status",
                 true,
+            ),
+            (
+                "thread activity job count",
+                "EXPLAIN QUERY PLAN SELECT t.id, (SELECT COUNT(*) FROM execution_jobs j WHERE j.context_id=t.context_id AND j.thread_id=t.id) AS job_count FROM threads t WHERE t.context_id = 'ctx' AND t.id IN ('t1', 't2')",
+                "idx_inspection_job_thread",
+                false,
             ),
         ];
         for (name, sql, expected_index, permits_result_sort) in cases {

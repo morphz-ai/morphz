@@ -7,12 +7,24 @@ const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8
 const indexCss = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8')
 const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
 const mainSource = readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8')
+const commentDiscussionsSource = readFileSync(
+  new URL('../src/components/CommentDiscussions.tsx', import.meta.url),
+  'utf8',
+)
+const userInputDialogSource = readFileSync(
+  new URL('../src/components/UserInputDialog.tsx', import.meta.url),
+  'utf8',
+)
 const dashboardViewportSource = readFileSync(
   new URL('../src/app/dashboardViewport.ts', import.meta.url),
   'utf8',
 )
 const threadCausalCardSource = readFileSync(
   new URL('../src/pages/ThreadCausalCard.tsx', import.meta.url),
+  'utf8',
+)
+const schedulerModelSource = readFileSync(
+  new URL('../src/scheduler/model.ts', import.meta.url),
   'utf8',
 )
 const schedulerTypesSource = readFileSync(
@@ -66,8 +78,11 @@ test('message-adjacent thread cards do not repeat the message intent', () => {
   assert.doesNotMatch(reference, /thread-assignment|threadAssignment\(snapshot\)/)
   assert.match(reference, /threadKindLabel\(snapshot\.thread\.kind, t\)/)
   assert.match(reference, /conversation\.threadJobs/)
+  assert.match(reference, /threadJobCount\(snapshot\)/)
+  assert.match(reference, /loadJobs\(snapshot\.thread\.context_id, snapshot\.thread\.id\)/)
   assert.match(reference, /<code title=\{snapshot\.thread\.id\}/)
   assert.doesNotMatch(appCss, /\.message-thread-capsule code\s*\{[^}]*display:\s*none/)
+  assert.match(appSource, /\/scheduler\?include_terminal=false&limit=50&include_job_details=false/)
 })
 
 test('standalone thread intent and directed composer metadata stay compact with full hover text', () => {
@@ -167,8 +182,10 @@ test('human approval surfaces expose one-shot plus Thread, Objective, and Sessio
     assert.match(source, /'allow_thread'/)
     assert.match(source, /'allow_objective'/)
     assert.match(source, /'allow_session'/)
-    assert.match(source, /approval_scope[^\n]*!== 'once'/)
   }
+  assert.match(appSource, /allowsReusableApproval/)
+  assert.match(schedulerModelSource, /approval_scope[^\n]*!== 'once'/)
+  assert.match(threadCausalCardSource, /approval_scope[^\n]*!== 'once'/)
   assert.match(zhCatalog, /仅允许这一次/)
   assert.match(zhCatalog, /本线程内始终允许/)
   assert.match(zhCatalog, /本目标内始终允许/)
@@ -566,6 +583,11 @@ test('execution targets share the tool heading row instead of competing with com
     /title=\{`\$\{t\('conversation\.toolCalls\.target'\)\}: \$\{targetLabel\} \(\$\{targetIds/,
     'execution target tooltips must not expose internal target ids',
   )
+  assert.match(
+    appSource,
+    /const targetIds = toolCallTargetIds\(call\)/,
+    'ExecutionToolCalls must resolve target badges from both explicit arguments and runtime-resolved targetIds',
+  )
 })
 
 test('System Prompt and Mind Frames use the shared S-expression reader', () => {
@@ -750,6 +772,55 @@ test('mobile shell follows the usable visual viewport without a scrollable root 
   assert.match(dashboardViewportSource, /viewport\.offsetTop/)
   assert.match(dashboardViewportSource, /target\.scrollTo\(0, 0\)/)
   assert.match(dashboardViewportSource, /focusout/)
+  assert.match(
+    indexCss,
+    /html,[\s\S]*?body,[\s\S]*?#root\s*\{[^}]*overscroll-behavior:\s*none/s,
+  )
+  assert.match(
+    appCss,
+    /\.view-frame\s*\{[^}]*overscroll-behavior:\s*contain/s,
+    'inner view pane must contain its own scroll chain',
+  )
+  assert.match(
+    appCss,
+    /@media \(pointer:\s*coarse\)\s*\{[\s\S]*?:is\(\s*textarea,\s*input:not\([^\n]+\)\s*\)\s*\{\s*font-size:\s*max\(16px,\s*1rem\);/s,
+    'coarse touch text inputs and textareas must stay >= 16px without forcing selects to 16px',
+  )
+  assert.doesNotMatch(
+    appCss,
+    /@media \(pointer:\s*coarse\)\s*\{\s*:is\(\.morphz-shell[^}]*\)\s*:is\([^)]*select[^)]*\)\s*\{\s*font-size:\s*max\(16px,\s*1rem\)/s,
+    'native selects must stay compact rather than inheriting 16px keyboard-input sizing',
+  )
+  assert.match(
+    appSource,
+    /data-policy-open=\{mobileComposerControlsOpen \? 'true' : 'false'\}[\s\S]*?className=\{`composer-policy-toggle[\s\S]*?aria-expanded=\{mobileComposerControlsOpen\}[\s\S]*?aria-controls="composer-policy-controls"/s,
+    'mobile composer control strip must expose an accessible toggle for policy/model selectors',
+  )
+  assert.match(
+    appCss,
+    /\.composer-control-strip\[data-policy-open="false"\] \.composer-policy-controls\s*\{\s*display:\s*none;\s*\}[\s\S]*?\.composer-control-strip\[data-policy-open="true"\] \.composer-policy-controls\s*\{[^}]*flex-wrap:\s*wrap/s,
+    'collapsed mobile policy controls hide cleanly and wrap cleanly when expanded',
+  )
+  assert.match(
+    appSource,
+    /if \(!hasModifier && !shouldSubmitOnEnter\(\)\) return/,
+    'main composer Enter key must insert newline on touch-only mobile keyboards',
+  )
+  assert.match(
+    commentDiscussionsSource,
+    /shouldSubmitOnEnter\(\)/,
+    'comment discussion composer Enter key must respect mobile newline behavior',
+  )
+  assert.match(
+    userInputDialogSource,
+    /shouldSubmitOnEnter\(\)/,
+    'user input dialog Enter key must respect mobile newline behavior',
+  )
+  assert.match(
+    appSource,
+    /if \(wasSending\.current && !sending && shouldAutoFocusTextInput\(\)\) composerInputRef\.current\?\.focus\(\{\s*preventScroll:\s*true\s*\}\)/,
+    'post-send focus recovery must not reopen the touch keyboard on mobile devices',
+  )
 })
 
 test('composer activity dots cannot collapse under long task text', () => {
@@ -800,5 +871,42 @@ test('runtime overview exposes the Session history sharing policy honestly', () 
     appSource,
     /const persistSessionContextSharing[\s\S]{0,400}`\/api\/sessions\/\$\{encodeURIComponent\(sessionId\)\}\/policy`,\s*'PATCH',\s*\{ context_sharing: contextSharing \}/,
     'the Dashboard must persist the policy through the Session policy control-plane endpoint',
+  )
+})
+
+test('jump-to-latest button anchors as an icon circle on the composer top edge and supports mobile touch', () => {
+  const anchorMatch = /<div className="composer-box-anchor">[\s\S]*?<Composer\b/s.exec(appSource)
+  assert.ok(anchorMatch, 'composer must be wrapped inside .composer-box-anchor')
+  assert.match(
+    anchorMatch[0],
+    /className="scroll-to-latest-button"[\s\S]*?onClick=\{jumpToLatestMessages\}[\s\S]*?aria-label=\{t\('conversation\.jumpToLatest'\)\}[\s\S]*?<ArrowDown\b/s,
+    'dialogue composer must render an accessible icon-only jump-to-latest button on the composer top edge',
+  )
+  assert.doesNotMatch(
+    anchorMatch[0],
+    /<button[^>]*className="scroll-to-latest-button"[^>]*>[\s\S]*?<span>/s,
+    'jump-to-latest button must stay icon-only without visible text inside the circle',
+  )
+  assert.match(
+    appSource,
+    /const jumpToLatestMessages = useCallback\(\(\) => \{[\s\S]*?scrollTop = [\s\S]*?scrollHeight[\s\S]*?\}, \[conversationLayout\]\)/s,
+    'jumpToLatestMessages must snap scrollTop immediately to scrollHeight',
+  )
+  const jumpFnMatch = /const jumpToLatestMessages = useCallback\([\s\S]*?\}, \[conversationLayout\]\)/s.exec(appSource)
+  assert.ok(jumpFnMatch, 'jumpToLatestMessages handler must exist')
+  assert.doesNotMatch(
+    jumpFnMatch[0],
+    /behavior:\s*'smooth'|\.focus\(/,
+    'jumpToLatestMessages must avoid smooth scrolling (which re-triggers unpinning) and avoid focusing the textarea on mobile',
+  )
+  assert.match(
+    appCss,
+    /\.composer-box-anchor\s*\{\s*position:\s*relative;\s*\}[\s\S]*?\.scroll-to-latest-button\s*\{[^}]*position:\s*absolute;[^}]*top:\s*0;[^}]*left:\s*50%;[^}]*border-radius:\s*50%;[^}]*transform:\s*translate\(-50%,\s*-50%\);/s,
+    'jump-to-latest button must be a circle centered directly on the top border of the composer',
+  )
+  assert.match(
+    appCss,
+    /@media \(max-width:\s*820px\),\s*\(hover:\s*none\) and \(pointer:\s*coarse\)[\s\S]*?\.scroll-to-latest-button\s*\{[^}]*width:\s*26px;[^}]*height:\s*26px;[^}]*touch-action:\s*manipulation;[\s\S]*?\.scroll-to-latest-button::after\s*\{/s,
+    'mobile layout must keep the jump-to-latest circle compact (26px) with expanded touch target and touch-action: manipulation',
   )
 })

@@ -2,10 +2,12 @@ use crate::approval::{
     approved_capability_lease_duration, bind_capability_lease_duration,
     capability_lease_policy_digest, capability_lease_scope_risk_tag, reusable_capabilities,
     without_capability_lease_authority, AiAutoReviewProvider, ApprovalDecision, ApprovalProvider,
-    ApprovalRequest, ApprovalScope, CapabilityLeaseOffer, HumanApprovalHub, HumanApprovalProvider,
+    ApprovalScope, CapabilityLeaseOffer, HumanApprovalHub, HumanApprovalProvider,
     PendingHumanApproval, CAPABILITY_LEASE_APPROVED_RISK_TAG,
     CAPABILITY_LEASE_OBJECTIVE_REQUEST_KEY,
 };
+#[cfg(test)]
+use crate::approval::ApprovalRequest;
 
 mod delegated_input;
 mod execution_model;
@@ -138,6 +140,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 
 pub type RuntimeError = Box<dyn std::error::Error + Send + Sync>;
+
+pub(crate) enum EdgeSecretMaterializationError {
+    NotFound(String),
+    Forbidden(String),
+    Internal(RuntimeError),
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ContextTokenBudgetUpdate {
@@ -1556,6 +1564,10 @@ impl MorphzRuntimeBuilder {
             event_store: &(Arc::clone(&store) as Arc<dyn EventStore>),
             capability_binding_store: Arc::clone(&store)
                 as Arc<dyn crate::memory::ContextCapabilityBindingStore>,
+            thread_store: Arc::clone(&store) as Arc<dyn crate::memory::ThreadStore>,
+            target_store: Arc::clone(&store) as Arc<dyn ExecutionTargetStore>,
+            target_authorizations: Arc::clone(&store)
+                as Arc<dyn crate::memory::ExecutionTargetAuthorizationStore>,
             permissions: &permissions,
             bus: &bus,
             thread_scheduler: &thread_scheduler,
@@ -1744,15 +1756,34 @@ impl MorphzRuntimeBuilder {
                 }
             }
         }
+        let durable_approval_services = DurableApprovalServices::new(
+            Arc::clone(&permissions),
+            Arc::clone(&store) as Arc<dyn ApprovalStore>,
+            Arc::clone(&store) as Arc<dyn ExecutionApprovalStore>,
+            Arc::clone(&store) as Arc<dyn crate::memory::CapabilityLeaseStore>,
+            human_approval_hub.clone(),
+            durable_human_decisions,
+            self.config.edge_execution.capability_leases_enabled,
+            self.config.edge_execution.capability_lease_ttl.as_secs(),
+        );
+        let edge_approval_coordinator = Arc::new(crate::execution_target::EdgeApprovalCoordinator::new(
+            durable_approval_services.clone(),
+            Arc::clone(&store) as Arc<dyn RuntimeStore>,
+            Arc::clone(&bus),
+            self.config.edge_execution.default_command_lease.as_secs().max(60),
+        ));
         let execution_targets = Arc::new(crate::execution_target::ExecutionTargetDispatcher::new(
             Arc::clone(&store) as Arc<dyn ExecutionTargetStore>,
             Arc::clone(&store) as Arc<dyn crate::memory::ExecutionTargetAuthorizationStore>,
         ));
         execution_targets
             .register_backend(Arc::new(crate::execution_target::InProcessLocalBackend));
-        let edge_backend = Arc::new(crate::execution_target::EdgeNodeBackend::new(
-            Arc::clone(&store) as Arc<dyn crate::memory::EdgeExecutionStore>,
-        ));
+        let edge_backend = Arc::new(
+            crate::execution_target::EdgeNodeBackend::new(
+                Arc::clone(&store) as Arc<dyn crate::memory::EdgeExecutionStore>,
+            )
+            .with_approval_coordinator(Arc::clone(&edge_approval_coordinator)),
+        );
         execution_targets
             .register_backend(Arc::clone(&edge_backend)
                 as Arc<dyn crate::execution_target::ExecutionTargetBackend>);
@@ -1826,16 +1857,7 @@ impl MorphzRuntimeBuilder {
             Some(Arc::clone(&execution_targets)),
             Some(Arc::clone(&store) as Arc<dyn crate::memory::ActionGroupStore>),
             Some(Arc::clone(&background_scheduler)),
-            Some(DurableApprovalServices::new(
-                Arc::clone(&permissions),
-                Arc::clone(&store) as Arc<dyn ApprovalStore>,
-                Arc::clone(&store) as Arc<dyn ExecutionApprovalStore>,
-                Arc::clone(&store) as Arc<dyn crate::memory::CapabilityLeaseStore>,
-                human_approval_hub.clone(),
-                durable_human_decisions,
-                self.config.edge_execution.capability_leases_enabled,
-                self.config.edge_execution.capability_lease_ttl.as_secs(),
-            )),
+            Some(durable_approval_services),
             Some(Arc::clone(&harness_registry)),
             message_attachment_root,
         )?;
@@ -1933,6 +1955,9 @@ struct DefaultToolDependencies<'a> {
     harness_registry: &'a Arc<DomainHarnessRegistry>,
     event_store: &'a Arc<dyn EventStore>,
     capability_binding_store: Arc<dyn crate::memory::ContextCapabilityBindingStore>,
+    thread_store: Arc<dyn crate::memory::ThreadStore>,
+    target_store: Arc<dyn ExecutionTargetStore>,
+    target_authorizations: Arc<dyn crate::memory::ExecutionTargetAuthorizationStore>,
     permissions: &'a Arc<PermissionBroker>,
     bus: &'a Arc<InMemoryEventBus>,
     thread_scheduler: &'a Arc<ThreadScheduler>,
@@ -1958,6 +1983,9 @@ fn register_default_tools(dependencies: DefaultToolDependencies<'_>) {
         harness_registry,
         event_store,
         capability_binding_store,
+        thread_store,
+        target_store,
+        target_authorizations,
         permissions,
         bus,
         thread_scheduler,
@@ -2051,7 +2079,16 @@ fn register_default_tools(dependencies: DefaultToolDependencies<'_>) {
             .session_store()
             .expect("Runtime ContextEngine requires a SessionStore"),
     )));
-    registry.register(Arc::new(ListSecretsTool::new(Arc::clone(secret_store))));
+    registry.register(Arc::new(
+        ListSecretsTool::new(Arc::clone(secret_store)).with_target_scope(
+            context_engine
+                .session_store()
+                .expect("Runtime ContextEngine requires a SessionStore"),
+            thread_store,
+            target_store,
+            target_authorizations,
+        ),
+    ));
     if policy.context_only {
         return;
     }
@@ -2107,7 +2144,9 @@ fn register_default_tools(dependencies: DefaultToolDependencies<'_>) {
             DelegateTool::new(Arc::clone(bus))
                 .with_evaluation_model_policy(Arc::clone(context_engine)),
         ));
-        registry.register(Arc::new(ListSkillsTool));
+        registry.register(Arc::new(ListSkillsTool::new_with_permissions(Arc::clone(
+            permissions,
+        ))));
     }
 }
 
@@ -4748,9 +4787,21 @@ impl MorphzRuntime {
         self.inner.permissions.policy_digest()
     }
 
+    pub(crate) fn execution_workspace_root(&self) -> PathBuf {
+        self.inner.permissions.startup_profile().workspace_root.clone()
+    }
+
     pub(crate) fn edge_tool_approval_requirement(
         &self,
         command: &crate::memory::EdgeCommandRecord,
+    ) -> Result<Option<ApprovalRequirement>, RuntimeError> {
+        self.edge_tool_approval_requirement_with_override(command, None)
+    }
+
+    pub(crate) fn edge_tool_approval_requirement_with_override(
+        &self,
+        command: &crate::memory::EdgeCommandRecord,
+        permission_override: Option<crate::permission::EdgePermissionOverride>,
     ) -> Result<Option<ApprovalRequirement>, RuntimeError> {
         let tool = self.inner.registry.get(&command.tool_name).ok_or_else(|| {
             format!(
@@ -4765,15 +4816,28 @@ impl MorphzRuntime {
             )
             .into());
         }
-        tool.approval_requirement(&command.arguments)
+        let remote_secrets_delegated = serde_json::from_value::<
+            crate::execution_target::ExecutionRouteSnapshot,
+        >(command.route.clone())
+        .is_ok_and(|route| route.backend_kind == crate::memory::ExecutionTargetKind::EdgeNode);
+        crate::tool::CURRENT_EDGE_REMOTE_SECRETS_DELEGATED.sync_scope(
+            remote_secrets_delegated,
+            || {
+                crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE.sync_scope(
+                    permission_override,
+                    || tool.approval_requirement(&command.arguments),
+                )
+            },
+        )
     }
 
     /// Invoke the Node-local reviewer. The request is constructed from the
     /// cloud Job's immutable authority scope plus the local Tool preflight;
     /// cloud approval decisions are deliberately not accepted here.
+    #[cfg(test)]
     pub(crate) async fn review_edge_tool_permission(
         &self,
-        request: &ApprovalRequest,
+        request: &crate::approval::ApprovalRequest,
     ) -> Result<ApprovalDecision, RuntimeError> {
         self.inner.permissions.review(request).await
     }
@@ -4811,6 +4875,44 @@ impl MorphzRuntime {
         provider_local_preauthorized: bool,
         output_sink: Option<tokio::sync::mpsc::Sender<crate::tool::ToolOutputChunk>>,
     ) -> Result<String, RuntimeError> {
+        self.execute_edge_tool_streaming_with_authority(
+            command,
+            provider_local_preauthorized,
+            None,
+            None,
+            output_sink,
+        )
+        .await
+    }
+
+    pub(crate) async fn execute_edge_tool_streaming_with_authority(
+        &self,
+        command: &crate::memory::EdgeCommandRecord,
+        provider_local_preauthorized: bool,
+        permission_override: Option<crate::permission::EdgePermissionOverride>,
+        delegated_grant: Option<crate::permission::DurableApprovalGrant>,
+        output_sink: Option<tokio::sync::mpsc::Sender<crate::tool::ToolOutputChunk>>,
+    ) -> Result<String, RuntimeError> {
+        self.execute_edge_tool_streaming_with_authority_and_secrets(
+            command,
+            provider_local_preauthorized,
+            permission_override,
+            delegated_grant,
+            None,
+            output_sink,
+        )
+        .await
+    }
+
+    pub(crate) async fn execute_edge_tool_streaming_with_authority_and_secrets(
+        &self,
+        command: &crate::memory::EdgeCommandRecord,
+        provider_local_preauthorized: bool,
+        permission_override: Option<crate::permission::EdgePermissionOverride>,
+        delegated_grant: Option<crate::permission::DurableApprovalGrant>,
+        materialized_secrets: Option<HashMap<String, zeroize::Zeroizing<String>>>,
+        output_sink: Option<tokio::sync::mpsc::Sender<crate::tool::ToolOutputChunk>>,
+    ) -> Result<String, RuntimeError> {
         let tool = self.inner.registry.get(&command.tool_name).ok_or_else(|| {
             format!(
                 "Edge Node has not registered physical tool '{}'",
@@ -4826,57 +4928,89 @@ impl MorphzRuntime {
         }
         let node_scope = command.provider_node_id.clone();
         let target_scope = command.target_id.clone();
+        let execution_target_scope = Some(command.target_id.clone());
         let job_scope = command.job_id.clone();
         let principal_scope = Some(self.inner.identity.principal_id.clone());
         let artifact_transfer =
             tool.execution_routing() == crate::tool::ToolExecutionRouting::ArtifactTransfer;
         let runtime = self.clone();
+        let remote_secrets_delegated = materialized_secrets.is_some();
         let durable_grant = if provider_local_preauthorized {
-            tool.approval_requirement(&command.arguments)?
-                .map(|requirement| crate::permission::DurableApprovalGrant {
-                    approval_id: format!("edge-local-authority:{}", command.target_id),
-                    grant_id: format!(
-                        "edge-local-authority:{}:{}",
-                        command.target_id, command.job_id
-                    ),
-                    policy_digest: self.inner.permissions.policy_digest(),
-                    action: requirement.action,
-                    requested: requirement.requested,
-                })
+            crate::tool::CURRENT_EDGE_REMOTE_SECRETS_DELEGATED.sync_scope(
+                remote_secrets_delegated,
+                || {
+                    crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE.sync_scope(
+                        permission_override.clone(),
+                        || tool.approval_requirement(&command.arguments),
+                    )
+                },
+            )?
+            .map(|requirement| crate::permission::DurableApprovalGrant {
+                approval_id: format!("edge-local-authority:{}", command.target_id),
+                grant_id: format!(
+                    "edge-local-authority:{}:{}",
+                    command.target_id, command.job_id
+                ),
+                policy_digest: crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE
+                    .sync_scope(permission_override.clone(), || {
+                        self.inner.permissions.policy_digest()
+                    }),
+                action: requirement.action,
+                requested: requirement.requested,
+            })
         } else {
-            None
+            delegated_grant
         };
-        crate::tool::CURRENT_TOOL_OUTPUT_SINK
-            .scope(output_sink, async move {
-                crate::tool::CURRENT_PRINCIPAL_ID
-                    .scope(principal_scope, async move {
-                        crate::permission::CURRENT_DURABLE_APPROVAL
-                            .scope(durable_grant, async move {
-                                crate::tool::CURRENT_ATTEMPT_ID
-                                    .scope(job_scope.clone(), async move {
-                                        crate::tool::CURRENT_CONTEXT_ID
-                                            .scope(
-                                                format!("edge-context:{node_scope}"),
-                                                async move {
-                                                    crate::tool::CURRENT_SESSION_ID
-                                                        .scope(
-                                                            format!("edge-session:{target_scope}"),
-                                                            async move {
-                                                                if artifact_transfer {
-                                                                    runtime
-                                                                        .execute_edge_artifact_transfer(
-                                                                            command,
-                                                                        )
-                                                                        .await
-                                                                } else {
-                                                                    tool.execute(&command.arguments)
-                                                                        .await
-                                                                }
-                                                            },
-                                                        )
-                                                        .await
-                                                },
-                                            )
+        crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE
+            .scope(permission_override, async move {
+                crate::tool::CURRENT_TOOL_OUTPUT_SINK
+                    .scope(output_sink, async move {
+                        crate::tool::CURRENT_PRINCIPAL_ID
+                            .scope(principal_scope, async move {
+                                crate::permission::CURRENT_DURABLE_APPROVAL
+                                    .scope(durable_grant, async move {
+                                        crate::tool::CURRENT_ATTEMPT_ID
+                                            .scope(job_scope.clone(), async move {
+                                                crate::tool::CURRENT_CONTEXT_ID
+                                                    .scope(
+                                                        format!("edge-context:{node_scope}"),
+                                                        async move {
+                                                            crate::tool::CURRENT_SESSION_ID
+                                                                .scope(
+                                                                    format!(
+                                                                        "edge-session:{target_scope}"
+                                                                    ),
+                                                                    async move {
+                                                                        crate::tool::CURRENT_EXECUTION_TARGET_ID
+                                                                            .scope(
+                                                                                execution_target_scope,
+                                                                                async move {
+                                                                                    if artifact_transfer {
+                                                                                        runtime
+                                                                                            .execute_edge_artifact_transfer(
+                                                                                                command,
+                                                                                            )
+                                                                                            .await
+                                                                                    } else if let Some(secrets) = materialized_secrets {
+                                                                                        crate::tool::CURRENT_EDGE_MATERIALIZED_SECRETS
+                                                                                            .scope(secrets, tool.execute(&command.arguments))
+                                                                                            .await
+                                                                                    } else {
+                                                                                        tool.execute(
+                                                                                            &command.arguments,
+                                                                                        )
+                                                                                        .await
+                                                                                    }
+                                                                                },
+                                                                            )
+                                                                            .await
+                                                                    },
+                                                                )
+                                                                .await
+                                                        },
+                                                    )
+                                                    .await
+                                            })
                                             .await
                                     })
                                     .await
@@ -5609,6 +5743,80 @@ impl MorphzRuntime {
                 error,
             )
             .await
+    }
+
+    pub async fn escalate_edge_command_approval(
+        &self,
+        job_id: &str,
+        expected_revision: u64,
+        claim_token: &str,
+        escalation: crate::execution_target::EdgeApprovalEscalation,
+    ) -> Result<EdgeCommandMutation, RuntimeError> {
+        self.inner
+            .store
+            .escalate_edge_command_approval(
+                job_id,
+                expected_revision,
+                claim_token,
+                serde_json::to_value(escalation)?,
+            )
+            .await
+    }
+
+    pub(crate) async fn materialize_edge_command_secrets_for_job(
+        &self,
+        job: &ExecutionJobRecord,
+        names: &[String],
+    ) -> Result<std::collections::BTreeMap<String, String>, EdgeSecretMaterializationError> {
+        let thread = self
+            .inner
+            .store
+            .get_thread(&job.thread_id)
+            .await
+            .map_err(EdgeSecretMaterializationError::Internal)?;
+        let objective_id = match thread {
+            Some(thread) => crate::orchestrator::orchestrator::active_objective_scope_id(
+                Some(self.inner.store.as_ref()),
+                &thread,
+            )
+            .await
+            .map_err(EdgeSecretMaterializationError::Internal)?,
+            None => None,
+        };
+        let secret_store = Arc::clone(&self.inner.secret_store);
+        let context_id = job.context_id.clone();
+        let session_id = job.session_id.clone();
+        let target_id = job.target_id.clone();
+        let names = names.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let mut materialized = std::collections::BTreeMap::new();
+            for name in names {
+                let value = secret_store
+                    .resolve(
+                        &name,
+                        crate::secret_store::SecretUseContext {
+                            context_id: Some(&context_id),
+                            session_id: Some(&session_id),
+                            objective_id: objective_id.as_deref(),
+                            target_id: Some(&target_id),
+                        },
+                    )
+                    .map_err(EdgeSecretMaterializationError::Forbidden)?
+                    .ok_or_else(|| {
+                        EdgeSecretMaterializationError::NotFound(format!(
+                            "secret_env '{name}' does not exist in the Runtime Secret Store"
+                        ))
+                    })?;
+                materialized.insert(name, value);
+            }
+            Ok(materialized)
+        })
+        .await
+        .map_err(|error| {
+            EdgeSecretMaterializationError::Internal(
+                format!("Secret Store blocking task terminated unexpectedly: {error}").into(),
+            )
+        })?
     }
 
     pub(crate) async fn reserve_edge_background_execution(
@@ -6363,6 +6571,7 @@ impl MorphzRuntime {
             ("activation_id".to_string(), json!(job.activation_id)),
             ("tool_call_id".to_string(), json!(job.tool_call_id)),
             ("tool_name".to_string(), json!(job.tool_name)),
+            ("target_id".to_string(), json!(job.target_id)),
             ("job_id".to_string(), json!(job.id)),
             ("transfer_id".to_string(), json!(request.transfer_id)),
             ("source".to_string(), json!(request.source)),
@@ -9728,12 +9937,15 @@ impl MorphzRuntime {
             .await?
             .into_iter()
             .collect::<HashSet<_>>();
+        let mut live_pending_approvals = Vec::new();
         for approval in pending_approval_candidates.into_iter().take(limit) {
-            if !live_job_ids.contains(&approval.job_id)
+            let is_orphan = !live_job_ids.contains(&approval.job_id)
                 && !valid_displaced_job_ids.contains(&approval.job_id)
-                && !valid_approval_routes.contains(&approval.job_id)
-            {
+                && !valid_approval_routes.contains(&approval.job_id);
+            if is_orphan {
                 orphan_approvals.push(approval.clone());
+            } else {
+                live_pending_approvals.push(approval.clone());
             }
             if selected_job_ids.contains(&approval.job_id) {
                 // A live pending request is the authoritative Approval view
@@ -9742,6 +9954,65 @@ impl MorphzRuntime {
                 approval_by_job.insert(approval.job_id.clone(), approval);
             }
         }
+        let mut scope_by_job = jobs
+            .iter()
+            .map(|job| {
+                (
+                    job.id.clone(),
+                    crate::memory::PendingApprovalJobScope {
+                        job_id: job.id.clone(),
+                        activation_id: job.activation_id.clone(),
+                        thread_id: job.thread_id.clone(),
+                        session_id: job.session_id.clone(),
+                        target_id: job.target_id.clone(),
+                        tool_name: job.tool_name.clone(),
+                        initiating_principal_id: job.initiating_principal_id.clone(),
+                        allows_reusable_approval: job
+                            .request
+                            .get("approval_scope")
+                            .and_then(Value::as_str)
+                            != Some("once"),
+                        has_objective_scope: job
+                            .request
+                            .get(crate::approval::CAPABILITY_LEASE_OBJECTIVE_REQUEST_KEY)
+                            .and_then(Value::as_str)
+                            .is_some(),
+                    },
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        let missing_scope_job_ids = live_pending_approvals
+            .iter()
+            .filter(|approval| !scope_by_job.contains_key(&approval.job_id))
+            .map(|approval| approval.job_id.clone())
+            .collect::<Vec<_>>();
+        if !missing_scope_job_ids.is_empty() {
+            for scope in self
+                .inner
+                .store
+                .list_pending_approval_job_scopes(context_id, &missing_scope_job_ids)
+                .await?
+            {
+                scope_by_job.insert(scope.job_id.clone(), scope);
+            }
+        }
+        let pending_approvals = live_pending_approvals
+            .into_iter()
+            .filter_map(|approval| {
+                let scope = scope_by_job.get(&approval.job_id)?;
+                Some(crate::scheduler::SchedulerPendingApprovalSnapshot {
+                    approval,
+                    session_id: scope.session_id.clone(),
+                    thread_id: scope.thread_id.clone(),
+                    activation_id: scope.activation_id.clone(),
+                    target_id: Some(scope.target_id.clone()),
+                    tool_name: Some(scope.tool_name.clone()),
+                    initiating_principal_id: scope.initiating_principal_id.clone(),
+                    allows_reusable_approval: scope.allows_reusable_approval,
+                    has_objective_scope: scope.has_objective_scope,
+                })
+            })
+            .collect::<Vec<_>>();
 
         let mut jobs_by_activation = HashMap::<String, Vec<SchedulerJobSnapshot>>::new();
         let mut orphan_jobs = Vec::new();
@@ -10036,6 +10307,9 @@ impl MorphzRuntime {
                                 objective.stated_objective.chars().take(1000).collect()
                             })
                     }),
+                job_count: flag
+                    .job_count
+                    .max(thread_activations.iter().map(|a| a.jobs.len()).sum()),
                 thread,
                 phase,
                 outcome,
@@ -10418,6 +10692,7 @@ impl MorphzRuntime {
             orphan_signals,
             orphan_jobs,
             orphan_approvals,
+            pending_approvals,
         })
     }
 
@@ -11771,6 +12046,7 @@ impl MorphzRuntime {
             snapshot: SchedulerThreadSnapshot {
                 dependencies_loaded: false,
                 wait_head: None,
+                job_count: flags.job_count,
                 thread,
                 phase,
                 dependencies: None,
@@ -11958,6 +12234,9 @@ impl MorphzRuntime {
                     })
                     .or(primary_objective_intent),
                 outcome: self.inner.store.get_thread_outcome(&thread.id).await?,
+                job_count: flags
+                    .job_count
+                    .max(activation_snapshots.iter().map(|a| a.jobs.len()).sum()),
                 thread,
                 phase,
                 pending_signals,
@@ -17908,7 +18187,7 @@ mod tests {
         assert_eq!(local.capabilities, vec!["transfer".to_string()]);
         assert_eq!(local.metadata["availability"], "artifact_transfer_only");
         let dispatcher = &runtime.inner.execution_targets;
-        for tool in ["exec", "read", "write", "edit", "list_files", "search"] {
+        for tool in ["exec", "read", "write", "edit", "list_files", "search", "list_skills"] {
             let error = dispatcher
                 .validate_for_tool(
                     &local.id,
@@ -20949,10 +21228,27 @@ mod tests {
             collapsed_thread.phase, causal_thread.phase,
             "phase comes from complete native activity flags"
         );
+        assert_eq!(
+            collapsed_thread.job_count, 1,
+            "collapsed scheduler snapshots retain indexed per-thread job_count"
+        );
         assert!(collapsed_thread
             .activations
             .iter()
             .all(|activation| activation.jobs.is_empty()));
+        assert_eq!(collapsed.pending_approvals.len(), 1);
+        assert_eq!(
+            collapsed.pending_approvals[0].approval.id,
+            identity.approval_id
+        );
+        assert_eq!(
+            collapsed.pending_approvals[0].session_id,
+            "session-scheduler-snapshot"
+        );
+        assert_eq!(
+            collapsed.pending_approvals[0].tool_name.as_deref(),
+            Some("exec")
+        );
         let encoded = serde_json::to_string(&collapsed).unwrap();
         assert!(!encoded.contains("TEST_LARGE_REQUEST_BODY"));
         assert!(
@@ -20997,6 +21293,10 @@ mod tests {
             .unwrap()
             .expect("exact Thread aggregate must be addressable independently of list limits");
         assert_eq!(detail.snapshot.thread.id, thread.id);
+        assert_eq!(
+            detail.snapshot.job_count, 1,
+            "thread detail retains indexed per-thread job_count"
+        );
         assert_eq!(
             detail.snapshot.dependencies.as_ref().unwrap()[0].id,
             thread_dependency_id

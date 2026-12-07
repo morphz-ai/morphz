@@ -4,7 +4,8 @@ import { StreamStatus } from './components/StreamStatus'
 import { useCommentDiscussions } from './components/useCommentDiscussions'
 import {observeTextPopover,positionTextPopover} from '../../application/packages/core/src/text-popover-layout'
 import { sessionReadPlan } from './app/sessionReadPlan'
-import { shouldAutoFocusTextInput } from './app/dashboardViewport'
+import { shouldAutoFocusTextInput, shouldSubmitOnEnter } from './app/dashboardViewport'
+import { isPinnedToBottom, shouldShowJumpToLatest } from './app/conversationScroll'
 import { readDirectoryPage, readNavigationHead, mergeDirectoryPage } from './app/directoryPage'
 import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { CSSProperties, RefObject } from 'react'
@@ -20,6 +21,7 @@ import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
+  ArrowDown,
   ArrowLeft,
   Archive,
   Bell,
@@ -66,6 +68,7 @@ import {
   Search,
   Send,
   Server,
+  SlidersHorizontal,
   Square,
   Sun,
   Trash2,
@@ -97,12 +100,14 @@ import {
   mergeSchedulerCurrentAndHistory,
   appendSchedulerCollectionPage,
   appendSchedulerHistoryPage,
+  pendingHumanApprovalEntries,
   pendingHumanApprovals,
   schedulerApprovalAnomalies,
   schedulerAttentionJobs,
   schedulerDetailsTruncated,
   schedulerScheduleInventory,
   threadCarriesExecution,
+  threadJobCount,
   threadNeedsControlVisibility,
   retryableDialogueThread,
 } from './scheduler/model'
@@ -143,6 +148,7 @@ import type {
   ApprovalDecision,
   ApprovalRecord,
   ScheduleRecord,
+  SchedulerJobSnapshot,
   SchedulerSnapshot,
   SchedulerThreadSnapshot,
   ObjectiveRecord,
@@ -220,7 +226,6 @@ import {
 import {
   buildExecutionTargetLabelMap,
   buildToolTimeline,
-  executionTargetIds,
   executionTargetLabel,
   filterRevokedEdgeTargets,
   isCloudSandboxTarget,
@@ -228,20 +233,11 @@ import {
   nextCloudSandboxSleepCheckAtMs,
   resolveCloudSandboxPhase,
   resolveExecutionTargetStatus,
+  toolCallTargetIds,
   type ExecutionTargetPresentationStatus,
   type ToolTimelineItem,
 } from './app/executionTools'
 import { prettyPrintSExpression } from './app/sexpr'
-
-function executionJobHasObjectiveApprovalScope(job: { request: unknown } | undefined) {
-  if (!job?.request || typeof job.request !== 'object' || Array.isArray(job.request)) return false
-  return typeof (job.request as Record<string, unknown>)._morphz_capability_lease_objective_id === 'string'
-}
-
-function executionJobAllowsReusableApproval(job: { request: unknown } | undefined) {
-  if (!job?.request || typeof job.request !== 'object' || Array.isArray(job.request)) return true
-  return (job.request as Record<string, unknown>).approval_scope !== 'once'
-}
 
 /**
  * Resolves the colour for one causal id. Slots are allocated per live entity
@@ -294,24 +290,43 @@ export function MessageThreadReference({
   snapshot,
   objectiveIds,
   tintStyleFor,
+  targetLabels,
+  loadJobs,
   onOpen,
   t,
 }: {
   snapshot: SchedulerThreadSnapshot
   objectiveIds: string[]
   tintStyleFor: TintStyleResolver
+  targetLabels?: ReadonlyMap<string, string>
+  loadJobs?: (contextId: string, threadId: string) => Promise<SchedulerJobSnapshot[]>
   onOpen: () => void
   t: TFunction
 }) {
   const referenceRef = useRef<HTMLDivElement>(null)
   const toolchainRef = useRef<HTMLElement>(null)
   const toolchainHideTimerRef = useRef<number | null>(null)
-  const jobs = snapshot.activations
+  const inFlightKeyRef = useRef('')
+  const mountedRef = useRef(true)
+  const inlineJobs = snapshot.activations
     .flatMap((activation, activationIndex) => activation.jobs.map((job, jobIndex) => ({
       snapshot: job,
       order: activationIndex * 10_000 + jobIndex,
     })))
     .sort((left, right) => left.snapshot.job.created_at.localeCompare(right.snapshot.job.created_at) || left.order - right.order)
+  const snapshotJobCount = Math.max(inlineJobs.length, threadJobCount(snapshot))
+  const cacheKey = `${snapshot.thread.id}:${snapshot.thread.revision}:${snapshot.thread.updated_at}:${snapshotJobCount}:${snapshot.phase}`
+  const [loadedJobsState, setLoadedJobsState] = useState<{ threadId: string; key: string; jobs: SchedulerJobSnapshot[] } | null>(null)
+  const [loadingJobs, setLoadingJobs] = useState(false)
+  const [loadJobsError, setLoadJobsError] = useState('')
+  const jobs = inlineJobs.length > 0
+    ? inlineJobs
+    : (loadedJobsState?.threadId === snapshot.thread.id
+        ? [...loadedJobsState.jobs]
+            .sort((left, right) => left.job.created_at.localeCompare(right.job.created_at) || left.job.id.localeCompare(right.job.id))
+            .map((job, order) => ({ snapshot: job, order }))
+        : [])
+  const totalJobCount = Math.max(jobs.length, snapshotJobCount)
   const displayState = snapshot.phase === 'idle' ? snapshot.thread.lifecycle : snapshot.phase
   const previewId = `thread-tool-chain-${snapshot.thread.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`
   // Only ids of the dimension in effect hold a slot, so at most one of these
@@ -337,8 +352,7 @@ export function MessageThreadReference({
     toolchainHideTimerRef.current = window.setTimeout(hideToolchain, 120)
   }
 
-  const showToolchain = () => {
-    cancelToolchainHide()
+  const positionToolchain = () => {
     const reference = referenceRef.current
     const toolchain = toolchainRef.current
     if (!reference || !toolchain) return
@@ -376,7 +390,59 @@ export function MessageThreadReference({
     toolchain.classList.add('is-positioned')
   }
 
-  useEffect(() => () => cancelToolchainHide(), [])
+  const ensureToolchainJobs = () => {
+    if (inlineJobs.length > 0 || !loadJobs || totalJobCount === 0) return
+    if (inFlightKeyRef.current === cacheKey) return
+    const cached = loadedJobsState?.key === cacheKey ? loadedJobsState.jobs : null
+    if (cached && cached.every(item => !['queued', 'running', 'waiting_approval'].includes(item.job.status))) {
+      return
+    }
+    const requestKey = cacheKey
+    inFlightKeyRef.current = requestKey
+    setLoadingJobs(true)
+    setLoadJobsError('')
+    void loadJobs(snapshot.thread.context_id, snapshot.thread.id)
+      .then(fetched => {
+        if (!mountedRef.current) return
+        setLoadedJobsState({ threadId: snapshot.thread.id, key: requestKey, jobs: fetched })
+        setLoadingJobs(false)
+        window.requestAnimationFrame(() => {
+          if (mountedRef.current && toolchainRef.current?.matches(':popover-open')) {
+            positionToolchain()
+          }
+        })
+      })
+      .catch(reason => {
+        if (!mountedRef.current) return
+        setLoadingJobs(false)
+        setLoadJobsError(reason instanceof Error ? reason.message : String(reason))
+      })
+      .finally(() => {
+        if (inFlightKeyRef.current === requestKey) {
+          inFlightKeyRef.current = ''
+        }
+      })
+  }
+
+  const showToolchain = () => {
+    cancelToolchainHide()
+    ensureToolchainJobs()
+    positionToolchain()
+  }
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      cancelToolchainHide()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (inlineJobs.length > 0 || totalJobCount === 0) return
+    if (!toolchainRef.current?.matches(':popover-open')) return
+    ensureToolchainJobs()
+  }, [cacheKey, inlineJobs.length, totalJobCount, snapshot.thread.id])
 
   return (
     <div
@@ -400,12 +466,12 @@ export function MessageThreadReference({
         type="button"
         onClick={onOpen}
         aria-describedby={previewId}
-        aria-label={`${threadKindLabel(snapshot.thread.kind, t)} · ${shortId(snapshot.thread.id, 18)} · ${statusLabel(displayState, t)} · ${t('conversation.threadJobs', { count: jobs.length })}`}
+        aria-label={`${threadKindLabel(snapshot.thread.kind, t)} · ${shortId(snapshot.thread.id, 18)} · ${statusLabel(displayState, t)} · ${t('conversation.threadJobs', { count: totalJobCount })}`}
       >
         <span className="message-thread-mark" aria-hidden="true"><GitBranch size={13} /></span>
         <span className="message-thread-copy">
           <strong>{threadKindLabel(snapshot.thread.kind, t)}</strong>
-          <small><i className={`thread-state-dot ${displayState}`} />{statusLabel(displayState, t)} · {t('conversation.threadJobs', { count: jobs.length })}</small>
+          <small><i className={`thread-state-dot ${displayState}`} />{statusLabel(displayState, t)} · {t('conversation.threadJobs', { count: totalJobCount })}</small>
           {objectiveIds.length > 0 && (
             <em className="message-thread-objective" title={objectiveIds.join(', ')}>
               {t('conversation.lineage.objective')} · {shortId(objectiveIds[0], 18)}{objectiveIds.length > 1 ? ` +${objectiveIds.length - 1}` : ''}
@@ -427,7 +493,7 @@ export function MessageThreadReference({
       >
         <header>
           <span><GitBranch size={12} />{t('conversation.threadToolChain')}</span>
-          <small>{t('conversation.threadJobs', { count: jobs.length })}</small>
+          <small>{t('conversation.threadJobs', { count: totalJobCount })}</small>
         </header>
         {jobs.length > 0 ? (
           <ol>
@@ -435,6 +501,10 @@ export function MessageThreadReference({
               const { job } = jobSnapshot
               const summary = summarizeToolCall(job.tool_name, JSON.stringify(job.request), t)
               const failed = job.status === 'failed' || job.status === 'lost'
+              const targetLabel = job.target_id && job.target_id !== 'target-default'
+                ? targetLabels?.get(job.target_id)
+                  ?? (job.target_id.startsWith('target-ssh-') ? 'SSH' : shortId(job.target_id, 18))
+                : undefined
               return (
                 <li className={job.status} key={job.id}>
                   <span className="toolchain-step" aria-hidden="true">
@@ -448,7 +518,7 @@ export function MessageThreadReference({
                   </span>
                   <span className="toolchain-copy">
                     <strong>{summary.title}</strong>
-                    <small>{summary.target || shortId(job.id, 16)}</small>
+                    <small>{targetLabel ? `${targetLabel} · ` : ''}{summary.target || shortId(job.id, 16)}</small>
                   </span>
                   <em>{statusLabel(job.status, t)}</em>
                 </li>
@@ -456,7 +526,7 @@ export function MessageThreadReference({
             })}
           </ol>
         ) : (
-          <p>{t('conversation.threadToolChainEmpty')}</p>
+          <p>{loadingJobs ? t('conversation.threadToolChainLoading') : (loadJobsError || t('conversation.threadToolChainEmpty'))}</p>
         )}
         <footer>{t('conversation.threadToolChainHint')}</footer>
       </aside>
@@ -1678,7 +1748,7 @@ export const ExecutionToolCalls = memo(function ExecutionToolCalls({
           const summary = summarizeToolCall(call.name, call.arguments, t)
           const tone = toolCallTone(call.status)
           const expanded = expandedCallId === call.id
-          const targetIds = executionTargetIds(call.arguments)
+          const targetIds = toolCallTargetIds(call)
           const targetLabel = targetIds
             .map(targetId => targetLabels.get(targetId) ?? (targetId.startsWith('target-ssh-') ? 'SSH' : shortId(targetId, 22)))
             .join(' → ')
@@ -2028,6 +2098,7 @@ export function DialogueActivityDock({
                 const activationIds = new Set(effective.activations.map(item => item.activation.id))
                 const attempts = liveModelAttempts.filter(attempt => activationIds.has(attempt.activationId))
                 const jobs = effective.activations.flatMap(item => item.jobs)
+                const jobCount = Math.max(jobs.length, threadJobCount(effective))
                 const activeJob = jobs.find(item => ['queued', 'waiting_approval', 'running'].includes(item.job.status))
                   ?? jobs.at(-1)
                 const jobSummary = activeJob
@@ -2064,9 +2135,9 @@ export function DialogueActivityDock({
                         </span>
                       </button>
                       <div className="dialogue-thread-card-tools">
-                        <span className="dialogue-thread-counts" title={t('steering.threadCounts', { activations: effective.activations.length, jobs: jobs.length })} aria-label={t('steering.threadCounts', { activations: effective.activations.length, jobs: jobs.length })}>
+                        <span className="dialogue-thread-counts" title={t('steering.threadCounts', { activations: effective.activations.length, jobs: jobCount })} aria-label={t('steering.threadCounts', { activations: effective.activations.length, jobs: jobCount })}>
                           <span>{effective.activations.length}<small>A</small></span>
-                          <span>{jobs.length}<small>J</small></span>
+                          <span>{jobCount}<small>J</small></span>
                         </span>
                         {effective.thread.lifecycle === 'open' && (
                           <div className="dialogue-thread-card-actions">
@@ -2888,7 +2959,7 @@ export const Composer = memo(function Composer({
     setInputSelection(selectionRequest)
     setDraftClientMessageId(createDraftClientMessageId())
     onSelectionRequestHandled()
-    inputRef.current?.focus()
+    inputRef.current?.focus({ preventScroll: true })
   }, [inputRef, onSelectionRequestHandled, selectedSessionId, selectionRequest])
 
   useEffect(() => {
@@ -3237,6 +3308,7 @@ export const Composer = memo(function Composer({
           autoComplete="off"
           autoCorrect="off"
           autoCapitalize="off"
+          enterKeyHint={shouldSubmitOnEnter() ? undefined : 'enter'}
           spellCheck={false}
           disabled={sending || readOnly}
           onChange={event => {
@@ -3285,6 +3357,8 @@ export const Composer = memo(function Composer({
               }
             }
             if (event.key === 'Enter' && !event.shiftKey) {
+              const hasModifier = event.altKey || event.ctrlKey || event.metaKey
+              if (!hasModifier && !shouldSubmitOnEnter()) return
               event.preventDefault()
               if (event.altKey) {
                 void submit('parallel')
@@ -3550,6 +3624,9 @@ export default function App() {
   const executionOutputListRef = useRef<HTMLDivElement>(null)
   const executionOutputPinnedToEnd = useRef(true)
   const composerInputRef = useRef<HTMLTextAreaElement>(null)
+  const [mobileComposerControlsOpen, setMobileComposerControlsOpen] = useState(false)
+  const [showJumpToLatestConversation, setShowJumpToLatestConversation] = useState(false)
+  const [showJumpToLatestExecution, setShowJumpToLatestExecution] = useState(false)
   const [messageWindow, setMessageWindow] = useState<MessageWindowState>(() => freshMessageWindow())
   const [eventHistoryCursor, setEventHistoryCursor] = useState<number | null>(null)
   const [loadingOlderEvents, setLoadingOlderEvents] = useState(false)
@@ -4814,6 +4891,13 @@ export default function App() {
       threadDetailQueued.current = null
       if (queued) void readThreadDetail(queued.contextId, queued.threadId)
     }
+  }, [])
+
+  const loadThreadToolchainJobs = useCallback(async (contextId: string, threadId: string) => {
+    const response = await DASHBOARD_API.get<{ jobs?: SchedulerJobSnapshot[] }>(
+      `/api/admin/contexts/${encodeURIComponent(contextId)}/threads/${encodeURIComponent(threadId)}/records?kind=jobs&limit=32`,
+    )
+    return Array.isArray(response.jobs) ? response.jobs : []
   }, [])
 
   const loadMindTransactions = useCallback(async (contextId: string) => {
@@ -6253,7 +6337,7 @@ export default function App() {
   useEffect(() => {
     const knownTargetIds = new Set(executionTargets.map(target => target.id))
     const missingTargetIds = [...new Set(
-      toolTimeline.flatMap(call => executionTargetIds(call.arguments))
+      toolTimeline.flatMap(call => toolCallTargetIds(call))
         .filter(targetId => !knownTargetIds.has(targetId)),
     )].sort()
     if (missingTargetIds.length === 0) {
@@ -6479,9 +6563,12 @@ export default function App() {
       waiting: [],
       recent: [],
     }
+    const pendingApprovalThreadIds = new Set(
+      pendingHumanApprovalEntries(schedulerSnapshot).map(entry => entry.threadId),
+    )
     for (const snapshot of visibleSchedulerThreads) {
       const jobs = snapshot.activations.flatMap(activation => activation.jobs)
-      const needsAttention = jobs.some(job => (
+      const needsAttention = pendingApprovalThreadIds.has(snapshot.thread.id) || jobs.some(job => (
         job.approval?.status === 'pending_human' || (
           job.job.status === 'lost'
           && !acknowledgedAttentionKeys.has(attentionJobKey('execution_job', job))
@@ -6522,11 +6609,10 @@ export default function App() {
   }, [streamingAttempts, threadDetail])
   const schedules = schedulerScheduleInventory(schedulerSnapshot)
   const actionableJobRows = actionableSchedulerJobs(schedulerSnapshot)
+  const pendingApprovalEntries = pendingHumanApprovalEntries(schedulerSnapshot)
   const pendingApprovals = pendingHumanApprovals(schedulerSnapshot)
-  const pendingApprovalJobs = new Map(
-    actionableJobRows.flatMap(snapshot => snapshot.approval?.status === 'pending_human'
-      ? [[snapshot.approval.id, snapshot.job] as const]
-      : []),
+  const pendingApprovalScopes = new Map(
+    pendingApprovalEntries.map(entry => [entry.approval.id, entry] as const),
   )
   const approvalAnomalies = schedulerApprovalAnomalies(schedulerSnapshot)
     .filter(snapshot => !acknowledgedAttentionKeys.has(attentionJobKey('approval_anomaly', snapshot)))
@@ -6584,21 +6670,24 @@ export default function App() {
     .map(item => item.activation)
     .filter(activation => activation.status === 'queued' || activation.status === 'running')
   const composerJobs = actionableJobRows.filter(item => item.job.session_id === selectedSessionId)
-  const composerPendingApprovalJobs = composerJobs
-    .filter(item => item.approval?.status === 'pending_human')
-  const composerPendingApprovals = composerPendingApprovalJobs
-    .flatMap(item => item.approval ? [item.approval] : [])
+  const composerPendingApprovalEntries = pendingApprovalEntries
+    .filter(entry => entry.sessionId === selectedSessionId)
+  const composerPendingApprovals = composerPendingApprovalEntries
+    .map(entry => entry.approval)
   const composerDialogueCount = composerThreads.reduce((count, item) => {
     if (item.phase === 'idle' || item.thread.lifecycle !== 'open' || item.thread.kind !== 'dialogue_turn') return count
     return count + item.activations.filter(activation => (
       activation.activation.status === 'queued' || activation.activation.status === 'running'
     )).length
   }, 0)
-  const composerExecutionCount = composerJobs.filter(item => (
-    item.job.status === 'queued'
-    || item.job.status === 'waiting_approval'
-    || item.job.status === 'running'
-  )).length
+  const composerExecutionCount = Math.max(
+    composerJobs.filter(item => (
+      item.job.status === 'queued'
+      || item.job.status === 'waiting_approval'
+      || item.job.status === 'running'
+    )).length,
+    composerPendingApprovalEntries.length,
+  )
   const composerWaitingCount = composerThreads.filter(item => item.phase === 'waiting').length
   const composerObjectives = activeObjectives.filter(objective => (
     objective.coordinator_session_id === selectedSessionId
@@ -6665,8 +6754,9 @@ export default function App() {
   })()
 
   useEffect(() => {
-    // Restore composer focus once a send finishes so the user can keep typing.
-    if (wasSending.current && !sending) composerInputRef.current?.focus()
+    // Restore composer focus once a send finishes so desktop users can keep typing
+    // without popping the soft keyboard back open on touch devices.
+    if (wasSending.current && !sending && shouldAutoFocusTextInput()) composerInputRef.current?.focus({ preventScroll: true })
     wasSending.current = sending
   }, [sending])
 
@@ -6699,6 +6789,8 @@ export default function App() {
   useEffect(() => {
     if (view !== 'dialogue') {
       conversationPinnedToEnd.current = true
+      setShowJumpToLatestConversation(false)
+      setShowJumpToLatestExecution(false)
       return
     }
     if (!conversationPinnedToEnd.current) return
@@ -6751,6 +6843,8 @@ export default function App() {
     // either lane independently.
     conversationPinnedToEnd.current = true
     executionOutputPinnedToEnd.current = true
+    setShowJumpToLatestConversation(false)
+    setShowJumpToLatestExecution(false)
     const frame = window.requestAnimationFrame(() => {
       const conversationContainer = conversationLayout === 'split'
         ? conversationLaneRef.current
@@ -6779,13 +6873,21 @@ export default function App() {
       const container = conversationLayout === 'split'
         ? conversationLaneRef.current
         : viewFrameRef.current
-      if (!container || !conversationPinnedToEnd.current) return
+      if (!container) return
+      if (!conversationPinnedToEnd.current) {
+        setShowJumpToLatestConversation(current => shouldShowJumpToLatest(container, current))
+        return
+      }
       lastProgrammaticScroll.current = Date.now()
       container.scrollTop = container.scrollHeight
     })
     const executionObserver = new ResizeObserver(() => {
       const container = executionOutputLaneRef.current
-      if (!container || !executionOutputPinnedToEnd.current) return
+      if (!container) return
+      if (!executionOutputPinnedToEnd.current) {
+        setShowJumpToLatestExecution(current => shouldShowJumpToLatest(container, current))
+        return
+      }
       lastExecutionProgrammaticScroll.current = Date.now()
       container.scrollTop = container.scrollHeight
     })
@@ -6879,6 +6981,53 @@ export default function App() {
     sessionEvents,
   ])
 
+  useEffect(() => {
+    if (view !== 'dialogue' || conversationLayout !== 'split') return
+    const frame = window.requestAnimationFrame(() => {
+      const conversationContainer = conversationLaneRef.current
+      const executionContainer = executionOutputLaneRef.current
+      setShowJumpToLatestConversation(current => (
+        conversationContainer ? shouldShowJumpToLatest(conversationContainer, current) : false
+      ))
+      setShowJumpToLatestExecution(current => (
+        executionContainer ? shouldShowJumpToLatest(executionContainer, current) : false
+      ))
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [conversationLayout, conversationMobileLane, view])
+
+  const jumpToLatestMessages = useCallback(() => {
+    setShowJumpToLatestConversation(false)
+    setShowJumpToLatestExecution(false)
+    const snap = () => {
+      if (conversationLayout === 'split') {
+        const conversationContainer = conversationLaneRef.current
+        const executionContainer = executionOutputLaneRef.current
+        if (conversationContainer && conversationContainer.clientHeight > 0) {
+          conversationPinnedToEnd.current = true
+          lastProgrammaticScroll.current = Date.now()
+          conversationContainer.scrollTop = conversationContainer.scrollHeight
+        }
+        if (executionContainer && executionContainer.clientHeight > 0) {
+          executionOutputPinnedToEnd.current = true
+          lastExecutionProgrammaticScroll.current = Date.now()
+          executionContainer.scrollTop = executionContainer.scrollHeight
+        }
+        return
+      }
+      const container = viewFrameRef.current
+      if (container) {
+        conversationPinnedToEnd.current = true
+        lastProgrammaticScroll.current = Date.now()
+        container.scrollTop = container.scrollHeight
+      } else {
+        conversationEnd.current?.scrollIntoView({ block: 'end' })
+      }
+    }
+    snap()
+    window.requestAnimationFrame(snap)
+  }, [conversationLayout])
+
   const handleConversationScroll = useCallback((
     lane: 'merged' | 'dialogue',
     container: HTMLDivElement,
@@ -6887,7 +7036,8 @@ export default function App() {
     // content growth between the scroll and the event would otherwise look
     // like the user scrolled away from the bottom.
     if (Date.now() - lastProgrammaticScroll.current < 120) return
-    conversationPinnedToEnd.current = container.scrollHeight - container.scrollTop - container.clientHeight < 48
+    conversationPinnedToEnd.current = isPinnedToBottom(container)
+    setShowJumpToLatestConversation(current => shouldShowJumpToLatest(container, current))
     if (container.scrollTop < 80) {
       void loadOlderConversationEvents(lane, container)
     }
@@ -6895,7 +7045,8 @@ export default function App() {
 
   const handleExecutionOutputScroll = useCallback((container: HTMLDivElement) => {
     if (Date.now() - lastExecutionProgrammaticScroll.current < 120) return
-    executionOutputPinnedToEnd.current = container.scrollHeight - container.scrollTop - container.clientHeight < 48
+    executionOutputPinnedToEnd.current = isPinnedToBottom(container)
+    setShowJumpToLatestExecution(current => shouldShowJumpToLatest(container, current))
     if (container.scrollTop < 80) {
       void loadOlderConversationEvents('execution_output', container)
     }
@@ -7220,6 +7371,7 @@ export default function App() {
     setSending(true)
     if (!message.inputDestination) setPendingTurn({ startedAt, rootTurnId: null })
     conversationPinnedToEnd.current = true
+    setShowJumpToLatestConversation(false)
     try {
       const receipt = await DASHBOARD_API.command<{ event_id?: string }>(
         `/api/sessions/${encodeURIComponent(message.sessionId)}/messages`,
@@ -7276,6 +7428,7 @@ export default function App() {
       : text
     setSending(true)
     conversationPinnedToEnd.current = true
+    setShowJumpToLatestConversation(false)
     try {
       let targetContext: ContextRecord | null | undefined = selectedContext
       if (!targetContext) {
@@ -7364,6 +7517,7 @@ export default function App() {
     const thread = snapshot.thread
     setRetryingTurnEventId(failureEvent.id)
     conversationPinnedToEnd.current = true
+    setShowJumpToLatestConversation(false)
     try {
       const receipt = await DASHBOARD_API.command<{
         event_id: string
@@ -9377,6 +9531,8 @@ export default function App() {
                               snapshot={snapshot}
                               objectiveIds={objectiveLineage.objectiveIdsByThread.get(snapshot.thread.id) ?? []}
                               tintStyleFor={tintStyleFor}
+                              targetLabels={executionTargetLabels}
+                              loadJobs={loadThreadToolchainJobs}
                               onOpen={() => navigate(threadPath(selectedContextId, snapshot.thread.id))}
                               t={t}
                             />
@@ -9603,6 +9759,8 @@ export default function App() {
                                     snapshot={snapshot}
                                     objectiveIds={objectiveLineage.objectiveIdsByThread.get(snapshot.thread.id) ?? []}
                                     tintStyleFor={tintStyleFor}
+                                    targetLabels={executionTargetLabels}
+                                    loadJobs={loadThreadToolchainJobs}
                                     onOpen={() => navigate(threadPath(selectedContextId, snapshot.thread.id))}
                                     t={t}
                                   />
@@ -9745,9 +9903,9 @@ export default function App() {
                         {approval.risk_tags.length > 0 && <small>{approval.risk_tags.join(' · ')}</small>}
                         <div className="approval-actions">
                           <button disabled={decidingApprovalId === approval.id} type="button" onClick={() => void decideApproval(approval, 'allow_once')}><Check size={13} /> {t('work.approvals.allowOnce')}</button>
-                          {pendingApprovalJobs.get(approval.id)?.initiating_principal_id && executionJobAllowsReusableApproval(pendingApprovalJobs.get(approval.id)) && <>
+                          {pendingApprovalScopes.get(approval.id)?.initiatingPrincipalId && pendingApprovalScopes.get(approval.id)?.allowsReusableApproval && <>
                             <button disabled={decidingApprovalId === approval.id} type="button" onClick={() => void decideApproval(approval, 'allow_thread')}><GitBranch size={13} /> {t('work.approvals.allowThread')}</button>
-                            {executionJobHasObjectiveApprovalScope(pendingApprovalJobs.get(approval.id)) && <button disabled={decidingApprovalId === approval.id} type="button" onClick={() => void decideApproval(approval, 'allow_objective')}><Layers3 size={13} /> {t('work.approvals.allowObjective')}</button>}
+                            {pendingApprovalScopes.get(approval.id)?.hasObjectiveScope && <button disabled={decidingApprovalId === approval.id} type="button" onClick={() => void decideApproval(approval, 'allow_objective')}><Layers3 size={13} /> {t('work.approvals.allowObjective')}</button>}
                             <button disabled={decidingApprovalId === approval.id} className="session-rule" type="button" onClick={() => void decideApproval(approval, 'allow_session')}><KeyRound size={13} /> {t('work.approvals.allowSession')}</button>
                           </>}
                           <button disabled={decidingApprovalId === approval.id} className="danger" type="button" onClick={() => void decideApproval(approval, 'deny')}><Square size={12} /> {t('work.approvals.deny')}</button>
@@ -10500,7 +10658,10 @@ export default function App() {
         </div>
 
         <footer className="composer-area">
-          <div className={`composer-control-strip ${composerPendingApprovals.length > 0 ? 'has-approval' : ''}`}>
+          <div
+            className={`composer-control-strip ${composerPendingApprovals.length > 0 ? 'has-approval' : ''}`}
+            data-policy-open={mobileComposerControlsOpen ? 'true' : 'false'}
+          >
             <button className={`composer-task-status ${taskStrip.state}`} type="button" onClick={() => setView(current => current === 'scheduler' ? 'dialogue' : 'scheduler')} title={t('nav.toggleTasks')}>
               <i className={composerActivations.length || turnPending ? 'busy' : taskStrip.state} />
               <strong>{turnPending ? turnStatus : taskStrip.label}</strong>
@@ -10510,6 +10671,21 @@ export default function App() {
                 executing: composerExecutionCount,
                 waiting: composerWaitingCount,
               })}</em>
+            </button>
+            <button
+              className={`composer-policy-toggle ${selectedPermissionMode === 'full_access' ? 'is-danger' : selectedExecutionTargetStatus === 'offline' ? 'is-unavailable' : ''}`}
+              type="button"
+              aria-expanded={mobileComposerControlsOpen}
+              aria-controls="composer-policy-controls"
+              title={mobileComposerControlsOpen ? t('composer.controlsCollapse') : t('composer.controlsExpand')}
+              onClick={() => setMobileComposerControlsOpen(open => !open)}
+            >
+              <SlidersHorizontal size={11} />
+              <span>{t('composer.controlsToggle')}</span>
+              {(selectedPermissionMode === 'full_access' || selectedExecutionTargetStatus === 'offline') && (
+                <i className="composer-policy-toggle-dot" aria-hidden="true" />
+              )}
+              <ChevronDown className="composer-policy-toggle-chevron" size={11} aria-hidden="true" />
             </button>
             {composerPendingApprovals[0] && (
               <div className="composer-approval-actions" aria-label={t('work.approvals.quickActions')}>
@@ -10521,7 +10697,7 @@ export default function App() {
                 >
                   <Check size={12} /> {t('work.approvals.allowOnce')}
                 </button>
-                {composerPendingApprovalJobs[0]?.job.initiating_principal_id && executionJobAllowsReusableApproval(composerPendingApprovalJobs[0]?.job) && (
+                {composerPendingApprovalEntries[0]?.initiatingPrincipalId && composerPendingApprovalEntries[0]?.allowsReusableApproval && (
                   <>
                     <button
                       disabled={Boolean(decidingApprovalId)}
@@ -10530,7 +10706,7 @@ export default function App() {
                     >
                       <GitBranch size={12} /> {t('work.approvals.allowThread')}
                     </button>
-                    {executionJobHasObjectiveApprovalScope(composerPendingApprovalJobs[0]?.job) && <button
+                    {composerPendingApprovalEntries[0]?.hasObjectiveScope && <button
                       disabled={Boolean(decidingApprovalId)}
                       type="button"
                       onClick={() => void decideApproval(composerPendingApprovals[0], 'allow_objective')}
@@ -10560,7 +10736,7 @@ export default function App() {
                 </button>
               </div>
             )}
-            <div className="composer-policy-controls">
+            <div className="composer-policy-controls" id="composer-policy-controls">
               <label
                 className={`composer-reasoning-control composer-permission-control ${selectedPermissionMode === 'full_access' ? 'is-danger' : ''}`}
                 title={t('permission.title')}
@@ -10782,33 +10958,46 @@ export default function App() {
               </div>
             </div>
           </div>
-          <Composer
-            questionContainerRef={setQuestionComposerSlot}
-            selectionRequest={selectionRequest}
-            onSelectionRequestHandled={consumeSelectionRequest}
-            directedCandidates={[
-              ...composerThreads.filter(canSteerThread).map(item => ({ destination: threadDestination(item), label: `${shortId(item.thread.id)} · ${threadAssignment(item) ?? t('steering.intentUnknown')}`, sessionId: item.thread.session_id })),
-              ...runningObjectives.filter(item => item.coordinator_session_id === selectedSessionId).map(item => ({ destination: objectiveReplyDestination(item), label: `${shortId(item.id)} · ${item.stated_objective}`, sessionId: item.coordinator_session_id })),
-            ]}
-            key={`${status?.principal_id ?? 'principal'}:${selectedSessionId || 'unbound'}`}
-            inputRef={composerInputRef}
-            principalId={status?.principal_id ?? ''}
-            selectedSessionId={selectedSessionId}
-            sending={sending}
-            readOnly={observingForeignPrincipal}
-            quotes={quotes}
-            activeQuoteId={activeQuoteId}
-            t={t}
-            onActiveQuoteIdChange={setActiveQuoteId}
-            onRemoveQuote={removeQuote}
-            onUpdateQuoteComment={updateQuoteComment}
-            onSend={sendMessage}
-            onError={setError}
-            modelInputPolicy={status?.model_input}
-            sessionCandidates={sessions}
-            currentAgentId={selectedAgentId}
-            currentContextId={selectedContextId}
-          />
+          <div className="composer-box-anchor">
+            {view === 'dialogue' && (conversationLayout === 'split' ? (showJumpToLatestConversation || showJumpToLatestExecution) : showJumpToLatestConversation) && (
+              <button
+                className="scroll-to-latest-button"
+                type="button"
+                onClick={jumpToLatestMessages}
+                aria-label={t('conversation.jumpToLatest')}
+                title={t('conversation.jumpToLatest')}
+              >
+                <ArrowDown size={12} strokeWidth={2.1} aria-hidden="true" />
+              </button>
+            )}
+            <Composer
+              questionContainerRef={setQuestionComposerSlot}
+              selectionRequest={selectionRequest}
+              onSelectionRequestHandled={consumeSelectionRequest}
+              directedCandidates={[
+                ...composerThreads.filter(canSteerThread).map(item => ({ destination: threadDestination(item), label: `${shortId(item.thread.id)} · ${threadAssignment(item) ?? t('steering.intentUnknown')}`, sessionId: item.thread.session_id })),
+                ...runningObjectives.filter(item => item.coordinator_session_id === selectedSessionId).map(item => ({ destination: objectiveReplyDestination(item), label: `${shortId(item.id)} · ${item.stated_objective}`, sessionId: item.coordinator_session_id })),
+              ]}
+              key={`${status?.principal_id ?? 'principal'}:${selectedSessionId || 'unbound'}`}
+              inputRef={composerInputRef}
+              principalId={status?.principal_id ?? ''}
+              selectedSessionId={selectedSessionId}
+              sending={sending}
+              readOnly={observingForeignPrincipal}
+              quotes={quotes}
+              activeQuoteId={activeQuoteId}
+              t={t}
+              onActiveQuoteIdChange={setActiveQuoteId}
+              onRemoveQuote={removeQuote}
+              onUpdateQuoteComment={updateQuoteComment}
+              onSend={sendMessage}
+              onError={setError}
+              modelInputPolicy={status?.model_input}
+              sessionCandidates={sessions}
+              currentAgentId={selectedAgentId}
+              currentContextId={selectedContextId}
+            />
+          </div>
           <div className="composer-footer-row">
             <div className="shortcut-row"><span>{t('composer.shortcuts.send')}</span><span>{t('composer.shortcuts.newline')}</span><span>{t('composer.shortcuts.tasks')}</span><span>{t('composer.shortcuts.mind')}</span><span>{t('composer.shortcuts.back')}</span></div>
             <div className="composer-telemetry" aria-label={t('nav.runtime')}>
@@ -10867,7 +11056,7 @@ export default function App() {
       {appDialog && <AppDialog key={appDialog.id} request={appDialog} onResolve={resolveAppDialog} />}
       <UserInputDialogHost key={`${activePrincipalId ?? ''}:${observingForeignPrincipal}`} ref={userInputDialogRef}
         container={questionComposerSlot} onEngage={() => setView('dialogue')}
-        onRelease={() => requestAnimationFrame(() => composerInputRef.current?.focus({preventScroll:true}))}
+        onRelease={() => { if (shouldAutoFocusTextInput()) requestAnimationFrame(() => composerInputRef.current?.focus({ preventScroll: true })) }}
         principalId={activePrincipalId ?? ''} readOnly={observingForeignPrincipal || !activePrincipalId}
         onAccepted={() => { if (selectedSessionId && selectedContextId) void loadSession(selectedSessionId, selectedContextId) }} />
     </main>

@@ -167,6 +167,7 @@ mod tests {
                 updated_at: now,
             },
             phase: ThreadPhase::Idle,
+            job_count: 0,
             outcome: None,
             pending_signals: vec![],
             activations: vec![],

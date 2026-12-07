@@ -1,5 +1,5 @@
 const UNZOOMED_WIDTH_TOLERANCE_PX = 2
-const KEYBOARD_SETTLE_DELAYS_MS = [120, 360]
+const KEYBOARD_SETTLE_DELAYS_MS = [120, 360, 600]
 const KEYBOARD_SHRINK_THRESHOLD_PX = 80
 const OSCILLATION_WINDOW_MS = 500
 const OSCILLATION_LIMIT = 4
@@ -25,13 +25,22 @@ function isEditableElement(node: Element | null | undefined): boolean {
   return Boolean((node as { isContentEditable?: boolean }).isContentEditable)
 }
 
+function isTouchOnlyViewport(target: Window): boolean {
+  try {
+    return Boolean(target.matchMedia?.('(hover: none) and (pointer: coarse)')?.matches)
+  } catch {
+    return false
+  }
+}
+
 /** Avoid popping up the soft keyboard uninvited when opening or switching views on touch phones. */
 export function shouldAutoFocusTextInput(target: Window = window): boolean {
-  try {
-    return !(target.matchMedia?.('(hover: none) and (pointer: coarse)')?.matches)
-  } catch {
-    return true
-  }
+  return !isTouchOnlyViewport(target)
+}
+
+/** Submit on bare Enter on desktop; treat Enter as a newline on touch-only mobile keyboards. */
+export function shouldSubmitOnEnter(target: Window = window): boolean {
+  return !isTouchOnlyViewport(target)
 }
 
 export interface DashboardViewportMetrics {
@@ -66,11 +75,17 @@ export function installDashboardViewportGuard(
   const recentWrites: number[] = []
   let suppressScrollUntilMs = 0
   let pendingRestoreOrigin = false
+  let wasKeyboardOpen = false
 
   const applyMetrics = () => {
     const raw = dashboardViewportMetrics(target)
     const editableFocused = isEditableElement(target.document?.activeElement)
     const keyboardOpen = target.innerHeight - raw.height > KEYBOARD_SHRINK_THRESHOLD_PX
+    const keyboardClosed = wasKeyboardOpen && !keyboardOpen
+    wasKeyboardOpen = keyboardOpen
+    if (keyboardClosed && !editableFocused) {
+      pendingRestoreOrigin = true
+    }
     const next: DashboardViewportMetrics = {
       // Only follow visual viewport offsets while editing or when the soft
       // keyboard noticeably shrinks the viewport; otherwise iOS Safari's
@@ -116,10 +131,14 @@ export function installDashboardViewportGuard(
     // Only snap stale scroll back to (0, 0) once editing has finished. Calling
     // `scrollTo(0, 0)` from resize/scroll handlers triggers an infinite layout
     // & visualViewport resize flicker loop in mobile Safari.
+    const usable = usableVisualViewport(target)
+    const raw = dashboardViewportMetrics(target)
+    const keyboardOpen = target.innerHeight - raw.height > KEYBOARD_SHRINK_THRESHOLD_PX
     if (
       !isEditableElement(target.document?.activeElement)
-      && usableVisualViewport(target)
-      && (target.scrollX !== 0 || target.scrollY !== 0)
+      && usable
+      && !keyboardOpen
+      && (target.scrollX !== 0 || target.scrollY !== 0 || usable.offsetTop > 0 || usable.offsetLeft > 0)
     ) {
       suppressScrollUntilMs = Date.now() + SCROLL_SUPPRESS_MS
       target.scrollTo(0, 0)
@@ -130,7 +149,10 @@ export function installDashboardViewportGuard(
     const shouldRestoreOrigin = pendingRestoreOrigin
     pendingRestoreOrigin = false
     applyMetrics()
-    if (shouldRestoreOrigin) restoreOrigin()
+    if (shouldRestoreOrigin || pendingRestoreOrigin) {
+      pendingRestoreOrigin = false
+      restoreOrigin()
+    }
   }
 
   const scheduleSync = (shouldRestoreOrigin: boolean) => {

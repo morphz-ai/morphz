@@ -319,7 +319,7 @@ impl MorphzRuntime {
                     activity.runnable,
                     activity.waiting,
                 );
-                let thread_activations = activations
+                let thread_activations: Vec<SchedulerActivationSnapshot> = activations
                     .iter()
                     .filter(|activation| activation.root_turn_id == thread.root_turn_id)
                     .map(|activation| SchedulerActivationSnapshot {
@@ -358,6 +358,9 @@ impl MorphzRuntime {
                         })
                         .or(activity.schedule_intent),
                     outcome: outcomes.get(&thread.id).cloned(),
+                    job_count: activity
+                        .job_count
+                        .max(thread_activations.iter().map(|a| a.jobs.len()).sum()),
                     thread,
                     phase,
                     pending_signals: Vec::new(),
