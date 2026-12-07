@@ -5336,6 +5336,13 @@ fn random_secret(prefix: &str, byte_count: usize) -> SdkResult<String> {
     Ok(encoded)
 }
 
+fn validate_product_page(scope: String, cursor: Option<&str>, limit: usize) -> SdkResult<()> {
+    crate::memory::product_page::ReadPage::new(scope, cursor.map(str::to_owned), limit)
+        .key()
+        .map_err(|e| SdkError::new(SdkErrorCode::InvalidArgument, e.to_string()))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6081,11 +6088,4 @@ mod tests {
             .unwrap();
         assert_eq!(received.id, "event-stream-a");
     }
-}
-
-fn validate_product_page(scope: String, cursor: Option<&str>, limit: usize) -> SdkResult<()> {
-    crate::memory::product_page::ReadPage::new(scope, cursor.map(str::to_owned), limit)
-        .key()
-        .map_err(|e| SdkError::new(SdkErrorCode::InvalidArgument, e.to_string()))?;
-    Ok(())
 }

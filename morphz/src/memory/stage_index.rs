@@ -10,6 +10,36 @@ pub struct StageLocator {
     pub created_at: String,
     pub expires_at: String,
 }
+
+/// Selection scope for one bounded attachment-locator page.
+#[derive(Debug, Clone, Copy)]
+pub struct StageLocatorFilter<'a> {
+    pub principal: Option<&'a str>,
+    pub session: Option<&'a str>,
+    pub draft: Option<&'a str>,
+    pub expired: bool,
+}
+
+impl<'a> StageLocatorFilter<'a> {
+    pub fn owner(principal: &'a str, session: &'a str, draft: Option<&'a str>) -> Self {
+        Self {
+            principal: Some(principal),
+            session: Some(session),
+            draft,
+            expired: false,
+        }
+    }
+
+    pub fn expired() -> Self {
+        Self {
+            principal: None,
+            session: None,
+            draft: None,
+            expired: true,
+        }
+    }
+}
+
 pub const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS attachment_stage_roots(root_scope TEXT PRIMARY KEY,complete INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS attachment_stage_locators(root_scope TEXT NOT NULL,session_id TEXT NOT NULL,stage_id TEXT NOT NULL,principal_id TEXT NOT NULL,client_message_id TEXT NOT NULL,created_at TEXT NOT NULL,expires_at TEXT NOT NULL,PRIMARY KEY(root_scope,session_id,stage_id))",
@@ -89,10 +119,11 @@ macro_rules! implement {
                 q.push_bind(root).push(" AND session_id=").push_bind(session).push(" AND stage_id=").push_bind(stage);
                 q.build().execute(&self.pool).await?;Ok(())
             }
-            async fn stage_locator_page(&self, root: &str, principal: Option<&str>, session: Option<&str>, draft: Option<&str>, expired: bool, cursor: Option<&str>, limit: usize) -> Result<crate::memory::product_page::CursorPage<crate::memory::stage_index::StageLocator>, crate::memory::product_page::Error> {
+            async fn stage_locator_page(&self, root: &str, filter: crate::memory::stage_index::StageLocatorFilter<'_>, cursor: Option<&str>, limit: usize) -> Result<crate::memory::product_page::CursorPage<crate::memory::stage_index::StageLocator>, crate::memory::product_page::Error> {
                 use sqlx::Row;
                 use crate::memory::stage_index::*;
                 use crate::memory::product_page::{Error, ReadPage};
+                let StageLocatorFilter { principal, session, draft, expired } = filter;
                 if principal.is_some()!=session.is_some() || (principal.is_none() && (!expired || draft.is_some())) {return Err("invalid attachment index read scope".into());}
                 let page=ReadPage::new(serde_json::to_string(&("stages",root,principal,session,draft,expired))?,cursor.map(str::to_owned),limit);
                 let mut q=crate::memory::stage_index::locator_query!($db,root,principal,session,draft,expired,&page)?;

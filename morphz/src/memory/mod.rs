@@ -9151,10 +9151,7 @@ pub trait AttachmentStageIndexStore: Send + Sync {
     async fn stage_locator_page(
         &self,
         root: &str,
-        principal: Option<&str>,
-        session: Option<&str>,
-        draft: Option<&str>,
-        expired: bool,
+        filter: crate::memory::stage_index::StageLocatorFilter<'_>,
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<

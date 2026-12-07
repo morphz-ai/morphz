@@ -3,13 +3,17 @@
 
 pub(crate) const SESSION_LANE_PAYLOAD_MIGRATION: &str = "20261205_02_session_lane_payloads";
 
+type RewrittenRequest = (String, String);
+type PayloadRewrite = (bool, Option<RewrittenRequest>);
+type PendingPayloadUpdate<T> = (String, String, T, Option<RewrittenRequest>);
+
 /// Upgrades a persisted legacy `discussion` event payload in-place to the
 /// canonical `lane` representation, recomputing `session_io.request_fingerprint`
 /// when `session_io.request.discussion` was rewritten.
 /// Returns `(payload_changed, Option<(client_message_id, updated_request_fingerprint)>)`.
-pub(crate) fn rewrite_legacy_discussion_event_payload(
+fn rewrite_legacy_discussion_event_payload(
     payload: &mut serde_json::Map<String, serde_json::Value>,
-) -> Result<(bool, Option<(String, String)>), Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<PayloadRewrite, Box<dyn std::error::Error + Send + Sync>> {
     let mut changed = false;
     if let Some(legacy_discussion) = payload.remove("discussion") {
         payload
@@ -104,7 +108,7 @@ pub(crate) async fn migrate_session_lane_payloads_sqlite(
         if rows.is_empty() {
             break;
         }
-        let mut updates: Vec<(String, String, String, Option<(String, String)>)> = Vec::new();
+        let mut updates = Vec::<PendingPayloadUpdate<String>>::new();
         for (session_id, lane_id, rowid, id, raw_payload) in &rows {
             cursor = Some((session_id.clone(), lane_id.clone(), *rowid));
             if !raw_payload.contains("\"discussion\"") {
@@ -195,8 +199,7 @@ pub(crate) async fn migrate_session_lane_payloads_postgres(
         if rows.is_empty() {
             break;
         }
-        let mut updates: Vec<(String, String, serde_json::Value, Option<(String, String)>)> =
-            Vec::new();
+        let mut updates = Vec::<PendingPayloadUpdate<serde_json::Value>>::new();
         for (session_id, lane_id, sequence, id, payload_val) in rows.iter() {
             cursor = Some((session_id.clone(), lane_id.clone(), *sequence));
             if let serde_json::Value::Object(mut map) = payload_val.clone() {

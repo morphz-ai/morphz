@@ -46,8 +46,7 @@ fn malformed_native_continuation_never_becomes_model_visible_system_text() {
         let client = client(protocol, "http://127.0.0.1:1".into(), 0);
         let error = client
             .prepare_prompt_cache_messages("test-model", vec![marker.clone()], &[], None, true)
-            .err()
-            .expect("bad opaque state must fail before transport");
+            .expect_err("bad opaque state must fail before transport");
         assert!(error.to_string().contains("marker is malformed"));
     }
 }

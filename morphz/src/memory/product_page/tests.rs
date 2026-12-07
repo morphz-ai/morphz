@@ -291,10 +291,11 @@ macro_rules! contracts {
             let page = store
                 .stage_locator_page(
                     "stage-root",
-                    Some("page-human"),
-                    Some("page-session"),
-                    Some("draft-a"),
-                    false,
+                    crate::memory::stage_index::StageLocatorFilter::owner(
+                        "page-human",
+                        "page-session",
+                        Some("draft-a"),
+                    ),
                     cursor.as_deref(),
                     7,
                 )
@@ -315,17 +316,26 @@ macro_rules! contracts {
         assert!(store
             .stage_locator_page(
                 "stage-root",
-                Some("page-foreign"),
-                Some("page-session"),
-                Some("draft-a"),
-                false,
+                crate::memory::stage_index::StageLocatorFilter::owner(
+                    "page-foreign",
+                    "page-session",
+                    Some("draft-a")
+                ),
                 cursor.as_deref(),
                 7
             )
             .await
             .is_err());
         assert!(store
-            .stage_locator_page("stage-root", None, None, None, false, None, 7)
+            .stage_locator_page(
+                "stage-root",
+                crate::memory::stage_index::StageLocatorFilter {
+                    expired: false,
+                    ..crate::memory::stage_index::StageLocatorFilter::expired()
+                },
+                None,
+                7,
+            )
             .await
             .is_err());
         let mut cursor = None;

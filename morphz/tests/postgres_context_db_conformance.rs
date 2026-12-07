@@ -2108,12 +2108,11 @@ async fn setup_pre_batch2_pg_v20_schema(
     database_url: &str,
     label: &str,
     state: &MindState,
-    head_event: &str,
     mp_state: &MindState,
     mp_hash: &str,
     ch_hash: &str,
-    ch_head_event: &str,
 ) -> Result<(sqlx::PgPool, String, String), TestError> {
+    let head_event = "evt-pg-v20";
     let (administration, schema, scoped_url) = isolated_database_url(database_url, label).await?;
     let store = PostgresStore::new(&scoped_url, 2).await?;
     morphz::memory::EventStore::append(&store, context_event(head_event, "ctx-pg-v20")).await?;
@@ -2158,7 +2157,7 @@ async fn setup_pre_batch2_pg_v20_schema(
     )
     .bind(i64::try_from(state.version)?)
     .bind(ch_hash)
-    .bind(ch_head_event)
+    .bind(head_event)
     .execute(&mut conn)
     .await?;
     conn.close().await?;
@@ -2200,11 +2199,9 @@ async fn postgres_batch2_v1_fenced_and_unfenced_upgrades_seal_to_v2_and_accept_v
         &database_url,
         "batch2_unfenced_v20",
         &state,
-        "evt-pg-v20",
         &state,
         &v20_hash,
         &v20_hash,
-        "evt-pg-v20",
     )
     .await?;
     assert!(!fence::postgres_status(&unfenced_url).await?.installed);
@@ -2257,11 +2254,9 @@ async fn postgres_batch2_v1_fenced_and_unfenced_upgrades_seal_to_v2_and_accept_v
         &database_url,
         "batch2_v1_to_v2",
         &state,
-        "evt-pg-v20",
         &state,
         &v20_hash,
         &v20_hash,
-        "evt-pg-v20",
     )
     .await?;
     fence::install_postgres(&v1_url).await?;
@@ -2342,11 +2337,9 @@ async fn postgres_batch2_v1_fenced_and_unfenced_upgrades_seal_to_v2_and_accept_v
         &database_url,
         "batch2_bad_v20",
         &state,
-        "evt-pg-v20",
         &tampered,
         &tampered_v20,
         &v20_hash,
-        "evt-pg-v20",
     )
     .await?;
     assert!(PostgresStore::new(&bad_url, 2).await.is_err());

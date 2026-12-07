@@ -3137,7 +3137,7 @@ mod tests {
             page1.completeness.truncated_by.as_deref(),
             Some("max_bytes")
         );
-        assert!(page1.nodes.len() >= 1 && page1.nodes.len() < 4);
+        assert!(!page1.nodes.is_empty() && page1.nodes.len() < 4);
         assert!(page1.verify().valid);
         let cursor1 = page1
             .completeness

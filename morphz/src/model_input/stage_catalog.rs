@@ -238,7 +238,7 @@ impl MessageAttachmentStageStore {
                             }
                             self.index_record(&record).await?;
                             count += 1;
-                            if count % 64 == 0 {
+                            if count.is_multiple_of(64) {
                                 tokio::task::yield_now().await;
                             }
                         }
@@ -288,10 +288,7 @@ impl MessageAttachmentStageStore {
             .await?
             .stage_locator_page(
                 &scope,
-                Some(principal),
-                Some(session),
-                draft,
-                false,
+                crate::memory::stage_index::StageLocatorFilter::owner(principal, session, draft),
                 cursor,
                 limit,
             )
@@ -369,7 +366,12 @@ impl MessageAttachmentStageStore {
             let page = self
                 .index()
                 .await?
-                .stage_locator_page(&scope, None, None, None, true, cursor.as_deref(), 64)
+                .stage_locator_page(
+                    &scope,
+                    crate::memory::stage_index::StageLocatorFilter::expired(),
+                    cursor.as_deref(),
+                    64,
+                )
                 .await
                 .map_err(MessageAttachmentStageError::internal)?;
             for locator in page.items {
