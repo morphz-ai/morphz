@@ -156,13 +156,15 @@ function currentCSS() {
           !specifier.text.startsWith(".")
         )
           continue;
-        const base = resolve(dirname(file), specifier.text),
+        const [path, query] = specifier.text.split("?");
+        const base = resolve(dirname(file), path),
           target = (
             base.endsWith(".js")
               ? [base.slice(0, -3) + ".ts", base.slice(0, -3) + ".tsx", base]
               : [base, base + ".ts", base + ".tsx", join(base, "index.ts")]
           ).find(existsSync);
-        assert.ok(target, "actual runtime dependency exists");
+        assert.ok(target, `actual runtime dependency exists: ${specifier.text}`);
+        if (query === "raw" || query === "url") continue;
         dependencies.push(target);
       }
     } finally {

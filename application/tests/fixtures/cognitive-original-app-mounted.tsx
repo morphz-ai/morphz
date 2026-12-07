@@ -7,11 +7,6 @@ import {
 import { parseCognitiveAppObjectLocator } from "../../packages/core/src/cognitive-app-object-locator.js";
 // Same production stylesheet order as main.tsx, without importing main's
 // second root initializer. This fixture owns no alternate UI stylesheet.
-import "../../apps/web/src/styles/app.css";
-import "../../apps/web/src/styles/views.css";
-import "../../apps/web/src/styles/exchange.css";
-import "../../apps/web/src/styles/dialogs.css";
-import "../../apps/web/src/styles/shell.css";
 
 // Full production App + useWorkspace + navigation + Conversation are imported
 // below. Only the logical application bridge is controlled. These replies are

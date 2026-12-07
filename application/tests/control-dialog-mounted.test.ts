@@ -1,16 +1,14 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { basename, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { build } from "esbuild";
-import postcss from "postcss";
-import tailwindcss from "@tailwindcss/postcss";
 import { chromium, expect } from "@playwright/test";
 import { currentAppCSSImports } from "./fixtures/current-app-css.js";
+import { mountedAppAssets } from "./fixtures/mounted-app-assets.js";
 import { automaticTestBrowser } from "../scripts/test-capabilities.mjs";
 
 function fixture(dashboard: boolean) {
@@ -84,46 +82,7 @@ test(
         write: false,
         outfile: resolve(`tests/.control-fixture/control-${lane}.js`),
         metafile: true,
-        plugins: [
-          {
-            name: "actual-control-component-imports",
-            setup(builder) {
-              builder.onResolve({ filter: /\?url$/ }, async (args) => {
-                const result = await builder.resolve(args.path.slice(0, -4), {
-                  resolveDir: args.resolveDir,
-                  kind: args.kind,
-                });
-                if (result.errors.length) return { errors: result.errors };
-                return { path: result.path, namespace: "control-asset" };
-              });
-              builder.onLoad(
-                { filter: /.*/, namespace: "control-asset" },
-                async (args) => ({
-                  contents: await readFile(args.path),
-                  loader: "file",
-                }),
-              );
-              builder.onLoad(
-                { filter: /apps\/web\/src\/styles\/app\.css$/ },
-                async (args) => {
-                  const source = await readFile(args.path, "utf8");
-                  const result = await postcss([tailwindcss()]).process(source, {
-                    from: args.path,
-                  });
-                  return {
-                    contents: result.css,
-                    loader: "css",
-                  };
-                },
-              );
-              builder.onResolve({ filter: /^\/(?:src|@fs)\// }, ({ path }) => ({
-                path: path.startsWith("/src/")
-                  ? resolve("apps/web", path.slice(1))
-                  : path.slice("/@fs/".length),
-              }));
-            },
-          },
-        ],
+        plugins: [mountedAppAssets()],
       });
       const compiled = new Set(
         Object.keys(bundle.metafile.inputs).map((path) => resolve(path)),

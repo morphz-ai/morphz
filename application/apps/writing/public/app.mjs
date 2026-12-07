@@ -966,6 +966,7 @@ export function mountWriting({
 }
 
 if (
+  typeof document !== "undefined" &&
   document.querySelector('meta[name="writing-key"]') &&
   document.getElementById("workspace")
 ) {

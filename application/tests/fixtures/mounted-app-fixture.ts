@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { basename, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import type { Page } from "@playwright/test";
 import { build } from "esbuild";
+import { currentAppCSSImports } from "./current-app-css.js";
+import { mountedAppAssets } from "./mounted-app-assets.js";
 
 /** Compile the actual complete App before browser interaction deadlines.
  * The unchanged fixture still installs its controlled transport before its
@@ -15,7 +16,11 @@ export async function prepareMountedAppFixture(fixture: string, route: string) {
   const started = performance.now();
   const output = resolve("tests/.mounted-app-fixture/app-fixture.js");
   const bundle = await build({
-    entryPoints: [fixture],
+    stdin: {
+      contents: `${currentAppCSSImports()}\nimport ${JSON.stringify(fixture)};`,
+      resolveDir: resolve("."),
+      sourcefile: "mounted-app-entry.ts",
+    },
     bundle: true,
     platform: "browser",
     format: "esm",
@@ -34,33 +39,7 @@ export async function prepareMountedAppFixture(fixture: string, route: string) {
     write: false,
     outfile: output,
     metafile: true,
-    plugins: [
-      {
-        name: "actual-mounted-app-assets",
-        setup(builder) {
-          builder.onResolve({ filter: /\?url$/ }, async (args) => {
-            const result = await builder.resolve(args.path.slice(0, -4), {
-              resolveDir: args.resolveDir,
-              kind: args.kind,
-            });
-            if (result.errors.length) return { errors: result.errors };
-            return { path: result.path, namespace: "mounted-app-asset" };
-          });
-          builder.onLoad(
-            { filter: /.*/, namespace: "mounted-app-asset" },
-            async (args) => ({
-              contents: await readFile(args.path),
-              loader: "file",
-            }),
-          );
-          builder.onResolve({ filter: /^\/(?:src|@fs)\// }, ({ path }) => ({
-            path: path.startsWith("/src/")
-              ? resolve("apps/web", path.slice(1))
-              : path.slice("/@fs/".length),
-          }));
-        },
-      },
-    ],
+    plugins: [mountedAppAssets()],
   });
   const compiled = new Set(
     Object.keys(bundle.metafile.inputs).map((path) => resolve(path)),

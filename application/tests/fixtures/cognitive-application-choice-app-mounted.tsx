@@ -16,10 +16,6 @@ import type {
   ApplicationInvocation,
   ApplicationReply,
 } from "../../packages/core/src/application-api.js";
-import "../../apps/web/src/styles/app.css";
-import "../../apps/web/src/styles/views.css";
-import "../../apps/web/src/styles/dialogs.css";
-import "../../apps/web/src/styles/shell.css";
 
 // Actual full production App, stylesheet order and useWorkspace below. Only
 // finite logical transport replies/events are controlled. No alternate owner,

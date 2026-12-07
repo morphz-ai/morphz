@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { readFile } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import test, { type TestContext } from "node:test";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import { build } from "esbuild";
 import { chromium, type Browser } from "@playwright/test";
+import { mountedAppAssets } from "./fixtures/mounted-app-assets.js";
+import { currentAppCSSImports } from "./fixtures/current-app-css.js";
 import { mountedFixtureObservation } from "./fixtures/mounted-fixture-observation.js";
 
 // Real React/StrictMode and actual Conversation, with in-memory presentation
@@ -18,6 +19,7 @@ const source = `
 import React, {StrictMode,useCallback,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
+${currentAppCSSImports()}
 import {Conversation} from '/src/Conversation.tsx';
 import {scopedStorage,storageScope} from '/src/local-preferences.ts';
 import {projectConversationReadScope,replyReceipts,hasUnreadReplies} from '/src/conversation-read.ts';
@@ -134,33 +136,7 @@ async function mountReceiptFixture(context: TestContext) {
     write: false,
     outfile: resolve("tests/.receipt-fixture/read-receipts.js"),
     metafile: true,
-    plugins: [
-      {
-        name: "actual-mounted-receipt-imports",
-        setup(builder) {
-          builder.onResolve({ filter: /\?url$/ }, async (args) => {
-            const result = await builder.resolve(args.path.slice(0, -4), {
-              resolveDir: args.resolveDir,
-              kind: args.kind,
-            });
-            if (result.errors.length) return { errors: result.errors };
-            return { path: result.path, namespace: "receipt-asset" };
-          });
-          builder.onLoad(
-            { filter: /.*/, namespace: "receipt-asset" },
-            async (args) => ({
-              contents: await readFile(args.path),
-              loader: "file",
-            }),
-          );
-          builder.onResolve({ filter: /^\/(?:src|@fs)\// }, ({ path }) => ({
-            path: path.startsWith("/src/")
-              ? resolve("apps/web", path.slice(1))
-              : path.slice("/@fs/".length),
-          }));
-        },
-      },
-    ],
+    plugins: [mountedAppAssets()],
   });
   const compiled = new Set(
     Object.keys(bundle.metafile.inputs).map((path) => resolve(path)),
