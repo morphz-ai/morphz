@@ -1,10 +1,10 @@
 [build]
-# Bound simultaneous rustc/linker memory on development machines as well as CI.
-# Per-invocation CARGO_BUILD_JOBS remains Cargo's explicit operator override.
-jobs = 2
+# Allow local multi-core incremental builds while keeping memory bounded on
+# 24 GiB development hosts. CI workflows set CARGO_BUILD_JOBS=2 explicitly.
+jobs = 8
 
 [env]
-# libtest otherwise launches one complete Runtime fixture per logical CPU in
-# addition to rustc and application tests. Bound test-fixture CPU/IO pressure;
-# tests still drive their own explicit concurrency. Operator env/CLI wins.
-RUST_TEST_THREADS = { value = "2", force = false }
+# Bound parallel test execution so Runtime fixtures do not oversubscribe CPU
+# and SQLite WAL locks; tests still drive their own explicit concurrency.
+# Operator env/CLI wins.
+RUST_TEST_THREADS = { value = "4", force = false }

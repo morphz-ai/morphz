@@ -153,9 +153,12 @@ class CollectorTest(unittest.TestCase):
         repository = Path(__file__).resolve().parents[2]
         profiles = tomllib.loads((repository / "Cargo.toml").read_text())["profile"]
         self.assertEqual(profiles["dev"], profiles["test"])
-        self.assertEqual(profiles["dev"]["debug"], "line-tables-only")
+        self.assertEqual(profiles["dev"]["debug"], 0)
         self.assertIs(profiles["dev"]["incremental"], True)
-        self.assertEqual(tomllib.loads((repository / ".cargo/config.toml").read_text())["build"]["jobs"], 2)
+        self.assertEqual(profiles["dev"]["package"]["*"]["opt-level"], 2)
+        self.assertEqual(tomllib.loads((repository / ".cargo/config.toml").read_text())["build"]["jobs"], 8)
+        ci_text = (repository / ".github/workflows/ci.yml").read_text()
+        self.assertGreaterEqual(ci_text.count("CARGO_BUILD_JOBS: 2"), 2)
         for workflow in (repository / ".github/workflows").glob("*.yml"):
             self.assertNotRegex(workflow.read_text(), r"CARGO_PROFILE_(DEV|TEST)_DEBUG:", str(workflow))
 

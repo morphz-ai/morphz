@@ -33,16 +33,25 @@ homepage = "https://morphz.ai"
 
 [workspace.lints]
 
-# One daily development/test configuration. Full variable/type DWARF is the
-# principal source of multi-GB unpacked object growth; line tables retain
-# filename/line backtraces, and incremental compilation stays enabled.
+# One daily development/test configuration. Disabling DWARF (`debug = 0`)
+# prevents macOS `split-debuginfo = "unpacked"` from leaving hundreds of
+# thousands of loose `.rcgu.o` files in `target/debug/deps`, while keeping
+# panic file:line locations and symbol names in backtraces. External
+# dependencies compile once at `-O2` so SQLite/crypto tests run fast while
+# workspace crates keep fast incremental compilation.
 [profile.dev]
-debug = "line-tables-only"
+debug = 0
 incremental = true
 
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.test]
-debug = "line-tables-only"
+debug = 0
 incremental = true
+
+[profile.test.package."*"]
+opt-level = 2
 
 [patch.crates-io]
 # Keep Candle's tested tensor/model APIs unchanged while moving its PyTorch

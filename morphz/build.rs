@@ -9,14 +9,22 @@ fn main() {
     if env::var_os("CARGO_FEATURE_REMOTE_STORE").is_some() {
         remote_store_codegen::generate();
     }
+    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed={COMMIT_OVERRIDE}");
-    register_git_inputs();
 
     let commit = env::var(COMMIT_OVERRIDE)
         .ok()
         .and_then(normalize_commit)
-        .or_else(|| git_output(&["rev-parse", "--short=12", "HEAD"]).and_then(normalize_commit))
-        .unwrap_or_else(|| "unknown".to_string());
+        .unwrap_or_else(|| {
+            if env::var("PROFILE").as_deref() == Ok("release") {
+                register_git_inputs();
+                git_output(&["rev-parse", "--short=12", "HEAD"])
+                    .and_then(normalize_commit)
+                    .unwrap_or_else(|| "unknown".to_string())
+            } else {
+                "dev".to_string()
+            }
+        });
 
     println!("cargo:rustc-env=MORPHZ_GIT_COMMIT={commit}");
 }
