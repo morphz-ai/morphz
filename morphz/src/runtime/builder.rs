@@ -660,23 +660,44 @@ impl MorphzRuntimeBuilder {
             local_target.status = crate::memory::ExecutionTargetStatus::Offline;
             local_target.capabilities.clear();
             local_target.metadata["availability"] = json!("disabled_by_configuration");
-            if self
+            let transfer_enabled = self
                 .config
                 .execution_targets
                 .local_artifact_transfer_enabled
                 && registry
                     .physical_tool_names()
                     .iter()
-                    .any(|name| name == crate::artifact::ARTIFACT_TRANSFER_TOOL_NAME)
-            {
-                // The hosted Artifact data plane is not an execution fallback.
-                // Explicitly publish only transfer; both endpoint permissions,
-                // approvals, digest validation and frozen Routes still apply.
+                    .any(|name| name == crate::artifact::ARTIFACT_TRANSFER_TOOL_NAME);
+            let runtime_host_tools = registry.runtime_host_tool_names();
+            if transfer_enabled || !runtime_host_tools.is_empty() {
+                // Hosted data-plane transfer and host-owned IPC/loopback tools
+                // (`MORPHZ_HOST_TOOLS_FILE`) remain available on `target-default`
+                // without publishing exec/read/write or making this host a
+                // fallback computer for ThreadTarget tools.
                 local_target.status = crate::memory::ExecutionTargetStatus::Online;
-                local_target.capabilities =
-                    vec![crate::artifact::ARTIFACT_TRANSFER_TOOL_NAME.into()];
-                local_target.name = "Runtime Artifact transfer endpoint".into();
-                local_target.metadata["availability"] = json!("artifact_transfer_only");
+                let mut capabilities = Vec::new();
+                if transfer_enabled {
+                    capabilities.push(crate::artifact::ARTIFACT_TRANSFER_TOOL_NAME.into());
+                }
+                capabilities.extend(runtime_host_tools.iter().cloned());
+                local_target.capabilities = capabilities;
+                match (transfer_enabled, !runtime_host_tools.is_empty()) {
+                    (true, true) => {
+                        local_target.name =
+                            "Runtime Host services and Artifact transfer endpoint".into();
+                        local_target.metadata["availability"] =
+                            json!("runtime_host_and_artifact_transfer");
+                    }
+                    (true, false) => {
+                        local_target.name = "Runtime Artifact transfer endpoint".into();
+                        local_target.metadata["availability"] = json!("artifact_transfer_only");
+                    }
+                    (false, true) => {
+                        local_target.name = "Runtime Host services endpoint".into();
+                        local_target.metadata["availability"] = json!("runtime_host_only");
+                    }
+                    (false, false) => unreachable!(),
+                }
             }
         }
         store.register_execution_target(local_target).await?;

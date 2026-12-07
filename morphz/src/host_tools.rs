@@ -435,6 +435,9 @@ impl Tool for HostTool {
     fn name(&self) -> &str {
         &self.registration.definition.name
     }
+    fn execution_routing(&self) -> crate::tool::ToolExecutionRouting {
+        crate::tool::ToolExecutionRouting::RuntimeHost
+    }
     fn definition(&self) -> ToolDefinition {
         self.registration.definition.clone()
     }
@@ -920,5 +923,38 @@ mod tests {
             .await
             .is_err());
         server.await.unwrap();
+    }
+
+    #[test]
+    fn host_tool_routes_as_runtime_host_without_injecting_target_parameter() {
+        let tool = Arc::new(HostTool {
+            registration: registration(),
+            client: reqwest::Client::new(),
+            #[cfg(unix)]
+            owner: None,
+        });
+        assert_eq!(
+            tool.execution_class(),
+            crate::tool::ToolExecutionClass::PhysicalJob
+        );
+        assert_eq!(
+            tool.execution_routing(),
+            crate::tool::ToolExecutionRouting::RuntimeHost
+        );
+        let registry = crate::tool::Registry::new();
+        registry.register(tool);
+        let defs = registry.definitions();
+        let def = defs.iter().find(|d| d.name == "host_work").unwrap();
+        assert!(
+            def.parameters
+                .get("properties")
+                .and_then(|p| p.get("target"))
+                .is_none(),
+            "RuntimeHost tools must not expose a physical target selector parameter"
+        );
+        assert_eq!(
+            registry.runtime_host_tool_names(),
+            vec!["host_work".to_string()]
+        );
     }
 }

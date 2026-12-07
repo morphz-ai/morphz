@@ -2676,6 +2676,13 @@ impl MorphzRuntime {
             )
             .into());
         }
+        if tool.execution_routing() == crate::tool::ToolExecutionRouting::RuntimeHost {
+            return Err(format!(
+                "Edge Node rejected Runtime host tool '{}'; host tools run only on the Runtime host",
+                command.tool_name
+            )
+            .into());
+        }
         let node_scope = command.provider_node_id.clone();
         let target_scope = command.target_id.clone();
         let execution_target_scope = Some(command.target_id.clone());

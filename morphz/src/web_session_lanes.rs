@@ -9,6 +9,7 @@ pub(super) struct ReadScope {
     principal: Option<String>,
     routes: std::collections::HashMap<String, Option<crate::lane::LaneRootRoute>>,
     order: std::collections::VecDeque<String>,
+    last_auth_check: Option<std::time::Instant>,
 }
 impl ReadScope {
     pub fn new(
@@ -23,6 +24,7 @@ impl ReadScope {
             principal,
             routes: Default::default(),
             order: Default::default(),
+            last_auth_check: None,
         })
     }
     pub async fn authorized(&self, state: &AppState) -> Result<(), crate::runtime::RuntimeError> {
@@ -34,6 +36,27 @@ impl ReadScope {
                     .await?;
             }
         }
+        Ok(())
+    }
+    pub async fn authorized_for_event(
+        &mut self,
+        state: &AppState,
+        event: &Event,
+    ) -> Result<(), crate::runtime::RuntimeError> {
+        const EPHEMERAL_AUTH_RECHECK_INTERVAL: std::time::Duration =
+            std::time::Duration::from_secs(5);
+        if self.selected.is_none() || self.principal.is_none() {
+            return Ok(());
+        }
+        if event.topic == "runtime/model_stream"
+            && self
+                .last_auth_check
+                .is_some_and(|checked| checked.elapsed() < EPHEMERAL_AUTH_RECHECK_INTERVAL)
+        {
+            return Ok(());
+        }
+        self.authorized(state).await?;
+        self.last_auth_check = Some(std::time::Instant::now());
         Ok(())
     }
     pub async fn available(

@@ -61,6 +61,7 @@ pub fn generate() {
                 // A process-local receiver cannot be forwarded as an RPC.
                 // The owned remote Store publishes hints after remote receipts.
                 "subscribe_event_changes" => quote! { self.event_change_subscription() },
+                "as_remote_store" => quote! { Some(self) },
                 // execute() already announces the validated remote revision;
                 // the kernel's post-commit hook must not announce speculation
                 // or cause a second notification for the same receipt.

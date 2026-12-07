@@ -131,7 +131,20 @@ impl Orchestrator {
             .into_new_job();
         }
         let routing = tool.execution_routing();
-        let effective_target_id = if invocation.explicit_target {
+        let effective_target_id = if routing == crate::tool::ToolExecutionRouting::RuntimeHost {
+            if invocation.explicit_target
+                && invocation.target_id != crate::execution_target::DEFAULT_EXECUTION_TARGET_ID
+            {
+                return Err(format!(
+                    "Host tool '{}' executes only on '{}'; the Yao Plan cannot route it to '{}'",
+                    tool.name(),
+                    crate::execution_target::DEFAULT_EXECUTION_TARGET_ID,
+                    invocation.target_id
+                )
+                .into());
+            }
+            crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string()
+        } else if invocation.explicit_target {
             invocation.target_id.clone()
         } else if let Some(bound_target_id) = thread.target_id.clone() {
             bound_target_id
@@ -956,6 +969,33 @@ impl Orchestrator {
         };
         let effective_target_id = if let Some(transfer) = artifact_transfer.as_ref() {
             transfer.destination.target_id.clone()
+        } else if routing == crate::tool::ToolExecutionRouting::RuntimeHost {
+            if invocation.explicit_target
+                && invocation.target_id != crate::execution_target::DEFAULT_EXECUTION_TARGET_ID
+            {
+                let rejection = std::io::Error::other(format!(
+                    "Host tool '{}' executes only on '{}' and cannot target '{}'",
+                    tool.name(),
+                    crate::execution_target::DEFAULT_EXECUTION_TARGET_ID,
+                    invocation.target_id
+                ));
+                let mut output = physical_execution_preflight_rejected_tool_output(
+                    output_id,
+                    context_id,
+                    session_id,
+                    attempt_id,
+                    call,
+                    route,
+                    action_group_id,
+                    &rejection,
+                );
+                output
+                    .payload
+                    .insert("target_id".to_string(), json!(invocation.target_id));
+                self.stamp_objective_activation_route(attempt_id, &mut output.payload);
+                return Ok(PreparedPhysicalExecution::Rejected(output));
+            }
+            crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string()
         } else if invocation.explicit_target {
             invocation.target_id.clone()
         } else if let Some(bound_target_id) = thread.target_id.clone() {

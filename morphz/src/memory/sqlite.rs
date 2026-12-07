@@ -82,7 +82,7 @@ pub(in crate::memory::sqlite) use crate::scheduler::{
 pub(in crate::memory::sqlite) use chrono::{DateTime, Utc};
 pub(in crate::memory::sqlite) use serde_json::Value as JsonValue;
 pub(in crate::memory::sqlite) use sqlx::sqlite::{
-    SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow,
+    SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
 };
 pub(in crate::memory::sqlite) use sqlx::{
     Acquire, ConnectOptions, Connection, QueryBuilder, Row, Sqlite, SqlitePool,
@@ -221,12 +221,32 @@ impl SqliteStore {
         Self::connect_with_config(db_path, config, session_io).await
     }
 
+    #[cfg(feature = "remote-store")]
+    pub(crate) async fn new_disposable_replica(
+        db_path: &std::path::Path,
+        config: &SqliteStorageConfig,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let path_str = db_path
+            .to_str()
+            .ok_or("disposable replica database path must be valid UTF-8")?;
+        Self::connect_with_config_inner(path_str, config, false, true).await
+    }
+
     async fn connect_with_config(
         db_path: &str,
         config: &SqliteStorageConfig,
         session_io: bool,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let options = SqliteConnectOptions::new()
+        Self::connect_with_config_inner(db_path, config, session_io, false).await
+    }
+
+    async fn connect_with_config_inner(
+        db_path: &str,
+        config: &SqliteStorageConfig,
+        session_io: bool,
+        disposable_replica: bool,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let mut options = SqliteConnectOptions::new()
             .filename(db_path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
@@ -237,6 +257,13 @@ impl SqliteStore {
             // the conformance suite enforce statement budgets without making
             // production logs noisy by default.
             .log_statements(log::LevelFilter::Trace);
+        if disposable_replica {
+            options = options
+                .synchronous(SqliteSynchronous::Off)
+                .pragma("temp_store", "FILE")
+                .pragma("cache_size", "-32768")
+                .pragma("wal_autocheckpoint", "1000");
+        }
 
         // Enable connection-pool concurrency to use WAL's single-writer, multiple-reader model.
         let pool = runtime_sqlite_pool_options(config.max_connections)
@@ -2234,7 +2261,7 @@ impl SqliteStore {
 
         Ok(Self {
             pool,
-            event_database_path: if db_path == ":memory:" {
+            event_database_path: if disposable_replica || db_path == ":memory:" {
                 None
             } else {
                 Some(std::fs::canonicalize(db_path)?)

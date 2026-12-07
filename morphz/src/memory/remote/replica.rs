@@ -14,11 +14,143 @@ pub(super) struct Table {
     columns: Vec<String>,
 }
 
+const REPLICA_DIR_ENV: &str = "MORPHZ_REMOTE_REPLICA_DIR";
+
+struct ReplicaDiskGuard {
+    dir: std::path::PathBuf,
+    db_path: std::path::PathBuf,
+}
+
+impl Drop for ReplicaDiskGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.db_path);
+        let _ = std::fs::remove_file(format!("{}-wal", self.db_path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", self.db_path.display()));
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn ensure_safe_base_dir(path: &std::path::Path) -> Result<(), StoreError> {
+    if !path.is_absolute() {
+        return Err("remote Store replica directory must be an absolute path".into());
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err("remote Store replica directory cannot be a symlink".into());
+            }
+            if !meta.file_type().is_dir() {
+                return Err("remote Store replica path must be a directory".into());
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(path)?;
+            let meta = std::fs::symlink_metadata(path)?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err("remote Store replica directory must not be a symlink".into());
+            }
+            Ok(())
+        }
+        Err(err) => Err(Box::new(err)),
+    }
+}
+
+fn resolve_replica_base_candidates(
+    explicit_base: Option<&std::path::Path>,
+) -> Result<(Vec<std::path::PathBuf>, bool), StoreError> {
+    if let Some(base) = explicit_base {
+        ensure_safe_base_dir(base)?;
+        return Ok((vec![base.to_path_buf()], true));
+    }
+    if let Some(env_val) = std::env::var_os(REPLICA_DIR_ENV) {
+        let trimmed = env_val.to_string_lossy();
+        let trimmed = trimmed.trim();
+        if !trimmed.is_empty() {
+            let path = std::path::PathBuf::from(trimmed);
+            ensure_safe_base_dir(&path)?;
+            return Ok((vec![path], true));
+        }
+    }
+    let mut candidates = Vec::new();
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("TMPDIR").is_none_or(|v| v.is_empty()) {
+        let var_tmp = std::path::Path::new("/var/tmp");
+        if std::fs::symlink_metadata(var_tmp)
+            .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+        {
+            candidates.push(var_tmp.to_path_buf());
+        }
+    }
+    candidates.push(std::env::temp_dir());
+    Ok((candidates, false))
+}
+
+fn create_replica_disk_guard_in_base(base: &std::path::Path) -> std::io::Result<ReplicaDiskGuard> {
+    let pid = std::process::id();
+    for _ in 0..16 {
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).map_err(|err| {
+            std::io::Error::other(format!("cannot generate replica directory name: {err}"))
+        })?;
+        let hex: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+        let dir = base.join(format!("morphz-replica-{pid}-{hex}"));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
+            Ok(()) => {
+                let db_path = dir.join("replica.sqlite");
+                return Ok(ReplicaDiskGuard { dir, db_path });
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "exhausted attempts to allocate unique replica directory",
+    ))
+}
+
+fn create_replica_disk_guard(
+    explicit_base: Option<&std::path::Path>,
+) -> Result<ReplicaDiskGuard, StoreError> {
+    let (candidates, strict) = resolve_replica_base_candidates(explicit_base)?;
+    let total = candidates.len();
+    for (idx, base) in candidates.into_iter().enumerate() {
+        match create_replica_disk_guard_in_base(&base) {
+            Ok(guard) => return Ok(guard),
+            Err(err) => {
+                let is_last = idx + 1 >= total;
+                if strict || is_last {
+                    return Err(Box::new(err));
+                }
+            }
+        }
+    }
+    Err("no writable replica directory available".into())
+}
+
 pub(super) struct Replica {
+    // Drop order: `store` must close before `_disk_guard` removes the directory.
     pub store: Arc<SqliteStore>,
+    _disk_guard: ReplicaDiskGuard,
     pub schema: String,
     pub revision: u64,
     pub sequence: u64,
+    pub generation: u64,
     tables: Vec<Table>,
     suspended_triggers: std::sync::Mutex<Vec<String>>,
     #[cfg(test)]
@@ -445,13 +577,25 @@ fn serialized_row_bytes_upper_bound_expression(table: &Table) -> String {
 
 impl Replica {
     pub async fn create() -> Result<Self, StoreError> {
-        // One in-memory connection is deliberate: this is an operation-serialized
-        // execution cache, not a second WAL database or durable fallback.
+        Self::create_with_base(None).await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn create_in_dir(dir: &std::path::Path) -> Result<Self, StoreError> {
+        Self::create_with_base(Some(dir)).await
+    }
+
+    async fn create_with_base(explicit_base: Option<&std::path::Path>) -> Result<Self, StoreError> {
+        // Disposable disk-backed SQLite replica: keeps the single-connection
+        // operation-serialized execution cache semantics while bounding RSS
+        // via cache_size and avoiding in-memory DB capacity limits.
+        let disk_guard = create_replica_disk_guard(explicit_base)?;
         let config = SqliteStorageConfig {
             max_connections: 1,
             ..Default::default()
         };
-        let store = Arc::new(SqliteStore::new_with_config(":memory:", &config).await?);
+        let store =
+            Arc::new(SqliteStore::new_disposable_replica(&disk_guard.db_path, &config).await?);
         let pool = store.computation_pool();
         let mut tables = Vec::new();
         for row in sqlx::query("PRAGMA main.table_list")
@@ -516,9 +660,11 @@ impl Replica {
         );
         Ok(Self {
             store,
+            _disk_guard: disk_guard,
             schema,
             revision: 0,
             sequence: 0,
+            generation: 0,
             tables,
             suspended_triggers: std::sync::Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -526,6 +672,10 @@ impl Replica {
             #[cfg(test)]
             last_export_materialized_bytes: std::sync::atomic::AtomicUsize::new(0),
         })
+    }
+
+    pub(super) fn storage_path(&self) -> &std::path::Path {
+        &self._disk_guard.db_path
     }
 
     pub fn pool(&self) -> &SqlitePool {
@@ -649,19 +799,26 @@ impl Replica {
         sqlx::query("PRAGMA foreign_keys = OFF")
             .execute(self.pool())
             .await?;
+        let mut tx = self.pool().begin().await?;
         for table in &self.tables {
             sqlx::query(&format!("DELETE FROM {}", ident(&table.name)))
-                .execute(self.pool())
+                .execute(&mut *tx)
                 .await?;
         }
+        tx.commit().await?;
         Ok(())
     }
 
     pub async fn import(&self, records: &[Change]) -> Result<(), StoreError> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.pool().begin().await?;
         for record in records {
-            self.import_record_into(&record.table, record, false)
+            self.import_record_into_conn(&mut tx, &record.table, record, false)
                 .await?;
         }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -680,6 +837,10 @@ impl Replica {
         tombstone_plan: &mut LegacyTombstonePlan,
         batch2_state: &mut Batch2LegacyImportState,
     ) -> Result<(), StoreError> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.pool().begin().await?;
         for record in records {
             if let Some((staging_table, cols)) = batch2_retired_staging_spec(record.table.as_str())
             {
@@ -693,7 +854,7 @@ impl Replica {
                     );
                 }
                 if !batch2_state.staging_created {
-                    self.create_batch2_retired_staging_tables().await?;
+                    self.create_batch2_retired_staging_tables(&mut tx).await?;
                     batch2_state.staging_created = true;
                 }
                 let rowid = record.key.parse::<i64>().map_err(|_| -> StoreError {
@@ -710,7 +871,7 @@ impl Replica {
                     query = bind_value(query, value)?;
                 }
                 query
-                    .execute(self.pool())
+                    .execute(&mut *tx)
                     .await
                     .map_err(|_| -> StoreError {
                         "remote RuntimeStore schema mismatch; explicit migration required".into()
@@ -780,7 +941,7 @@ impl Replica {
                         ident(&table.name)
                     ))
                     .bind(rowid)
-                    .fetch_optional(self.pool())
+                    .fetch_optional(&mut *tx)
                     .await?;
                     if let Some(json) = existing_json {
                         let existing_values: Vec<Vec<String>> = serde_json::from_str(&json)?;
@@ -801,7 +962,7 @@ impl Replica {
             }
 
             if !skip_insert {
-                self.import_record_into(target_table, &mapped_record, replace_existing)
+                self.import_record_into_conn(&mut tx, target_table, &mapped_record, replace_existing)
                     .await
                     .map_err(|_| -> StoreError {
                         "remote RuntimeStore schema mismatch; explicit migration required".into()
@@ -814,10 +975,14 @@ impl Replica {
                 tombstone_plan.record_legacy_key(legacy_table, record.key.as_str(), rowid);
             }
         }
+        tx.commit().await?;
         Ok(())
     }
 
-    async fn create_batch2_retired_staging_tables(&self) -> Result<(), StoreError> {
+    async fn create_batch2_retired_staging_tables(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+    ) -> Result<(), StoreError> {
         for ddl in [
             "CREATE TEMP TABLE IF NOT EXISTS batch2_legacy_cognitive_store_control (
                 singleton INTEGER PRIMARY KEY,
@@ -846,7 +1011,7 @@ impl Replica {
                 updated_at TEXT NOT NULL
             )",
         ] {
-            sqlx::query(ddl).execute(self.pool()).await?;
+            sqlx::query(ddl).execute(&mut *conn).await?;
         }
         Ok(())
     }
@@ -1211,8 +1376,9 @@ impl Replica {
         Ok(())
     }
 
-    async fn import_record_into(
+    async fn import_record_into_conn(
         &self,
+        conn: &mut sqlx::SqliteConnection,
         target_table: &str,
         record: &Change,
         replace_existing: bool,
@@ -1249,7 +1415,7 @@ impl Replica {
         for value in values {
             query = bind_value(query, value)?;
         }
-        query.execute(self.pool()).await?;
+        query.execute(&mut *conn).await?;
         Ok(())
     }
 
@@ -1485,5 +1651,116 @@ mod tests {
             .await
             .unwrap();
         assert!(replica.changes().await.unwrap()[0].values.is_none());
+    }
+
+    #[tokio::test]
+    async fn disk_replica_uses_file_storage_matches_in_memory_schema_and_cleans_up_on_drop() {
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce).unwrap();
+        let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let temp_base = std::env::temp_dir().join(format!("morphz-replica-test-{hex}"));
+        std::fs::create_dir_all(&temp_base).unwrap();
+
+        let replica = Replica::create_in_dir(&temp_base).await.unwrap();
+        let db_path = replica.storage_path().to_path_buf();
+        let replica_dir = db_path.parent().unwrap().to_path_buf();
+        assert!(db_path.is_file());
+
+        let db_list: Vec<(i64, String, String)> =
+            sqlx::query_as("PRAGMA database_list")
+                .fetch_all(replica.pool())
+                .await
+                .unwrap();
+        let main_file = db_list
+            .into_iter()
+            .find(|(_, name, _)| name == "main")
+            .map(|(_, _, file)| file)
+            .unwrap();
+        assert_eq!(
+            std::fs::canonicalize(&main_file).unwrap(),
+            std::fs::canonicalize(&db_path).unwrap()
+        );
+
+        let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(replica.pool())
+            .await
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(replica.pool())
+            .await
+            .unwrap();
+        assert_eq!(synchronous, 0);
+        let cache_size: i64 = sqlx::query_scalar("PRAGMA cache_size")
+            .fetch_one(replica.pool())
+            .await
+            .unwrap();
+        assert_eq!(cache_size, -32768);
+        let temp_store: i64 = sqlx::query_scalar("PRAGMA temp_store")
+            .fetch_one(replica.pool())
+            .await
+            .unwrap();
+        assert_eq!(temp_store, 1);
+
+        // Ensure schema hash matches :memory: byte-for-byte.
+        let mem_config = SqliteStorageConfig {
+            max_connections: 1,
+            ..Default::default()
+        };
+        let mem_store = SqliteStore::new_with_config(":memory:", &mem_config)
+            .await
+            .unwrap();
+        let mem_pool = mem_store.computation_pool();
+        let ddl: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        )
+        .fetch_all(mem_pool)
+        .await
+        .unwrap();
+        let migrations: Vec<String> =
+            sqlx::query_scalar("SELECT version FROM schema_migrations ORDER BY version")
+                .fetch_all(mem_pool)
+                .await
+                .unwrap();
+        let mem_schema = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&(ddl, migrations)).unwrap())
+        );
+        assert_eq!(replica.schema, mem_schema);
+
+        drop(replica);
+        assert!(!db_path.exists());
+        assert!(!std::path::PathBuf::from(format!("{}-wal", db_path.display())).exists());
+        assert!(!std::path::PathBuf::from(format!("{}-shm", db_path.display())).exists());
+        assert!(!replica_dir.exists());
+
+        let _ = std::fs::remove_dir_all(&temp_base);
+    }
+
+    #[test]
+    fn replica_dir_validation_rejects_relative_path_and_symlink() {
+        let rel_err = create_replica_disk_guard(Some(std::path::Path::new("relative/replica")))
+            .err()
+            .expect("relative replica dir must fail");
+        assert!(rel_err.to_string().contains("absolute path"));
+
+        #[cfg(unix)]
+        {
+            let mut nonce = [0u8; 8];
+            getrandom::fill(&mut nonce).unwrap();
+            let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+            let root = std::env::temp_dir().join(format!("morphz-replica-symlink-test-{hex}"));
+            let target = root.join("target");
+            let link = root.join("link");
+            std::fs::create_dir_all(&target).unwrap();
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+
+            let link_err = create_replica_disk_guard(Some(&link))
+                .err()
+                .expect("symlink replica dir must fail");
+            assert!(link_err.to_string().contains("symlink"));
+
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 }

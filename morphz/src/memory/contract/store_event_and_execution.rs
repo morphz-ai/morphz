@@ -33,6 +33,11 @@ pub trait EventStore: Send + Sync {
         Err("Store does not provide durable Event change notifications".into())
     }
 
+    #[cfg(feature = "remote-store")]
+    fn as_remote_store(&self) -> Option<&crate::memory::remote::RemoteRuntimeStore> {
+        None
+    }
+
     /// Metadata points for a bounded search candidate page, before opening
     /// authorized Event bodies. Never enumerate an entire Session directory.
     async fn event_session_points(

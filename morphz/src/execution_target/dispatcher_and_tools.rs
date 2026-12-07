@@ -268,10 +268,18 @@ impl ExecutionTargetDispatcher {
         }
         if !target.capabilities.iter().any(|name| name == tool_name) {
             if target.id == DEFAULT_EXECUTION_TARGET_ID
-                && target.metadata["availability"] == "artifact_transfer_only"
+                && matches!(
+                    target.metadata["availability"].as_str(),
+                    Some(
+                        "artifact_transfer_only"
+                            | "runtime_host_only"
+                            | "runtime_host_and_artifact_transfer"
+                    )
+                )
             {
-                // Hosting uploaded files must not make this service host a
-                // fallback computer for shell or ordinary filesystem tools.
+                // Hosting uploaded files or host-owned extensions must not make
+                // this service host a fallback computer for shell or ordinary
+                // filesystem tools.
                 return Err(Box::new(ExecutionTargetRequired));
             }
             return Err(format!(

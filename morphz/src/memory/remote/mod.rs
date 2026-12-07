@@ -38,10 +38,22 @@ use std::{
 };
 use tokio::sync::Mutex;
 
+struct ActiveReadScope {
+    store_id: usize,
+    pinned: Option<(u64, String, u64, u64)>,
+    dirty_reads: usize,
+    inconsistent: bool,
+}
+
+tokio::task_local! {
+    static ACTIVE_READ_SCOPE: Arc<std::sync::Mutex<ActiveReadScope>>;
+}
+
 pub struct RemoteRuntimeStore {
     transport: Arc<dyn RemoteStoreTransport>,
     fence: Fence,
     replica: Mutex<Option<Replica>>,
+    next_replica_generation: std::sync::atomic::AtomicU64,
     reads: read_barrier::ReadBarrier,
     lost: Arc<AtomicBool>,
     lease_control: Option<Arc<dyn protocol::RemoteStoreLeaseTransport>>,
@@ -78,6 +90,7 @@ impl RemoteRuntimeStore {
             transport,
             fence,
             replica: Mutex::new(None),
+            next_replica_generation: std::sync::atomic::AtomicU64::new(0),
             reads: read_barrier::ReadBarrier::default(),
             lost: Arc::new(AtomicBool::new(false)),
             lease_control: None,
@@ -122,6 +135,7 @@ impl RemoteRuntimeStore {
             transport: transport.clone(),
             fence: claimed.fence(),
             replica: Mutex::new(None),
+            next_replica_generation: std::sync::atomic::AtomicU64::new(0),
             reads: read_barrier::ReadBarrier::default(),
             lost,
             lease_control: Some(transport),
@@ -687,7 +701,93 @@ impl RemoteRuntimeStore {
             replica.revision = migrated_head.revision;
             replica.sequence = migrated_head.sequence;
         }
+        replica.generation = self.next_replica_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        tracing::info!(
+            event_code = "memory.remote.replica_ready",
+            disk_backed = true,
+            replica_dir = %replica
+                .storage_path()
+                .parent()
+                .map(|parent| parent.display().to_string())
+                .unwrap_or_default(),
+            revision = replica.revision,
+            "Disposable disk-backed remote store replica ready"
+        );
         Ok(replica)
+    }
+
+    /// Batch multiple read-only Store calls into a single live-fenced `head()`
+    /// validation performed after all local reads complete and before any
+    /// value escapes. Never holds `ReadBarrier` across inner awaits (no writer
+    /// deadlock); fails closed if replica generation changes or `head()` fails.
+    pub async fn with_read_scope<T, F>(&self, fut: F) -> Result<T, StoreError>
+    where
+        F: Future<Output = T>,
+    {
+        let store_id = self as *const Self as usize;
+        let already_in_scope = ACTIVE_READ_SCOPE
+            .try_with(|scope| scope.lock().unwrap_or_else(|e| e.into_inner()).store_id == store_id)
+            .unwrap_or(false);
+        if already_in_scope {
+            return Ok(fut.await);
+        }
+        let scope = Arc::new(std::sync::Mutex::new(ActiveReadScope {
+            store_id,
+            pinned: None,
+            dirty_reads: 0,
+            inconsistent: false,
+        }));
+        let output = ACTIVE_READ_SCOPE.scope(Arc::clone(&scope), fut).await;
+        self.validate_read_scope(&scope).await?;
+        Ok(output)
+    }
+
+    async fn validate_read_scope(
+        &self,
+        scope: &Arc<std::sync::Mutex<ActiveReadScope>>,
+    ) -> Result<(), StoreError> {
+        let (dirty_reads, pinned, inconsistent) = {
+            let s = scope.lock().unwrap_or_else(|e| e.into_inner());
+            (s.dirty_reads, s.pinned.clone(), s.inconsistent)
+        };
+        if inconsistent {
+            return Err("remote RuntimeStore read scope was invalidated".into());
+        }
+        if dirty_reads == 0 {
+            return Ok(());
+        }
+        let Some((pinned_gen, pinned_schema, pinned_rev, _pinned_seq)) = pinned else {
+            return Err("remote RuntimeStore read scope missing snapshot".into());
+        };
+        let slot = self.replica.lock().await;
+        if self.reads.at_capacity() {
+            self.reads.wait().await;
+        }
+        self.ensure_owned()?;
+        if self.reads.invalidated() {
+            return Err("remote RuntimeStore read snapshot was invalidated".into());
+        }
+        let Some(replica) = slot.as_ref() else {
+            return Err("remote RuntimeStore replica unavailable during read scope".into());
+        };
+        if replica.generation != pinned_gen
+            || replica.schema != pinned_schema
+            || replica.revision < pinned_rev
+        {
+            return Err("remote RuntimeStore replica changed during read scope".into());
+        }
+        let mut validation = self.reads.begin(&self.replica)?;
+        let (schema, revision, sequence) =
+            (replica.schema.clone(), replica.revision, replica.sequence);
+        drop(slot);
+        let head = self.transport.head(&self.fence).await?;
+        self.validate_head(&head, &schema)?;
+        if head.revision != revision || head.sequence != sequence {
+            return Err("remote RuntimeStore changed during read".into());
+        }
+        validation.validated();
+        self.notify_validated_revision(revision);
+        Ok(())
     }
 
     async fn execute<T, F, Fut>(&self, name: &'static str, operation: F) -> Result<T, StoreError>
@@ -697,6 +797,11 @@ impl RemoteRuntimeStore {
         Fut: Future<Output = T> + Send,
     {
         let mut timing = timing::OperationTiming::start(name);
+        let store_id = self as *const Self as usize;
+        let active_scope = ACTIVE_READ_SCOPE
+            .try_with(Arc::clone)
+            .ok()
+            .filter(|s| s.lock().unwrap_or_else(|e| e.into_inner()).store_id == store_id);
         let mut slot = self.replica.lock().await;
         if self.reads.at_capacity() {
             self.reads.wait().await;
@@ -704,8 +809,17 @@ impl RemoteRuntimeStore {
         timing.mark(timing::Stage::Restore);
         self.ensure_owned()?;
         if slot.is_none() || self.reads.invalidated() {
+            let reads_invalidated = self.reads.invalidated();
             self.reads.wait().await;
             self.ensure_owned()?;
+            if reads_invalidated {
+                if let Some(scope) = &active_scope {
+                    let mut s = scope.lock().unwrap_or_else(|e| e.into_inner());
+                    if s.pinned.is_some() {
+                        s.inconsistent = true;
+                    }
+                }
+            }
             *slot = None;
             self.reads.reset()?;
         }
@@ -726,6 +840,48 @@ impl RemoteRuntimeStore {
         timing.mark(timing::Stage::Journal);
         let changes = replica.changes().await?;
         if changes.is_empty() {
+            if let Some(scope) = &active_scope {
+                let valid = {
+                    let mut s = scope.lock().unwrap_or_else(|e| e.into_inner());
+                    if s.inconsistent {
+                        false
+                    } else if let Some((pinned_gen, ref pinned_schema, pinned_rev, _)) = s.pinned {
+                        if replica.generation != pinned_gen
+                            || replica.schema != *pinned_schema
+                            || replica.revision < pinned_rev
+                        {
+                            s.inconsistent = true;
+                            false
+                        } else {
+                            s.pinned = Some((
+                                replica.generation,
+                                replica.schema.clone(),
+                                replica.revision,
+                                replica.sequence,
+                            ));
+                            s.dirty_reads += 1;
+                            true
+                        }
+                    } else {
+                        s.pinned = Some((
+                            replica.generation,
+                            replica.schema.clone(),
+                            replica.revision,
+                            replica.sequence,
+                        ));
+                        s.dirty_reads += 1;
+                        true
+                    }
+                };
+                *slot = Some(replica);
+                drop(slot);
+                if !valid {
+                    return Err("remote RuntimeStore replica changed during read scope".into());
+                }
+                timing.read();
+                timing.validated();
+                return Ok(result);
+            }
             // Reads must not create durable writes merely to prove ownership.
             // The live-fenced head validates the exact snapshot used above.
             // Local computation stays serialized. Only journal-empty results
@@ -783,7 +939,18 @@ impl RemoteRuntimeStore {
         replica.clear_journal().await?;
         replica.revision = head.revision;
         replica.sequence = head.sequence;
+        let next_generation = replica.generation;
+        let next_schema = replica.schema.clone();
         *slot = Some(replica);
+        if let Some(scope) = &active_scope {
+            let mut s = scope.lock().unwrap_or_else(|e| e.into_inner());
+            if !s.inconsistent && s.pinned.as_ref().is_none_or(|(g, _, _, _)| *g == next_generation) {
+                s.pinned = Some((next_generation, next_schema, head.revision, head.sequence));
+                s.dirty_reads = 0;
+            } else {
+                s.inconsistent = true;
+            }
+        }
         timing.validated();
         self.notify_validated_revision(head.revision);
         Ok(result)

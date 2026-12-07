@@ -174,6 +174,17 @@ async fn run() -> Result<(), StoreError> {
         tokio::task::spawn_blocking(move || SecretStore::managed(Arc::new(credentials))).await??;
     startup_phase("credential_catalog_restore");
     let mut app = config::resolve_config(&home, None, None)?.config;
+    // Explicit host-owned loopback tool manifest, never from project config.
+    let host_tools = if let Some(path) = std::env::var_os("MORPHZ_HOST_TOOLS_FILE").map(PathBuf::from)
+    {
+        morphz::host_tools::load_extensions(&path)?
+    } else {
+        morphz::host_tools::HostExtensions {
+            tools: Vec::new(),
+            formats: Vec::new(),
+        }
+    };
+    app.session_io.formats.extend(host_tools.formats);
     app.apply_runtime_env_overrides()?;
     // The Cloud compute instance is not the user's execution target.
     app.execution_targets.local_enabled = false;
@@ -221,13 +232,15 @@ async fn run() -> Result<(), StoreError> {
     };
     let gateway_identity = app.server.identity.clone();
     startup_phase("configuration_and_client");
-    let runtime = MorphzRuntime::builder(app, client)
+    let mut runtime_builder = MorphzRuntime::builder(app, client)
         .identity(identity)
         .secret_store(secrets)
         .store("remote:agent-cell", store.clone())
-        .principal_first_seen_cues(true)
-        .build()
-        .await?;
+        .principal_first_seen_cues(true);
+    for tool in host_tools.tools {
+        runtime_builder = runtime_builder.extra_tool(tool);
+    }
+    let runtime = runtime_builder.build().await?;
     startup_phase("runtime_build");
     // Register before capturing the startup frontier. Reset old readers before
     // opening HTTP; startup/recovery facts after this point must be published.
