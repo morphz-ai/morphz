@@ -873,3 +873,33 @@ test('runtime overview exposes the Session history sharing policy honestly', () 
     'the Dashboard must persist the policy through the Session policy control-plane endpoint',
   )
 })
+
+test('jump-to-latest button anchors above composer, snaps without smooth scroll, and supports mobile touch', () => {
+  assert.match(
+    appSource,
+    /className="scroll-to-latest-button"[\s\S]*?onClick=\{jumpToLatestMessages\}[\s\S]*?t\('conversation\.jumpToLatest'\)/s,
+    'dialogue composer must render an accessible jump-to-latest button',
+  )
+  assert.match(
+    appSource,
+    /const jumpToLatestMessages = useCallback\(\(\) => \{[\s\S]*?scrollTop = [\s\S]*?scrollHeight[\s\S]*?\}, \[conversationLayout\]\)/s,
+    'jumpToLatestMessages must snap scrollTop immediately to scrollHeight',
+  )
+  const jumpFnMatch = /const jumpToLatestMessages = useCallback\([\s\S]*?\}, \[conversationLayout\]\)/s.exec(appSource)
+  assert.ok(jumpFnMatch, 'jumpToLatestMessages handler must exist')
+  assert.doesNotMatch(
+    jumpFnMatch[0],
+    /behavior:\s*'smooth'|\.focus\(/,
+    'jumpToLatestMessages must avoid smooth scrolling (which re-triggers unpinning) and avoid focusing the textarea on mobile',
+  )
+  assert.match(
+    appCss,
+    /\.scroll-to-latest-button\s*\{[^}]*position:\s*absolute;[^}]*bottom:\s*calc\(100%\s*\+\s*10px\);/s,
+    'jump-to-latest button must anchor just above .composer-area',
+  )
+  assert.match(
+    appCss,
+    /@media \(max-width:\s*820px\),\s*\(hover:\s*none\) and \(pointer:\s*coarse\)[\s\S]*?\.scroll-to-latest-button\s*\{[^}]*touch-action:\s*manipulation;/s,
+    'mobile layout must give the jump-to-latest button touch-action: manipulation',
+  )
+})

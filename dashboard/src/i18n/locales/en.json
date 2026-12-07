@@ -1073,6 +1073,7 @@
     "historyHint": "Scroll up to load {{count}} earlier messages",
     "historyMore": "Load earlier chat history",
     "historyLoading": "Loading earlier chat history…",
+    "jumpToLatest": "Jump to latest",
     "steeringDraft": "Draft preserved · continuing with new input (not final)",
     "search": {
       "placeholder": "Search chat history…",

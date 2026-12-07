@@ -5,6 +5,7 @@ import { useCommentDiscussions } from './components/useCommentDiscussions'
 import {observeTextPopover,positionTextPopover} from '../../application/packages/core/src/text-popover-layout'
 import { sessionReadPlan } from './app/sessionReadPlan'
 import { shouldAutoFocusTextInput, shouldSubmitOnEnter } from './app/dashboardViewport'
+import { isPinnedToBottom, shouldShowJumpToLatest } from './app/conversationScroll'
 import { readDirectoryPage, readNavigationHead, mergeDirectoryPage } from './app/directoryPage'
 import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { CSSProperties, RefObject } from 'react'
@@ -20,6 +21,7 @@ import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
+  ArrowDown,
   ArrowLeft,
   Archive,
   Bell,
@@ -3617,6 +3619,8 @@ export default function App() {
   const executionOutputPinnedToEnd = useRef(true)
   const composerInputRef = useRef<HTMLTextAreaElement>(null)
   const [mobileComposerControlsOpen, setMobileComposerControlsOpen] = useState(false)
+  const [showJumpToLatestConversation, setShowJumpToLatestConversation] = useState(false)
+  const [showJumpToLatestExecution, setShowJumpToLatestExecution] = useState(false)
   const [messageWindow, setMessageWindow] = useState<MessageWindowState>(() => freshMessageWindow())
   const [eventHistoryCursor, setEventHistoryCursor] = useState<number | null>(null)
   const [loadingOlderEvents, setLoadingOlderEvents] = useState(false)
@@ -6779,6 +6783,8 @@ export default function App() {
   useEffect(() => {
     if (view !== 'dialogue') {
       conversationPinnedToEnd.current = true
+      setShowJumpToLatestConversation(false)
+      setShowJumpToLatestExecution(false)
       return
     }
     if (!conversationPinnedToEnd.current) return
@@ -6831,6 +6837,8 @@ export default function App() {
     // either lane independently.
     conversationPinnedToEnd.current = true
     executionOutputPinnedToEnd.current = true
+    setShowJumpToLatestConversation(false)
+    setShowJumpToLatestExecution(false)
     const frame = window.requestAnimationFrame(() => {
       const conversationContainer = conversationLayout === 'split'
         ? conversationLaneRef.current
@@ -6859,13 +6867,21 @@ export default function App() {
       const container = conversationLayout === 'split'
         ? conversationLaneRef.current
         : viewFrameRef.current
-      if (!container || !conversationPinnedToEnd.current) return
+      if (!container) return
+      if (!conversationPinnedToEnd.current) {
+        setShowJumpToLatestConversation(current => shouldShowJumpToLatest(container, current))
+        return
+      }
       lastProgrammaticScroll.current = Date.now()
       container.scrollTop = container.scrollHeight
     })
     const executionObserver = new ResizeObserver(() => {
       const container = executionOutputLaneRef.current
-      if (!container || !executionOutputPinnedToEnd.current) return
+      if (!container) return
+      if (!executionOutputPinnedToEnd.current) {
+        setShowJumpToLatestExecution(current => shouldShowJumpToLatest(container, current))
+        return
+      }
       lastExecutionProgrammaticScroll.current = Date.now()
       container.scrollTop = container.scrollHeight
     })
@@ -6959,6 +6975,53 @@ export default function App() {
     sessionEvents,
   ])
 
+  useEffect(() => {
+    if (view !== 'dialogue' || conversationLayout !== 'split') return
+    const frame = window.requestAnimationFrame(() => {
+      const conversationContainer = conversationLaneRef.current
+      const executionContainer = executionOutputLaneRef.current
+      setShowJumpToLatestConversation(current => (
+        conversationContainer ? shouldShowJumpToLatest(conversationContainer, current) : false
+      ))
+      setShowJumpToLatestExecution(current => (
+        executionContainer ? shouldShowJumpToLatest(executionContainer, current) : false
+      ))
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [conversationLayout, conversationMobileLane, view])
+
+  const jumpToLatestMessages = useCallback(() => {
+    setShowJumpToLatestConversation(false)
+    setShowJumpToLatestExecution(false)
+    const snap = () => {
+      if (conversationLayout === 'split') {
+        const conversationContainer = conversationLaneRef.current
+        const executionContainer = executionOutputLaneRef.current
+        if (conversationContainer && conversationContainer.clientHeight > 0) {
+          conversationPinnedToEnd.current = true
+          lastProgrammaticScroll.current = Date.now()
+          conversationContainer.scrollTop = conversationContainer.scrollHeight
+        }
+        if (executionContainer && executionContainer.clientHeight > 0) {
+          executionOutputPinnedToEnd.current = true
+          lastExecutionProgrammaticScroll.current = Date.now()
+          executionContainer.scrollTop = executionContainer.scrollHeight
+        }
+        return
+      }
+      const container = viewFrameRef.current
+      if (container) {
+        conversationPinnedToEnd.current = true
+        lastProgrammaticScroll.current = Date.now()
+        container.scrollTop = container.scrollHeight
+      } else {
+        conversationEnd.current?.scrollIntoView({ block: 'end' })
+      }
+    }
+    snap()
+    window.requestAnimationFrame(snap)
+  }, [conversationLayout])
+
   const handleConversationScroll = useCallback((
     lane: 'merged' | 'dialogue',
     container: HTMLDivElement,
@@ -6967,7 +7030,8 @@ export default function App() {
     // content growth between the scroll and the event would otherwise look
     // like the user scrolled away from the bottom.
     if (Date.now() - lastProgrammaticScroll.current < 120) return
-    conversationPinnedToEnd.current = container.scrollHeight - container.scrollTop - container.clientHeight < 48
+    conversationPinnedToEnd.current = isPinnedToBottom(container)
+    setShowJumpToLatestConversation(current => shouldShowJumpToLatest(container, current))
     if (container.scrollTop < 80) {
       void loadOlderConversationEvents(lane, container)
     }
@@ -6975,7 +7039,8 @@ export default function App() {
 
   const handleExecutionOutputScroll = useCallback((container: HTMLDivElement) => {
     if (Date.now() - lastExecutionProgrammaticScroll.current < 120) return
-    executionOutputPinnedToEnd.current = container.scrollHeight - container.scrollTop - container.clientHeight < 48
+    executionOutputPinnedToEnd.current = isPinnedToBottom(container)
+    setShowJumpToLatestExecution(current => shouldShowJumpToLatest(container, current))
     if (container.scrollTop < 80) {
       void loadOlderConversationEvents('execution_output', container)
     }
@@ -7300,6 +7365,7 @@ export default function App() {
     setSending(true)
     if (!message.inputDestination) setPendingTurn({ startedAt, rootTurnId: null })
     conversationPinnedToEnd.current = true
+    setShowJumpToLatestConversation(false)
     try {
       const receipt = await DASHBOARD_API.command<{ event_id?: string }>(
         `/api/sessions/${encodeURIComponent(message.sessionId)}/messages`,
@@ -7356,6 +7422,7 @@ export default function App() {
       : text
     setSending(true)
     conversationPinnedToEnd.current = true
+    setShowJumpToLatestConversation(false)
     try {
       let targetContext: ContextRecord | null | undefined = selectedContext
       if (!targetContext) {
@@ -7444,6 +7511,7 @@ export default function App() {
     const thread = snapshot.thread
     setRetryingTurnEventId(failureEvent.id)
     conversationPinnedToEnd.current = true
+    setShowJumpToLatestConversation(false)
     try {
       const receipt = await DASHBOARD_API.command<{
         event_id: string
@@ -10584,6 +10652,18 @@ export default function App() {
         </div>
 
         <footer className="composer-area">
+          {view === 'dialogue' && (conversationLayout === 'split' ? (showJumpToLatestConversation || showJumpToLatestExecution) : showJumpToLatestConversation) && (
+            <button
+              className="scroll-to-latest-button"
+              type="button"
+              onClick={jumpToLatestMessages}
+              aria-label={t('conversation.jumpToLatest')}
+              title={t('conversation.jumpToLatest')}
+            >
+              <ArrowDown size={14} aria-hidden="true" />
+              <span>{t('conversation.jumpToLatest')}</span>
+            </button>
+          )}
           <div
             className={`composer-control-strip ${composerPendingApprovals.length > 0 ? 'has-approval' : ''}`}
             data-policy-open={mobileComposerControlsOpen ? 'true' : 'false'}
