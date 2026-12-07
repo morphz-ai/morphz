@@ -7,6 +7,16 @@ fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
 async fn legacy(temp: &Path, config: &Path, pg_url: Option<&str>, target: &str) -> Output {
+    legacy_command(
+        temp,
+        config,
+        pg_url,
+        &["storage", "migrate-cognitive-store", "--to", target],
+    )
+    .await
+}
+
+async fn legacy_command(temp: &Path, config: &Path, pg_url: Option<&str>, args: &[&str]) -> Output {
     let binary =
         std::env::var("MORPHZ_SESSION_IO_LEGACY_BINARY").expect("explicit pre-IO executable");
     let mut command = tokio::process::Command::new(binary);
@@ -14,13 +24,8 @@ async fn legacy(temp: &Path, config: &Path, pg_url: Option<&str>, target: &str) 
         .current_dir(temp)
         .env("MORPHZ_HOME", temp.join("host"))
         .env_remove("MORPHZ_EXPERIMENTAL_FEATURES")
-        .args([
-            "storage",
-            "migrate-cognitive-store",
-            "--to",
-            target,
-            "--config-file",
-        ])
+        .args(args)
+        .arg("--config-file")
         .arg(config)
         .args(["--format", "json"]);
     if let Some(url) = pg_url {
@@ -366,6 +371,25 @@ async fn real_old_binary_postgres_write_rejection_preserves_every_table_and_back
         "{}",
         String::from_utf8_lossy(&before.stderr)
     );
+    // Re-selecting the already active PostgreSQL cognitive store is a no-op
+    // in the old binary. Use a real Session write, with an unfenced control.
+    let before_session = legacy_command(
+        temp.path(),
+        &config,
+        Some(&url),
+        &["session", "create", "--id", "legacy-before-fence"],
+    )
+    .await;
+    assert!(
+        before_session.status.success(),
+        "{}",
+        String::from_utf8_lossy(&before_session.stderr),
+    );
+    let before_snapshot = pg_snapshot(&mut connection).await;
+    assert!(before_snapshot
+        .iter()
+        .any(|(table, rows)| table == "sessions"
+            && rows.iter().any(|row| row.contains("legacy-before-fence"))));
     let tools = std::env::var("MORPHZ_SESSION_IO_POSTGRES_BIN_DIR").unwrap();
     let dump = tokio::process::Command::new(Path::new(&tools).join("pg_dump"))
         .args(["--format=custom", "--no-owner", "--dbname", &url])
@@ -381,8 +405,17 @@ async fn real_old_binary_postgres_write_rejection_preserves_every_table_and_back
     std::fs::write(&backup, dump.stdout).unwrap();
     fence::install_postgres(&url).await.unwrap();
     let snapshot = pg_snapshot(&mut connection).await;
-    let old = legacy(temp.path(), &config, Some(&url), "context_db").await;
-    assert!(!old.status.success());
+    let old = legacy_command(
+        temp.path(),
+        &config,
+        Some(&url),
+        &["session", "create", "--id", "legacy-after-fence"],
+    )
+    .await;
+    assert!(
+        !old.status.success(),
+        "old Session write unexpectedly succeeded"
+    );
     let error = String::from_utf8_lossy(&old.stderr);
     assert!(
         error.contains("Incompatible Session IO writer")
@@ -414,11 +447,11 @@ async fn real_old_binary_postgres_write_rejection_preserves_every_table_and_back
         "{}",
         String::from_utf8_lossy(&restore.stderr)
     );
-    let restored = legacy(
+    let restored = legacy_command(
         temp.path(),
         &config,
         Some(restored_url.as_str()),
-        "context_db",
+        &["session", "create", "--id", "legacy-after-fence"],
     )
     .await;
     assert!(
@@ -426,6 +459,14 @@ async fn real_old_binary_postgres_write_rejection_preserves_every_table_and_back
         "{}",
         String::from_utf8_lossy(&restored.stderr)
     );
+    let mut restored_connection = sqlx::PgConnection::connect(restored_url.as_str())
+        .await
+        .unwrap();
+    assert!(pg_snapshot(&mut restored_connection)
+        .await
+        .iter()
+        .any(|(table, rows)| table == "sessions"
+            && rows.iter().any(|row| row.contains("legacy-after-fence"))));
     assert!(
         !fence::postgres_status(restored_url.as_str())
             .await

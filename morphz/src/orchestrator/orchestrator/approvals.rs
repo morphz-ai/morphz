@@ -225,21 +225,31 @@ pub(crate) async fn active_objective_scope_id(
     }
 }
 
-/// Recovery re-evaluates the same durable tool call, not a new approval
-/// occurrence. Restore only its persisted occurrence metadata; every authority
-/// and route field must still match. The Store's immutable Event collision
-/// checks remain unchanged, including the atomic Job/Approval/Event commit.
+/// The authority and route of the physical execution being approved.
+pub(crate) struct CapabilityLeaseOfferScope<'a> {
+    pub initiating_principal_id: Option<&'a str>,
+    pub allow_lease: bool,
+    pub agent_id: &'a str,
+    pub thread: &'a ThreadRecord,
+    pub objective_scope_id: Option<&'a str>,
+    pub target_id: &'a str,
+    pub target_policy_digest: &'a str,
+}
+
 pub(crate) fn build_capability_lease_offer(
     services: &DurableApprovalServices,
     requirement: &crate::permission::ApprovalRequirement,
-    initiating_principal_id: Option<&str>,
-    allow_lease: bool,
-    agent_id: &str,
-    thread: &ThreadRecord,
-    objective_scope_id: Option<&str>,
-    target_id: &str,
-    target_policy_digest: &str,
+    scope: CapabilityLeaseOfferScope<'_>,
 ) -> Option<CapabilityLeaseOffer> {
+    let CapabilityLeaseOfferScope {
+        initiating_principal_id,
+        allow_lease,
+        agent_id,
+        thread,
+        objective_scope_id,
+        target_id,
+        target_policy_digest,
+    } = scope;
     let lease_policy_digest =
         capability_lease_policy_digest(&services.broker.policy_digest(), target_policy_digest);
     initiating_principal_id
@@ -385,6 +395,8 @@ pub(crate) async fn ensure_approved_capability_lease(
     Ok(())
 }
 
+/// Recovery restores only occurrence metadata for the same durable tool call.
+/// Authority and routing still have to match the immutable Store record.
 pub(crate) async fn restore_approval_request_event(
     store: &dyn EventStore,
     mut request_event: Event,

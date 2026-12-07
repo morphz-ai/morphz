@@ -11,11 +11,97 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::event::Event;
-use crate::memory::{ApprovalRecord, ExecutionJobRecord};
+use crate::memory::{ApprovalRecord, ExecutionJobRecord, NewApprovalRequest, NewExecutionJob};
 
 const REQUEST_DOMAIN: &[u8] = b"morphz.approval-request.v1\0";
 const APPROVAL_ID_DOMAIN: &[u8] = b"morphz.approval-id.v1\0";
 const GRANT_ID_DOMAIN: &[u8] = b"morphz.approval-grant.v1\0";
+
+type ApprovalEventError = Box<dyn std::error::Error + Send + Sync>;
+
+/// The same durable routing facts are required both before enqueue and when
+/// parking an already claimed job for an Edge approval.
+pub(crate) struct ApprovalJobIdentity<'a> {
+    job_id: &'a str,
+    activation_id: &'a str,
+    thread_id: &'a str,
+    context_id: &'a str,
+    session_id: &'a str,
+    tool_call_id: &'a str,
+}
+
+impl<'a> From<&'a NewExecutionJob> for ApprovalJobIdentity<'a> {
+    fn from(job: &'a NewExecutionJob) -> Self {
+        Self {
+            job_id: &job.id,
+            activation_id: &job.activation_id,
+            thread_id: &job.thread_id,
+            context_id: &job.context_id,
+            session_id: &job.session_id,
+            tool_call_id: &job.tool_call_id,
+        }
+    }
+}
+
+impl<'a> From<&'a ExecutionJobRecord> for ApprovalJobIdentity<'a> {
+    fn from(job: &'a ExecutionJobRecord) -> Self {
+        Self {
+            job_id: &job.id,
+            activation_id: &job.activation_id,
+            thread_id: &job.thread_id,
+            context_id: &job.context_id,
+            session_id: &job.session_id,
+            tool_call_id: &job.tool_call_id,
+        }
+    }
+}
+
+fn event_payload_str<'a>(event: &'a Event, key: &str) -> Result<&'a str, ApprovalEventError> {
+    event
+        .payload
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| format!("Approval request Event 缺少非空字符串字段 '{key}'").into())
+}
+
+pub(crate) fn validate_approval_request_event(
+    event: &Event,
+    job: ApprovalJobIdentity<'_>,
+    approval: &NewApprovalRequest,
+) -> Result<(), ApprovalEventError> {
+    if event.id.trim().is_empty() || event.actor.trim().is_empty() {
+        return Err("Approval request Event id/actor 不能为空".into());
+    }
+    if event.event_type != "approval_requested" || event.topic != "runtime/approval_requested" {
+        return Err(
+            "Approval request Event 必须使用 approval_requested/runtime/approval_requested".into(),
+        );
+    }
+    for (key, expected) in [
+        ("approval_id", approval.id.as_str()),
+        ("job_id", job.job_id),
+        ("request_digest", approval.request_digest.as_str()),
+        ("policy_digest", approval.policy_digest.as_str()),
+        ("activation_id", job.activation_id),
+        ("thread_id", job.thread_id),
+        ("context_id", job.context_id),
+        ("session_id", job.session_id),
+        ("tool_call_id", job.tool_call_id),
+    ] {
+        if event_payload_str(event, key)? != expected {
+            return Err(format!("Approval request Event 字段 '{key}' 与权威记录不一致").into());
+        }
+    }
+    if event.payload.get("action") != Some(&approval.action)
+        || event.payload.get("requested") != Some(&approval.requested)
+        || event.payload.get("justification").and_then(Value::as_str)
+            != Some(approval.justification.as_str())
+    {
+        return Err("Approval request Event 的 action/requested/justification 与请求不一致".into());
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StableApprovalIdentity {

@@ -136,7 +136,7 @@ pub(crate) use self::approvals::{
     active_objective_scope_id, applied_execution_job, approval_record_from_mutation,
     approval_resolution_from_decision, build_approval_request_event, build_capability_lease_offer,
     covering_capability_lease_grant, ensure_approved_capability_lease, execution_approval_records,
-    restore_approval_request_event, ApprovalRequestEventMeta,
+    restore_approval_request_event, ApprovalRequestEventMeta, CapabilityLeaseOfferScope,
 };
 pub(in crate::orchestrator::orchestrator) use self::approvals::{
     approval_denied_tool_output, approval_request_event, finish_claimed_physical_job,

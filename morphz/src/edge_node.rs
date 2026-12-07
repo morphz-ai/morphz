@@ -4258,13 +4258,13 @@ mod tests {
         (status, Json(serde_json::json!({"error": error.message}))).into_response()
     }
 
-    fn bearer_from_headers(headers: &HeaderMap) -> Result<String, Response> {
+    fn bearer_from_headers(headers: &HeaderMap) -> Result<String, StatusCode> {
         headers
             .get(axum::http::header::AUTHORIZATION)
             .and_then(|val| val.to_str().ok())
             .and_then(|val| val.strip_prefix("Bearer "))
             .map(str::to_string)
-            .ok_or_else(|| StatusCode::UNAUTHORIZED.into_response())
+            .ok_or(StatusCode::UNAUTHORIZED)
     }
 
     async fn sdk_gw_pair(
@@ -4306,7 +4306,7 @@ mod tests {
     ) -> Response {
         let token = match bearer_from_headers(&headers) {
             Ok(t) => t,
-            Err(r) => return r,
+            Err(status) => return status.into_response(),
         };
         match sdk.heartbeat_execution_node(&node_id, &token, cmd).await {
             Ok(res) => Json(res).into_response(),
@@ -4322,7 +4322,7 @@ mod tests {
     ) -> Response {
         let token = match bearer_from_headers(&headers) {
             Ok(t) => t,
-            Err(r) => return r,
+            Err(status) => return status.into_response(),
         };
         match sdk.claim_edge_command(&node_id, &token, cmd).await {
             Ok(Some(res)) => Json(serde_json::json!({ "job": res })).into_response(),
@@ -4344,7 +4344,7 @@ mod tests {
     ) -> Response {
         let token = match bearer_from_headers(&headers) {
             Ok(t) => t,
-            Err(r) => return r,
+            Err(status) => return status.into_response(),
         };
         match sdk
             .heartbeat_edge_command(&node_id, &token, &job_id, cmd)
@@ -4363,7 +4363,7 @@ mod tests {
     ) -> Response {
         let token = match bearer_from_headers(&headers) {
             Ok(t) => t,
-            Err(r) => return r,
+            Err(status) => return status.into_response(),
         };
         match sdk
             .append_edge_command_output(&node_id, &token, &job_id, cmd)
@@ -4382,7 +4382,7 @@ mod tests {
     ) -> Response {
         let token = match bearer_from_headers(&headers) {
             Ok(t) => t,
-            Err(r) => return r,
+            Err(status) => return status.into_response(),
         };
         match sdk
             .finish_edge_command(&node_id, &token, &job_id, cmd)
@@ -4401,7 +4401,7 @@ mod tests {
     ) -> Response {
         let token = match bearer_from_headers(&headers) {
             Ok(t) => t,
-            Err(r) => return r,
+            Err(status) => return status.into_response(),
         };
         match sdk
             .escalate_edge_command_approval(&node_id, &token, &job_id, cmd)
@@ -4420,7 +4420,7 @@ mod tests {
     ) -> Response {
         let token = match bearer_from_headers(&headers) {
             Ok(t) => t,
-            Err(r) => return r,
+            Err(status) => return status.into_response(),
         };
         let mut response = match sdk
             .materialize_edge_command_secrets(&node_id, &token, &job_id, cmd)
@@ -4436,13 +4436,15 @@ mod tests {
         response
     }
 
+    type PlannedEdgeCalls = Arc<std::sync::Mutex<HashMap<String, Vec<(String, String)>>>>;
+
     struct EdgeE2eClient {
-        actions: Arc<std::sync::Mutex<HashMap<String, Vec<(String, String)>>>>,
+        actions: PlannedEdgeCalls,
         call_index: std::sync::Mutex<HashMap<String, usize>>,
     }
 
     impl EdgeE2eClient {
-        fn new(actions: Arc<std::sync::Mutex<HashMap<String, Vec<(String, String)>>>>) -> Self {
+        fn new(actions: PlannedEdgeCalls) -> Self {
             Self {
                 actions,
                 call_index: std::sync::Mutex::new(HashMap::new()),
@@ -4575,7 +4577,7 @@ mod tests {
         #[cfg(unix)]
         edge_artifact_dir: PathBuf,
         edge_credential_path: PathBuf,
-        planned_calls: Arc<std::sync::Mutex<HashMap<String, Vec<(String, String)>>>>,
+        planned_calls: PlannedEdgeCalls,
         shutdown_tx: tokio::sync::watch::Sender<bool>,
         server_handle: tokio::task::AbortHandle,
         worker_handle: tokio::task::AbortHandle,

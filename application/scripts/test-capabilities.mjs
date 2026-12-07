@@ -194,6 +194,12 @@ const optionalTests = [
     "受管 Store PostgreSQL：DB已提交而根标记发布失败，不开放业务，同一重开完成升级",
     "non-windows",
   ],
+  [
+    "agent-reader-import-runtime.test.ts",
+    "actual Runtime: a blank Sub Agent can read project books through Reader",
+    "runtime",
+    "MORPHZ_READER_IMPORT_RUNTIME_E2E",
+  ],
   ...[
     ["attachment", "on"],
     ["workspace", "on"],

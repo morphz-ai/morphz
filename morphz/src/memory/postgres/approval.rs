@@ -15,7 +15,6 @@ use crate::memory::{
     NewApprovalRequest, NewCapabilityLease, NewExecutionJob,
 };
 use chrono::{DateTime, Utc};
-use serde_json::Value as JsonValue;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
@@ -1311,76 +1310,12 @@ impl CapabilityLeaseStore for PostgresStore {
     }
 }
 
-fn event_payload_str<'a>(event: &'a Event, key: &str) -> Result<&'a str, StoreError> {
-    event
-        .payload
-        .get(key)
-        .and_then(JsonValue::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| format!("Approval request Event 缺少非空字符串字段 '{key}'").into())
-}
-
-fn validate_request_event_fields(
-    event: &Event,
-    job_id: &str,
-    activation_id: &str,
-    thread_id: &str,
-    context_id: &str,
-    session_id: &str,
-    tool_call_id: &str,
-    approval: &NewApprovalRequest,
-) -> Result<(), StoreError> {
-    if event.id.trim().is_empty() || event.actor.trim().is_empty() {
-        return Err("Approval request Event id/actor 不能为空".into());
-    }
-    if event.event_type != "approval_requested" || event.topic != "runtime/approval_requested" {
-        return Err(
-            "Approval request Event 必须使用 approval_requested/runtime/approval_requested".into(),
-        );
-    }
-    for (key, expected) in [
-        ("approval_id", approval.id.as_str()),
-        ("job_id", job_id),
-        ("request_digest", approval.request_digest.as_str()),
-        ("policy_digest", approval.policy_digest.as_str()),
-        ("activation_id", activation_id),
-        ("thread_id", thread_id),
-        ("context_id", context_id),
-        ("session_id", session_id),
-        ("tool_call_id", tool_call_id),
-    ] {
-        if event_payload_str(event, key)? != expected {
-            return Err(format!("Approval request Event 字段 '{key}' 与权威记录不一致").into());
-        }
-    }
-    if event.payload.get("action") != Some(&approval.action)
-        || event.payload.get("requested") != Some(&approval.requested)
-        || event
-            .payload
-            .get("justification")
-            .and_then(JsonValue::as_str)
-            != Some(approval.justification.as_str())
-    {
-        return Err("Approval request Event 的 action/requested/justification 与请求不一致".into());
-    }
-    Ok(())
-}
-
 fn validate_request_event(
     event: &Event,
     job: &NewExecutionJob,
     approval: &NewApprovalRequest,
 ) -> Result<(), StoreError> {
-    validate_request_event_fields(
-        event,
-        &job.id,
-        &job.activation_id,
-        &job.thread_id,
-        &job.context_id,
-        &job.session_id,
-        &job.tool_call_id,
-        approval,
-    )
+    crate::approval_authority::validate_approval_request_event(event, job.into(), approval)
 }
 
 fn validate_persisted_authority(approval: &ApprovalRecord) -> Result<(), StoreError> {
@@ -1648,14 +1583,9 @@ impl ExecutionApprovalStore for PostgresStore {
             return Ok(ExecutionApprovalMutation::NotFound);
         };
         let job = execution_job_from_row(&job_row)?;
-        validate_request_event_fields(
+        crate::approval_authority::validate_approval_request_event(
             request_event,
-            &job.id,
-            &job.activation_id,
-            &job.thread_id,
-            &job.context_id,
-            &job.session_id,
-            &job.tool_call_id,
+            (&job).into(),
             &approval,
         )?;
         if job.status == ExecutionJobStatus::WaitingApproval {

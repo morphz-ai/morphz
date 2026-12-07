@@ -161,6 +161,12 @@ const declarations = [
   },
   {
     file: "agent-reader-import-runtime.test.ts",
+    name: "actual Runtime: a blank Sub Agent can read project books through Reader",
+    capability: "runtime",
+    flag: "MORPHZ_READER_IMPORT_RUNTIME_E2E",
+  },
+  {
+    file: "agent-reader-import-runtime.test.ts",
     name: "actual Runtime: accepted attachment imports through Agent and retains stable tools",
     capability: "runtime",
     flag: "MORPHZ_READER_IMPORT_RUNTIME_E2E",

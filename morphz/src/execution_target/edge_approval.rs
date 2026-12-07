@@ -7,6 +7,7 @@ use crate::memory::{
     ApprovalMutation, ApprovalStatus, EdgeCommandMutation, EdgeCommandRecord, EdgeCommandStatus,
     ExecutionJobMutation, ExecutionJobStatus, NewApprovalRequest, RuntimeStore,
 };
+use crate::orchestrator::orchestrator::{build_capability_lease_offer, CapabilityLeaseOfferScope};
 use crate::permission::{
     ApprovalPolicy, ApprovalRequirement, DurableApprovalGrant, PermissionMode, ReviewerKind,
 };
@@ -345,16 +346,18 @@ impl EdgeApprovalCoordinator {
 
         let action = serde_json::to_value(&escalation.requirement.action)?;
         let requested = serde_json::to_value(&escalation.requirement.requested)?;
-        let lease_offer = crate::orchestrator::orchestrator::build_capability_lease_offer(
+        let lease_offer = build_capability_lease_offer(
             &self.services,
             &escalation.requirement,
-            latest_job.initiating_principal_id.as_deref(),
-            true,
-            &latest_job.agent_id,
-            &thread,
-            objective_scope_id.as_deref(),
-            &latest_job.target_id,
-            &context.target.policy_digest,
+            CapabilityLeaseOfferScope {
+                initiating_principal_id: latest_job.initiating_principal_id.as_deref(),
+                allow_lease: true,
+                agent_id: &latest_job.agent_id,
+                thread: &thread,
+                objective_scope_id: objective_scope_id.as_deref(),
+                target_id: &latest_job.target_id,
+                target_policy_digest: &context.target.policy_digest,
+            },
         );
         let identity = stable_approval_identity(
             &latest_job.id,
@@ -555,7 +558,7 @@ impl EdgeApprovalCoordinator {
                                         _ => {}
                                     }
                                 } else {
-                                    let _ = self.restore_claim_if_waiting(
+                                    self.restore_claim_if_waiting(
                                         &job.id,
                                         &original_worker_id,
                                         &original_claim_token,

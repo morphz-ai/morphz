@@ -4,17 +4,16 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/postcss";
 import { chromium, expect, type Page } from "@playwright/test";
 import { createServer, transformWithOxc } from "vite";
-import { virtualTypeScriptSnapshot } from "./fixtures/virtual-typescript.js";
-import * as ts from "typescript/unstable/ast";
+import { currentAppCSSImports } from "./fixtures/current-app-css.js";
 import type { ReactElement } from "react";
 import type { BuiltinApplicationOptions } from "../apps/web/src/host/builtin-application-adapters.js";
 import type { BuiltinApplicationSurface } from "../apps/web/src/ApplicationHost.js";
@@ -96,89 +95,11 @@ function surface(
   };
 }
 
-// Follow the actual runtime closure in source order. Dispose each TS snapshot
-// before recursion; do not permanently freeze a historical file list or drop
-// future feature CSS. Vite consolidates only modules actually in this closure.
-function currentCSS() {
-  const visited = new Set<string>(),
-    styles = new Set<string>();
-  function visit(file: string) {
-    if (visited.has(file)) return;
-    visited.add(file);
-    if (file.endsWith(".css")) {
-      styles.add(file);
-      return;
-    }
-    const name = "/builtin/source" + (file.endsWith(".tsx") ? ".tsx" : ".ts"),
-      config = "/builtin/tsconfig.json";
-    const snapshot = virtualTypeScriptSnapshot(
-      "/builtin",
-      {
-        [name]: readFileSync(file, "utf8"),
-        [config]: JSON.stringify({
-          compilerOptions: { noLib: true, noResolve: true, jsx: "preserve" },
-          files: [name],
-        }),
-      },
-      config,
-    );
-    const dependencies: string[] = [];
-    try {
-      const program = snapshot.getProject(config)!.program;
-      assert.deepEqual(
-        program.getSyntacticDiagnostics(),
-        [],
-        "actual CSS runtime dependency parses",
-      );
-      for (const statement of program.getSourceFile(name)!.statements) {
-        if (
-          !ts.isImportDeclaration(statement) &&
-          !ts.isExportDeclaration(statement)
-        )
-          continue;
-        if (
-          ts.isImportDeclaration(statement) &&
-          (statement.importClause?.phaseModifier ===
-            ts.SyntaxKind.TypeKeyword ||
-            (statement.importClause?.namedBindings &&
-              ts.isNamedImports(statement.importClause.namedBindings) &&
-              !statement.importClause.name &&
-              statement.importClause.namedBindings.elements.every(
-                (n) => n.isTypeOnly,
-              )))
-        )
-          continue;
-        if (ts.isExportDeclaration(statement) && statement.isTypeOnly) continue;
-        const specifier = statement.moduleSpecifier;
-        if (
-          !specifier ||
-          !ts.isStringLiteral(specifier) ||
-          !specifier.text.startsWith(".")
-        )
-          continue;
-        const [path, query] = specifier.text.split("?");
-        const base = resolve(dirname(file), path),
-          target = (
-            base.endsWith(".js")
-              ? [base.slice(0, -3) + ".ts", base.slice(0, -3) + ".tsx", base]
-              : [base, base + ".ts", base + ".tsx", join(base, "index.ts")]
-          ).find(existsSync);
-        assert.ok(target, `actual runtime dependency exists: ${specifier.text}`);
-        if (query === "raw" || query === "url") continue;
-        dependencies.push(target);
-      }
-    } finally {
-      snapshot.dispose();
-    }
-    dependencies.forEach(visit);
-  }
-  visit(resolve("apps/web/src/main.tsx"));
-  return styles;
-}
-
+const cssImports = currentAppCSSImports();
 const mountSource = `
 import React,{StrictMode,useState} from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';
-import '/__builtin.css';import {ApplicationHost} from '/src/ApplicationHost.tsx';import {TextQuoteProvider} from '/src/TextQuotes.tsx';
+${cssImports}
+import {ApplicationHost} from '/src/ApplicationHost.tsx';import {TextQuoteProvider} from '/src/TextQuotes.tsx';
 import {createBuiltinApplicationAdapters} from '/src/host/builtin-application-adapters.tsx';import {createFixedBuiltinAdapters} from '/__fixed_builtin.tsx';
 import {initialWorkspace} from '/@fs/${resolve("packages/core/src/model.ts")}';import {browserApplication,readerApplication,scriptStudioApplication} from '/@fs/${resolve("packages/core/src/applications.ts")}';
 const fixed=new URL(location.href).searchParams.get('lane')==='fixed',factory=fixed?createFixedBuiltinAdapters:createBuiltinApplicationAdapters;
@@ -587,12 +508,12 @@ test(
       existsSync(executable || chromium.executablePath()),
       "default test entry must prepare the test browser",
     );
-    const cache = mkdtempSync(join(tmpdir(), "morphz-builtin-mounted-")),
-      css = currentCSS();
+    const cache = mkdtempSync(join(tmpdir(), "morphz-builtin-mounted-"));
     const server = await createServer({
       configFile: false,
       root: resolve("apps/web"),
       cacheDir: cache,
+      css: { postcss: { plugins: [tailwindcss()] } },
       optimizeDeps: {
         noDiscovery: true,
         include: ["react", "react-dom/client", "react/jsx-runtime"],
@@ -604,11 +525,7 @@ test(
           name: "builtin-integration-controlled-mount",
           resolveId(id) {
             if (
-              [
-                "/__builtin.tsx",
-                "/__fixed_builtin.tsx",
-                "/__builtin.css",
-              ].includes(id)
+              ["/__builtin.tsx", "/__fixed_builtin.tsx"].includes(id)
             )
               return "\0" + id;
           },
@@ -620,11 +537,6 @@ test(
                 fixedBuiltinModuleSource(),
                 "builtin-fixed.tsx",
               );
-            if (id === "\0/__builtin.css")
-              return [...css]
-                .map((file) => readFileSync(file, "utf8"))
-                .join("\n");
-            if (css.has(id.split("?")[0]!)) return "";
           },
           configureServer(vite) {
             vite.middlewares.use(async (req, res, next) => {
@@ -811,7 +723,7 @@ test(
         JSON.stringify({
           migration,
           observations: observations.length,
-          cssModules: css.size,
+          cssModules: cssImports.split("\n").length,
           motionBeforeSettleCounts: motionCounts,
           contextDiagnostics,
           errors,

@@ -1355,13 +1355,15 @@ impl Orchestrator {
                 let lease_offer = build_capability_lease_offer(
                     services,
                     &requirement,
-                    route.initiating_principal_id.as_deref(),
-                    artifact_transfer.is_none(),
-                    agent_id,
-                    &thread,
-                    objective_scope_id.as_deref(),
-                    &new_job.target_id,
-                    &target.policy_digest,
+                    CapabilityLeaseOfferScope {
+                        initiating_principal_id: route.initiating_principal_id.as_deref(),
+                        allow_lease: artifact_transfer.is_none(),
+                        agent_id,
+                        thread: &thread,
+                        objective_scope_id: objective_scope_id.as_deref(),
+                        target_id: &new_job.target_id,
+                        target_policy_digest: &target.policy_digest,
+                    },
                 );
                 let identity = stable_approval_identity(
                     &new_job.id,
