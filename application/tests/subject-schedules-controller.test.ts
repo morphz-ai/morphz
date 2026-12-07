@@ -347,17 +347,27 @@ test(
             error: "reply",
             message: "TEST navigation failure",
           });
-          assert.equal(r.alert, "TEST navigation failure");
+          assert.equal(
+            r.alert,
+            migration
+              ? "TEST navigation failure"
+              : "TEST navigation failure 重试",
+          );
           assert(!r.loading);
           assert.equal(pending(r, "client.refresh").length, 0);
-          r = await click('[aria-label="刷新定时任务"]');
+          r = migration
+            ? await click('[aria-label="刷新定时任务"]')
+            : await click('[role="alert"] button');
           r = await release(r, "runtime.navigation", {});
           r = await run("release", {
             index: next(r, "client.refresh"),
             error: "error",
             message: "TEST refresh failure",
           });
-          assert.equal(r.alert, "TEST refresh failure");
+          assert.equal(
+            r.alert,
+            migration ? "TEST refresh failure" : "TEST refresh failure 重试",
+          );
           assert.equal(pending(r, "tasks.list").length, 0);
         },
       );
@@ -519,7 +529,10 @@ test(
             index: batch[1]!.index,
             value: scheduleRuntime("bad", { error: "TEST run error" }),
           });
-          assert.equal(r.alert, "定时任务读取失败：TEST run error");
+          assert.equal(
+            r.alert,
+            "定时任务读取失败：TEST run error" + (migration ? "" : " 重试"),
+          );
           assert.equal(r.records.length, 0);
           assert(!r.loading);
           r = await reset();
@@ -544,14 +557,20 @@ test(
               { error: "TEST runtime error" },
             ),
           );
-          assert.equal(r.alert, "定时任务读取失败：TEST runtime error");
+          assert.equal(
+            r.alert,
+            "定时任务读取失败：TEST runtime error" + (migration ? "" : " 重试"),
+          );
           assert.equal(r.records.length, 0);
           r = await reset();
           r = await run("release", {
             index: next(r, "tasks.list"),
             error: "nonerror",
           });
-          assert.equal(r.alert, "定时任务暂时无法读取。");
+          assert.equal(
+            r.alert,
+            "定时任务暂时无法读取。" + (migration ? "" : " 重试"),
+          );
           assert(!r.loading);
           r = await reset();
           r = await release(r, "tasks.list", [{}]);

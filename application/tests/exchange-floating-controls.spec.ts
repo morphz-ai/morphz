@@ -484,7 +484,7 @@ test("输入卡片零占位，交流控制随阅读置顶并以同一节点返�
   for (const corner of ["top-left", "top-right", "bottom-left", "bottom-right"])
     await expect(page.locator(".composer")).toHaveCSS(
       `border-${corner}-radius`,
-      "12px",
+      "16px",
     );
   await exchangeAction(page, "查看交流记录");
   await expect(page.locator(".exchange-resizer")).toBeVisible();

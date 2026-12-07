@@ -1,5 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
-import { assertDialogControlMetrics } from "./dialog-control-helpers.js";
+import {
+  assertCompactDialogHeader,
+  assertDialogControlMetrics,
+} from "./dialog-control-helpers.js";
 import type { BookmarkOperation } from "../packages/core/src/bookmarks.js";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
@@ -82,9 +85,9 @@ test("收藏可添加、查找、编辑、打开、移除和撤销；刷新保�
   const source = await platform();
   expect(source.boot.capabilities.browserBookmarks).toBe(true);
   const beforeContent = await source.contentCounts();
-  const beforeInputs = (await source.navigationRuntime()).runtime.deliveries.map(
-    (delivery) => delivery.inputId,
-  );
+  const beforeInputs = (
+    await source.navigationRuntime()
+  ).runtime.deliveries.map((delivery) => delivery.inputId);
   const url = `https://example.com/bookmark-${crypto.randomUUID()}`;
   const address = page.getByRole("textbox", { name: "网站地址" });
   await address.fill(url);
@@ -96,10 +99,7 @@ test("收藏可添加、查找、编辑、打开、移除和撤销；刷新保�
   await page.getByRole("button", { name: "编辑当前收藏" }).click();
   const dialog = page.getByRole("dialog", { name: "浏览器收藏" });
   await assertDialogControlMetrics(dialog);
-  expect((await dialog.locator("header").boundingBox())!.height).toBeCloseTo(
-    32,
-    2,
-  );
+  await assertCompactDialogHeader(dialog);
   await page
     .getByRole("textbox", { name: "收藏名称" })
     .fill("TEST 浏览器个人收藏");

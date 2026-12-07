@@ -403,7 +403,7 @@ function validate(input: Sources) {
   const button = nodes(renderer).find(
     (n) =>
       ts.isJsxOpeningElement(n) &&
-      n.tagName.getText() === "button" &&
+      imported(r!, n.tagName, "./components/ui/index.js:Button") &&
       n.attributes.getText().includes("刷新定时任务"),
   );
   assert(button && ts.isJsxOpeningElement(button), "actual-refresh-button");
@@ -419,6 +419,33 @@ function validate(input: Sources) {
       binding(r!, action.initializer.expression as ts.Identifier) ===
         binding(r!, refreshBinding.name),
     "direct-semantic-refresh-consumer",
+  );
+  const retry = nodes(renderer).find(
+    (node) =>
+      ts.isJsxElement(node) &&
+      imported(
+        r!,
+        node.openingElement.tagName,
+        "./components/ui/index.js:Button",
+      ) &&
+      node.children.some(
+        (child) => ts.isJsxText(child) && child.text.trim() === "重试",
+      ),
+  );
+  assert(retry && ts.isJsxElement(retry), "actual-error-retry-button");
+  const retryAction = retry.openingElement.attributes.properties.find(
+    (n) => ts.isJsxAttribute(n) && n.name.getText() === "onClick",
+  );
+  assert(
+    retryAction &&
+      ts.isJsxAttribute(retryAction) &&
+      retryAction.initializer &&
+      ts.isJsxExpression(retryAction.initializer) &&
+      retryAction.initializer.expression &&
+      ts.isIdentifier(retryAction.initializer.expression) &&
+      binding(r!, retryAction.initializer.expression) ===
+        binding(r!, refreshBinding.name),
+    "direct-semantic-error-retry",
   );
   const exact = variable(renderer, "exactThread"),
     originalExact = variable(fn(e!, "Sources"), "exactThread");
@@ -582,6 +609,14 @@ test("actual import, direct call and render parameter symbols cannot be replaced
   rejects(
     changed("Renderer", "onClick={refresh}", "onClick={() => refresh()}"),
     "direct-semantic-refresh-consumer",
+  );
+  rejects(
+    changed(
+      "Renderer",
+      "onClick={refresh}\n          >\n            重试",
+      "onClick={() => refresh()}\n          >\n            重试",
+    ),
+    "direct-semantic-error-retry",
   );
 });
 test("native action uses complete persisted source qualification and inspection scope", () => {

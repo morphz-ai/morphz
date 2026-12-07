@@ -1,5 +1,23 @@
 import { expect, type Locator } from "@playwright/test";
 
+/** The title row stays 32px; the shared divider adds 8px padding and a 1px
+ * rule without adding a second row or changing the control sizes. */
+export async function assertCompactDialogHeader(dialog: Locator) {
+  const sizes = await dialog.locator("header").evaluate((header) => {
+    const style = getComputedStyle(header);
+    return {
+      height: header.getBoundingClientRect().height,
+      divider: parseFloat(style.borderBottomWidth),
+      padding: parseFloat(style.paddingBottom),
+      gap: parseFloat(style.marginBottom),
+    };
+  });
+  expect(sizes.divider).toBe(1);
+  expect(sizes.padding).toBe(8);
+  expect(sizes.gap).toBeLessThanOrEqual(8);
+  expect(sizes.height - sizes.divider - sizes.padding).toBeLessThanOrEqual(32);
+}
+
 /** A one-field dialog is a title and one input/action row, not a miniature form. */
 export async function assertSingleFieldDialog(dialog: Locator) {
   await expect(dialog.locator("label:visible")).toHaveCount(0);
@@ -18,11 +36,11 @@ export async function assertSingleFieldDialog(dialog: Locator) {
     };
   });
   expect(layout.gap).toBeGreaterThanOrEqual(0);
-  expect(layout.gap).toBeLessThanOrEqual(4);
+  expect(layout.gap).toBeLessThanOrEqual(8);
   expect(layout.actionY).toBeCloseTo(layout.inputY, 2);
   // No reserved label/footer rows. Scope descriptions and errors may add height.
   if (!(await dialog.locator('[role="alert"]').count()))
-    expect(layout.height).toBeLessThanOrEqual(96);
+    expect(layout.height).toBeLessThanOrEqual(120);
 }
 
 /** Check rendered controls across the real dialog variants, not CSS source. */

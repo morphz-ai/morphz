@@ -121,12 +121,33 @@ if (!locationWriter.current)
     },
   });
 `;
+const foregroundReadGuards = [
+  [
+    "const editorRead =",
+    'view === "editor" && !!productionId && !!catalogEntry',
+  ],
+  ["const reviewRead =", "!!production && issuesOpen"],
+  ["const exportRead =", "!!production && historyOpen"],
+] as const;
+function currentRecipe(raw: string) {
+  const guard = foregroundReadGuards.find(([owner]) => raw.startsWith(owner));
+  if (guard) {
+    assert.equal(
+      raw.split(guard[1]).length,
+      2,
+      "fixed foreground guard recipe",
+    );
+    return raw.replace(guard[1], "activeView && " + guard[1]);
+  }
+  return raw;
+}
 const original =
   imports +
   `function Original({${inputs.join(",")}}){\n` +
   // Accepted result-first delta: long save/restore owns its complete focus
   // lifecycle. Keep the independently captured original bytes below intact.
   prelude
+    .map(currentRecipe)
     .map((raw) =>
       raw.startsWith("const run: ScriptRun = async (command) =>")
         ? raw
@@ -143,7 +164,9 @@ const original =
           : raw,
     )
     .join("\n") +
-  "\n" + locationRecipes + "\n" +
+  "\n" +
+  locationRecipes +
+  "\n" +
   actions
     .map((name) => `const ${name}=${arrows[actionIndices[name]].raw};`)
     .join("\n") +
@@ -376,6 +399,9 @@ function tag(attribute: ts.JsxAttribute, p?: Parsed) {
     p && ts.isIdentifier(opening.tagName)
       ? p.origin.get(p.ids.get(opening.tagName)!)
       : undefined;
+  // The approved shared Button forwards the DOM ref and event to a real
+  // button. Bind its actual module, not components with a similar name.
+  if (imported === "./components/ui/index.js:Button") return "button";
   return imported
     ? imported.slice(imported.lastIndexOf(":") + 1)
     : opening.tagName.getText();
@@ -463,7 +489,9 @@ function validate(current: Sources) {
   }
   const locationEnd = old.body!.statements.length - actions.length;
   for (let index = prelude.length; index < locationEnd; index++) {
-    const wanted = JSON.stringify(shape(old.body!.statements[index]!, expected));
+    const wanted = JSON.stringify(
+      shape(old.body!.statements[index]!, expected),
+    );
     const matches = statementShapes.filter(({ key }) => key === wanted);
     assert.equal(matches.length, 1, "serialized-location-recipe:" + index);
     owned.push(matches[0]!.node);
@@ -671,6 +699,17 @@ function validate(current: Sources) {
     ScriptItemEditor: "./ScriptStudioEditor.js:ScriptItemEditor",
     ContentMetadata: "./ContentMetadata.js:ContentMetadata",
   };
+  for (const child of ["ScriptStudioLibrary", "ScriptItemEditor"]) {
+    const ports = attrs.filter(
+      (n) => tag(n, renderer) === child && n.name.getText() === "activeView",
+    );
+    assert.equal(ports.length, 1, "actual-foreground-port:" + child);
+    assert.ok(
+      ts.isIdentifier(value(ports[0]!)) &&
+        renderer.ids.get(value(ports[0]!)) === renderInputs.get("activeView"),
+      "actual-foreground-port:" + child,
+    );
+  }
   for (const opening of nodes(view.body!).filter(
     (n) => ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n),
   )) {
@@ -782,8 +821,8 @@ function validate(current: Sources) {
         renderer.ids.get(n.initializer) === exposed.get("openProductionDialog"),
     );
   assert.equal(selections.length, 1, "embedded-production-action-consumer");
-  // The six row/prop compositions remain renderer-owned, not new controller
-  // state. Match only their actual command symbols, not all future JSX arrows.
+  // The approved current-title shortcut rejoins the production overview.
+  // Retain all six historical compositions and verify the extra route exactly.
   const composed = attrs.filter(
     (n) =>
       ts.isArrowFunction(value(n)) &&
@@ -796,8 +835,31 @@ function validate(current: Sources) {
       ),
   );
   const oldRows = arrows.filter((_, index) => !actionUses.has(index));
-  assert.equal(composed.length, oldRows.length, "renderer-row-composition");
-  for (const [index, entry] of oldRows.entries()) {
+  const expectedRows = [
+    {
+      tag: "button",
+      attribute: "onClick",
+      raw: "() => choose(production.id)",
+    },
+    ...oldRows,
+  ];
+  assert.equal(
+    composed.length,
+    expectedRows.length,
+    "renderer-row-composition",
+  );
+  const titleLabel = composed[0]!.parent.properties.find(
+    (attribute) =>
+      ts.isJsxAttribute(attribute) && attribute.name.getText() === "aria-label",
+  );
+  assert.ok(
+    titleLabel &&
+      ts.isJsxAttribute(titleLabel) &&
+      ts.isStringLiteral(value(titleLabel)) &&
+      value(titleLabel).getText() === '"当前剧本"',
+    "current-script-overview-trigger",
+  );
+  for (const [index, entry] of expectedRows.entries()) {
     const fixed = parse({
       Row: `function row(){const value=${entry.raw};}`,
     }).Row!;
@@ -922,6 +984,12 @@ test("owned recipe and action drift reject at named rules", () => {
     ],
     ["[instance.state.navigationId]", "[]", "original-workspace-recipe:8"],
     ["locationRequest ??", "null ??", "original-workspace-recipe:11"],
+    ...foregroundReadGuards.map(([owner, guard]): [string, string, string] => [
+      "activeView && " + guard,
+      guard,
+      "original-workspace-recipe:" +
+        prelude.findIndex((raw) => raw.startsWith(owner)),
+    ]),
     [
       'command.action !== "record-export" && !options?.deferFocusReturn',
       'command.action !== "record-export"',
@@ -1110,6 +1178,11 @@ test("captured inputs, readonly facts and actual DOM consumers reject wrappers o
       "onChoose={(id) => choose(production.id, id)}",
       "onChoose={(id) => choose(production.id)}",
       "renderer-row-composition",
+    ],
+    [
+      'aria-label="当前剧本"',
+      'aria-label="其他入口"',
+      "current-script-overview-trigger",
     ],
   ];
   for (const [from, to, rule] of cases)

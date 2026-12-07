@@ -16,6 +16,19 @@ async function openActivity(page: Page) {
   ).toHaveCount(0);
 }
 
+async function expectActivityHint(page: Page, label: string) {
+  const activity = page
+    .getByRole("complementary", { name: "Morphz 信息", exact: true })
+    .getByRole("tab", { name: "活动", exact: true });
+  // The inspector opener may leave the pointer over this tab as it animates
+  // in. Enter from outside so the real tooltip's pointer-enter fires.
+  await page.mouse.move(0, 0);
+  await activity.hover();
+  const tooltip = page.getByRole("tooltip", { name: label, exact: true });
+  await expect(tooltip).toBeVisible();
+  await expect(activity).toHaveAccessibleDescription(label);
+}
+
 test("waiting activity shows its native model route in the original summary line and retains its title", async ({
   page,
 }) => {
@@ -109,9 +122,8 @@ test("incomplete or disconnected work snapshots never claim an exact count or id
     name: "Morphz 信息",
     exact: true,
   });
-  const activity = execution.getByRole("tab", { name: "活动", exact: true });
   const quiet = execution.locator(".execution-quiet");
-  await expect(activity).toHaveAttribute("title", "活动 · 状态待核对");
+  await expectActivityHint(page, "活动 · 状态待核对");
   await expect(execution.locator(".subject-presence")).toHaveCount(0);
   await expect(execution.locator(".execution-scope-count")).toHaveCSS(
     "clip-path",
@@ -154,10 +166,7 @@ test("incomplete or disconnected work snapshots never claim an exact count or id
     updatedAt: "2026-10-01T00:00:00Z",
   });
   await fixture.refresh();
-  await expect(activity).toHaveAttribute(
-    "title",
-    "活动 · 至少 1 项工作正在推进",
-  );
+  await expectActivityHint(page, "活动 · 至少 1 项工作正在推进");
   await expect(
     execution.locator(
       '[data-thread-id="incomplete-background"] .execution-activity-icon',
@@ -178,7 +187,7 @@ test("incomplete or disconnected work snapshots never claim an exact count or id
   ).toHaveAttribute("data-status", "running");
   connected = false;
   await fixture.refresh();
-  await expect(activity).toHaveAttribute("title", "活动 · 暂未连接");
+  await expectActivityHint(page, "活动 · 暂未连接");
   await expect(
     execution.locator(
       '[data-thread-id="incomplete-background"] .execution-activity-icon',
@@ -194,10 +203,7 @@ test("incomplete or disconnected work snapshots never claim an exact count or id
   objectivesTruncated = false;
   threads.length = 0;
   await fixture.refresh();
-  await expect(activity).toHaveAttribute(
-    "title",
-    "活动 · 目前没有进行中的执行",
-  );
+  await expectActivityHint(page, "活动 · 目前没有进行中的执行");
   await expect(quiet).toHaveText("当前没有正在处理的工作");
   await expect(
     execution.getByRole("heading", { name: "目标", exact: true }),
@@ -281,9 +287,7 @@ test("all-work overview includes authorized work whose source message is not loa
   await expect(
     execution.getByRole("button", { name: "当前工作", exact: true }),
   ).toHaveCount(0);
-  await expect(
-    execution.getByRole("tab", { name: "活动", exact: true }),
-  ).toHaveAttribute("title", "活动 · 2 项工作正在推进");
+  await expectActivityHint(page, "活动 · 2 项工作正在推进");
   await expect(
     execution.getByRole("button", { name: /TEST 其他项目中的工作/ }),
   ).toBeVisible();

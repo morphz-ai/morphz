@@ -13,6 +13,7 @@ import { basename, isAbsolute, join } from "node:path";
 import { openInput } from "../interaction-helpers.js";
 import { selectScriptOption } from "../script-studio-ui-helpers.js";
 import {
+  assertCompactDialogHeader,
   assertDialogControlMetrics,
   assertSingleFieldDialog,
 } from "../dialog-control-helpers.js";
@@ -1863,16 +1864,11 @@ async function assertStudioDialog(dialog: Locator) {
   });
   const geometry = await dialog.evaluate((element) => {
     const bounds = element.getBoundingClientRect();
-    const header = element.querySelector("header")!.getBoundingClientRect();
     return {
       x: bounds.x,
       y: bounds.y,
       width: bounds.width,
       height: bounds.height,
-      headerHeight: header.height,
-      headerGap: parseFloat(
-        getComputedStyle(element.querySelector("header")!).marginBottom,
-      ),
       background: getComputedStyle(element).backgroundColor,
       footerBackground: getComputedStyle(element.querySelector("form footer")!)
         .backgroundColor,
@@ -1882,8 +1878,7 @@ async function assertStudioDialog(dialog: Locator) {
       scrollWidth: element.scrollWidth,
     };
   });
-  expect(geometry.headerHeight).toBeLessThanOrEqual(32);
-  expect(geometry.headerGap).toBeLessThanOrEqual(4);
+  await assertCompactDialogHeader(dialog);
   expect(geometry.footerBackground).toBe(geometry.background);
   expect(geometry.x).toBeGreaterThanOrEqual(0);
   expect(geometry.y).toBeGreaterThanOrEqual(0);
@@ -1973,7 +1968,6 @@ test("剧本共用弹窗：紧凑几何、长错误保留、窄窗与键盘操�
   });
   await assertDialogFocusRing(name);
   expect(geometry.width).toBe(420);
-  expect(geometry.height).toBeLessThanOrEqual(96);
   const submit = dialog.getByRole("button", { name: "创建", exact: true });
   const cancel = dialog.getByRole("button", { name: "取消", exact: true });
   await expect(submit).toHaveClass(/primary/);
@@ -2193,7 +2187,6 @@ test("隔离内嵌 Electron：四主题明暗、真实 200% 缩放与编辑恢�
         const dialogGeometry = await assertStudioDialog(compact);
         await assertSingleFieldDialog(compact);
         expect(dialogGeometry.width).toBe(420);
-        expect(dialogGeometry.height).toBeLessThanOrEqual(96);
         await expect(
           compact.getByLabel("剧本名称", { exact: true }),
         ).toBeFocused();

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { assertCompactDialogHeader } from "./dialog-control-helpers.js";
 import { randomUUID } from "node:crypto";
 import { httpFixtureClient } from "./http-fixture-client.js";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
@@ -176,9 +177,9 @@ test("通知比例紧凑，提醒范围支持键盘且失败不显示为已保�
   expect(bounds.width).toBeLessThanOrEqual(440);
   expect(bounds.height).toBeLessThan(150);
   const header = (await dialog.locator("header").boundingBox())!;
-  expect(header.height).toBeLessThanOrEqual(38);
+  await assertCompactDialogHeader(dialog);
   const list = (await dialog.locator(".notification-list").boundingBox())!;
-  expect(list.y - header.y - header.height).toBeLessThanOrEqual(4);
+  expect(list.y - header.y - header.height).toBeLessThanOrEqual(8);
   await dialog.getByRole("button", { name: "通知设置", exact: true }).click();
   dialog = page.getByRole("dialog", { name: "设置", exact: true });
   const all = dialog.getByRole("radio", { name: "全部提醒", exact: true });
