@@ -379,6 +379,17 @@ function ownership(contents = sources, historical = false) {
           .replace(
             "useState<ExecutionScope | null>",
             "useState<ExecutionReadScope | null>",
+          )
+          .replace(
+            '  const trigger = document.querySelector<HTMLElement>(".inspector-toggle");',
+            `  const active = document.activeElement;
+  if (active && active !== document.body &&
+    (input.current?.contains(active) || active.closest?.(".exchange-surface, .composer, .composer-question, dialog[open]",))) return;
+  const trigger = document.querySelector<HTMLElement>(".inspector-toggle");`,
+          )
+          .replace(
+            "executions, understandingOpen, collaborationVisible, speech];",
+            "executions, understandingOpen, collaborationVisible, inspectorOpen, rightInspector.mode, subjectView, prefs.sidebar, speech, client.boot?.capabilities.modelSettings];",
           ),
   });
   const app = parsed.get("App")!,

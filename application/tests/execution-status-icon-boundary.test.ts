@@ -801,6 +801,34 @@ function inspect(sources: Sources) {
       failures.push(name);
     }
   }
+  rule("Sidebar-exact-unstyled-native-button-migration", () => {
+    const sidebar = parsed.get("Sidebar")!;
+    const button = imported(sidebar, "./components/ui/index.js", "Button");
+    const tags = sidebar.nodes
+      .filter(isJsxElement)
+      .filter(
+        (node) => sidebar.symbols.get(node.openingElement.tagName) === button,
+      );
+    assert.equal(tags.length, 9);
+    const edits: { from: number; to: number; value: string }[] = [];
+    for (const node of tags) {
+      const options = node.openingElement.attributes.properties.find(
+        (prop) => isJsxAttribute(prop) && prop.name.getText() === "unstyled",
+      );
+      assert.ok(options && isJsxAttribute(options) && !options.initializer);
+      const open = node.openingElement.tagName,
+        close = node.closingElement.tagName;
+      edits.push(
+        { from: open.getStart(), to: open.end, value: "button" },
+        { from: close.getStart(), to: close.end, value: "button" },
+        { from: options.pos, to: options.end, value: "" },
+      );
+    }
+    let source = sidebar.source.getText();
+    for (const edit of edits.sort((a, b) => b.from - a.from))
+      source = source.slice(0, edit.from) + edit.value + source.slice(edit.to);
+    parsed.set("Sidebar", parse({ Sidebar: source }).get("Sidebar")!);
+  });
   rule("Sidebar-exact-handoff-routing", () => {
     parsed.set(
       "Sidebar",

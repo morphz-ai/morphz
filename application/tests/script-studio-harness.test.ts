@@ -38,9 +38,8 @@ test("唯一 Host 工具说明符合真实 Runtime 的 16000 字节上限", () =
 });
 
 test("当前 Host 模型工具契约保持稳定：已批准的阅读器操作说明不随业务读取变化", () => {
-  // Keep the reader witness from 558c07d8/18f8b4b8 unchanged. Only the
-  // explicitly approved xhigh addition to both task reasoning slots is
-  // projected out after checking the complete current enum at each slot.
+  // Keep the reader witness from 558c07d8/18f8b4b8 unchanged. Verify each
+  // approved addition before projecting it out of the original digest.
   const definitions = JSON.parse(JSON.stringify(workToolDefinitions));
   assert.equal(definitions.length, 1);
   for (const slot of [1, 4]) {
@@ -57,6 +56,59 @@ test("当前 Host 模型工具契约保持稳定：已批准的阅读器操作�
     ]);
     choice.enum.splice(4, 1);
   }
+  // Session Lane work also added bounded Reader catalog/contents continuation.
+  const [catalog, contents] =
+    definitions[0].parameters.properties.reader.oneOf.slice(1, 3);
+  assert.equal(catalog.properties.action.const, "catalog");
+  assert.deepEqual(catalog.required, ["action", "offset", "limit"]);
+  assert.deepEqual(catalog.properties.after, {
+    description: "如有 nextCursor，原样传给 after 读取下一页。",
+    type: "object",
+    properties: {
+      key: {
+        type: "string",
+        format: "date-time",
+        pattern: catalog.properties.after.properties.key.pattern,
+      },
+      contentId: {
+        type: "string",
+        minLength: 1,
+        maxLength: 100,
+        pattern: "^[a-zA-Z0-9_-]+$",
+      },
+    },
+    required: ["key", "contentId"],
+    additionalProperties: false,
+  });
+  assert.equal(
+    typeof catalog.properties.after.properties.key.pattern,
+    "string",
+  );
+  const key = new RegExp(catalog.properties.after.properties.key.pattern);
+  assert.ok(key.test("2026-12-08T03:00:00Z"));
+  assert.ok(!key.test("2026-12-08"));
+  assert.equal(contents.properties.action.const, "contents");
+  assert.deepEqual(contents.required, [
+    "action",
+    "artifactId",
+    "revision",
+    "limit",
+  ]);
+  assert.deepEqual(contents.properties.afterOrdinal, {
+    type: "integer",
+    minimum: 0,
+    maximum: Number.MAX_SAFE_INTEGER,
+  });
+  assert.deepEqual(contents.properties.limit, {
+    default: 50,
+    type: "integer",
+    minimum: 1,
+    maximum: 99,
+  });
+  delete catalog.properties.after;
+  delete contents.properties.afterOrdinal;
+  delete contents.properties.limit;
+  contents.required.pop();
   assert.deepEqual(
     definitions.map((definition: (typeof workToolDefinitions)[number]) => ({
       name: definition.name,

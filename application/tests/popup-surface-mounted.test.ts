@@ -2,23 +2,17 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import test from "node:test";
 import { mountedFixtureObservation } from "./fixtures/mounted-fixture-observation.js";
 import react from "@vitejs/plugin-react";
 import { chromium, type Page, type BrowserContext } from "@playwright/test";
 import { createLogger, createServer, transformWithOxc } from "vite";
-import { API } from "typescript/unstable/sync";
-import { createVirtualFileSystem } from "typescript/unstable/fs";
 import {
-  isImportDeclaration,
-  isExportDeclaration,
-  isNamedImports,
-  isNamedExports,
-  isStringLiteral,
-  SyntaxKind,
-} from "typescript/unstable/ast";
+  currentAppCSSImports,
+  mountedAppPostcss,
+} from "./fixtures/current-app-css.js";
 import type { PopupSnapshot } from "./fixtures/popup-surface-9708abbd-mounted.js";
 
 // Real React/ComposerOptions/Dock/SelectionActions/Provider, full source CSS.
@@ -41,99 +35,16 @@ const oldCSS = JSON.parse(
   gunzipSync(Buffer.from(fixed.compressedCSS.join(""), "base64")).toString(),
 ) as Record<string, string>;
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
-// Follow today's runtime module closure, not a historical fixed CSS file list.
-// This finite fixture resolver handles the application's relative TS/JS imports;
-// third-party dependencies keep their normal Vite behavior.
-function runtimeCSSClosure(entry: string) {
-  const visited = new Set<string>(),
-    styles = new Set<string>();
-  function visit(file: string) {
-    if (visited.has(file)) return;
-    visited.add(file);
-    if (file.endsWith(".css")) {
-      styles.add(file);
-      return;
-    }
-    const config = "/popup/tsconfig.json",
-      name = "/popup/source" + (file.endsWith(".tsx") ? ".tsx" : ".ts");
-    const api = new API({
-      cwd: "/popup",
-      fs: createVirtualFileSystem({
-        [name]: readFileSync(file, "utf8"),
-        [config]: JSON.stringify({
-          compilerOptions: { noLib: true, noResolve: true, jsx: "preserve" },
-          files: [name],
-        }),
-      }),
-    });
-    const dependencies: string[] = [];
-    let snapshot: ReturnType<API["updateSnapshot"]> | undefined;
-    try {
-      snapshot = api.updateSnapshot({ openProjects: [config] });
-      const program = snapshot.getProject(config)!.program;
-      assert.deepEqual(
-        program.getSyntacticDiagnostics(),
-        [],
-        "current runtime source parses: " + file,
-      );
-      const parsed = program.getSourceFile(name)!;
-      for (const statement of parsed.statements) {
-        if (!isImportDeclaration(statement) && !isExportDeclaration(statement))
-          continue;
-        if (
-          isImportDeclaration(statement) &&
-          (statement.importClause?.phaseModifier === SyntaxKind.TypeKeyword ||
-            (statement.importClause?.namedBindings &&
-              isNamedImports(statement.importClause.namedBindings) &&
-              !statement.importClause.name &&
-              statement.importClause.namedBindings.elements.length > 0 &&
-              statement.importClause.namedBindings.elements.every(
-                (item) => item.isTypeOnly,
-              )))
-        )
-          continue;
-        if (
-          isExportDeclaration(statement) &&
-          (statement.isTypeOnly ||
-            (statement.exportClause &&
-              isNamedExports(statement.exportClause) &&
-              statement.exportClause.elements.length > 0 &&
-              statement.exportClause.elements.every((item) => item.isTypeOnly)))
-        )
-          continue;
-        const specifier = statement.moduleSpecifier;
-        if (
-          !specifier ||
-          !isStringLiteral(specifier) ||
-          !specifier.text.startsWith(".")
-        )
-          continue;
-        const base = resolve(dirname(file), specifier.text);
-        const candidates = base.endsWith(".js")
-          ? [base.slice(0, -3) + ".ts", base.slice(0, -3) + ".tsx", base]
-          : [base, base + ".ts", base + ".tsx", join(base, "index.ts")];
-        const target = candidates.find(existsSync);
-        assert.ok(
-          target,
-          "actual relative runtime import exists: " + specifier.text,
-        );
-        dependencies.push(target);
-      }
-    } finally {
-      snapshot?.dispose();
-      api.close();
-    }
-    for (const dependency of dependencies) visit(dependency);
-  }
-  visit(entry);
-  return styles;
-}
-const actualCSSFiles = runtimeCSSClosure(resolve(root, "main.tsx"));
-const actualCSS = [...actualCSSFiles]
-  .map((file) => readFileSync(file, "utf8"))
-  .join("\n");
+// The current lane imports the real production styles through Vite/PostCSS.
+// Archived CSS remains a separate opt-in lane and is never substituted here.
+const currentCSSImports = currentAppCSSImports();
 const baselineCSS = fixed.cssOrder.map((file) => oldCSS[file]).join("\n");
 const equivalence = process.env.MORPHZ_TEST_POPUP_MIGRATION_EQUIVALENCE === "1";
+// The Studio migration uses the 12px card surface and a distinct 18px Dock.
+// Keep the historical radii when explicitly exercising the archive lane.
+const radii = equivalence
+  ? { menu: "10px", launcher: "20px", selection: "8px", bareLauncher: "10px" }
+  : { menu: "12px", launcher: "18px", selection: "12px", bareLauncher: "18px" };
 
 test("popup mounted oracle preserves complete independently frozen actual Git 9708 CSS", () => {
   assert.equal(fixed.git, "9708abbde92a1efe813863bca281e29884d14bf1");
@@ -147,7 +58,10 @@ test("popup mounted oracle preserves complete independently frozen actual Git 97
     baselineCSS.includes(".app .composer-options.application-dock-menu"),
   );
   assert.ok(
-    actualCSSFiles.has(resolve(root, "ui/popup-surface.css")),
+    currentCSSImports.includes('import "/src/styles/exchange.css";') &&
+      readFileSync(resolve(root, "styles/exchange.css"), "utf8").includes(
+        ".popover-surface,",
+      ),
     "actual runtime CSS closure consumes popup owner",
   );
 });
@@ -194,12 +108,14 @@ test(
       observation.stage("cleanup.cache.end");
     });
     const entry = (lane: string) =>
-      `import '/__popup-${lane}.css';import {mountPopupSurfaceFixture} from '/@fs/${fixture}';mountPopupSurfaceFixture(new URL(location.href).searchParams.has('compatibility'));`;
+      `${lane === "old" ? "import '/__popup-old.css';" : currentCSSImports}
+       import {mountPopupSurfaceFixture} from '/@fs/${fixture}';mountPopupSurfaceFixture(new URL(location.href).searchParams.has('compatibility'));`;
     const compileErrors: string[] = [];
     const logger = createLogger();
     observation.stage("vite.create.begin");
     const server = await createServer({
       configFile: false,
+      css: { postcss: mountedAppPostcss() },
       root: resolve("apps/web"),
       cacheDir: cache,
       customLogger: {
@@ -215,19 +131,15 @@ test(
           name: "complete-popup-css-lanes",
           enforce: "pre",
           resolveId(id) {
-            if (/^\/__popup-(old|actual)\.(css|tsx)$/.test(id))
+            if (/^\/__popup-(?:old\.css|(?:old|actual)\.tsx)$/.test(id))
               return "\0" + id;
           },
           async load(id) {
             if (id === "\0/__popup-old.css") return baselineCSS;
-            if (id === "\0/__popup-actual.css") return actualCSS;
             if (id === "\0/__popup-old.tsx")
               return transformWithOxc(entry("old"), "popup-old.tsx");
             if (id === "\0/__popup-actual.tsx")
               return transformWithOxc(entry("actual"), "popup-actual.tsx");
-            // These real components import their own CSS. The complete lane above
-            // already contains it once, in the actual application's full order.
-            if (actualCSSFiles.has(id.split("?")[0]!)) return "";
           },
           configureServer(vite) {
             vite.middlewares.use(async (request, response, next) => {
@@ -280,9 +192,7 @@ test(
         JSON.stringify({
           phase,
           equivalence,
-          actualCSSClosure: [...actualCSSFiles].map((file) =>
-            file.slice(root.length + 1),
-          ),
+          actualCSSImports: currentCSSImports.split("\n"),
           errors,
           businessReads,
           coverage,
@@ -580,13 +490,13 @@ test(
     );
 
     await context.test(
-      "real authorized Launcher preserves 20px material variant, pin lifetime and launch/manage focus ordering",
+      "real authorized Launcher preserves its distinct surface, pin lifetime and launch/manage focus ordering",
       async () => {
         phase = "actual-launcher";
         const p = await pair();
         const opened = await p.run("open", "全部应用");
         const menu = panel(opened.snapshot, "选择应用");
-        assert.equal(menu.material.radius, "20px");
+        assert.equal(menu.material.radius, radii.launcher);
         assert.equal(menu.open, true);
         assert.equal(opened.snapshot.active.label, "选择应用");
         await p.hover('[aria-label="打开阅读"]');
@@ -630,7 +540,7 @@ test(
           "",
           "real createPortal target is body, not app",
         );
-        assert.equal(toolbar.material.radius, "8px");
+        assert.equal(toolbar.material.radius, radii.selection);
         assert.equal(
           selected.snapshot.selection,
           "完整选文，关联原件和历史版本，不改变来源。",
@@ -695,7 +605,7 @@ test(
                 await p.run("theme", { accent, appearance, zoom });
                 const generic = await p.run("open", "原更多菜单");
                 const genericPanel = panel(generic.snapshot, "原更多选项");
-                assert.equal(genericPanel.material.radius, "10px");
+                assert.equal(genericPanel.material.radius, radii.menu);
                 assert.ok(Number(genericPanel.box?.width) > 0);
                 assert.ok(Number(generic.snapshot.geometry.main?.width) > 0);
                 widths.push(Number(generic.snapshot.geometry.main?.width));
@@ -704,12 +614,12 @@ test(
                 const dock = await p.run("open", "全部应用");
                 assert.equal(
                   panel(dock.snapshot, "选择应用").material.radius,
-                  "20px",
+                  radii.launcher,
                 );
                 await p.run("open", "全部应用");
                 const selected = await p.run("select");
                 const portal = panel(selected.snapshot, "选中文本操作");
-                assert.equal(portal.material.radius, "8px");
+                assert.equal(portal.material.radius, radii.selection);
                 coverage.push({
                   accent,
                   appearance,
@@ -851,7 +761,7 @@ test(
         const dock = await p.run("open", "全部应用");
         const launcher = panel(dock.snapshot, "选择应用");
         assert.equal(launcher.open, true);
-        assert.equal(launcher.material.radius, "20px");
+        assert.equal(launcher.material.radius, radii.launcher);
         for (const page of p.pages) {
           const target = page
             .locator(".application-dock-menu .application-dock-launch")
@@ -887,7 +797,7 @@ test(
         assert.equal(
           radius,
           "12px",
-          "non-app theme fallback is not unified to app 10px",
+          "non-app theme uses the neutral card surface",
         );
         const compound = state.panels.find((item) =>
           item.html.startsWith(
@@ -896,8 +806,8 @@ test(
         );
         assert.equal(
           compound?.material.radius,
-          "10px",
-          "original later composer fallback wins compound case",
+          radii.menu,
+          "compound case resolves to the shared menu surface",
         );
         const dock = state.panels.find((item) =>
           item.html.startsWith(
@@ -906,8 +816,8 @@ test(
         );
         assert.equal(
           dock?.material.radius,
-          "10px",
-          "20px Launcher variant requires .app ancestor",
+          radii.bareLauncher,
+          "application dock specialization is independent of theme selection",
         );
         await p.run("open", "非 app 原更多菜单");
         assert.equal(panel(await p.read(), "非 app 原更多选项").open, true);
