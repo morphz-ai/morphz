@@ -1,0 +1,2666 @@
+use super::*;
+
+#[test]
+fn infer_recovery_hints_never_replace_durable_authority() {
+    let persisted = crate::event::Event::new(
+        "infer-event".into(),
+        "Runtime".into(),
+        crate::event::TYPE_INFER_REQUEST.into(),
+        "runtime/infer_request".into(),
+        json!({"objective_id":"o", "objective_evaluation_id":"e", "plan_execution_id":"p"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    assert!(super::infer_dispatch_payload_matches(
+        &persisted, &persisted, "a"
+    ));
+    let mut recovered = persisted.clone();
+    recovered
+        .payload
+        .insert("runtime_recovery_activation_id".into(), json!("a"));
+    recovered
+        .payload
+        .insert("runtime_force_evaluation".into(), json!(true));
+    assert!(super::infer_dispatch_payload_matches(
+        &persisted, &recovered, "a"
+    ));
+    for (key, value) in [
+        ("runtime_recovery_activation_id", json!("other")),
+        ("runtime_force_evaluation", json!(false)),
+        ("objective_id", json!("other")),
+        ("objective_evaluation_id", json!("other")),
+        ("plan_execution_id", json!("other")),
+        ("extra", json!(true)),
+    ] {
+        let mut invalid = recovered.clone();
+        invalid.payload.insert(key.into(), value);
+        assert!(
+            !super::infer_dispatch_payload_matches(&persisted, &invalid, "a"),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn model_binding_failures_keep_provider_and_runtime_boundaries_distinct() {
+    let unavailable = model_binding_completion_error(
+        ModelAttemptBindingError::account_unavailable("no selectable account"),
+    );
+    assert_eq!(unavailable.origin, ModelCompletionErrorOrigin::Provider);
+    assert_eq!(unavailable.failure().kind, ModelFailureKind::Authentication);
+
+    let configuration =
+        model_binding_completion_error(ModelAttemptBindingError::configuration("unknown route"));
+    assert_eq!(configuration.origin, ModelCompletionErrorOrigin::Provider);
+    assert_eq!(
+        configuration.failure().kind,
+        ModelFailureKind::ProviderConfiguration
+    );
+    assert!(!configuration.failure().kind.uses_provider_recovery());
+    assert!(configuration.failure().kind.requires_configuration());
+
+    let runtime =
+        model_binding_completion_error(ModelAttemptBindingError::runtime("store unavailable"));
+    assert_eq!(runtime.origin, ModelCompletionErrorOrigin::RuntimeInternal);
+}
+
+#[tokio::test]
+async fn approval_request_recovery_restores_occurrence_without_hiding_content_conflicts() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("approval-request-recovery.db");
+    let store = SqliteStore::new(path.to_str().unwrap()).await.unwrap();
+    let mut original = Event::new(
+        "approval_requested_test".into(),
+        "System-ApprovalAuthority".into(),
+        "approval_requested".into(),
+        "runtime/approval_requested".into(),
+        json!({"approval_id":"test", "requested":{"write_roots":["/project"]},
+            "principal_id":"alice", "attempt_id":"activation-test"})
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    original.timestamp -= chrono::Duration::minutes(5);
+    assert_eq!(
+        super::restore_approval_request_event(&store, original.clone())
+            .await
+            .unwrap(),
+        original
+    );
+    store.append(original.clone()).await.unwrap();
+    drop(store);
+    let restarted = SqliteStore::new(path.to_str().unwrap()).await.unwrap();
+    let mut reconstructed = original.clone();
+    reconstructed.timestamp = chrono::Utc::now();
+    assert_ne!(reconstructed.timestamp, original.timestamp);
+    let restored = super::restore_approval_request_event(&restarted, reconstructed.clone())
+        .await
+        .unwrap();
+    assert_eq!(restored.timestamp, original.timestamp);
+    assert!(restored.sequence.is_some());
+    restarted.append(restored.clone()).await.unwrap();
+    let persisted = restarted
+        .query(QueryFilter {
+            event_id: Some(original.id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(persisted, vec![restored]);
+    for (key, value) in [
+        ("requested", json!({"write_roots":["/"]})),
+        ("principal_id", json!("bob")),
+        ("attempt_id", json!("different-activation")),
+    ] {
+        let mut conflict = reconstructed.clone();
+        conflict.payload.insert(key.into(), value);
+        assert!(super::restore_approval_request_event(&restarted, conflict)
+            .await
+            .is_err());
+    }
+    for field in ["actor", "topic", "type"] {
+        let mut conflict = reconstructed.clone();
+        match field {
+            "actor" => conflict.actor = "different".into(),
+            "topic" => conflict.topic = "different".into(),
+            _ => conflict.event_type = "different".into(),
+        }
+        assert!(super::restore_approval_request_event(&restarted, conflict)
+            .await
+            .is_err());
+    }
+}
+
+#[tokio::test]
+async fn objective_approval_scope_follows_only_durable_supervision_lineage() {
+    let tmp = TempDir::new().unwrap();
+    let store = SqliteStore::new(tmp.path().join("approval-objective.db").to_str().unwrap())
+        .await
+        .unwrap();
+    store
+        .create_agent_bundle(
+            NewAgent {
+                id: "agent-approval-objective".to_string(),
+                title: "Approval Objective Agent".to_string(),
+                root_context_id: "context-approval-objective".to_string(),
+            },
+            NewCognitiveContext {
+                id: "context-approval-objective".to_string(),
+                agent_id: "agent-approval-objective".to_string(),
+                title: "Approval Objective Context".to_string(),
+            },
+            NewSession {
+                id: "session-approval-objective".to_string(),
+                agent_id: "agent-approval-objective".to_string(),
+                context_id: "context-approval-objective".to_string(),
+                parent_session_id: None,
+                title: "Approval Objective Session".to_string(),
+                mount_kind: SessionMountKind::NewBlankContext,
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .create_objective(NewObjective {
+            model_alias: None,
+            reasoning_effort: None,
+            id: "objective-approval-scope".to_string(),
+            agent_id: "agent-approval-objective".to_string(),
+            context_id: "context-approval-objective".to_string(),
+            coordinator_session_id: "session-approval-objective".to_string(),
+            delivery_session_id: "session-approval-objective".to_string(),
+            parent_objective_id: None,
+            source_event_id: "source-approval-objective".to_string(),
+            initiating_principal_id: Some("principal-approval-objective".to_string()),
+            stated_objective: "exercise objective-scoped approval".to_string(),
+            token_budget: None,
+        })
+        .await
+        .unwrap();
+    let new_thread = |id: &str, supervision| NewThread {
+        response_annotations: ResponseAnnotationProtocol::Off,
+        model_alias: None,
+        reasoning_effort: None,
+        id: id.to_string(),
+        agent_id: "agent-approval-objective".to_string(),
+        context_id: "context-approval-objective".to_string(),
+        session_id: "session-approval-objective".to_string(),
+        initiating_principal_id: Some("principal-approval-objective".to_string()),
+        root_turn_id: format!("root-{id}"),
+        kind: ThreadKind::Execution,
+        executor_kind: "self".to_string(),
+        executor_id: None,
+        target_id: None,
+        supervision,
+    };
+    let primary = store
+        .ensure_thread(new_thread(
+            "thread-objective-primary",
+            crate::memory::ThreadSupervision::objective_primary_execution(
+                "objective-approval-scope",
+                1,
+            ),
+        ))
+        .await
+        .unwrap();
+    let child = store
+        .ensure_thread(new_thread(
+            "thread-objective-child",
+            crate::memory::ThreadSupervision::attached(
+                primary.id.clone(),
+                primary.generation,
+                "evaluation-objective-child",
+            ),
+        ))
+        .await
+        .unwrap();
+    let unrelated = store
+        .ensure_thread(new_thread(
+            "thread-unrelated",
+            crate::memory::ThreadSupervision::legacy(),
+        ))
+        .await
+        .unwrap();
+
+    let runtime_store = &store as &dyn crate::memory::RuntimeStore;
+    assert_eq!(
+        active_objective_scope_id(Some(runtime_store), &primary)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("objective-approval-scope")
+    );
+    assert_eq!(
+        active_objective_scope_id(Some(runtime_store), &child)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("objective-approval-scope")
+    );
+    assert_eq!(
+        active_objective_scope_id(Some(runtime_store), &unrelated)
+            .await
+            .unwrap(),
+        None
+    );
+}
+#[test]
+fn attached_delegation_preserves_the_exact_causal_return_route() {
+    let request = Event::new(
+        "delegate_request_1".to_string(),
+        "Parent-Agent".to_string(),
+        crate::event::TYPE_AGENT_CALL.to_string(),
+        "chat/delegate".to_string(),
+        json!({
+            "mode": "attached",
+            "thread_id": "scheduled-thread",
+            "activation_id": "scheduled-activation",
+            "root_turn_id": "scheduled-root"
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    let route = attached_delegation_return_route(&request).unwrap().unwrap();
+    assert_eq!(route.thread_id, "scheduled-thread");
+    assert_eq!(route.activation_id, "scheduled-activation");
+    assert_eq!(route.root_turn_id, "scheduled-root");
+
+    let mut detached = request;
+    detached
+        .payload
+        .insert("mode".to_string(), json!("detached"));
+    assert!(attached_delegation_return_route(&detached)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn tool_status_classification_writes_english_and_reads_legacy_prefixes() {
+    for text in [
+        "Tool execution failed: invalid input",
+        "Execution failed: invalid input",
+        "System error: read failed because the file does not exist",
+        "System error: the permission policy rejected the read path",
+        "System error: permission denied while reading file",
+        "执行失败: historical value",
+        "系统报错: historical value",
+        "系统报错：historical value",
+    ] {
+        assert_eq!(infer_tool_status(text), "error");
+    }
+    assert_eq!(
+        infer_tool_status("Tool execution timed out after 30 seconds"),
+        "timeout"
+    );
+    assert_eq!(
+        infer_tool_status("Tool execution rejected: unavailable"),
+        "rejected"
+    );
+    assert_eq!(infer_tool_status("result"), "success");
+}
+
+#[test]
+fn scheduler_audit_invalidation_ignores_model_telemetry_but_keeps_causal_events() {
+    let event = |topic: &str| {
+        Event::new(
+            format!("event-{topic}"),
+            "Runtime".to_string(),
+            "runtime_control".to_string(),
+            topic.to_string(),
+            json!({ "context_id": "context-a" })
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+    };
+    assert!(!scheduler_audit_event(&event("runtime/model_stream")));
+    assert!(!scheduler_audit_event(&event("chat/progress")));
+    assert!(scheduler_audit_event(&event("chat/user_message")));
+    assert!(scheduler_audit_event(&event("runtime/thread_terminal")));
+
+    let mut group_result = event("chat/tool_output");
+    group_result.id = "output_activation-a_call-a".to_string();
+    group_result
+        .payload
+        .insert("action_group_id".to_string(), json!("group-a"));
+    group_result
+        .payload
+        .insert("tool_call_id".to_string(), json!("call-a"));
+    assert_eq!(action_group_reconcile_id(&group_result), Some("group-a"));
+    assert_eq!(action_group_reconcile_id(&event("chat/user_message")), None);
+
+    let mut missing_context = event("runtime/thread_terminal");
+    missing_context.payload.remove("context_id");
+    assert!(!scheduler_audit_event(&missing_context));
+}
+
+#[test]
+fn provider_delivery_retry_uses_bounded_exponential_backoff() {
+    assert_eq!(provider_delivery_retry_delay(0).as_secs(), 1);
+    assert_eq!(provider_delivery_retry_delay(1).as_secs(), 1);
+    assert_eq!(provider_delivery_retry_delay(2).as_secs(), 2);
+    assert_eq!(provider_delivery_retry_delay(5).as_secs(), 16);
+    assert_eq!(provider_delivery_retry_delay(6).as_secs(), 30);
+    assert_eq!(provider_delivery_retry_delay(u32::MAX).as_secs(), 30);
+}
+
+#[test]
+fn open_provider_circuit_admits_only_explicit_dialogue_probes() {
+    let retry_at = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut state = ProviderCircuitState {
+        phase: ProviderCircuitPhase::Open,
+        consecutive_failures: 3,
+        generation: 7,
+        retry_at,
+        health_probe_in_flight: false,
+        waiting_contexts: HashSet::new(),
+    };
+
+    assert!(matches!(
+        decide_provider_circuit_admission(
+            &mut state,
+            "context-automatic",
+            false,
+            tokio::time::Instant::now(),
+        ),
+        ProviderCircuitAdmission::Rejected { .. }
+    ));
+    assert_eq!(state.consecutive_failures, 3);
+    assert_eq!(state.generation, 7);
+    assert!(state.waiting_contexts.contains("context-automatic"));
+
+    assert_eq!(
+        decide_provider_circuit_admission(
+            &mut state,
+            "context-user-retry",
+            true,
+            tokio::time::Instant::now(),
+        ),
+        ProviderCircuitAdmission::ExplicitDialogueProbe
+    );
+    assert!(state.waiting_contexts.contains("context-user-retry"));
+
+    state.phase = ProviderCircuitPhase::Confirming;
+    assert_eq!(
+        decide_provider_circuit_admission(
+            &mut state,
+            "context-confirming",
+            false,
+            tokio::time::Instant::now(),
+        ),
+        ProviderCircuitAdmission::Allowed
+    );
+}
+
+#[tokio::test]
+async fn provider_wait_resources_admission_rejection_retains_the_exact_blocked_route() {
+    struct AdmissionClient(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl crate::llm::Client for AdmissionClient {
+        fn provider_resource_key(&self) -> String {
+            "model-route:unrelated-process-default".into()
+        }
+
+        fn provider_resource_key_for_requested_model(&self, _: Option<&str>) -> String {
+            "model-route:requested".into()
+        }
+
+        async fn bind_requested_model_attempt(
+            &self,
+            request: &crate::llm::ModelRequestContext,
+            requested: Option<&str>,
+        ) -> Result<ModelAttemptBinding, ModelAttemptBindingError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(ModelAttemptBinding {
+                requested_alias: requested.unwrap().into(),
+                route_id: "bound-route".into(),
+                route_revision: "test-v1".into(),
+                provider_instance_id: "model-route:bound".into(),
+                auth_account_id: "agent-owned-account".into(),
+                physical_model: "bound-physical-model".into(),
+                protocol: "custom".into(),
+                provider_adapter: "direct-client".into(),
+                provider_adapter_version: "test".into(),
+                endpoint: "http://127.0.0.1/synthetic-admission".into(),
+                request_session_id: Some(request.session_id.clone()),
+                capabilities: Vec::new(),
+                model_input_limits: Default::default(),
+            })
+        }
+
+        async fn create_completion(
+            &self,
+            _: Vec<Message>,
+            _: Vec<ToolDefinition>,
+        ) -> Result<crate::llm::Response, DynError> {
+            panic!("rejected admission must never send a Provider request")
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("exact-admission.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    store
+        .create_agent_bundle(
+            NewAgent {
+                id: "admission-agent".into(),
+                title: "Admission Agent".into(),
+                root_context_id: "admission-context".into(),
+            },
+            NewCognitiveContext {
+                id: "admission-context".into(),
+                agent_id: "admission-agent".into(),
+                title: "Admission Context".into(),
+            },
+            NewSession {
+                id: "admission-session".into(),
+                agent_id: "admission-agent".into(),
+                context_id: "admission-context".into(),
+                parent_session_id: None,
+                title: "Admission Session".into(),
+                mount_kind: SessionMountKind::NewBlankContext,
+            },
+        )
+        .await
+        .unwrap();
+    let config = crate::config::OrchestratorConfig::default();
+    let client = Arc::new(AdmissionClient(AtomicUsize::new(0)));
+    let orchestrator = Orchestrator::new_test_with_context_engine(
+        Arc::new(InMemoryEventBus::new()),
+        store.clone() as Arc<dyn EventStore>,
+        None,
+        store.clone() as Arc<dyn crate::memory::ActionGroupStore>,
+        client.clone(),
+        Arc::new(Registry::new()),
+        config.clone(),
+        Arc::new(
+            ContextEngine::new(store.clone() as Arc<dyn EventStore>, config)
+                .with_session_store(store.clone() as Arc<dyn crate::memory::SessionStore>),
+        ),
+        Arc::new(TimerEngine::new(store.clone() as Arc<dyn TimerStore>)),
+        None,
+    )
+    .unwrap();
+    orchestrator.register_session_context("admission-session", "admission-context");
+    let policy = super::EffectiveModelRequestPolicy {
+        model_alias: "requested".into(),
+        reasoning_effort: "provider_default".into(),
+        thread_control_revision: None,
+        session_snapshot: crate::model_selection::SessionEvaluationSnapshot::new(
+            Some("requested"),
+            None,
+            true,
+            true,
+        ),
+    };
+    for (resource, binding_count) in [("model-route:requested", 0), ("model-route:bound", 1)] {
+        orchestrator.provider_circuits.clear();
+        orchestrator.provider_circuits.insert(
+            resource.into(),
+            Arc::new(std::sync::Mutex::new(ProviderCircuitState {
+                phase: ProviderCircuitPhase::Open,
+                consecutive_failures: 3,
+                generation: 1,
+                retry_at: tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+                health_probe_in_flight: false,
+                waiting_contexts: HashSet::new(),
+            })),
+        );
+        let result = orchestrator
+            .request_model_completion_with_policy(
+                "admission-session",
+                "automatic-admission-attempt",
+                super::ModelCompletionInput {
+                    messages: Vec::new(),
+                    tools: Vec::new(),
+                    prompt_measurement: None,
+                    internal_return: None,
+                },
+                &policy,
+            )
+            .await;
+        let error = match result {
+            Err(error) => error,
+            Ok(_) => panic!("automatic work must respect the exact open circuit"),
+        };
+        assert_eq!(
+            error.origin,
+            ModelCompletionErrorOrigin::Provider,
+            "{resource}: {error}"
+        );
+        assert_eq!(
+            error.failure().kind,
+            ModelFailureKind::ServerUnavailable,
+            "{resource}: {error}"
+        );
+        assert!(error.to_string().contains("Provider circuit open"));
+        assert_eq!(client.0.load(Ordering::SeqCst), binding_count);
+        assert_eq!(error.provider_resource_snapshot.as_deref(), Some(resource));
+        assert!(error.model_configuration_snapshot().is_none());
+    }
+}
+
+#[tokio::test]
+async fn provider_restart_recovery_includes_objective_owned_resource_waits() {
+    let tmp = TempDir::new().unwrap();
+    let store = SqliteStore::new(
+        tmp.path()
+            .join("provider-objective-recovery.db")
+            .to_str()
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    store
+        .create_agent_bundle(
+            NewAgent {
+                id: "provider-recovery-agent".to_string(),
+                title: "Provider Recovery Agent".to_string(),
+                root_context_id: "provider-recovery-context".to_string(),
+            },
+            NewCognitiveContext {
+                id: "provider-recovery-context".to_string(),
+                agent_id: "provider-recovery-agent".to_string(),
+                title: "Provider Recovery Context".to_string(),
+            },
+            NewSession {
+                id: "provider-recovery-session".to_string(),
+                agent_id: "provider-recovery-agent".to_string(),
+                context_id: "provider-recovery-context".to_string(),
+                parent_session_id: None,
+                title: "Provider Recovery Session".to_string(),
+                mount_kind: SessionMountKind::NewBlankContext,
+            },
+        )
+        .await
+        .unwrap();
+    let objective = store
+        .create_objective(NewObjective {
+            model_alias: None,
+            reasoning_effort: None,
+            id: "provider-recovery-objective".to_string(),
+            agent_id: "provider-recovery-agent".to_string(),
+            context_id: "provider-recovery-context".to_string(),
+            coordinator_session_id: "provider-recovery-session".to_string(),
+            delivery_session_id: "provider-recovery-session".to_string(),
+            parent_objective_id: None,
+            source_event_id: "provider-recovery-source".to_string(),
+            initiating_principal_id: None,
+            stated_objective: "resume after Provider recovery".to_string(),
+            token_budget: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .update_objective_state(
+                &objective.id,
+                objective.revision,
+                ObjectiveStatus::Active,
+                Some(ObjectiveWaitCondition::ResourceAvailable {
+                    resource: "model-route:test".to_string(),
+                }),
+                Some("Provider unavailable"),
+                None,
+            )
+            .await
+            .unwrap(),
+        ObjectiveMutation::Updated(_)
+    ));
+
+    let contexts = persistent_provider_wait_contexts(&store, "model-route:test")
+        .await
+        .unwrap();
+    assert_eq!(
+        contexts,
+        BTreeSet::from(["provider-recovery-context".to_string()])
+    );
+    assert!(
+        persistent_provider_wait_contexts(&store, "model-route:other")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn reasoning_continuation_rebuilds_durable_restart_state_in_event_order() {
+    let summary = |attempt_id: &str, text: &str| {
+        Event::new(
+            format!("summary-{attempt_id}"),
+            "Model-Provider".to_string(),
+            "runtime_control".to_string(),
+            "runtime/model_reasoning_summary".to_string(),
+            [
+                ("attempt_id".to_string(), json!(attempt_id)),
+                ("text".to_string(), json!(text)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    };
+    let continuation = |attempt_id: &str, count: usize, opaque: &str, model_alias: &str| {
+        Event::new(
+            format!("continuation-{attempt_id}"),
+            "Runtime-Orchestrator".to_string(),
+            "runtime_control".to_string(),
+            "runtime/reasoning_continuation".to_string(),
+            [
+                ("attempt_id".to_string(), json!(attempt_id)),
+                ("continuation_count".to_string(), json!(count)),
+                ("model_alias".to_string(), json!(model_alias)),
+                (
+                    "provider_continuation".to_string(),
+                    json!(ProviderContinuation::OpenaiResponses {
+                        reasoning_items: vec![json!({
+                            "type": "reasoning",
+                            "id": attempt_id,
+                            "encrypted_content": opaque,
+                        })],
+                    }),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    };
+    let events = vec![
+        summary("attempt-0", "segment one"),
+        continuation("attempt-0", 1, "opaque-1", "route-a"),
+        summary("attempt-1", "segment two"),
+        continuation("attempt-1", 2, "opaque-2", "route-a"),
+    ];
+
+    let restored =
+        durable_reasoning_continuation_state_from_events("activation-a", &events).unwrap();
+    assert_eq!(restored.physical_continuations, 2);
+    assert_eq!(restored.continuation_count, 2);
+    assert_eq!(restored.stalled_count, 0);
+    assert_eq!(restored.summaries, ["segment one", "segment two"]);
+    assert_eq!(restored.last_model_alias.as_deref(), Some("route-a"));
+    assert!(restored.provider_continuation_chain_complete);
+    assert_eq!(restored.provider_continuations.len(), 2);
+    assert!(matches!(
+        &restored.provider_continuations[1],
+        ProviderContinuation::OpenaiResponses { reasoning_items }
+            if reasoning_items[0]["encrypted_content"] == "opaque-2"
+    ));
+
+    let switched_events = vec![
+        summary("attempt-0", "segment one"),
+        continuation("attempt-0", 1, "opaque-1", "route-a"),
+        summary("attempt-1", "segment two"),
+        continuation("attempt-1", 2, "opaque-2", "route-b"),
+    ];
+    let switched =
+        durable_reasoning_continuation_state_from_events("activation-a", &switched_events).unwrap();
+    assert!(!switched.provider_continuation_chain_complete);
+    assert!(switched.provider_continuations.is_empty());
+    assert_eq!(switched.summaries, ["segment one", "segment two"]);
+}
+
+#[test]
+fn reasoning_continuation_restart_restores_only_latest_maintenance_generation() {
+    let event = |topic: &str, id: &str, attempt_id: &str, count: Option<usize>| {
+        let mut payload = serde_json::Map::from_iter([
+            ("attempt_id".to_string(), json!(attempt_id)),
+            ("text".to_string(), json!(id)),
+        ]);
+        if let Some(count) = count {
+            payload.insert("continuation_count".to_string(), json!(count));
+        }
+        Event::new(
+            id.to_string(),
+            "Runtime".to_string(),
+            "runtime_control".to_string(),
+            topic.to_string(),
+            payload,
+        )
+    };
+    let events = vec![
+        event(
+            "runtime/model_reasoning_summary",
+            "old-summary",
+            "attempt-0",
+            None,
+        ),
+        event(
+            "runtime/reasoning_continuation",
+            "old-continuation",
+            "attempt-0",
+            Some(1),
+        ),
+        event(
+            "runtime/model_reasoning_summary",
+            "new-summary",
+            "attempt-1",
+            None,
+        ),
+        event(
+            "runtime/reasoning_continuation",
+            "new-continuation",
+            "attempt-1",
+            Some(1),
+        ),
+    ];
+
+    let restored =
+        durable_reasoning_continuation_state_from_events("activation-a", &events).unwrap();
+    assert_eq!(restored.physical_continuations, 2);
+    assert_eq!(restored.continuation_count, 1);
+    assert_eq!(restored.summaries, ["new-summary"]);
+}
+
+#[test]
+fn chat_output_limit_checkpoint_restores_private_progress_and_public_prefix() {
+    let checkpoint = |index: usize, reasoning: &str, text: &str| {
+        Event::new(
+        format!("chat-checkpoint-{index}"), "Runtime".into(), "runtime_control".into(),
+        "runtime/reasoning_continuation".into(),
+        json!({"attempt_id":format!("chat-attempt-{index}"),"continuation_count":index + 1,"model_alias":"chat-model","partial_text":text,"provider_continuation":ProviderContinuation::OpenaiChat { reasoning_content: reasoning.into() }}).as_object().unwrap().clone(),
+    )
+    };
+    let events = [
+        checkpoint(0, "private one", "public "),
+        checkpoint(1, "private two", "prefix"),
+    ];
+    let restored =
+        super::durable_reasoning_continuation_state_from_events("chat", &events).unwrap();
+    assert_eq!(restored.public_text, "public prefix");
+    assert_eq!(restored.physical_continuations, 2);
+    assert_eq!(restored.stalled_count, 0);
+    let mut messages = Vec::new();
+    super::append_reasoning_continuation_input(
+        &mut messages,
+        &restored.provider_continuations,
+        restored.provider_continuation_chain_complete,
+        &restored.summaries,
+        &restored.public_text,
+    )
+    .unwrap();
+    let assistants = messages
+        .iter()
+        .filter(|message| message.role == "assistant")
+        .collect::<Vec<_>>();
+    assert_eq!(assistants.len(), 2);
+    assert_eq!(assistants[0].content, "");
+    assert_eq!(assistants[1].content, "public prefix");
+    assert!(assistants
+        .iter()
+        .all(|message| message.tool_calls.is_none()));
+    assert!(!messages
+        .iter()
+        .filter(|message| message.role == "user")
+        .any(|message| message.content.contains("private one")
+            || message.content.contains("private two")));
+    let repeated = [
+        checkpoint(0, "same progress", ""),
+        checkpoint(1, "same progress", ""),
+        checkpoint(2, "same progress", ""),
+    ];
+    let stalled =
+        super::durable_reasoning_continuation_state_from_events("chat", &repeated).unwrap();
+    assert_eq!(
+        stalled.stalled_count, 2,
+        "opaque-only progress must not bypass the stalled-continuation fuse"
+    );
+}
+
+#[test]
+fn output_limit_checkpoint_restores_text_or_a_bounded_empty_boundary() {
+    let checkpoint = |index: usize, text: &str| {
+        Event::new(
+        format!("length-{index}"), "Runtime".into(), "runtime_control".into(),
+        "runtime/reasoning_continuation".into(),
+        json!({"attempt_id":format!("length-attempt-{index}"),"continuation_count":index + 1,"model_alias":"chat-model","partial_text":text,"provider_boundary_kind":"output_limit"}).as_object().unwrap().clone(),
+    )
+    };
+    let restored = super::durable_reasoning_continuation_state_from_events(
+        "body",
+        &[checkpoint(0, "saved "), checkpoint(1, "prefix")],
+    )
+    .unwrap();
+    assert_eq!(restored.public_text, "saved prefix");
+    assert_eq!(restored.physical_continuations, 2);
+    let mut messages = Vec::new();
+    super::append_reasoning_continuation_input(
+        &mut messages,
+        &[],
+        false,
+        &[],
+        &restored.public_text,
+    )
+    .unwrap();
+    assert_eq!(messages[0].role, "assistant");
+    assert_eq!(messages[0].content, "saved prefix");
+    let empty = super::durable_reasoning_continuation_state_from_events(
+        "empty",
+        &[checkpoint(0, ""), checkpoint(1, ""), checkpoint(2, "")],
+    )
+    .unwrap();
+    assert_eq!(empty.stalled_count, 2);
+    assert_eq!(empty.physical_continuations, 3);
+    let mut invalid = checkpoint(0, "");
+    invalid.payload.remove("provider_boundary_kind");
+    assert!(
+        super::durable_reasoning_continuation_state_from_events("invalid", &[invalid]).is_err(),
+        "missing progress must have an explicit typed output-limit boundary"
+    );
+}
+
+#[tokio::test]
+async fn dropped_dialogue_lease_releases_gate_after_failed_or_cancelled_attempt() {
+    let gate = Arc::new(DialogueThreadGate::default());
+    gate.acquire("turn-a").await;
+    let lease = DialogueThreadLease::new(Arc::clone(&gate), "turn-a");
+    drop(lease);
+
+    let acquired = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        gate.acquire("turn-b").await;
+    })
+    .await;
+    assert!(
+        acquired.is_ok(),
+        "dropped attempt must not strand the Session dialogue gate"
+    );
+    assert!(gate.release("turn-b"));
+}
+
+#[tokio::test]
+async fn retained_dialogue_lease_keeps_gate_for_context_maintenance_continuation() {
+    let gate = Arc::new(DialogueThreadGate::default());
+    gate.acquire("turn-a").await;
+    let mut lease = DialogueThreadLease::new(Arc::clone(&gate), "turn-a");
+    lease.retain_for_continuation();
+    drop(lease);
+
+    assert!(gate.owns("turn-a").await);
+    assert!(gate.release("turn-a"));
+}
+
+#[tokio::test]
+async fn interrupted_maintenance_handoff_releases_only_its_retained_lane() {
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("handoff.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let config = crate::config::OrchestratorConfig::default();
+    let context_engine = Arc::new(
+        ContextEngine::new(Arc::clone(&store) as Arc<dyn EventStore>, config.clone())
+            .with_session_store(Arc::clone(&store) as Arc<dyn crate::memory::SessionStore>),
+    );
+    let orchestrator = Orchestrator::new_test_with_context_engine(
+        Arc::new(InMemoryEventBus::new()),
+        Arc::clone(&store) as Arc<dyn EventStore>,
+        None,
+        Arc::clone(&store) as Arc<dyn crate::memory::ActionGroupStore>,
+        Arc::new(NeverCalledClient),
+        Arc::new(Registry::new()),
+        config,
+        context_engine,
+        Arc::new(TimerEngine::new(Arc::clone(&store) as Arc<dyn TimerStore>)),
+        None,
+    )
+    .unwrap();
+    let gate = orchestrator.dialogue_thread_gate("session-handoff");
+    gate.acquire("turn-a").await;
+    let mut lease = DialogueThreadLease::new(Arc::clone(&gate), "turn-a");
+    lease.retain_for_continuation();
+    drop(lease);
+    let interrupted = crate::memory::InterruptedDialogueTurn {
+        activation_id: "completed-maintenance".into(),
+        root_turn_id: "turn-a".into(),
+        thread_id: "thread-a".into(),
+    };
+    orchestrator.notify_dialogue_interruption("session-handoff", &interrupted);
+    tokio::time::timeout(std::time::Duration::from_secs(1), gate.acquire("turn-b"))
+        .await
+        .expect("an interrupted handoff has no live future to release its retained lane");
+    orchestrator.notify_dialogue_interruption("session-handoff", &interrupted);
+    assert!(
+        gate.owns("turn-b").await,
+        "a stale notification cannot release the replacement lane"
+    );
+}
+
+#[test]
+fn retired_tool_outputs_are_removed_with_their_assistant_calls() {
+    let call = |id: &str, name: &str| ToolCall {
+        id: id.to_string(),
+        r#type: "function".to_string(),
+        function: FunctionCall {
+            name: name.to_string(),
+            arguments: "{}".to_string(),
+        },
+    };
+    let output = |id: &str| {
+        Event::new(
+            id.to_string(),
+            "System-Executor".to_string(),
+            TYPE_TOOL_OUTPUT.to_string(),
+            "chat/tool_output".to_string(),
+            Default::default(),
+        )
+    };
+    let outputs = HashMap::from([
+        (
+            ("attempt-1".to_string(), "call-retired".to_string()),
+            output("output-retired"),
+        ),
+        (
+            ("attempt-1".to_string(), "call-active".to_string()),
+            output("output-active"),
+        ),
+    ]);
+    let retired = BTreeSet::from(["output-retired".to_string()]);
+
+    let retained = retain_pending_continuation_calls(
+        "attempt-1",
+        vec![call("call-retired", "read"), call("call-active", "read")],
+        &outputs,
+        &retired,
+    );
+
+    assert_eq!(retained, vec![call("call-active", "read")]);
+}
+
+#[test]
+fn committed_context_transactions_are_not_added_to_provider_continuation() {
+    let call = ToolCall {
+        id: "context-call".to_string(),
+        r#type: "function".to_string(),
+        function: FunctionCall {
+            name: "context_tx".to_string(),
+            arguments: r#"{"transaction":"(context-tx ...)"}"#.to_string(),
+        },
+    };
+    let output = Event::new(
+        "context-output".to_string(),
+        "System-Executor".to_string(),
+        TYPE_TOOL_OUTPUT.to_string(),
+        "chat/tool_output".to_string(),
+        serde_json::Map::from_iter([
+            ("tool_name".to_string(), json!("context_tx")),
+            ("text".to_string(), json!(r#"{"status":"committed"}"#)),
+        ]),
+    );
+    let outputs = HashMap::from([(("attempt-1".to_string(), call.id.clone()), output)]);
+
+    let retained =
+        retain_pending_continuation_calls("attempt-1", vec![call], &outputs, &BTreeSet::new());
+
+    assert!(retained.is_empty());
+}
+
+#[test]
+fn receipt_delta_cache_fences_scope_generation_and_retired_source_but_keeps_off_seed_bytes() {
+    let scope = response_annotations::ExecutionScope {
+        execution_id: "real-thread".into(),
+        generation: 1,
+    };
+    let legacy = "sha256:legacy".to_string();
+    let owner = json!({"agent_id":"a","context_id":"c","session_id":"s","root_turn_id":"r","initiating_principal_id":null});
+    assert_eq!(
+        receipt_cache_contract_digest(
+            legacy.clone(),
+            ResponseAnnotationProtocol::Off,
+            &scope,
+            &owner
+        ),
+        legacy
+    );
+    let enabled = receipt_cache_contract_digest(
+        legacy.clone(),
+        ResponseAnnotationProtocol::On,
+        &scope,
+        &owner,
+    );
+    assert_ne!(enabled, legacy);
+    assert_eq!(
+        enabled,
+        receipt_cache_contract_digest(
+            legacy.clone(),
+            ResponseAnnotationProtocol::On,
+            &scope,
+            &owner
+        )
+    );
+    assert_ne!(
+        enabled,
+        receipt_cache_contract_digest(
+            legacy.clone(),
+            ResponseAnnotationProtocol::On,
+            &response_annotations::ExecutionScope {
+                generation: 2,
+                ..scope.clone()
+            },
+            &owner
+        )
+    );
+    assert_ne!(
+        enabled,
+        receipt_cache_contract_digest(
+            legacy.clone(),
+            ResponseAnnotationProtocol::On,
+            &response_annotations::ExecutionScope {
+                execution_id: "foreign-thread".into(),
+                ..scope.clone()
+            },
+            &owner
+        )
+    );
+    for field in [
+        "agent_id",
+        "context_id",
+        "session_id",
+        "root_turn_id",
+        "initiating_principal_id",
+    ] {
+        let mut changed = owner.clone();
+        changed[field] = json!("new-real-owner-binding");
+        assert_ne!(
+            enabled,
+            receipt_cache_contract_digest(
+                legacy.clone(),
+                ResponseAnnotationProtocol::On,
+                &scope,
+                &changed
+            )
+        );
+        assert_eq!(
+            legacy,
+            receipt_cache_contract_digest(
+                legacy.clone(),
+                ResponseAnnotationProtocol::Off,
+                &scope,
+                &changed
+            )
+        );
+    }
+    let plain = PromptCacheStructuredDelta {
+        source_sequence: 9,
+        observation_id: "output".into(),
+        source_observation_id: None,
+        text: "old-delta".into(),
+    };
+    assert_eq!(
+        serde_json::to_vec(&plain).unwrap(),
+        br#"{"source_sequence":9,"observation_id":"output","text":"old-delta"}"#
+    );
+    let source = receipt_delta_test_observation("actual-source", 8);
+    let output = receipt_delta_test_observation("output", 9);
+    let seed = PromptCacheTransportSeed {
+        version: PROMPT_CACHE_TRANSPORT_SEED_VERSION,
+        contract_digest: enabled,
+        context_message: Message {
+            role: "user".into(),
+            content: "old-context".into(),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+        },
+        context_observation_ids: BTreeSet::from([source.id.clone()]),
+        initial_deltas: vec![PromptCacheStructuredDelta {
+            source_observation_id: Some(source.id.clone()),
+            ..plain
+        }],
+    };
+    assert!(receipt_cache_seed_sources_visible(
+        &seed,
+        &[source.clone(), output.clone()]
+    ));
+    assert!(!receipt_cache_seed_sources_visible(
+        &seed,
+        std::slice::from_ref(&output)
+    ));
+    assert!(seed.initial_deltas[0].text.contains("old-delta"));
+    assert_eq!(output.preview, "KEEP_REAL_OUTPUT");
+}
+
+#[test]
+fn receipt_delta_uses_same_canonical_source_receipt_and_absent_source_falls_back_without_rewriting_output(
+) {
+    let source_event = Event::new(
+        "actual-source".into(),
+        "Agent-Morphz".into(),
+        TYPE_AGENT_CALL.into(),
+        "chat/assistant_call".into(),
+        json!({"attempt_id":"actual-activation","text":"stage"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    let call = crate::llm::ToolCall {
+        id: "actual-call-id".into(),
+        r#type: "function".into(),
+        function: crate::llm::FunctionCall {
+            name: "read".into(),
+            arguments: r#"{"path":"safe"}"#.into(),
+        },
+    };
+    let output = receipt_delta_test_observation("actual-output", 9);
+    let mut source = receipt_delta_test_observation("actual-source", 8);
+    let receipt = response_annotations::AnnotationReceipt {
+        protocol: ResponseAnnotationProtocol::On,
+        source_event_id: Some(source.id.clone()),
+        source_sequence: Some(8),
+        scope: Some(response_annotations::ExecutionScope {
+            execution_id: "real-thread".into(),
+            generation: 1,
+        }),
+        activation_id: Some("actual-activation".into()),
+        model_attempt_id: Some("actual-model".into()),
+        state: response_annotations::ReceiptState::Accepted,
+        accepted: vec![response_annotations::AcceptedFieldReceipt {
+            kind: AnnotationKind::Intent,
+            call_id: Some(call.id.clone()),
+            observation_ref: None,
+        }],
+        diagnostic_count: Some(0),
+        omitted_diagnostics: Some(0),
+        truncated: false,
+    };
+    source.response_annotation_receipt = Some(receipt.clone());
+    let delta = prompt_cache_structured_delta(
+        &source_event,
+        &call,
+        &output,
+        Some(&source),
+        ResponseAnnotationProtocol::On,
+    )
+    .unwrap();
+    assert_eq!(
+        delta.source_observation_id.as_deref(),
+        Some("actual-source")
+    );
+    assert!(delta.text.contains(&receipt.expression().to_string()));
+    assert!(delta.text.contains("KEEP_REAL_OUTPUT"));
+    assert_eq!(delta.text.matches("response-annotation-receipt").count(), 1);
+    assert!(prompt_cache_structured_delta(
+        &source_event,
+        &call,
+        &output,
+        None,
+        ResponseAnnotationProtocol::On
+    )
+    .is_none());
+    let off = prompt_cache_structured_delta(
+        &source_event,
+        &call,
+        &output,
+        Some(&source),
+        ResponseAnnotationProtocol::Off,
+    )
+    .unwrap();
+    let old_off = prompt_cache_structured_delta(
+        &source_event,
+        &call,
+        &output,
+        None,
+        ResponseAnnotationProtocol::Off,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&off).unwrap(),
+        serde_json::to_vec(&old_off).unwrap()
+    );
+    assert!(!off.text.contains("response-annotation-receipt"));
+    assert!(off.text.contains("KEEP_REAL_OUTPUT"));
+}
+
+#[test]
+fn receipt_delta_measurement_is_an_adoption_gate_not_only_accounting() {
+    let pressure = ContextPressure {
+        level: "notice".into(),
+        estimated_tokens: 900,
+        token_source: "test".into(),
+        token_accuracy: "exact".into(),
+        token_scope: "full-work-prompt".into(),
+        token_model: Some("m".into()),
+        soft_limit: 1_000,
+        hard_limit: 2_000,
+        maintenance_reserve: 200,
+        active_frames: 0,
+        active_observations: 0,
+    };
+    let base = PromptTokenCount {
+        tokens: 900,
+        source: "counter".into(),
+        model: "m".into(),
+        accuracy: PromptTokenAccuracy::Exact,
+        base_estimate_tokens: 900,
+        calibration_key: Some(10),
+        calibration_shape: Some(7),
+    };
+    assert!(receipt_delta_candidate_measurement(None, base.clone(), &pressure).is_none());
+    let same_bucket = PromptTokenCount {
+        tokens: 999,
+        base_estimate_tokens: 999,
+        calibration_key: Some(11),
+        ..base.clone()
+    };
+    assert_eq!(
+        receipt_delta_candidate_measurement(Some(&base), same_bucket, &pressure)
+            .unwrap()
+            .calibration_key,
+        Some(11)
+    );
+    assert!(receipt_delta_candidate_measurement(
+        Some(&base),
+        PromptTokenCount {
+            tokens: 1_000,
+            ..base.clone()
+        },
+        &pressure
+    )
+    .is_none());
+    assert!(receipt_delta_candidate_measurement(
+        Some(&base),
+        PromptTokenCount {
+            tokens: 1_800,
+            ..base.clone()
+        },
+        &pressure
+    )
+    .is_none());
+    for candidate in [
+        PromptTokenCount {
+            model: "other".into(),
+            ..base.clone()
+        },
+        PromptTokenCount {
+            source: "other".into(),
+            ..base.clone()
+        },
+        PromptTokenCount {
+            calibration_shape: Some(8),
+            ..base.clone()
+        },
+        PromptTokenCount {
+            accuracy: PromptTokenAccuracy::HeuristicEstimate,
+            ..base.clone()
+        },
+    ] {
+        assert!(receipt_delta_candidate_measurement(Some(&base), candidate, &pressure).is_none());
+    }
+    let calibrated = PromptTokenCount {
+        tokens: 900,
+        base_estimate_tokens: 800,
+        source: "counter+durable-usage-anchor".into(),
+        accuracy: PromptTokenAccuracy::UsageCalibratedEstimate,
+        ..base.clone()
+    };
+    let local = PromptTokenCount {
+        tokens: 850,
+        base_estimate_tokens: 850,
+        source: "counter".into(),
+        accuracy: PromptTokenAccuracy::LocalTokenizerEstimate,
+        calibration_key: Some(12),
+        ..base.clone()
+    };
+    let accepted =
+        receipt_delta_candidate_measurement(Some(&calibrated), local, &pressure).unwrap();
+    assert_eq!(accepted.tokens, 950);
+    assert_eq!(
+        accepted.accuracy,
+        PromptTokenAccuracy::UsageCalibratedEstimate
+    );
+    assert_eq!(accepted.calibration_key, Some(12));
+    let crosses_after_calibration = PromptTokenCount {
+        tokens: 900,
+        base_estimate_tokens: 900,
+        source: "counter".into(),
+        accuracy: PromptTokenAccuracy::LocalTokenizerEstimate,
+        ..base
+    };
+    assert!(receipt_delta_candidate_measurement(
+        Some(&calibrated),
+        crosses_after_calibration,
+        &pressure
+    )
+    .is_none());
+}
+
+#[test]
+fn prompt_cache_transport_seed_round_trip_is_one_user_message_with_structured_blocks() {
+    let context = segmented_text_message(
+        "user",
+        SegmentedModelText {
+            parts: vec![
+                ModelTextPart {
+                    text: "stable context".to_string(),
+                    cache_boundary_after: true,
+                    cache_boundary_candidate_after: true,
+                },
+                ModelTextPart {
+                    text: " dynamic tail".to_string(),
+                    cache_boundary_after: false,
+                    cache_boundary_candidate_after: false,
+                },
+            ],
+            prompt_cache_key: Some("context-key".to_string()),
+        },
+    )
+    .unwrap();
+    let delta = PromptCacheStructuredDelta {
+        source_observation_id: None,
+        source_sequence: 9,
+        observation_id: "output-9".to_string(),
+        text: "(context-delta (protocol (version 1)) (inbox-append (observation (ref @e9))))"
+            .to_string(),
+    };
+
+    let seed = prompt_cache_transport_seed(
+        "sha256:contract".to_string(),
+        &context,
+        BTreeSet::from(["seed-output".to_string()]),
+        vec![delta.clone()],
+    );
+    let restored =
+        structured_context_delta_message(&seed.context_message, &seed.initial_deltas).unwrap();
+    let restored_parts = segmented_model_text(&restored).unwrap();
+
+    assert_eq!(restored.role, "user");
+    assert_eq!(restored_parts.parts.len(), 2);
+    assert_eq!(
+        restored_parts.parts[0].text,
+        model_visible_message_text(&context),
+    );
+    assert_eq!(restored_parts.parts[1].text, format!("\n{}", delta.text));
+    assert_eq!(
+        restored_parts.prompt_cache_key.as_deref(),
+        Some("context-key")
+    );
+    assert_eq!(
+        seed.context_observation_ids,
+        BTreeSet::from(["seed-output".to_string()])
+    );
+}
+
+#[test]
+fn prompt_cache_transport_contract_digest_covers_every_wire_contract_dimension() {
+    let system = Message {
+        role: "system".to_string(),
+        content: "system contract".to_string(),
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+    };
+    let tools = vec![ToolDefinition {
+        name: "read".to_string(),
+        description: "Read a file".to_string(),
+        parameters: json!({"type": "object"}),
+    }];
+    let base =
+        prompt_cache_transport_contract_digest("gpt-5.6-sol", "high", "execution", &system, &tools);
+    let changed_system = Message {
+        content: "changed system contract".to_string(),
+        ..system.clone()
+    };
+    let changed_tools = vec![ToolDefinition {
+        name: "write".to_string(),
+        ..tools[0].clone()
+    }];
+
+    assert_ne!(
+        base,
+        prompt_cache_transport_contract_digest(
+            "gpt-5.6-terra",
+            "high",
+            "execution",
+            &system,
+            &tools,
+        )
+    );
+    assert_ne!(
+        base,
+        prompt_cache_transport_contract_digest(
+            "gpt-5.6-sol",
+            "medium",
+            "execution",
+            &system,
+            &tools,
+        )
+    );
+    assert_ne!(
+        base,
+        prompt_cache_transport_contract_digest("gpt-5.6-sol", "high", "dialogue", &system, &tools,)
+    );
+    assert_ne!(
+        base,
+        prompt_cache_transport_contract_digest(
+            "gpt-5.6-sol",
+            "high",
+            "execution",
+            &changed_system,
+            &tools,
+        )
+    );
+    assert_ne!(
+        base,
+        prompt_cache_transport_contract_digest(
+            "gpt-5.6-sol",
+            "high",
+            "execution",
+            &system,
+            &changed_tools,
+        )
+    );
+}
+
+#[test]
+fn custom_cache_contract_preserves_empty_and_fences_versions_compiler_and_private_scope() {
+    use crate::context::*;
+    use sha2::{Digest, Sha256};
+    let system = Message {
+        role: "system".into(),
+        content: "unchanged system".into(),
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+    };
+    let baseline =
+        super::prompt_cache_transport_contract_digest("m", "low", "execution", &system, &[]);
+    assert_eq!(
+        super::prompt_cache_transport_contract_digest_with_custom(
+            "m",
+            "low",
+            "execution",
+            &system,
+            &[],
+            None
+        ),
+        baseline
+    );
+    let mut manifest = ThreadCustomManifest {
+        thread_id: "t".into(),
+        agent_id: "a".into(),
+        initiating_principal_id: Some("human-a".into()),
+        manifest_hash: manifest_hash(&[]),
+        compiler_hash: compiler_hash(),
+        bound_at: Utc::now(),
+        entries: vec![],
+    };
+    assert_eq!(
+        super::prompt_cache_transport_contract_digest_with_custom(
+            "m",
+            "low",
+            "execution",
+            &system,
+            &[],
+            Some(&manifest)
+        ),
+        baseline
+    );
+    let command = PutCustomCommand {
+        command_id: "c".into(),
+        expected_revision: 0,
+        key: CustomKey {
+            agent_id: "a".into(),
+            namespace: "example.profile".into(),
+            principal_scope: Some("human-a".into()),
+        },
+        schema_tag: "profile/v1".into(),
+        body_sexpr: "(profile name)".into(),
+        authoring_state_sexpr: None,
+        enabled: true,
+    };
+    let (canonical_sexpr, content_hash, _) = prepare_command(&command, "host").unwrap();
+    manifest.entries.push(Custom {
+        entry_id: stable_entry_id(&command.key),
+        key: command.key,
+        revision: 1,
+        schema_tag: command.schema_tag,
+        canonical_sexpr,
+        canonical_authoring_state: None,
+        canonical_format_version: CUSTOM_FORMAT_VERSION,
+        content_hash,
+        enabled: true,
+        created_by: "host".into(),
+        created_at: Utc::now(),
+    });
+    manifest.manifest_hash = manifest_hash(&manifest.entries);
+    // Frozen pre-rename bindings preserve the original cache contract,
+    // compiler rule and model-facing node, not merely equivalent meaning.
+    let mut historical = manifest.clone();
+    historical.compiler_hash = legacy_compiler_hash();
+    historical.manifest_hash = legacy_manifest_hash(&historical.entries);
+    let expected_legacy_payload = serde_json::to_vec(&json!({
+        "base": baseline,
+        "rom_manifest": historical.manifest_hash,
+        "rom_compiler": historical.compiler_hash,
+        "rom_versions": historical.entries.iter().map(|e| (&e.entry_id,e.revision,&e.content_hash)).collect::<Vec<_>>(),
+    })).unwrap();
+    assert_eq!(
+        super::prompt_cache_transport_contract_digest_with_custom(
+            "m",
+            "low",
+            "execution",
+            &system,
+            &[],
+            Some(&historical)
+        ),
+        format!("sha256:{:x}", Sha256::digest(expected_legacy_payload)),
+    );
+    assert_eq!(
+        historical.system_rule().unwrap(),
+        crate::context::custom::LEGACY_ROM_SYSTEM_RULE
+    );
+    assert!(historical
+        .context_custom()
+        .unwrap()
+        .unwrap()
+        .to_string()
+        .starts_with("(agent-rom "));
+    assert!(manifest
+        .context_custom()
+        .unwrap()
+        .unwrap()
+        .to_string()
+        .starts_with("(custom "));
+    let with_rom = super::prompt_cache_transport_contract_digest_with_custom(
+        "m",
+        "low",
+        "execution",
+        &system,
+        &[],
+        Some(&manifest),
+    );
+    assert_ne!(with_rom, baseline);
+    manifest.entries[0].canonical_authoring_state =
+        Some("(editor (custom DO_NOT_INCLUDE_IN_CACHE_CONTRACT))".into());
+    assert_eq!(manifest.manifest_hash, manifest_hash(&manifest.entries));
+    assert_eq!(
+        with_rom,
+        super::prompt_cache_transport_contract_digest_with_custom(
+            "m",
+            "low",
+            "execution",
+            &system,
+            &[],
+            Some(&manifest),
+        ),
+        "Editor metadata does not change the execution contract for an exact bound version"
+    );
+    let old = manifest.clone();
+    manifest.entries[0].revision = 2;
+    manifest.manifest_hash = manifest_hash(&manifest.entries);
+    assert_ne!(
+        with_rom,
+        super::prompt_cache_transport_contract_digest_with_custom(
+            "m",
+            "low",
+            "execution",
+            &system,
+            &[],
+            Some(&manifest)
+        ),
+        "Even unchanged bytes under a new exact version need a new transport fence"
+    );
+    manifest = old.clone();
+    manifest.compiler_hash = "different-compiler".into();
+    assert_ne!(
+        with_rom,
+        super::prompt_cache_transport_contract_digest_with_custom(
+            "m",
+            "low",
+            "execution",
+            &system,
+            &[],
+            Some(&manifest)
+        )
+    );
+    manifest = old;
+    manifest.entries[0].key.principal_scope = Some("human-b".into());
+    manifest.manifest_hash = manifest_hash(&manifest.entries);
+    assert_ne!(
+        with_rom,
+        super::prompt_cache_transport_contract_digest_with_custom(
+            "m",
+            "low",
+            "execution",
+            &system,
+            &[],
+            Some(&manifest)
+        )
+    );
+}
+
+#[test]
+fn prompt_cache_transport_rebases_for_context_commit_but_not_delta_retirement() {
+    let mut committed = Event::new(
+        "context-output".to_string(),
+        "System-Executor".to_string(),
+        TYPE_TOOL_OUTPUT.to_string(),
+        "chat/tool_output".to_string(),
+        serde_json::Map::from_iter([
+            ("tool_name".to_string(), json!("context_tx")),
+            ("text".to_string(), json!(r#"{"status":"committed"}"#)),
+        ]),
+    );
+    committed.sequence = Some(4);
+    let mut retired = Event::new(
+        "retired-output".to_string(),
+        "System-Executor".to_string(),
+        TYPE_TOOL_OUTPUT.to_string(),
+        "chat/tool_output".to_string(),
+        Default::default(),
+    );
+    retired.sequence = Some(7);
+    let events = vec![committed, retired];
+
+    assert_eq!(
+        prompt_cache_transport_context_commit_after_sequence(&events),
+        4
+    );
+    let context = segmented_text_message(
+        "user",
+        SegmentedModelText {
+            parts: vec![ModelTextPart {
+                text: "(context (inbox (observation (ref @e1))))".to_string(),
+                cache_boundary_after: true,
+                cache_boundary_candidate_after: true,
+            }],
+            prompt_cache_key: Some("retire-test".to_string()),
+        },
+    )
+    .unwrap();
+    let seed = prompt_cache_transport_seed(
+        "sha256:contract".to_string(),
+        &context,
+        BTreeSet::from(["seed-output".to_string()]),
+        vec![PromptCacheStructuredDelta {
+            source_observation_id: None,
+            source_sequence: 7,
+            observation_id: "retired-output".to_string(),
+            text: "(context-delta (inbox-append (observation (ref @e7))))".to_string(),
+        }],
+    );
+    let retire_delta = BTreeSet::from(["retired-output".to_string()]);
+    assert!(!prompt_cache_seed_requires_rebase(&seed, &retire_delta));
+    assert!(active_prompt_cache_seed_deltas(&seed, &retire_delta).is_empty());
+
+    let retire_seed = BTreeSet::from(["seed-output".to_string()]);
+    assert!(prompt_cache_seed_requires_rebase(&seed, &retire_seed));
+}
+
+#[test]
+fn durable_usage_anchor_applies_signed_local_prompt_delta() {
+    assert_eq!(apply_prompt_estimate_delta(1_000, 1_150, 900), 1_250);
+    assert_eq!(apply_prompt_estimate_delta(1_000, 700, 900), 800);
+    assert_eq!(apply_prompt_estimate_delta(100, 0, 500), 0);
+}
+
+#[test]
+fn shared_activation_recovery_respects_live_worker_leases() {
+    let now = chrono::Utc::now();
+    let activation = |status, lease_expires_at| ThreadActivationRecord {
+        id: "activation".to_string(),
+        revision: 1,
+        generation: 0,
+        agent_id: "agent".to_string(),
+        context_id: "context".to_string(),
+        session_id: "session".to_string(),
+        initiating_principal_id: None,
+        trigger_event_id: "trigger".to_string(),
+        trigger_sequence: 1,
+        trigger_kind: "chat/user_message".to_string(),
+        parent_activation_id: None,
+        root_turn_id: "root".to_string(),
+        model_alias: None,
+        reasoning_effort: None,
+        context_snapshot_version: None,
+        status,
+        claimed_by: Some("runtime:999".to_string()),
+        lease_expires_at,
+        dialogue_lane_released_at: None,
+        created_at: now,
+        updated_at: now,
+    };
+    let queued = activation(ThreadActivationStatus::Queued, None);
+    let live = activation(
+        ThreadActivationStatus::Running,
+        Some(now + chrono::Duration::seconds(30)),
+    );
+    let expired = activation(
+        ThreadActivationStatus::Running,
+        Some(now - chrono::Duration::seconds(1)),
+    );
+    assert!(!recovery_owns_activation(
+        WorkerCoordinationMode::SharedLeases,
+        &queued,
+        now
+    ));
+    assert!(!recovery_owns_activation(
+        WorkerCoordinationMode::SharedLeases,
+        &live,
+        now
+    ));
+    assert!(recovery_owns_activation(
+        WorkerCoordinationMode::SharedLeases,
+        &expired,
+        now
+    ));
+    assert!(recovery_owns_activation(
+        WorkerCoordinationMode::ExclusiveProcess,
+        &queued,
+        now
+    ));
+
+    let stale_same_host = ThreadActivationRecord {
+        claimed_by: Some(format!("runtime:{}:stale-instance", std::process::id())),
+        ..live.clone()
+    };
+    assert!(
+        !recovery_owns_activation(
+            WorkerCoordinationMode::SharedHostLeases,
+            &stale_same_host,
+            now
+        ),
+        "another Runtime instance under the same PID may still be alive"
+    );
+    assert!(!recovery_owns_activation(
+        WorkerCoordinationMode::SharedLeases,
+        &stale_same_host,
+        now
+    ));
+
+    let current_same_host = ThreadActivationRecord {
+        claimed_by: Some(new_runtime_claimant_id()),
+        ..live
+    };
+    assert!(!recovery_owns_activation(
+        WorkerCoordinationMode::SharedHostLeases,
+        &current_same_host,
+        now
+    ));
+}
+
+#[test]
+fn runtime_claimants_are_unique_inside_one_process() {
+    let first = new_runtime_claimant_id();
+    let second = new_runtime_claimant_id();
+    assert_ne!(first, second);
+    assert!(first.starts_with(&format!("runtime:{}:", std::process::id())));
+    assert!(second.starts_with(&format!("runtime:{}:", std::process::id())));
+}
+
+#[test]
+fn evaluation_outcome_publications_keep_success_and_later_failure_distinct() {
+    for kind in ["reply", "no_reply", "thread_result"] {
+        let make = |text: &str| {
+            let payload = serde_json::Map::from_iter([
+                ("session_id".into(), json!("same-session")),
+                ("attempt_id".into(), json!("same-attempt")),
+                ("text".into(), json!(text)),
+            ]);
+            Event::new(
+                super::new_publication_event_id(kind).unwrap(),
+                "Agent-Morphz".into(),
+                crate::event::TYPE_AGENT_CALL.into(),
+                "runtime/outcome_fixture".into(),
+                payload,
+            )
+        };
+        let original = make("committed result");
+        let later_notice = make("post-commit dispatch failed");
+        assert_ne!(
+            original.id, later_notice.id,
+            "a later failure must not masquerade as replay of the successful Event"
+        );
+        assert!(original.id.starts_with(&format!("{kind}_")));
+        assert!(original.id.len() <= 64);
+    }
+}
+
+#[tokio::test]
+async fn provider_recovery_publications_keep_identical_probe_metadata_distinct() {
+    use base64::Engine as _;
+
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("provider-publications.db");
+    let store = Arc::new(SqliteStore::new(path.to_str().unwrap()).await.unwrap());
+    let bus = Arc::new(InMemoryEventBus::new());
+    let sink = Arc::clone(&store);
+    bus.subscribe_durable(
+        "runtime/resource_available".into(),
+        Arc::new(move |event| {
+            let sink = Arc::clone(&sink);
+            Box::pin(async move { sink.append(event).await.map(|_| ()) })
+        }),
+    );
+    let barrier = Arc::new(Barrier::new(65));
+    let mut publishers = Vec::new();
+    for _ in 0..64 {
+        let bus = Arc::clone(&bus);
+        let barrier = Arc::clone(&barrier);
+        publishers.push(tokio::spawn(async move {
+            barrier.wait().await;
+            super::publish_provider_probe_available(
+                &bus,
+                "model-route:shared",
+                0,
+                None,
+                "health_probe_succeeded",
+                vec!["context-a".into(), "context-b".into()],
+            )
+            .await;
+        }));
+    }
+    barrier.wait().await;
+    for publisher in publishers {
+        publisher.await.unwrap();
+    }
+    let events = store
+        .query(QueryFilter {
+            topic: Some("runtime/resource_available".into()),
+            latest_k: Some(128),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        events.len(),
+        128,
+        "every Context gets every distinct publication"
+    );
+    let mut counters = HashSet::new();
+    for event in &events {
+        assert!(event.id.len() <= 64);
+        let suffix = event.id.strip_prefix("provider_recovery_probe_").unwrap();
+        let identity = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(suffix)
+            .unwrap();
+        assert_eq!(
+            identity.len(),
+            24,
+            "probe metadata and clock ticks are not a publication identity"
+        );
+        assert!(
+            counters.insert(identity[16..].to_vec()),
+            "the process counter is unique even if clock/entropy repeat"
+        );
+        assert_eq!(event.payload["resource"], "model-route:shared");
+        assert_eq!(event.payload["generation"], 0);
+        assert_eq!(event.payload["replaced_probe_id"], serde_json::Value::Null);
+        assert_eq!(event.payload["recovery_phase"], "closed");
+    }
+    for context in ["context-a", "context-b"] {
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.payload["context_id"] == context)
+                .count(),
+            64
+        );
+    }
+    drop(bus);
+    drop(store);
+    let restarted = SqliteStore::new(path.to_str().unwrap()).await.unwrap();
+    for event in &events {
+        restarted.append(event.clone()).await.unwrap();
+    }
+    assert_eq!(
+        restarted
+            .query(QueryFilter {
+                topic: Some("runtime/resource_available".into()),
+                latest_k: Some(128),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .len(),
+        128
+    );
+}
+
+#[test]
+fn runtime_publication_prefixes_fit_the_current_identity_budget() {
+    for prefix in [
+        "reply",
+        "no_reply",
+        "thread_result",
+        "provider_recovery_probe",
+        "model_attempt_state",
+        "model_stream",
+        "model_request_snapshot",
+        "delegation_recovery_failed",
+        "delegation_failed",
+        "delegation_start",
+        "delegation_result",
+        "session_restored",
+        "safety_refusal_recovery",
+        "reasoning_continuation",
+        "reasoning_exhausted",
+        "response_protocol_fused",
+        "thread_waiting",
+        "progress",
+        "runtime_error",
+    ] {
+        assert!(
+            super::new_publication_event_id(prefix).unwrap().len() <= 64,
+            "{prefix}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn evaluation_outcomes_in_one_clock_tick_persist_independently_and_replay_once() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("same-clock-outcomes.db");
+    let store = Arc::new(SqliteStore::new(path.to_str().unwrap()).await.unwrap());
+    let timestamp = chrono::DateTime::from_timestamp(1_793_405_220, 890_411_000).unwrap();
+    let barrier = Arc::new(Barrier::new(97));
+    let mut publishers = Vec::new();
+    for kind in ["reply", "no_reply", "thread_result"] {
+        for index in 0..32 {
+            let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
+            publishers.push(tokio::spawn(async move {
+                // Two publications per Evaluation exercise a later notice
+                // as well as independently completed concurrent work.
+                let session = format!("session-{}", index / 2);
+                let attempt = format!("attempt-{}", index / 2);
+                let mut event = Event::new(
+                    super::new_publication_event_id(kind).unwrap(),
+                    "Agent-Morphz".into(),
+                    crate::event::TYPE_AGENT_CALL.into(),
+                    "runtime/same_clock_outcome_fixture".into(),
+                    json!({"session_id":session,"attempt_id":attempt,"text":format!("{kind}-{index}")})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                );
+                event.timestamp = timestamp;
+                barrier.wait().await;
+                store.append(event.clone()).await.unwrap();
+                event
+            }));
+        }
+    }
+    barrier.wait().await;
+    let mut events = Vec::new();
+    for publisher in publishers {
+        events.push(publisher.await.unwrap());
+    }
+    drop(store);
+    let restarted = SqliteStore::new(path.to_str().unwrap()).await.unwrap();
+    for event in &events {
+        restarted.append(event.clone()).await.unwrap();
+    }
+    let persisted = restarted
+        .query(QueryFilter {
+            topic: Some("runtime/same_clock_outcome_fixture".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        persisted.len(),
+        96,
+        "independent publications survive; replay adds no duplicates"
+    );
+    assert!(persisted.iter().all(|event| event.timestamp == timestamp));
+    assert_eq!(
+        persisted
+            .iter()
+            .map(|event| &event.id)
+            .collect::<HashSet<_>>(),
+        events.iter().map(|event| &event.id).collect::<HashSet<_>>()
+    );
+}
+
+#[test]
+fn terminal_outcome_does_not_revoke_its_own_post_commit_handoff() {
+    let now = chrono::Utc::now();
+    let owner = "runtime:current";
+    let activation = |status| ThreadActivationRecord {
+        id: "activation-handoff".to_string(),
+        revision: 2,
+        generation: 0,
+        agent_id: "agent-handoff".to_string(),
+        context_id: "context-handoff".to_string(),
+        session_id: "session-handoff".to_string(),
+        initiating_principal_id: None,
+        trigger_event_id: "trigger-handoff".to_string(),
+        trigger_sequence: 1,
+        trigger_kind: "chat/user_message".to_string(),
+        parent_activation_id: None,
+        root_turn_id: "root-handoff".to_string(),
+        model_alias: None,
+        reasoning_effort: None,
+        context_snapshot_version: None,
+        status,
+        claimed_by: None,
+        lease_expires_at: None,
+        dialogue_lane_released_at: None,
+        created_at: now,
+        updated_at: now,
+    };
+
+    assert_eq!(
+        durable_activation_revocation_reason_for_record(
+            &activation(ThreadActivationStatus::Succeeded),
+            owner,
+        ),
+        None,
+        "a successful outcome still has to dispatch its persisted Event and arm delivery"
+    );
+    assert_eq!(
+        durable_activation_revocation_reason_for_record(
+            &activation(ThreadActivationStatus::Failed),
+            owner,
+        ),
+        None,
+        "a failed outcome still has to dispatch its durable failure reply"
+    );
+    assert!(durable_activation_revocation_reason_for_record(
+        &activation(ThreadActivationStatus::Cancelled),
+        owner,
+    )
+    .is_some());
+}
+
+#[tokio::test]
+async fn activation_owner_observes_a_peer_runtime_durable_cancellation() {
+    let tmp = TempDir::new().unwrap();
+    let store = SqliteStore::new(tmp.path().join("activation-cancel.db").to_str().unwrap())
+        .await
+        .unwrap();
+    let owner = new_runtime_claimant_id();
+    store
+        .create_agent_bundle(
+            NewAgent {
+                id: "agent-cancel".to_string(),
+                title: "Cancel Agent".to_string(),
+                root_context_id: "context-cancel".to_string(),
+            },
+            NewCognitiveContext {
+                id: "context-cancel".to_string(),
+                agent_id: "agent-cancel".to_string(),
+                title: "Cancel Context".to_string(),
+            },
+            NewSession {
+                id: "session-cancel".to_string(),
+                agent_id: "agent-cancel".to_string(),
+                context_id: "context-cancel".to_string(),
+                parent_session_id: None,
+                title: "Cancel Session".to_string(),
+                mount_kind: SessionMountKind::NewBlankContext,
+            },
+        )
+        .await
+        .unwrap();
+    let trigger = Event::new(
+        "trigger-cancel".to_string(),
+        "test".to_string(),
+        TYPE_USER_MESSAGE.to_string(),
+        "chat/user_message".to_string(),
+        serde_json::Map::from_iter([
+            ("context_id".to_string(), json!("context-cancel")),
+            ("session_id".to_string(), json!("session-cancel")),
+        ]),
+    );
+    store.append(trigger.clone()).await.unwrap();
+    let trigger_sequence = store
+        .query(QueryFilter {
+            event_id: Some(trigger.id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()[0]
+        .sequence
+        .unwrap();
+    store
+        .ensure_thread(NewThread {
+            response_annotations: ResponseAnnotationProtocol::Off,
+            model_alias: None,
+            reasoning_effort: None,
+            id: "thread-cancel".to_string(),
+            agent_id: "agent-cancel".to_string(),
+            context_id: "context-cancel".to_string(),
+            session_id: "session-cancel".to_string(),
+            initiating_principal_id: None,
+            root_turn_id: "root-cancel".to_string(),
+            kind: ThreadKind::Execution,
+            executor_kind: "self".to_string(),
+            executor_id: None,
+            target_id: None,
+            supervision: crate::memory::ThreadSupervision::legacy(),
+        })
+        .await
+        .unwrap();
+    let queued = store
+        .ensure_thread_activation(NewThreadActivation {
+            id: "activation-cancel".to_string(),
+            agent_id: "agent-cancel".to_string(),
+            context_id: "context-cancel".to_string(),
+            session_id: "session-cancel".to_string(),
+            initiating_principal_id: None,
+            trigger_event_id: trigger.id,
+            trigger_sequence,
+            trigger_kind: trigger.topic,
+            parent_activation_id: None,
+            root_turn_id: "root-cancel".to_string(),
+        })
+        .await
+        .unwrap();
+    let running = match store
+        .update_thread_activation(
+            &queued.id,
+            queued.revision,
+            ThreadActivationStatus::Running,
+            Some(&owner),
+            Some(chrono::Utc::now() + chrono::Duration::seconds(30)),
+            None,
+        )
+        .await
+        .unwrap()
+    {
+        crate::memory::ThreadActivationMutation::Updated(record) => record,
+        other => panic!("unexpected running mutation: {other:?}"),
+    };
+    assert_eq!(
+        durable_activation_revocation_reason(&store, &running.id, &owner)
+            .await
+            .unwrap(),
+        None
+    );
+
+    let cancelled = match store
+        .update_thread_activation(
+            &running.id,
+            running.revision,
+            ThreadActivationStatus::Cancelled,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+    {
+        crate::memory::ThreadActivationMutation::Updated(record) => record,
+        other => panic!("unexpected cancellation mutation: {other:?}"),
+    };
+    let reason = durable_activation_revocation_reason(&store, &cancelled.id, &owner)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reason.contains("cancelled"));
+}
+
+#[tokio::test]
+async fn durable_event_writer_groups_concurrent_publishers_and_reports_capacity() {
+    let tmp = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(tmp.path().join("writer.db").to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let metrics = Arc::new(DurableEventWriterMetrics::default());
+    let writer = DurableEventWriter::spawn(
+        Arc::clone(&store) as Arc<dyn EventStore>,
+        &EventWriterConfig {
+            queue_capacity: 32,
+            max_batch_size: 32,
+            flush_interval_ms: 100,
+        },
+        Arc::clone(&metrics),
+    );
+    let barrier = Arc::new(Barrier::new(13));
+    let mut publishers = Vec::new();
+    for index in 0..12 {
+        let writer = writer.clone();
+        let barrier = Arc::clone(&barrier);
+        publishers.push(tokio::spawn(async move {
+            barrier.wait().await;
+            writer
+                .append(EventAppend {
+                    event: Event::new(
+                        format!("writer-{index}"),
+                        "fixture".to_string(),
+                        "fixture".to_string(),
+                        "runtime/writer_fixture".to_string(),
+                        serde_json::Map::new(),
+                    ),
+                })
+                .await
+                .unwrap();
+        }));
+    }
+    barrier.wait().await;
+    for publisher in publishers {
+        publisher.await.unwrap();
+    }
+    let snapshot = metrics.snapshot();
+    assert_eq!(snapshot.queue_depth, 0);
+    assert_eq!(snapshot.committed_events, 12);
+    assert!(snapshot.committed_batches < 12);
+    assert!(snapshot.largest_batch > 1);
+    assert_eq!(
+        store
+            .query(QueryFilter {
+                topic: Some("runtime/writer_fixture".to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .len(),
+        12
+    );
+}
+
+#[tokio::test]
+async fn durable_event_writer_retries_storage_contention_without_failing_publishers() {
+    let store = Arc::new(ContendedEventStore {
+        remaining_contention_failures: AtomicUsize::new(3),
+        ..Default::default()
+    });
+    let metrics = Arc::new(DurableEventWriterMetrics::default());
+    let writer = DurableEventWriter::spawn(
+        Arc::clone(&store) as Arc<dyn EventStore>,
+        &EventWriterConfig {
+            queue_capacity: 4,
+            max_batch_size: 4,
+            flush_interval_ms: 1,
+        },
+        Arc::clone(&metrics),
+    );
+    writer
+        .append(EventAppend {
+            event: Event::new(
+                "writer-contention-retry".to_string(),
+                "fixture".to_string(),
+                "fixture".to_string(),
+                "runtime/writer_fixture".to_string(),
+                serde_json::Map::new(),
+            ),
+        })
+        .await
+        .unwrap();
+
+    let snapshot = metrics.snapshot();
+    assert_eq!(snapshot.queue_depth, 0);
+    assert_eq!(snapshot.committed_events, 1);
+    assert_eq!(snapshot.failed_batches, 0);
+    assert_eq!(snapshot.contention_retries, 3);
+    assert_eq!(store.committed.lock().await.len(), 1);
+}
+
+#[test]
+fn model_completion_persistence_errors_are_not_provider_failures() {
+    let error = ModelCompletionError::persistence(
+        std::io::Error::other("error returned from database: (code: 5) database is locked").into(),
+    );
+    assert!(error.is_runtime_failure());
+    assert_eq!(error.origin, ModelCompletionErrorOrigin::RuntimePersistence);
+}
+
+#[tokio::test]
+async fn public_output_snapshot_preserves_only_public_text_and_exact_route() {
+    let bus = Arc::new(InMemoryEventBus::new());
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let capture = Arc::clone(&captured);
+    bus.subscribe_durable(
+        "runtime/model_public_output".to_string(),
+        Arc::new(move |event| {
+            let capture = Arc::clone(&capture);
+            Box::pin(async move {
+                capture.lock().unwrap().push(event);
+                Ok(())
+            })
+        }),
+    );
+    let evaluations = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let evaluation_capture = Arc::clone(&evaluations);
+    bus.subscribe_durable(
+        "runtime/model_evaluation_output".to_string(),
+        Arc::new(move |event| {
+            let capture = Arc::clone(&evaluation_capture);
+            Box::pin(async move {
+                capture.lock().unwrap().push(event);
+                Ok(())
+            })
+        }),
+    );
+    let first_visible = Utc::now();
+    let accumulator = Arc::new(Mutex::new(ModelReasoningSummaryAccumulator {
+        text: "reasoning summary is not public output".to_string(),
+        public_text: "半段公开回复".to_string(),
+        public_text_started_at: Some(first_visible),
+        complete: true,
+        ..Default::default()
+    }));
+    let route = vec![
+        ("activation_id".to_string(), json!("activation-1")),
+        ("root_turn_id".to_string(), json!("root-1")),
+        ("thread_id".to_string(), json!("thread-1")),
+    ];
+    let internal_route = vec![("model_output_visibility".to_string(), json!("internal"))];
+    let internal_accumulator = Arc::new(Mutex::new(ModelReasoningSummaryAccumulator {
+        text: "hidden reasoning must not become a result".to_string(),
+        public_text: "typed result candidate".to_string(),
+        public_text_started_at: Some(first_visible),
+        complete: true,
+        ..Default::default()
+    }));
+    persist_model_public_output(
+        &bus,
+        "context-1",
+        "session-1",
+        "internal-attempt",
+        &internal_route,
+        &internal_accumulator,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(
+        captured.lock().unwrap().is_empty(),
+        "infer values are not ordinary assistant replies"
+    );
+    assert!(
+        internal_accumulator
+            .lock()
+            .await
+            .public_text_persist_started
+    );
+    {
+        let events = evaluations.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].payload["text"], "typed result candidate");
+        assert_eq!(events[0].id, "model_evaluation_output_internal-attempt");
+        assert!(!crate::event::is_context_observation(&events[0]));
+    }
+    for _ in 0..2 {
+        persist_model_public_output(
+            &bus,
+            "context-1",
+            "session-1",
+            "attempt-1",
+            &route,
+            &accumulator,
+            true,
+        )
+        .await
+        .unwrap();
+    }
+    let events = captured.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event.id, "model_public_output_attempt-1");
+    assert_eq!(event.payload["text"], "半段公开回复");
+    assert_eq!(event.payload["first_visible_at"], json!(first_visible));
+    assert_eq!(event.payload["context_id"], "context-1");
+    assert_eq!(event.payload["session_id"], "session-1");
+    assert_eq!(event.payload["attempt_id"], "attempt-1");
+    assert_eq!(event.payload["complete"], false);
+    assert_eq!(event.payload["truncated"], false);
+    for (key, value) in route {
+        assert_eq!(event.payload[&key], value);
+    }
+    assert_eq!(event.payload.len(), 10);
+    assert!(!crate::event::is_context_observation(event));
+}
+
+#[tokio::test]
+async fn public_output_snapshot_is_bounded_utf8_and_retryable_after_store_error() {
+    let bus = Arc::new(InMemoryEventBus::new());
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let capture = Arc::clone(&captured);
+    bus.subscribe_durable(
+        "runtime/model_public_output".to_string(),
+        Arc::new(move |event| {
+            let capture = Arc::clone(&capture);
+            Box::pin(async move {
+                let mut events = capture.lock().unwrap();
+                events.push(event);
+                if events.len() == 1 {
+                    Err("synthetic store failure".into())
+                } else {
+                    Ok(())
+                }
+            })
+        }),
+    );
+    let accumulator = Arc::new(Mutex::new(ModelReasoningSummaryAccumulator::default()));
+    persist_model_public_output(&bus, "c", "s", "a", &[], &accumulator, false)
+        .await
+        .unwrap();
+    assert!(captured.lock().unwrap().is_empty());
+    {
+        let mut value = accumulator.lock().await;
+        value.public_text = "字".repeat(100_000);
+        value.public_text_started_at = Some(Utc::now());
+    }
+    assert!(
+        persist_model_public_output(&bus, "c", "s", "a", &[], &accumulator, false)
+            .await
+            .is_err()
+    );
+    assert!(!accumulator.lock().await.public_text_persist_started);
+    persist_model_public_output(&bus, "c", "s", "a", &[], &accumulator, false)
+        .await
+        .unwrap();
+    let events = captured.lock().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].id, events[1].id);
+    assert_eq!(events[1].payload["text"].as_str().unwrap().len(), 262_143);
+    assert_eq!(events[1].payload["truncated"], true);
+    assert_eq!(events[1].payload["complete"], false);
+    assert_eq!(events[0].payload, events[1].payload);
+}
+
+#[tokio::test]
+async fn partial_reasoning_summary_is_persisted_once_with_stable_attempt_identity() {
+    let bus = Arc::new(InMemoryEventBus::new());
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let durable_capture = Arc::clone(&captured);
+    bus.subscribe_durable(
+        "runtime/model_reasoning_summary".to_string(),
+        Arc::new(move |event| {
+            let capture = Arc::clone(&durable_capture);
+            Box::pin(async move {
+                capture.lock().unwrap().push(event);
+                Ok(())
+            })
+        }),
+    );
+    let accumulator = Arc::new(Mutex::new(ModelReasoningSummaryAccumulator {
+        text: "partial provider summary".to_string(),
+        complete: true,
+        persist_started: false,
+        ..Default::default()
+    }));
+    let route = vec![
+        ("activation_id".to_string(), json!("activation-1")),
+        ("thread_kind".to_string(), json!("dialogue_turn")),
+    ];
+
+    for _ in 0..2 {
+        persist_model_reasoning_summary(
+            &bus,
+            "context-1",
+            "session-1",
+            "attempt-1",
+            &route,
+            &accumulator,
+            true,
+        )
+        .await
+        .unwrap();
+    }
+
+    let events = captured.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].id, "model_reasoning_summary_attempt-1");
+    assert_eq!(events[0].payload["text"], "partial provider summary");
+    assert_eq!(events[0].payload["complete"], false);
+    assert_eq!(events[0].payload["activation_id"], "activation-1");
+    assert_eq!(events[0].payload["thread_kind"], "dialogue_turn");
+}
+
+#[tokio::test]
+async fn model_usage_is_persisted_without_reasoning_or_public_reply() {
+    let bus = Arc::new(InMemoryEventBus::new());
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let durable_capture = Arc::clone(&captured);
+    bus.subscribe_durable(
+        "runtime/model_usage".to_string(),
+        Arc::new(move |event| {
+            let capture = Arc::clone(&durable_capture);
+            Box::pin(async move {
+                capture.lock().unwrap().push(event);
+                Ok(())
+            })
+        }),
+    );
+    let accumulator = Arc::new(Mutex::new(ModelReasoningSummaryAccumulator {
+        usage: ModelUsage {
+            input_tokens: Some(1_000),
+            cached_input_tokens: Some(800),
+            uncached_input_tokens: Some(200),
+            output_tokens: Some(40),
+            reasoning_tokens: Some(30),
+            total_tokens: Some(1_040),
+            raw: vec![json!({"input_tokens": 1000, "output_tokens": 40})],
+            ..Default::default()
+        },
+        ..Default::default()
+    }));
+    let measurement = PromptTokenCount {
+        tokens: 990,
+        source: "openai-responses-serialized-request-estimate".to_string(),
+        model: "measurement-tokenizer".to_string(),
+        accuracy: PromptTokenAccuracy::HeuristicEstimate,
+        base_estimate_tokens: 990,
+        calibration_key: Some(7),
+        calibration_shape: Some(9),
+    };
+    let binding = ModelAttemptBinding {
+        requested_alias: "requested-route".to_string(),
+        route_id: "route-actual".to_string(),
+        route_revision: "r7".to_string(),
+        provider_instance_id: "provider-1".to_string(),
+        auth_account_id: "account-1".to_string(),
+        physical_model: "actual-physical-model".to_string(),
+        protocol: "openai-responses".to_string(),
+        provider_adapter: "fixture".to_string(),
+        provider_adapter_version: "1".to_string(),
+        endpoint: "https://provider.invalid/v1".to_string(),
+        request_session_id: Some("session-1".to_string()),
+        capabilities: Vec::new(),
+        model_input_limits: Default::default(),
+    };
+    let route = vec![("model_binding".to_string(), json!(binding))];
+
+    for _ in 0..2 {
+        persist_model_usage(
+            &bus,
+            "context-1",
+            "session-1",
+            "attempt-usage-1",
+            &route,
+            &accumulator,
+            Some(&measurement),
+        )
+        .await
+        .unwrap();
+    }
+
+    let events = captured.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].id, "model_usage_attempt-usage-1");
+    assert_eq!(events[0].payload["usage"]["input_tokens"], 1_000);
+    assert_eq!(events[0].payload["usage"]["cached_input_tokens"], 800);
+    assert_eq!(events[0].payload["usage_schema_version"], 2);
+    assert_eq!(events[0].payload["model"], "actual-physical-model");
+    assert_eq!(events[0].payload["requested_model"], "requested-route");
+    assert_eq!(events[0].payload["model_route_id"], "route-actual");
+    assert_eq!(
+        events[0].payload["prompt_measurement_model"],
+        "measurement-tokenizer"
+    );
+    assert_eq!(events[0].payload["local_base_estimate_tokens"], 990);
+}
+
+#[test]
+fn activation_admission_class_is_runtime_owned_and_deterministic() {
+    let event =
+        |event_type: &str, topic: &str, payload: serde_json::Map<String, serde_json::Value>| {
+            Event::new(
+                format!("class-{topic}"),
+                "fixture".to_string(),
+                event_type.to_string(),
+                topic.to_string(),
+                payload,
+            )
+        };
+    assert_eq!(
+        activation_admission_class(&event(
+            TYPE_USER_MESSAGE,
+            "chat/user_message",
+            serde_json::Map::new(),
+        )),
+        AdmissionClass::InteractiveControl
+    );
+    assert_eq!(
+        activation_admission_class(&event(
+            TYPE_TOOL_OUTPUT,
+            "chat/thread_completion_ready",
+            serde_json::Map::new(),
+        )),
+        AdmissionClass::Delivery
+    );
+    assert_eq!(
+        activation_admission_class(&event(
+            TYPE_TOOL_OUTPUT,
+            "objective/resume",
+            serde_json::Map::new(),
+        )),
+        AdmissionClass::Objective
+    );
+    assert_eq!(
+        activation_admission_class(&event(
+            TYPE_TOOL_OUTPUT,
+            "chat/schedule_due",
+            serde_json::Map::new(),
+        )),
+        AdmissionClass::ScheduledBackground
+    );
+    assert_eq!(
+        activation_admission_class(&event(
+            TYPE_TOOL_OUTPUT,
+            "runtime/context_maintenance",
+            serde_json::Map::from_iter([("schedule_id".to_string(), json!("schedule-1"),)]),
+        )),
+        AdmissionClass::Maintenance,
+        "explicit Runtime maintenance must not be reclassified by an incidental schedule field"
+    );
+}
+
+#[test]
+fn legacy_plan_output_matches_any_issued_effect_and_one_checkpoint_gap() {
+    let plan_id = "plan-history-fixture";
+    for sequence in 1..=5 {
+        let effect_id =
+            crate::plan_execution::deterministic_plan_effect_id(plan_id, sequence).unwrap();
+        assert_eq!(
+            legacy_plan_effect_sequence(&effect_id, plan_id, 5).unwrap(),
+            Some(sequence)
+        );
+    }
+    let unrelated = crate::plan_execution::deterministic_plan_effect_id("other-plan", 2).unwrap();
+    assert_eq!(
+        legacy_plan_effect_sequence(&unrelated, plan_id, 5).unwrap(),
+        None
+    );
+}

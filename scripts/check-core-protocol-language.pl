@@ -12,6 +12,7 @@ my $repo_root = File::Spec->rel2abs(File::Spec->catdir($Bin, '..'));
 my @relative_paths = (
     glob(File::Spec->catfile($repo_root, 'yao', 'src', '*.rs')),
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'web', '*.rs')),
+    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'orchestrator', '*.rs')),
     map { File::Spec->catfile($repo_root, 'morphz', 'src', $_) } (
         'approval.rs',
         'approval_authority.rs',
@@ -80,12 +81,15 @@ for my $path (@relative_paths) {
 # however, sit on the model-visible tool-output path. Reject the historical
 # Chinese diagnostic prefixes there unless a compatibility reader is clearly
 # annotated; new producers must use the canonical English prefixes.
-my @model_visible_paths = map { File::Spec->catfile($repo_root, 'morphz', 'src', $_) } (
-    'event.rs',
-    'execution_target.rs',
-    'orchestrator/context.rs',
-    'orchestrator/orchestrator.rs',
-    'tool.rs',
+my @model_visible_paths = (
+    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'orchestrator', '*.rs')),
+    map { File::Spec->catfile($repo_root, 'morphz', 'src', $_) } (
+        'event.rs',
+        'execution_target.rs',
+        'orchestrator/context.rs',
+        'orchestrator/orchestrator.rs',
+        'tool.rs',
+    ),
 );
 my $legacy_prefix = qr/(?:执行失败|执行拒绝|执行超时|系统报错)[：:]/;
 for my $path (@model_visible_paths) {

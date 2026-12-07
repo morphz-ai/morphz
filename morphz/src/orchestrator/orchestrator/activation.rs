@@ -1,0 +1,2269 @@
+use super::*;
+
+impl Orchestrator {
+    pub(in crate::orchestrator::orchestrator) async fn process_routed_event(
+        &self,
+        event: Event,
+    ) -> Result<(), DynError> {
+        let Some(session_id) = event
+            .payload
+            .get("session_id")
+            .and_then(|value| value.as_str())
+            .map(ToOwned::to_owned)
+        else {
+            return Ok(());
+        };
+
+        if let Some(cancelled_at) = self.cancelled_at.get(&session_id).map(|value| *value) {
+            if matches!(
+                event.event_type.as_str(),
+                TYPE_USER_MESSAGE
+                    | crate::event::TYPE_SESSION_MESSAGE
+                    | TYPE_SESSION_SIGNAL
+                    | TYPE_RUNTIME_WAKE
+            ) && event.timestamp > cancelled_at
+            {
+                // A later directed user or internal coordination message
+                // resumes a cancelled Session. Tool completions never resume
+                // it on their own.
+                self.cancelled_at.remove(&session_id);
+            } else {
+                tracing::info!(
+                    session_id,
+                    event_id = %event.id,
+                    event_code = "orchestrator.session.cancelled_event_ignored",
+                    "Ignored an Event queued before Session cancellation or a background-tool wake after cancellation"
+                );
+                return Ok(());
+            }
+        }
+        // Serialize every durable event belonging to one root turn before it
+        // materializes or claims a successor Activation. The original user
+        // Activation holds this gate through terminal persistence and the
+        // pending-signal handoff below. A physical result that arrives during
+        // that window therefore cannot observe the old Activation as running,
+        // leave its Signal pending, and race the terminal side's one-shot scan.
+        let routed_root_turn_id = event
+            .payload
+            .get("root_turn_id")
+            .and_then(|value| value.as_str())
+            .unwrap_or(event.id.as_str())
+            .to_string();
+        let _thread_guard = self.thread_gate(&routed_root_turn_id).lock_owned().await;
+
+        let Some(admitted) = self.claim_thread_activation(&event).await? else {
+            tracing::debug!(
+                session_id,
+                event_id = %event.id,
+                event_code = "orchestrator.activation.claim_unavailable",
+                "Thread Activation was claimed by another worker or is already terminal"
+            );
+            return Ok(());
+        };
+        let fresh_activation = admitted.fresh_activation;
+        let activation = admitted.record;
+        let activation_admission = Arc::new(ActivationAdmissionSlot::new(admitted._permit));
+
+        // Bind an Objective continuation before any await in the Evaluation
+        // body. A concurrent pause/cancel can therefore target this exact
+        // Activation instead of falling back to the enclosing Session.
+        if event.event_type == TYPE_INFER_REQUEST && event.payload.contains_key("objective_id") {
+            match self.infer_objective_route(&activation, &event).await {
+                Ok(route) => self
+                    .objective_evaluations
+                    .bind_activation(&activation.id, route),
+                Err(error) => {
+                    tracing::warn!(event_code = "orchestrator.infer.objective_route_rejected", activation_id = %activation.id, %error, "Rejected an infer child without its exact durable Objective authority");
+                    self.finish_thread_activation(&activation, ThreadActivationStatus::Cancelled)
+                        .await?;
+                    return Ok(());
+                }
+            }
+        } else {
+            self.bind_embedded_objective_route(&activation.id, &event);
+        }
+        // An ordinary dialogue can create/adopt its Objective after its
+        // immutable trigger was written. On approval recovery, the saved
+        // assistant batch carries the durable late binding.
+        if self
+            .objective_evaluations
+            .get_for_activation(&activation.id)
+            .is_none()
+        {
+            if let Some(wait) = self
+                .context_engine
+                .session_store()
+                .ok_or("Approval recovery requires SessionStore")?
+                .get_thread_activation_approval_wait(&activation.id)
+                .await?
+            {
+                if let Some(call) = self
+                    .context_engine
+                    .find_event(&activation.context_id, &wait.assistant_call_event_id)
+                    .await?
+                {
+                    let outputs = self
+                        .store
+                        .query(QueryFilter {
+                            context_id: Some(activation.context_id.clone()),
+                            activation_id: Some(activation.id.clone()),
+                            topic: Some("chat/tool_output".into()),
+                            ..Default::default()
+                        })
+                        .await?;
+                    if let Some(binding) =
+                        crate::memory::approval_checkpoint_objective_binding(&call, &outputs)?
+                    {
+                        self.bind_embedded_objective_route(&activation.id, binding);
+                    }
+                }
+            }
+        }
+        let schedule_receipt_dependency = if let Some(supervisor) = &self.objective_supervisor {
+            supervisor.schedule_receipt_dependency(&event).await?
+        } else {
+            None
+        };
+        let objective_route = self
+            .objective_evaluations
+            .get_for_activation(&activation.id);
+        if let (Some(supervisor), Some(objective_route)) =
+            (self.objective_supervisor.as_ref(), objective_route.as_ref())
+        {
+            let objective_id = &objective_route.objective_id;
+            let evaluation_id = &objective_route.evaluation_id;
+            let objective_control_receipt = event
+                .payload
+                .get("tool_name")
+                .and_then(|value| value.as_str())
+                == Some("objective_update");
+            if !supervisor
+                .admit_routed_evaluation(
+                    objective_id,
+                    evaluation_id,
+                    objective_control_receipt,
+                    &activation.id,
+                    &self.runtime_claimant_id,
+                )
+                .await?
+                && schedule_receipt_dependency.is_none()
+            {
+                tracing::info!(
+                    session_id,
+                    objective_id,
+                    evaluation_id,
+                    activation_id = %activation.id,
+                    event_code = "orchestrator.objective_evaluation.suppressed",
+                    "Suppressed an Objective Evaluation that was paused, cancelled, or superseded"
+                );
+                self.finish_thread_activation(&activation, ThreadActivationStatus::Cancelled)
+                    .await?;
+                self.objective_evaluations.remove_activation(&activation.id);
+                return Ok(());
+            }
+        }
+        if let Some(supervisor) = &self.objective_supervisor {
+            // Admission finishes before Evaluation begins. Do not reserve
+            // its question/recovery frame throughout the later model/Plan
+            // poll stack, including when the event needs no Objective route.
+            if Box::pin(supervisor.prepare_routed_event(&event, &activation.id)).await?
+                == crate::objective::RoutedObjectiveEventDisposition::Suppressed
+            {
+                tracing::info!(
+                    session_id,
+                    activation_id = %activation.id,
+                    event_id = %event.id,
+                    event_code = "orchestrator.objective_interrupt.suppressed",
+                    "Suppressed a stale or concurrently superseded Objective interrupt Activation"
+                );
+                self.finish_thread_activation(&activation, ThreadActivationStatus::Cancelled)
+                    .await?;
+                self.objective_evaluations.remove_activation(&activation.id);
+                return Ok(());
+            }
+        }
+
+        let mut cancellation = self.cancellation_sender(&session_id).subscribe();
+        let start_epoch = *cancellation.borrow();
+        self.activation_admission_slots
+            .insert(activation.id.clone(), Arc::clone(&activation_admission));
+        let active_counter = self.active_counter(&session_id);
+        active_counter.fetch_add(1, Ordering::SeqCst);
+        let objective_lease_maintenance = async {
+            let Some(supervisor) = self.objective_supervisor.as_ref() else {
+                return std::future::pending::<
+                    Result<crate::objective::ActiveObjectiveEvaluation, DynError>,
+                >()
+                .await;
+            };
+            // An ordinary dialogue Activation can adopt a newly-created
+            // Objective later in the same model response. Observe that late
+            // binding instead of deciding once at Activation admission that
+            // this work will never need an Objective heartbeat.
+            while self
+                .objective_evaluations
+                .get_for_activation(&activation.id)
+                .is_none()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            supervisor
+                .maintain_activation_lease_with_receipt(
+                    &activation.id,
+                    schedule_receipt_dependency.as_deref(),
+                )
+                .await
+        };
+        tokio::pin!(objective_lease_maintenance);
+        let mut approval_resume_event_id = None;
+        let attempt = loop {
+            let attempt = tokio::select! {
+                biased;
+                cancelled = self.objective_evaluations.wait_for_activation_cancellation(&activation.id) => {
+                    (None, Some(cancelled), None)
+                }
+                reason = self.activation_cancellations.wait(&activation.id) => {
+                    (None, None, Some(reason))
+                }
+                reason = self.wait_for_durable_activation_revocation(&activation.id) => {
+                    (None, None, Some(reason))
+                }
+                lease = &mut objective_lease_maintenance => {
+                    match lease {
+                        Ok(revoked) => (None, Some(revoked), None),
+                        Err(error) => (Some(Err(error)), None, None),
+                    }
+                }
+                _ = cancellation.changed() => {
+                    debug_assert_ne!(*cancellation.borrow(), start_epoch);
+                    (None, None, None)
+                }
+                result = async {
+                if !fresh_activation {
+                    if let Some(thread) = self
+                        .context_engine
+                        .session_store()
+                        .ok_or("Thread requires a persistent SessionStore")?
+                        .get_thread_by_root(&activation.root_turn_id)
+                        .await?
+                    {
+                        if thread.lifecycle.is_terminal() {
+                            tracing::debug!(
+                                root_turn_id = %activation.root_turn_id,
+                                event_id = %event.id,
+                                event_code = "orchestrator.mailbox_wake.thread_terminal",
+                                "Suppressed a late mailbox wake for a terminal Thread"
+                            );
+                            return Ok(());
+                        }
+                    }
+                }
+                self.run_attempt(&session_id, &activation, fresh_activation, schedule_receipt_dependency.is_some(), approval_resume_event_id.as_deref()).await
+                } => (Some(result), None, None),
+            };
+            if let (Some(Err(error)), _, _) = &attempt {
+                if let Some(batch) = error.downcast_ref::<ReadyToSuspendApprovalBatch>() {
+                    // The evaluation future has returned and every started sibling
+                    // has joined. Commit outside the cancellation select so our own
+                    // running->queued transition cannot look like owner revocation.
+                    match self
+                        .checkpoint_tool_approval_wait(&activation.id, batch)
+                        .await
+                    {
+                        Ok(true) => {
+                            active_counter.fetch_sub(1, Ordering::SeqCst);
+                            self.activation_cancellations.clear(&activation.id);
+                            self.active_model_attempts.remove(&activation.id);
+                            self.activation_routes.remove(&activation.id);
+                            self.objective_evaluations.remove_activation(&activation.id);
+                            self.activation_admission_slots.remove(&activation.id);
+                            self.release_dialogue_thread(&session_id, &activation.root_turn_id)
+                                .await;
+                            return Ok(());
+                        }
+                        Ok(false) => {
+                            approval_resume_event_id = Some(batch.assistant_call_event_id.clone());
+                            continue;
+                        }
+                        Err(error) => break (Some(Err(error)), None, None),
+                    }
+                }
+            }
+            break attempt;
+        };
+        active_counter.fetch_sub(1, Ordering::SeqCst);
+        let (result, final_status) = match attempt {
+            (Some(result), _, _) => {
+                let status = if result.is_ok() {
+                    ThreadActivationStatus::Succeeded
+                } else {
+                    ThreadActivationStatus::Failed
+                };
+                (result, status)
+            }
+            (None, Some(cancelled), _) => {
+                let reason = format!(
+                    "Objective '{}' Evaluation '{}' was cancelled or lost its durable execution fence (lease, Evaluation ownership, or wait dependency)",
+                    cancelled.objective_id, cancelled.evaluation_id
+                );
+                tracing::info!(
+                    session_id,
+                    objective_id = %cancelled.objective_id,
+                    evaluation_id = %cancelled.evaluation_id,
+                    activation_id = %activation.id,
+                    event_code = "orchestrator.objective_evaluation.cancelled",
+                    "Current Objective Evaluation was cancelled; the Session and other Evaluations continue"
+                );
+                self.close_cancelled_model_attempt(&session_id, &activation.id, &reason)
+                    .await;
+                let result = self
+                    .request_cancel_execution_jobs_for_activation(&activation.id, &reason)
+                    .await
+                    .map(|_| ());
+                (result, ThreadActivationStatus::Cancelled)
+            }
+            (None, None, Some(reason)) => {
+                tracing::info!(
+                    session_id,
+                    activation_id = %activation.id,
+                    %reason,
+                    event_code = "orchestrator.activation.runtime_cancelled",
+                    "Current Thread Activation was cancelled by Runtime control"
+                );
+                self.close_cancelled_model_attempt(&session_id, &activation.id, &reason)
+                    .await;
+                let result = self
+                    .request_cancel_execution_jobs_for_activation(&activation.id, &reason)
+                    .await
+                    .map(|_| ());
+                (result, ThreadActivationStatus::Cancelled)
+            }
+            (None, None, None) => {
+                let reason = format!("Session '{session_id}' was cancelled by the user");
+                tracing::info!(
+                    event_code = "orchestrator.session.user_cancelled",
+                    session_id,
+                    "Current Session execution was cancelled by the user"
+                );
+                self.close_cancelled_model_attempt(&session_id, &activation.id, &reason)
+                    .await;
+                let result = self
+                    .request_cancel_execution_jobs_for_activation(&activation.id, &reason)
+                    .await
+                    .map(|_| ());
+                (result, ThreadActivationStatus::Cancelled)
+            }
+        };
+        if let Err(error) = &result {
+            tracing::error!(
+                session_id,
+                activation_id = %activation.id,
+                root_turn_id = %activation.root_turn_id,
+                error = %error,
+                event_code = "orchestrator.activation.evaluation_failed",
+                "Thread Activation evaluation failed"
+            );
+            if self.activation_route(&activation.id).is_some() {
+                if let Err(outcome_error) = self
+                    .publish_activation_evaluation_failure(
+                        &session_id,
+                        &activation.id,
+                        error.as_ref(),
+                    )
+                    .await
+                {
+                    tracing::error!(
+                        session_id,
+                        activation_id = %activation.id,
+                        original_error = %error,
+                        error = %outcome_error,
+                        event_code = "orchestrator.activation.failure_outcome_commit_failed",
+                        "Could not commit a user-visible Thread terminal state after Activation evaluation failed"
+                    );
+                }
+            }
+            #[cfg(test)]
+            eprintln!(
+                "Thread Activation '{}' evaluation failed: {error}",
+                activation.id
+            );
+        }
+        if matches!(
+            final_status,
+            ThreadActivationStatus::Cancelled | ThreadActivationStatus::Failed
+        ) {
+            self.release_dialogue_thread(&session_id, &activation.root_turn_id)
+                .await;
+        }
+        if final_status == ThreadActivationStatus::Failed {
+            let reason = format!(
+                "Activation '{}' evaluation failed; unfinished physical Actions no longer have a causal Owner that can receive their results",
+                activation.id
+            );
+            if let Err(cancellation_error) = self
+                .request_cancel_execution_jobs_for_activation(&activation.id, &reason)
+                .await
+            {
+                tracing::error!(
+                    activation_id = %activation.id,
+                    error = %cancellation_error,
+                    event_code = "orchestrator.activation.execution_jobs_close_failed",
+                    "Activation failed but its non-terminal Execution Jobs could not be fully closed"
+                );
+            }
+        }
+        if let Err(error) = self
+            .finish_thread_activation(&activation, final_status)
+            .await
+        {
+            self.activation_routes.remove(&activation.id);
+            self.objective_evaluations.remove_activation(&activation.id);
+            if result.is_ok() {
+                self.activation_admission_slots.remove(&activation.id);
+                return Err(error);
+            }
+            tracing::warn!(
+                activation_id = %activation.id,
+                error = %error,
+                event_code = "orchestrator.activation.terminal_commit_failed",
+                "Thread Activation terminal-state commit failed; preserving the original execution error"
+            );
+        }
+        self.activation_cancellations.clear(&activation.id);
+        self.active_model_attempts.remove(&activation.id);
+        self.activation_routes.remove(&activation.id);
+        self.objective_evaluations.remove_activation(&activation.id);
+        self.activation_admission_slots.remove(&activation.id);
+        if matches!(
+            final_status,
+            ThreadActivationStatus::Succeeded | ThreadActivationStatus::Failed
+        ) {
+            self.dispatch_next_pending_thread_signal(&activation.root_turn_id)
+                .await?;
+        }
+        result
+    }
+
+    pub(in crate::orchestrator::orchestrator) async fn publish_activation_evaluation_failure(
+        &self,
+        session_id: &str,
+        activation_id: &str,
+        error: &(dyn std::error::Error + Send + Sync + 'static),
+    ) -> Result<(), DynError> {
+        let execution_target_required = error
+            .downcast_ref::<crate::execution_target::ExecutionTargetRequired>()
+            .is_some();
+        let storage_contention = is_transient_storage_contention(error);
+        let failure_kind = if execution_target_required {
+            "execution_target_required"
+        } else if storage_contention {
+            "storage_contention"
+        } else {
+            "runtime_internal"
+        };
+        let message = if execution_target_required {
+            "This task needs a connected computer before it can run physical tools. Connect morphz-edge, select that computer for this Session, and continue this same task; no physical action was started."
+        } else if storage_contention {
+            "Runtime storage remained busy, so this request could not begin. The turn has been closed and was not left running; please send the message again."
+        } else {
+            "Runtime encountered an internal error while processing this request. The turn has been closed and was not left running; please retry or inspect the service logs."
+        };
+        let failure_stage = if execution_target_required {
+            "execution_target_preflight"
+        } else {
+            "activation_evaluation"
+        };
+        let mut attributes = vec![
+            ("runtime_failure_kind".to_string(), json!(failure_kind)),
+            ("runtime_failure_stage".to_string(), json!(failure_stage)),
+            ("terminal_kind".to_string(), json!("failed")),
+            ("unresolved_failures".to_string(), json!([failure_kind])),
+        ];
+        if execution_target_required {
+            attributes.extend([
+                ("recoverable".to_string(), json!(true)),
+                (
+                    "recovery_action".to_string(),
+                    json!("connect_execution_target"),
+                ),
+                ("physical_action_started".to_string(), json!(false)),
+                (
+                    "rejection_code".to_string(),
+                    json!("EXECUTION_TARGET_REQUIRED"),
+                ),
+            ]);
+        }
+        self.publish_reply_with_attributes(
+            session_id,
+            activation_id,
+            None,
+            message.to_string(),
+            None,
+            attributes,
+        )
+        .await
+    }
+
+    pub(in crate::orchestrator::orchestrator) async fn dispatch_next_pending_thread_signal(
+        &self,
+        root_turn_id: &str,
+    ) -> Result<(), DynError> {
+        let session_store = self
+            .context_engine
+            .session_store()
+            .ok_or("Thread Signal dispatch requires a persistent SessionStore")?;
+        let Some(thread) = session_store.get_thread_by_root(root_turn_id).await? else {
+            return Ok(());
+        };
+        let Some(signal) = session_store.next_pending_thread_signal(&thread.id).await? else {
+            return Ok(());
+        };
+        let Some(event) = self
+            .store
+            .query(QueryFilter {
+                event_id: Some(signal.event_id.clone()),
+                context_id: Some(thread.context_id),
+                session_id: Some(thread.session_id),
+                ..Default::default()
+            })
+            .await?
+            .into_iter()
+            .find(|event| event.id == signal.event_id)
+        else {
+            return Err(format!(
+                "Pending Thread Signal '{}' references Event '{}', which does not exist",
+                signal.id, signal.event_id
+            )
+            .into());
+        };
+        self.bus.dispatch_persisted(event).await?;
+        Ok(())
+    }
+
+    pub(in crate::orchestrator::orchestrator) async fn claim_thread_activation(
+        &self,
+        event: &Event,
+    ) -> Result<Option<AdmittedThreadActivation>, DynError> {
+        let activation_route_started = Instant::now();
+        let session_id = required_payload_str(event, "session_id")?;
+        let session_store = self
+            .context_engine
+            .session_store()
+            .ok_or("Thread Activation requires a persistent SessionStore")?;
+        let asserted_principal_id = (crate::event::is_input_event(event))
+            .then(|| {
+                event
+                    .payload
+                    .get("principal_id")
+                    .and_then(|value| value.as_str())
+            })
+            .flatten();
+        let (session, principal_verified) =
+            tokio::try_join!(session_store.get_session(session_id), async {
+                match asserted_principal_id {
+                    Some(principal_id) => {
+                        session_store
+                            .verify_session_principal(session_id, principal_id)
+                            .await
+                    }
+                    None => Ok(true),
+                }
+            },)?;
+        let mut session =
+            session.ok_or_else(|| format!("Session '{session_id}' does not exist"))?;
+
+        // A user-message Principal is an ingress authentication fact, not a
+        // model-supplied routing hint.  SessionHandle already performs this
+        // check before committing normal SDK/CLI/Web messages, but the
+        // scheduler must defend the durable boundary as well because trusted
+        // adapters can publish Events directly.  Legacy/system-generated user
+        // Events without a Principal remain readable as unattributed facts;
+        // an explicit, conflicting Principal is never evaluated.
+        if crate::event::is_input_event(event) {
+            if let Some(principal_id) = asserted_principal_id {
+                if !principal_verified {
+                    return Err(format!(
+                        "User Message Event '{}' claims Principal '{}', which is not bound to Session '{}'; Activation creation was rejected",
+                        event.id, principal_id, session_id
+                    )
+                    .into());
+                }
+            }
+        }
+
+        // Directed events are physical activity. A retired Session must be restored
+        // before it participates in Context Encoding again. User messages already do
+        // this atomically in `claim_message`; this branch covers tool/background wakes.
+        if session.attention_state == SessionAttentionState::Retired {
+            let restore_event_id = new_publication_event_id("session_restored")?;
+            let mut restore_event = Event::new(
+                restore_event_id.clone(),
+                "Runtime-Orchestrator".to_string(),
+                "session_lifecycle".to_string(),
+                "runtime/session_restored".to_string(),
+                vec![
+                    ("agent_id".to_string(), json!(session.agent_id)),
+                    ("context_id".to_string(), json!(session.context_id)),
+                    ("session_id".to_string(), json!(session.id)),
+                    ("trigger_event_id".to_string(), json!(event.id)),
+                    ("reason".to_string(), json!("directed_event")),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            let attention_update = SessionAttentionUpdate {
+                session_id: session.id.clone(),
+                context_id: session.context_id.clone(),
+                expected_revision: session.attention_revision,
+                state: SessionAttentionState::Active,
+                reason: Some("directed_event".to_string()),
+                changed_at: restore_event.timestamp,
+                event_id: restore_event_id,
+            };
+            match session_store
+                .commit_context_transaction(&restore_event, &[attention_update])
+                .await
+            {
+                Ok(()) => {
+                    // The audit fact is already durable; dispatch it without crossing the
+                    // persistence boundary a second time.
+                    self.bus.publish_ephemeral(restore_event.clone()).await?;
+                    session.attention_state = SessionAttentionState::Active;
+                    session.attention_revision = session.attention_revision.saturating_add(1);
+                }
+                Err(error) => {
+                    session = session_store
+                        .get_session(session_id)
+                        .await?
+                        .ok_or_else(|| {
+                            format!("Session '{session_id}' disappeared during recovery")
+                        })?;
+                    if session.attention_state != SessionAttentionState::Active {
+                        return Err(error);
+                    }
+                    // A concurrent worker won the restore CAS. The event it committed is
+                    // already the authoritative audit record.
+                    restore_event
+                        .payload
+                        .insert("restore_race_lost".to_string(), json!(true));
+                }
+            }
+        }
+
+        if !crate::event::is_input_event(event) {
+            session_store
+                .touch_session(session_id, event.timestamp)
+                .await?;
+        }
+
+        let trigger_sequence = match event.sequence {
+            Some(sequence) => sequence,
+            None => self
+                .store
+                .query(QueryFilter {
+                    event_id: Some(event.id.clone()),
+                    session_id: Some(session_id.to_string()),
+                    ..Default::default()
+                })
+                .await?
+                .into_iter()
+                .find(|stored| stored.id == event.id)
+                .and_then(|stored| stored.sequence)
+                .ok_or_else(|| {
+                    format!(
+                        "Trigger Event '{}' has not been persisted, so a Thread Activation cannot be created",
+                        event.id
+                    )
+                })?,
+        };
+        let explicit_parent_activation_id = event
+            .payload
+            .get("parent_activation_id")
+            .and_then(|value| value.as_str())
+            .map(ToOwned::to_owned);
+        // A Runtime Wake is a fresh Session DialogueTurn root. Older builds
+        // copied the physical Tool Output's `activation_id` into the wake;
+        // only an explicit parent route may parent this fresh turn.
+        let causal_activation_id = if event.event_type == TYPE_RUNTIME_WAKE {
+            explicit_parent_activation_id.clone()
+        } else {
+            explicit_parent_activation_id.clone().or_else(|| {
+                event
+                    .payload
+                    .get("activation_id")
+                    .and_then(|value| value.as_str())
+                    .map(ToOwned::to_owned)
+            })
+        };
+        let parent = match causal_activation_id.as_deref() {
+            Some(id) => session_store.get_thread_activation(id).await?,
+            None => None,
+        };
+        if explicit_parent_activation_id.is_some() && parent.is_none() {
+            return Err(format!(
+                "Trigger Event '{}' references explicit parent Activation '{}', which does not exist",
+                event.id,
+                explicit_parent_activation_id.as_deref().unwrap_or_default()
+            )
+            .into());
+        }
+        // Generic tool receipts also carry their producing `activation_id`.
+        // Preserve it as a causal parent only when that durable Activation is
+        // present; legacy/imported Events may retain an informational ID that
+        // was never materialized in this Store. Explicit parent routes are
+        // strict because child infer handoffs depend on that ancestry.
+        let parent_activation_id = parent.as_ref().map(|record| record.id.clone());
+        let initiating_principal_id = event
+            .payload
+            .get("principal_id")
+            .and_then(|value| value.as_str())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                parent
+                    .as_ref()
+                    .and_then(|activation| activation.initiating_principal_id.clone())
+            });
+        let root_turn_id = if event.event_type == TYPE_RUNTIME_WAKE {
+            event.id.clone()
+        } else {
+            event
+                .payload
+                .get("root_turn_id")
+                .and_then(|value| value.as_str())
+                .map(ToOwned::to_owned)
+                .or_else(|| parent.as_ref().map(|item| item.root_turn_id.clone()))
+                .unwrap_or_else(|| event.id.clone())
+        };
+        let objective_route = event
+            .payload
+            .get("objective_id")
+            .and_then(|value| value.as_str())
+            .zip(
+                event
+                    .payload
+                    .get("objective_evaluation_id")
+                    .and_then(|value| value.as_str()),
+            );
+        self.observability.record_turn_stage(
+            &root_turn_id,
+            Some(&session.context_id),
+            Some(&session.id),
+            "scheduler.resolve_activation_route",
+            activation_route_started.elapsed(),
+            "ok",
+            None,
+        );
+        let derived_thread_kind = derived_thread_kind(event, objective_route.is_some());
+        let plan_execution_id = event
+            .payload
+            .get("plan_execution_id")
+            .and_then(|value| value.as_str())
+            .map(ToOwned::to_owned);
+        // A Thread's supervision route is immutable for its entire logical
+        // root. In particular, an Objective control tool can bump the
+        // Objective revision before its tool result is routed; recomputing the
+        // supervision generation here would make the continuation appear to be
+        // a different owner and strand the Evaluation after the tool call.
+        //
+        // Thread kind has exactly one legacy-compatible transition:
+        // DialogueTurn -> Execution after a physical assistant plan is durable.
+        // That transition is performed in run_attempt from the persisted plan,
+        // never inferred from a process-local gate.
+        let existing_thread = session_store.get_thread_by_root(&root_turn_id).await?;
+        let thread_preexisted = existing_thread.is_some();
+        let requested_target_id = if crate::event::is_input_event(event) {
+            event
+                .payload
+                .get("target_id")
+                .and_then(|value| value.as_str())
+                .map(ToOwned::to_owned)
+        } else {
+            None
+        };
+        if let (Some(existing), Some(requested)) =
+            (existing_thread.as_ref(), requested_target_id.as_ref())
+        {
+            if existing.target_id.as_deref() != Some(requested.as_str()) {
+                return Err(format!(
+                    "Dialogue Thread '{}' is already bound to Execution Target '{}'; Event '{}' cannot redirect it to '{}'",
+                    existing.id,
+                    existing.target_id.as_deref().unwrap_or("unbound"),
+                    event.id,
+                    requested
+                )
+                .into());
+            }
+        }
+        let initial_target_id = existing_thread
+            .as_ref()
+            .and_then(|thread| thread.target_id.clone())
+            .or(requested_target_id);
+        let initial_thread_kind = existing_thread
+            .as_ref()
+            .map(|thread| thread.kind)
+            .unwrap_or(derived_thread_kind);
+        let supervision = if let Some(thread) = existing_thread.as_ref() {
+            thread.supervision.clone()
+        } else if let Some((objective_id, evaluation_id)) = objective_route {
+            let objective = self
+                .objective_supervisor
+                .as_ref()
+                .ok_or(
+                    "Cannot resolve Objective Thread generation without an Objective supervisor",
+                )?
+                .get(objective_id)
+                .await?
+                .ok_or_else(|| format!("Objective '{objective_id}' does not exist"))?;
+            let generation = match objective_generation_for_new_thread(
+                &objective,
+                evaluation_id,
+                event
+                    .payload
+                    .get("objective_generation")
+                    .and_then(|value| value.as_u64()),
+            ) {
+                Ok(generation) => generation,
+                Err(_) => {
+                    // Reject before creating a Thread/Signal/Activation, while
+                    // retaining one durable, replay-safe audit of the input.
+                    self.store
+                        .append(objective_event_rejection(
+                            event,
+                            &session,
+                            objective_id,
+                            evaluation_id,
+                        ))
+                        .await?;
+                    tracing::warn!(event_id = %event.id, objective_id, evaluation_id,
+                        event_code = "orchestrator.objective_event.rejected",
+                        "Rejected a stale Objective Event before materializing a new Thread");
+                    return Ok(None);
+                }
+            };
+            ThreadSupervision::objective(
+                objective_id,
+                evaluation_id,
+                generation,
+                parent
+                    .as_ref()
+                    .map(|activation| stable_thread_id(&activation.root_turn_id)),
+            )
+        } else {
+            ThreadSupervision::runtime(match initial_thread_kind {
+                ThreadKind::DialogueTurn => "dialogue-router",
+                ThreadKind::Delivery => "delivery-router",
+                ThreadKind::Execution => "event-router",
+            })
+        };
+        let ensure_thread_started = Instant::now();
+        let new_thread = NewThread {
+            response_annotations: if let Some(existing) = existing_thread.as_ref() {
+                existing.response_annotations
+            } else {
+                crate::memory::response_annotations_from_payload(&event.payload)?
+            },
+            model_alias: event
+                .payload
+                .get("model_alias")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+            reasoning_effort: event
+                .payload
+                .get("reasoning_effort")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+            id: stable_thread_id(&root_turn_id),
+            agent_id: session.agent_id.clone(),
+            context_id: session.context_id.clone(),
+            session_id: session.id.clone(),
+            initiating_principal_id: initiating_principal_id.clone(),
+            root_turn_id: root_turn_id.clone(),
+            kind: initial_thread_kind,
+            executor_kind: if plan_execution_id.is_some() {
+                "plan_infer".to_string()
+            } else {
+                "self".to_string()
+            },
+            executor_id: plan_execution_id,
+            target_id: initial_target_id,
+            supervision,
+        };
+        let thread = if event.payload.contains_key("input_destination") {
+            let existing = existing_thread.ok_or("Directed input is missing its durable Thread")?;
+            if event
+                .payload
+                .get("thread_id")
+                .and_then(serde_json::Value::as_str)
+                != Some(existing.id.as_str())
+                || event
+                    .payload
+                    .get("thread_generation")
+                    .and_then(serde_json::Value::as_u64)
+                    != Some(existing.generation)
+            {
+                return Ok(None);
+            }
+            existing
+        } else if crate::event::is_input_event(event) {
+            // Normal user ingress creates the root Thread in the same durable
+            // transaction as the Event. Re-running `ensure_thread` here was a
+            // redundant database round trip. The scheduler may trust that
+            // fact only after proving every immutable routing field matches;
+            // direct/trusted Event publishers without that Thread retain the
+            // authoritative `ensure_thread` fallback below.
+            match existing_thread {
+                Some(existing)
+                    // The root route is authoritative. Legacy and imported
+                    // Threads may predate the current deterministic ID
+                    // derivation, so their physical ID is not an immutable
+                    // routing field and must not block startup recovery.
+                    if existing.agent_id == new_thread.agent_id
+                        && existing.context_id == new_thread.context_id
+                        && existing.session_id == new_thread.session_id
+                        && existing.initiating_principal_id
+                            == new_thread.initiating_principal_id
+                        && existing.root_turn_id == new_thread.root_turn_id
+                        && existing.kind == new_thread.kind
+                        && existing.executor_kind == new_thread.executor_kind
+                        && existing.executor_id == new_thread.executor_id
+                        && existing.target_id == new_thread.target_id
+                        && existing.supervision == new_thread.supervision =>
+                {
+                    existing
+                }
+                Some(existing) => {
+                    return Err(format!(
+                        "User Message Event '{}' resolved to incompatible existing Thread '{}'",
+                        event.id, existing.id
+                    )
+                    .into());
+                }
+                None => session_store.ensure_thread(new_thread).await?,
+            }
+        } else {
+            session_store.ensure_thread(new_thread).await?
+        };
+        self.observability.record_turn_stage(
+            &root_turn_id,
+            Some(&session.context_id),
+            Some(&session.id),
+            "scheduler.ensure_thread",
+            ensure_thread_started.elapsed(),
+            "ok",
+            None,
+        );
+        // A real signal wins the race with the Thread's fallback clock as
+        // soon as it is routed, even if another Activation currently owns the
+        // Thread and this signal must remain queued. Cancelling before claim
+        // prevents the old timer from manufacturing a second wake while that
+        // legitimate signal waits for admission. The timeout Event itself is
+        // already owned by the claimed Timer and must not cancel itself.
+        let activation_id = stable_thread_activation_id(&event.id);
+        let signal_id = crate::memory::stable_thread_signal_id(&event.id);
+        // Startup redispatch of an already owned input is not a fresh signal.
+        // In particular it must not cancel the fallback clock durably armed
+        // by that same Activation immediately before the process exited.
+        let recovering_owned_input = if !thread.response_annotations.is_off() {
+            if let Some(recovery_id) = event
+                .payload
+                .get("runtime_recovery_activation_id")
+                .and_then(serde_json::Value::as_str)
+            {
+                match session_store.get_thread_activation(recovery_id).await? {
+                    Some(owner)
+                        if owner.context_id == thread.context_id
+                            && owner.session_id == thread.session_id
+                            && owner.agent_id == thread.agent_id
+                            && owner.root_turn_id == thread.root_turn_id
+                            && owner.generation == thread.generation
+                            && owner.initiating_principal_id == thread.initiating_principal_id
+                            && owner.trigger_event_id == event.id
+                            && owner.trigger_sequence == trigger_sequence =>
+                    {
+                        session_store
+                            .list_activation_signals(recovery_id)
+                            .await?
+                            .iter()
+                            .any(|signal| {
+                                signal.thread_id == thread.id
+                                    && signal.thread_generation == thread.generation
+                                    && signal.event_id == event.id
+                                    && signal.sequence == trigger_sequence
+                                    && signal.principal_id == thread.initiating_principal_id
+                                    && signal.status != crate::memory::ThreadSignalStatus::Pending
+                            })
+                    }
+                    _ => false,
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        // Cancellation and durable signal claim are independent operations.
+        // Start both immediately: the real signal still races the fallback
+        // timer at routing time, while neither database round trip serially
+        // delays the other.
+        let cancel_wait = async {
+            let started = Instant::now();
+            let result = if thread_preexisted
+                && !recovering_owned_input
+                && event
+                    .payload
+                    .get("wake_kind")
+                    .and_then(serde_json::Value::as_str)
+                    != Some("thread_wait_timeout")
+            {
+                self.cancel_thread_wait(&thread.id).await
+            } else {
+                Ok(())
+            };
+            self.observability.record_turn_stage(
+                &root_turn_id,
+                Some(&session.context_id),
+                Some(&session.id),
+                "scheduler.cancel_thread_wait",
+                started.elapsed(),
+                if result.is_ok() { "ok" } else { "error" },
+                None,
+            );
+            result
+        };
+        let claim_signal = async {
+            let started = Instant::now();
+            let result = session_store
+                .claim_thread_signal_batch_observed(
+                    NewThreadSignal {
+                        id: signal_id,
+                        thread_id: thread.id.clone(),
+                        thread_generation: thread.generation,
+                        event_id: event.id.clone(),
+                        principal_id: initiating_principal_id.clone(),
+                        sequence: trigger_sequence,
+                        kind: event.topic.clone(),
+                        parent_activation_id: parent_activation_id.clone(),
+                    },
+                    NewThreadActivation {
+                        id: activation_id,
+                        agent_id: session.agent_id.clone(),
+                        context_id: session.context_id.clone(),
+                        session_id: session.id.clone(),
+                        initiating_principal_id,
+                        trigger_event_id: event.id.clone(),
+                        trigger_sequence,
+                        trigger_kind: event.topic.clone(),
+                        parent_activation_id,
+                        root_turn_id: root_turn_id.clone(),
+                    },
+                    crate::memory::DEFAULT_THREAD_SIGNAL_BATCH_LIMIT,
+                )
+                .await;
+            let detail = result
+                .as_ref()
+                .ok()
+                .map(|claim| claim.execution_path.as_str());
+            self.observability.record_turn_stage(
+                &root_turn_id,
+                Some(&session.context_id),
+                Some(&session.id),
+                "scheduler.claim_signal_batch",
+                started.elapsed(),
+                if result.is_ok() { "ok" } else { "error" },
+                detail,
+            );
+            result
+        };
+        let (cancel_result, claim_result) = tokio::join!(cancel_wait, claim_signal);
+        if let Err(error) = cancel_result {
+            tracing::warn!(
+                thread_id = %thread.id,
+                event_id = %event.id,
+                %error,
+                event_code = "orchestrator.thread_wait.cancel_failed",
+                "A real Thread signal arrived but its fallback wait Timer could not be cancelled"
+            );
+        }
+        let claim = claim_result?;
+        let fresh_activation = claim.fresh_activation;
+        let Some(activation) = claim.activation else {
+            return Ok(None);
+        };
+        if activation.status.is_terminal() {
+            self.activation_admission.forget(&activation.id);
+            return Ok(None);
+        }
+        let now = Utc::now();
+        if activation.status == ThreadActivationStatus::Running
+            && activation
+                .lease_expires_at
+                .is_some_and(|expires_at| expires_at > now)
+        {
+            self.activation_admission.forget(&activation.id);
+            return Ok(None);
+        }
+        // Runnable selection and the queued->running mutation are one durable
+        // Session-lane transaction in `update_thread_activation`. A separate
+        // preflight query here duplicated the same predecessor/running/oldest
+        // checks without adding authority and widened the race between check
+        // and mutation. A losing transition remains queued and is selected by
+        // the normal refill after the current lane owner releases it.
+        self.observability.record_turn_stage_since_boundary(
+            &activation.root_turn_id,
+            Some(&activation.context_id),
+            Some(&activation.session_id),
+            "ingress.claim_message.completed",
+            "scheduler.await_activation_admission",
+            "ok",
+            Some("from=ingress.claim_message.completed,to=scheduler.activation_admission"),
+        );
+        let admission_started = Instant::now();
+        let admission_permit = match self
+            .activation_admission
+            .acquire(activation_admission_key(&activation, event))
+            .await
+        {
+            Ok(permit) => permit,
+            Err(ActivationAdmissionError::AlreadyLocal(_)) => return Ok(None),
+            Err(error @ ActivationAdmissionError::WindowFull { .. }) => {
+                // The Activation and its claimed Signal batch remain durably
+                // queued. A permit/window change wakes the refill loop, which
+                // re-dispatches this Trigger when it can enter the window.
+                tracing::info!(
+                    activation_id = %activation.id,
+                    session_id = %activation.session_id,
+                    %error,
+                    event_code = "orchestrator.activation.backpressure_delayed",
+                    "Activation encountered bounded backpressure and was delayed rather than failed"
+                );
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        self.observability.record_turn_stage(
+            &activation.root_turn_id,
+            Some(&activation.context_id),
+            Some(&activation.session_id),
+            "scheduler.activation_admission",
+            admission_started.elapsed(),
+            "ok",
+            None,
+        );
+        self.observability.mark_turn_status(
+            &activation.root_turn_id,
+            crate::observability::TurnTraceStatus::InFlight,
+        );
+        let lease_expires_at = now + self.activation_lease_duration();
+        let transition_started = Instant::now();
+        match self
+            .transition_thread_activation(
+                &activation,
+                ThreadActivationStatus::Running,
+                Some(self.runtime_claimant_id.clone()),
+                Some(lease_expires_at),
+                None,
+                &activation.trigger_event_id,
+                "ActivationAdmission",
+            )
+            .await?
+        {
+            ThreadActivationMutation::Updated(claimed) => {
+                self.observability.record_operation(
+                    "storage",
+                    "activation_to_running",
+                    transition_started.elapsed(),
+                    "ok",
+                );
+                self.observability.record_turn_checkpoint(
+                    &claimed.root_turn_id,
+                    Some(&claimed.context_id),
+                    Some(&claimed.session_id),
+                    "scheduler.to_activation_running",
+                    "ok",
+                );
+                self.observability
+                    .mark_turn_boundary(&claimed.root_turn_id, "scheduler.activation_running");
+                self.arm_activation_lease(&claimed).await?;
+                Ok(Some(AdmittedThreadActivation {
+                    record: claimed,
+                    fresh_activation,
+                    _permit: admission_permit,
+                }))
+            }
+            ThreadActivationMutation::Conflict { .. } => Ok(None),
+            ThreadActivationMutation::NotFound => Err(format!(
+                "Thread Activation '{}' disappeared during claim",
+                activation.id
+            )
+            .into()),
+        }
+    }
+
+    pub(in crate::orchestrator::orchestrator) async fn finish_thread_activation(
+        &self,
+        activation: &ThreadActivationRecord,
+        status: ThreadActivationStatus,
+    ) -> Result<ThreadActivationRecord, DynError> {
+        let session_store = self
+            .context_engine
+            .session_store()
+            .ok_or("Thread Activation requires a persistent SessionStore")?;
+        let mut last_error = None;
+        for retry in 0..5u64 {
+            let current = match session_store.get_thread_activation(&activation.id).await {
+                Ok(Some(current)) => current,
+                Ok(None) => {
+                    return Err(format!(
+                        "Thread Activation '{}' disappeared during completion",
+                        activation.id
+                    )
+                    .into());
+                }
+                Err(error) => {
+                    last_error = Some(error.to_string());
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        25u64.saturating_mul(1 << retry),
+                    ))
+                    .await;
+                    continue;
+                }
+            };
+            if current.status.is_terminal() {
+                if let Err(error) = self.cancel_activation_lease(&current.id).await {
+                    tracing::warn!(event_code = "orchestrator.activation.lease_timer_cancel_failed", activation_id = %current.id, %error, "Activation is terminal but its lease Timer could not be cancelled");
+                }
+                return Ok(current);
+            }
+            match self
+                .transition_thread_activation(
+                    &current,
+                    status,
+                    None,
+                    None,
+                    current.context_snapshot_version,
+                    &current.trigger_event_id,
+                    "ActivationCompletion",
+                )
+                .await
+            {
+                Ok(ThreadActivationMutation::Updated(updated)) => {
+                    self.observability.record_turn_checkpoint(
+                        &updated.root_turn_id,
+                        Some(&updated.context_id),
+                        Some(&updated.session_id),
+                        "scheduler.activation_terminal",
+                        status.as_str(),
+                    );
+                    if let Err(error) = self.cancel_activation_lease(&updated.id).await {
+                        tracing::warn!(event_code = "orchestrator.activation.lease_timer_cancel_failed", activation_id = %updated.id, %error, "Activation is terminal but its lease Timer could not be cancelled");
+                    }
+                    return Ok(updated);
+                }
+                Ok(ThreadActivationMutation::Conflict { current })
+                    if current.status.is_terminal() =>
+                {
+                    if let Err(error) = self.cancel_activation_lease(&current.id).await {
+                        tracing::warn!(event_code = "orchestrator.activation.lease_timer_cancel_failed", activation_id = %current.id, %error, "Activation is terminal but its lease Timer could not be cancelled");
+                    }
+                    return Ok(current);
+                }
+                Ok(ThreadActivationMutation::Conflict { current }) => {
+                    // Lease heartbeats and recovery both advance revision.
+                    // Reload and retry the terminal CAS instead of stranding a
+                    // healthy completed evaluation as `running`.
+                    last_error = Some(format!(
+                        "revision={} status={}",
+                        current.revision,
+                        current.status.as_str()
+                    ));
+                }
+                Ok(ThreadActivationMutation::NotFound) => {
+                    return Err(format!(
+                        "Thread Activation '{}' disappeared during completion",
+                        activation.id
+                    )
+                    .into());
+                }
+                Err(error) => {
+                    last_error = Some(error.to_string());
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(
+                25u64.saturating_mul(1 << retry),
+            ))
+            .await;
+        }
+        Err(format!(
+            "Thread Activation '{}' exhausted retries while persisting its terminal state: {}",
+            activation.id,
+            last_error.unwrap_or_else(|| "unknown persistence error".to_string())
+        )
+        .into())
+    }
+
+    pub(in crate::orchestrator::orchestrator) async fn record_activation_context_snapshot(
+        &self,
+        activation: &ThreadActivationRecord,
+        context_version: u64,
+    ) -> Result<(), DynError> {
+        let mut last_conflict = None;
+        let mut current = activation.clone();
+        for retry in 0..5u64 {
+            if current.status.is_terminal()
+                || current.context_snapshot_version == Some(context_version)
+            {
+                return Ok(());
+            }
+            if let Some(recorded_version) = current.context_snapshot_version {
+                return Err(format!(
+                    "Thread Activation '{}' Context snapshot version conflict: recorded version={} but attempted version={}",
+                    current.id, recorded_version, context_version
+                )
+                .into());
+            }
+            match self
+                .transition_thread_activation(
+                    &current,
+                    current.status,
+                    current.claimed_by.clone(),
+                    current.lease_expires_at,
+                    Some(context_version),
+                    &current.trigger_event_id,
+                    "ContextSnapshot",
+                )
+                .await?
+            {
+                ThreadActivationMutation::Updated(updated) => {
+                    self.arm_activation_lease(&updated).await?;
+                    return Ok(());
+                }
+                ThreadActivationMutation::Conflict { current }
+                    if current.status.is_terminal()
+                        || current.context_snapshot_version == Some(context_version) =>
+                {
+                    return Ok(());
+                }
+                ThreadActivationMutation::Conflict { current }
+                    if current.context_snapshot_version.is_some() =>
+                {
+                    return Err(format!(
+                        "Thread Activation '{}' Context snapshot version conflict: recorded version={:?} but attempted version={}",
+                        current.id, current.context_snapshot_version, context_version
+                    )
+                    .into());
+                }
+                ThreadActivationMutation::Conflict {
+                    current: conflict_current,
+                } => {
+                    // Lease heartbeats and concurrent tool-result wakes advance
+                    // the Activation revision without changing the Context
+                    // snapshot. Reload the latest record and retry the CAS
+                    // instead of turning a healthy execution into an internal
+                    // terminal failure.
+                    last_conflict = Some(conflict_current.revision);
+                    // The mutation returns the authoritative current row, so a
+                    // separate reload before retry would only add another
+                    // database round trip.
+                    current = conflict_current;
+                }
+                ThreadActivationMutation::NotFound => {
+                    return Err(format!(
+                        "Thread Activation '{}' disappeared while recording its Context snapshot",
+                        activation.id
+                    )
+                    .into());
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(
+                25u64.saturating_mul(1 << retry),
+            ))
+            .await;
+        }
+        Err(format!(
+            "Thread Activation '{}' exhausted retries while committing its Context snapshot: last_revision={:?}",
+            activation.id, last_conflict
+        )
+        .into())
+    }
+
+    pub(in crate::orchestrator::orchestrator) async fn rebind_activation_context_snapshot_after_maintenance(
+        &self,
+        activation: &ThreadActivationRecord,
+        context_version: u64,
+    ) -> Result<(), DynError> {
+        let mut last_conflict = None;
+        // `run_attempt` deliberately keeps the original Activation immutable
+        // across retries. Its first Provider request has already persisted the
+        // pre-maintenance Context snapshot, so the exceptional rebind must
+        // begin from the authoritative row rather than treating that durable
+        // vN binding as a conflicting first bind of vN+1.
+        let mut current = self
+            .context_engine
+            .session_store()
+            .ok_or("Context snapshot rebind requires a persistent SessionStore")?
+            .get_thread_activation(&activation.id)
+            .await?
+            .ok_or_else(|| {
+                format!(
+                    "Thread Activation '{}' disappeared before rebinding its Context snapshot after maintenance",
+                    activation.id
+                )
+            })?;
+        for retry in 0..5u64 {
+            if current.status.is_terminal()
+                || current.context_snapshot_version == Some(context_version)
+            {
+                return Ok(());
+            }
+            let Some(recorded_version) = current.context_snapshot_version else {
+                return self
+                    .record_activation_context_snapshot(&current, context_version)
+                    .await;
+            };
+            if context_version <= recorded_version {
+                return Err(format!(
+                    "Thread Activation '{}' has a non-monotonic post-maintenance Context snapshot: recorded version={} but attempted to rebind version={}",
+                    current.id, recorded_version, context_version
+                )
+                .into());
+            }
+            match self
+                .transition_thread_activation(
+                    &current,
+                    current.status,
+                    current.claimed_by.clone(),
+                    current.lease_expires_at,
+                    Some(context_version),
+                    &current.trigger_event_id,
+                    "ContextSnapshotAfterMaintenance",
+                )
+                .await?
+            {
+                ThreadActivationMutation::Updated(updated) => {
+                    self.arm_activation_lease(&updated).await?;
+                    return Ok(());
+                }
+                ThreadActivationMutation::Conflict { current }
+                    if current.status.is_terminal()
+                        || current.context_snapshot_version == Some(context_version) =>
+                {
+                    return Ok(());
+                }
+                ThreadActivationMutation::Conflict {
+                    current: conflict_current,
+                } => {
+                    last_conflict = Some(conflict_current.revision);
+                    current = conflict_current;
+                }
+                ThreadActivationMutation::NotFound => {
+                    return Err(format!(
+                        "Thread Activation '{}' disappeared while rebinding its Context snapshot after maintenance",
+                        activation.id
+                    )
+                    .into());
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(
+                25u64.saturating_mul(1 << retry),
+            ))
+            .await;
+        }
+        Err(format!(
+            "Thread Activation '{}' exhausted retries while rebinding its post-maintenance Context snapshot: last_revision={:?}",
+            activation.id, last_conflict
+        )
+        .into())
+    }
+
+    pub(in crate::orchestrator::orchestrator) async fn pending_routed_inputs(
+        &self,
+        activation: &ThreadActivationRecord,
+    ) -> Result<usize, DynError> {
+        let session_store = self
+            .context_engine
+            .session_store()
+            .ok_or("Thread pending-input check requires a persistent SessionStore")?;
+        Ok(usize::from(
+            session_store
+                .next_pending_thread_signal(
+                    &session_store
+                        .get_thread_by_root(&activation.root_turn_id)
+                        .await?
+                        .ok_or_else(|| {
+                            format!(
+                                "Activation '{}' belongs to Thread '{}', which does not exist",
+                                activation.id, activation.root_turn_id
+                            )
+                        })?
+                        .id,
+                )
+                .await?
+                .is_some(),
+        ))
+    }
+
+    /// Build only the standard Function Calling handshake for the tool batch
+    /// that triggered this Activation. Earlier settled tool results are already
+    /// durable observations in the compiled Context and must not be replayed as
+    /// a second, ever-growing prompt history.
+    pub(in crate::orchestrator::orchestrator) async fn tool_continuation_for_trigger(
+        &self,
+        session_id: &str,
+        root_turn_id: Option<&str>,
+        trigger_event_id: Option<&str>,
+        retired_observation_ids: &BTreeSet<String>,
+        context_observations: &[ContextObservation],
+        protocol: ResponseAnnotationProtocol,
+    ) -> Result<ToolContinuationEnvelope, DynError> {
+        let Some(trigger_event_id) = trigger_event_id else {
+            return Ok(ToolContinuationEnvelope::default());
+        };
+        let trigger = self
+            .store
+            .query(QueryFilter {
+                event_id: Some(trigger_event_id.to_string()),
+                ..Default::default()
+            })
+            .await?
+            .into_iter()
+            .next();
+        // A Human answer owns a new Activation, but closes the *original*
+        // native question call. Restore only its durable correlated receipt,
+        // never an attempt_id or Objective supplied by a caller.
+        let answer_attempt = if let Some(answer) = trigger.as_ref() {
+            if let Some(reply) =
+                crate::steering::destination(answer)?.and_then(|value| value.user_input_reply())
+            {
+                let request = self
+                    .store
+                    .query(QueryFilter {
+                        event_id: Some(reply.request_id.clone()),
+                        session_id: Some(session_id.to_owned()),
+                        ..Default::default()
+                    })
+                    .await?
+                    .into_iter()
+                    .next()
+                    .ok_or("Accepted question reply has no saved native request")?;
+                let expected = crate::user_input::answer_receipt(&request, answer)?;
+                let receipt = self
+                    .store
+                    .query(QueryFilter {
+                        event_id: Some(expected.id.clone()),
+                        session_id: Some(session_id.to_owned()),
+                        ..Default::default()
+                    })
+                    .await?
+                    .into_iter()
+                    .next()
+                    .ok_or("Accepted question reply has no durable native result")?;
+                if !crate::user_input::is_answer_receipt(&receipt)
+                    || receipt.payload != expected.payload
+                    || receipt.timestamp != expected.timestamp
+                {
+                    return Err(
+                        "Question reply continuation does not match its committed Human receipt"
+                            .into(),
+                    );
+                }
+                receipt
+                    .payload
+                    .get("attempt_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let trigger_attempt_id = answer_attempt.or_else(|| {
+            trigger
+                .as_ref()
+                .and_then(|event| event.payload.get("attempt_id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        });
+        let Some(trigger_attempt_id) = trigger_attempt_id.as_deref() else {
+            return Ok(ToolContinuationEnvelope::default());
+        };
+        let events = self
+            .store
+            .query(QueryFilter {
+                session_id: Some(session_id.to_string()),
+                root_turn_id: root_turn_id.map(ToOwned::to_owned),
+                types: vec![TYPE_AGENT_CALL.to_string(), TYPE_TOOL_OUTPUT.to_string()],
+                excluded_topics: vec!["chat/context_inspect".to_string()],
+                ..Default::default()
+            })
+            .await?;
+        let turn_events = events
+            .iter()
+            .filter(|event| {
+                event
+                    .payload
+                    .get("attempt_id")
+                    .and_then(|value| value.as_str())
+                    == Some(trigger_attempt_id)
+            })
+            .collect::<Vec<_>>();
+        let mut outputs = HashMap::<(String, String), Event>::new();
+        for event in &turn_events {
+            if event.event_type != TYPE_TOOL_OUTPUT {
+                continue;
+            }
+            let Some(attempt_id) = event
+                .payload
+                .get("attempt_id")
+                .and_then(|value| value.as_str())
+            else {
+                continue;
+            };
+            let Some(tool_call_id) = event
+                .payload
+                .get("tool_call_id")
+                .and_then(|value| value.as_str())
+            else {
+                continue;
+            };
+            outputs.insert(
+                (attempt_id.to_string(), tool_call_id.to_string()),
+                (*event).clone(),
+            );
+        }
+
+        let mut continuation = ToolContinuationEnvelope::default();
+        let observations = context_observations
+            .iter()
+            .map(|observation| (observation.id.as_str(), observation))
+            .collect::<HashMap<_, _>>();
+        for event in &turn_events {
+            if event.topic != "chat/assistant_call" {
+                continue;
+            }
+            let Some(attempt_id) = event
+                .payload
+                .get("attempt_id")
+                .and_then(|value| value.as_str())
+            else {
+                continue;
+            };
+            let calls_value = event
+                .payload
+                .get("continuation_tool_calls")
+                // Read Events written before
+                // the one-shot continuation envelope replaced turn transcripts.
+                .or_else(|| event.payload.get("transcript_tool_calls"))
+                .or_else(|| event.payload.get("tool_calls"));
+            let Some(calls_value) = calls_value else {
+                continue;
+            };
+            let calls = retain_pending_continuation_calls(
+                attempt_id,
+                serde_json::from_value::<Vec<crate::llm::ToolCall>>(calls_value.clone())?,
+                &outputs,
+                retired_observation_ids,
+            );
+            if calls.is_empty() {
+                continue;
+            }
+
+            if let Some(provider_continuation) = event
+                .payload
+                .get("provider_continuation")
+                .and_then(|value| {
+                    serde_json::from_value::<ProviderContinuation>(value.clone()).ok()
+                })
+            {
+                continuation
+                    .messages
+                    .push(provider_continuation_message(provider_continuation)?);
+            }
+            continuation.messages.push(Message {
+                role: "assistant".to_string(),
+                content: event
+                    .payload
+                    .get("raw_text")
+                    .or_else(|| event.payload.get("text"))
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                name: None,
+                tool_call_id: None,
+                tool_calls: Some(calls.clone()),
+            });
+            for call in calls {
+                let Some(output) = outputs.get(&(attempt_id.to_string(), call.id.clone())) else {
+                    continue;
+                };
+                continuation.delivered_output_ids.insert(output.id.clone());
+                continuation.delivered_output_sequence_upper_bound = continuation
+                    .delivered_output_sequence_upper_bound
+                    .max(output.sequence.unwrap_or(0));
+                if let Some(delta) = observations
+                    .get(output.id.as_str())
+                    .and_then(|observation| {
+                        prompt_cache_structured_delta(
+                            event,
+                            &call,
+                            observation,
+                            observations.get(event.id.as_str()).copied(),
+                            protocol,
+                        )
+                    })
+                {
+                    continuation.structured_deltas.push(delta);
+                }
+                continuation
+                    .messages
+                    .push(self.standard_tool_result_message(&call, output));
+                if let Some(items) = output
+                    .payload
+                    .get("model_attachments")
+                    .and_then(serde_json::Value::as_array)
+                {
+                    if let Some(message) = crate::model_input::attachment_message_from_metadata(
+                        &self.message_attachment_root,
+                        items,
+                        self.model_input_config.request_limits(),
+                    )
+                    .await?
+                    {
+                        continuation.messages.push(message);
+                    }
+                }
+            }
+        }
+        Ok(continuation)
+    }
+
+    /// Rebuild ordered Structured ContextDelta blocks from the latest
+    /// compatible Event-backed Context seed in this root turn. This never
+    /// substitutes an assistant/tool chat transcript for the Context model.
+    pub(in crate::orchestrator::orchestrator) async fn structured_delta_cache_transport_for_root(
+        &self,
+        session_id: &str,
+        root_turn_id: &str,
+        contract_digest: &str,
+        retired_observation_ids: &BTreeSet<String>,
+        context_observations: &[ContextObservation],
+        protocol: ResponseAnnotationProtocol,
+    ) -> Result<Option<ToolContinuationEnvelope>, DynError> {
+        let mut events = self
+            .store
+            .query(QueryFilter {
+                session_id: Some(session_id.to_string()),
+                root_turn_id: Some(root_turn_id.to_string()),
+                types: vec![TYPE_AGENT_CALL.to_string(), TYPE_TOOL_OUTPUT.to_string()],
+                excluded_topics: vec!["chat/context_inspect".to_string()],
+                ..Default::default()
+            })
+            .await?;
+        events.sort_by_key(|event| event.sequence.unwrap_or(u64::MAX));
+
+        // A committed Context transaction changes canonical state outside the
+        // append-only Observation delta contract and therefore starts a new
+        // seed generation. Retirement is handled per seed/delta provenance
+        // below instead of unconditionally throwing away the whole seed.
+        let reset_after_sequence = prompt_cache_transport_context_commit_after_sequence(&events);
+
+        let selected_seed = events
+            .iter()
+            .filter(|event| event.topic == "chat/assistant_call")
+            .filter(|event| event.sequence.unwrap_or(0) > reset_after_sequence)
+            .filter_map(|event| {
+                let seed = event
+                    .payload
+                    .get("prompt_cache_transport_seed")
+                    .and_then(|value| {
+                        serde_json::from_value::<PromptCacheTransportSeed>(value.clone()).ok()
+                    })?;
+                (seed.version == PROMPT_CACHE_TRANSPORT_SEED_VERSION
+                    && seed.contract_digest == contract_digest
+                    && !prompt_cache_seed_requires_rebase(&seed, retired_observation_ids))
+                .then_some((event.sequence.unwrap_or(0), seed))
+            })
+            .max_by_key(|(sequence, _)| *sequence);
+        let Some((seed_sequence, seed)) = selected_seed else {
+            return Ok(None);
+        };
+        if !protocol.is_off() && !receipt_cache_seed_sources_visible(&seed, context_observations) {
+            return Ok(None);
+        }
+
+        let outputs = events
+            .iter()
+            .filter(|event| event.event_type == TYPE_TOOL_OUTPUT)
+            .filter(|event| event.sequence.unwrap_or(0) >= seed_sequence)
+            .filter_map(|event| {
+                Some((
+                    (
+                        event.payload.get("attempt_id")?.as_str()?.to_string(),
+                        event.payload.get("tool_call_id")?.as_str()?.to_string(),
+                    ),
+                    event.clone(),
+                ))
+            })
+            .collect::<HashMap<_, _>>();
+
+        let observations = context_observations
+            .iter()
+            .map(|observation| (observation.id.as_str(), observation))
+            .collect::<HashMap<_, _>>();
+        let initial_deltas = active_prompt_cache_seed_deltas(&seed, retired_observation_ids);
+
+        let mut continuation = ToolContinuationEnvelope {
+            delivered_output_ids: initial_deltas
+                .iter()
+                .map(|delta| delta.observation_id.clone())
+                .collect(),
+            delivered_output_sequence_upper_bound: initial_deltas
+                .iter()
+                .map(|delta| delta.source_sequence)
+                .max()
+                .unwrap_or(0),
+            structured_deltas: initial_deltas,
+            prompt_cache_transport_seed: Some(seed),
+            ..Default::default()
+        };
+        for event in events
+            .iter()
+            .filter(|event| event.topic == "chat/assistant_call")
+            .filter(|event| event.sequence.unwrap_or(0) >= seed_sequence)
+        {
+            let Some(attempt_id) = event
+                .payload
+                .get("attempt_id")
+                .and_then(|value| value.as_str())
+            else {
+                continue;
+            };
+            let calls_value = event
+                .payload
+                .get("continuation_tool_calls")
+                .or_else(|| event.payload.get("transcript_tool_calls"))
+                .or_else(|| event.payload.get("tool_calls"));
+            let Some(calls_value) = calls_value else {
+                continue;
+            };
+            let calls = retain_pending_continuation_calls(
+                attempt_id,
+                serde_json::from_value::<Vec<crate::llm::ToolCall>>(calls_value.clone())?,
+                &outputs,
+                retired_observation_ids,
+            );
+            if calls.is_empty() {
+                continue;
+            }
+
+            for call in calls {
+                let Some(output) = outputs.get(&(attempt_id.to_string(), call.id.clone())) else {
+                    continue;
+                };
+                if output
+                    .payload
+                    .get("model_attachments")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|items| !items.is_empty())
+                {
+                    return Ok(None);
+                }
+                if crate::session_io::response::is_annotations_event(output) {
+                    // Native IO acknowledgement is not a cognitive Observation
+                    // and must not force a cache-prefix rebase.
+                    continuation.delivered_output_ids.insert(output.id.clone());
+                    continue;
+                }
+                let Some(observation) = observations.get(output.id.as_str()) else {
+                    // A bounded or otherwise non-canonical projection cannot
+                    // safely invent a weaker delta. Fall back to a fresh seed.
+                    return Ok(None);
+                };
+                let Some(delta) = prompt_cache_structured_delta(
+                    event,
+                    &call,
+                    observation,
+                    observations.get(event.id.as_str()).copied(),
+                    protocol,
+                ) else {
+                    return Ok(None);
+                };
+                continuation.delivered_output_ids.insert(output.id.clone());
+                continuation.delivered_output_sequence_upper_bound = continuation
+                    .delivered_output_sequence_upper_bound
+                    .max(output.sequence.unwrap_or(0));
+                continuation.structured_deltas.push(delta);
+            }
+        }
+        continuation
+            .structured_deltas
+            .sort_by_key(|delta| delta.source_sequence);
+        continuation
+            .structured_deltas
+            .dedup_by(|right, left| right.observation_id == left.observation_id);
+        Ok(Some(continuation))
+    }
+
+    pub(in crate::orchestrator::orchestrator) fn standard_tool_result_message(
+        &self,
+        call: &crate::llm::ToolCall,
+        output: &Event,
+    ) -> Message {
+        let text = output
+            .payload
+            .get("text")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        if crate::session_io::response::is_annotations_event(output)
+            || crate::user_input::is_answer_receipt(output)
+        {
+            // An IO acknowledgement closes its actual native call; it is not
+            // an external Observation and cannot mint a Recall reference.
+            return Message {
+                role: "tool".into(),
+                content: text.to_string(),
+                name: None,
+                tool_call_id: Some(call.id.clone()),
+                tool_calls: None,
+            };
+        }
+        let status = output
+            .payload
+            .get("tool_status")
+            .and_then(|value| value.as_str())
+            .unwrap_or_else(|| infer_tool_status(text));
+        let output_state = if text.trim().is_empty() {
+            "empty"
+        } else {
+            "content"
+        };
+        let total_chars = text.chars().count();
+        let (preview, truncated) = self.context_engine.tool_result_preview(output, text);
+        let recallable = call.function.name != "context_tx"
+            || text.starts_with("Tool execution failed:")
+            || text.starts_with("Tool execution rejected:")
+            // Legacy persisted output compatibility. New producers emit English.
+            || text.starts_with("执行失败:")
+            || text.starts_with("执行拒绝:");
+        let observation_ref = recallable.then(|| self.context_engine.event_reference(output));
+        let guidance = if truncated && recallable {
+            Some("This is a bounded tool-result preview, not the full output. Use recall with observation_ref to read the original Event in pages; do not repeat a side-effecting tool just to see more output.")
+        } else if truncated {
+            Some("This is a bounded context-transaction receipt preview. Read the current Context for committed state; this receipt has no recall observation_ref. Do not repeat the transaction merely to see more output.")
+        } else if status == "success" && output_state == "empty" {
+            Some("The tool completed successfully without text output. Do not repeat it merely because output is empty; for side-effecting tools, use subsequent file_change or state evidence.")
+        } else {
+            None
+        };
+        let content = serde_json::to_string(&json!({
+            "session_id": output.payload.get("session_id").and_then(|value| value.as_str()),
+            "status": status,
+            "output_state": output_state,
+            "observation_ref": observation_ref,
+            "tool_name": call.function.name,
+            "result": preview,
+            "truncated": truncated,
+            "total_chars": total_chars,
+            "guidance": guidance,
+        }))
+        .expect("bounded tool-result receipt is serializable");
+        Message {
+            role: "tool".to_string(),
+            content,
+            name: None,
+            tool_call_id: Some(call.id.clone()),
+            tool_calls: None,
+        }
+    }
+
+    /// A result for a Session IO effect is an actual Runtime observation, not
+    /// a response to a Provider-native function call that never occurred.
+    pub(in crate::orchestrator::orchestrator) fn session_io_result_message(
+        &self,
+        call: &crate::llm::ToolCall,
+        output: &Event,
+    ) -> Message {
+        let bounded = self.standard_tool_result_message(call, output);
+        let data = crate::session_io::Data::parse(
+            bounded.content.as_bytes(),
+            &crate::session_io::Limits::default(),
+        )
+        .expect("Runtime's bounded result is JSON");
+        let registry = crate::session_io::Registry::default();
+        let format = registry
+            .resolve(
+                &crate::session_io::Format::new("morphz.data", "1"),
+                "json",
+                "registered",
+            )
+            .expect("built-in observation carrier");
+        let message = crate::session_io::Message {
+            format: format.format.format(),
+            validation: "registered".into(),
+            content: crate::session_io::Content::Json { value: data },
+        };
+        Message {
+            role: "user".into(),
+            content: crate::session_io::projection::render(
+                &message,
+                &output.id,
+                Some(&format),
+                crate::session_io::Limits::default().max_projection_bytes,
+            )
+            .to_string(),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+        }
+    }
+
+    pub(in crate::orchestrator::orchestrator) async fn parent_session_for(
+        &self,
+        context_id: &str,
+        session_id: &str,
+    ) -> Result<Option<String>, DynError> {
+        Ok(self
+            .context_engine
+            .build_context_encoding(context_id, session_id, &HashSet::new())
+            .await?
+            .parent_session_id)
+    }
+
+    /// Resolve only observations resident in the actual request. Text from a
+    /// model cannot mint a ref or broaden the current Execution's authority.
+    pub(in crate::orchestrator::orchestrator) async fn response_annotation_context(
+        &self,
+        thread: &ThreadRecord,
+        manifest: &ContextViewManifest,
+        provided_event_ids: impl IntoIterator<Item = String>,
+        producer: Producer,
+        restored_title_revision: Option<Option<response_annotations::TitleInputRevision>>,
+    ) -> Result<NormalizationContext, DynError> {
+        let scope = ExecutionScope {
+            execution_id: thread.id.clone(),
+            generation: thread.generation,
+        };
+        if thread.response_annotations.is_off() {
+            return Ok(NormalizationContext {
+                protocol: thread.response_annotations,
+                return_binding: self
+                    .activation_route(&producer.attempt_id)
+                    .map(|route| route.return_binding),
+                scope: Some(scope),
+                producer: Some(producer),
+                ..Default::default()
+            });
+        }
+        let mut observations = HashMap::new();
+        // Input ownership belongs to the logical Thread, not just its latest
+        // physical Activation. A consumed supplement remains the same input
+        // revision when a subsequent tool receipt opens another Activation.
+        let input_signals = self
+            .context_engine
+            .session_store()
+            .ok_or("annotation input revision requires SessionStore")?
+            .list_context_thread_signals_for_threads(
+                &thread.context_id,
+                std::slice::from_ref(&thread.id),
+                None,
+            )
+            .await?
+            .into_iter()
+            .filter(|signal| {
+                signal.thread_generation == thread.generation
+                    && signal.principal_id == thread.initiating_principal_id
+                    && signal.kind == "chat/steering"
+                    && signal.status != crate::memory::ThreadSignalStatus::Pending
+            })
+            .map(|signal| (signal.event_id.clone(), signal))
+            .collect::<HashMap<_, _>>();
+        let input_revision = |event: &Event| {
+            let signal = input_signals.get(&event.id)?;
+            let sequence = event.sequence?;
+            if event.topic != "chat/steering"
+                || signal.sequence != sequence
+                || sequence > manifest.event_sequence_upper_bound
+                || event
+                    .payload
+                    .get("session_id")
+                    .and_then(serde_json::Value::as_str)
+                    != Some(thread.session_id.as_str())
+                || event
+                    .payload
+                    .get("thread_id")
+                    .and_then(serde_json::Value::as_str)
+                    != Some(thread.id.as_str())
+                || event
+                    .payload
+                    .get("thread_generation")
+                    .and_then(serde_json::Value::as_u64)
+                    != Some(thread.generation)
+                || event
+                    .payload
+                    .get("principal_id")
+                    .and_then(serde_json::Value::as_str)
+                    != thread.initiating_principal_id.as_deref()
+            {
+                return None;
+            }
+            let revision = response_annotations::TitleInputRevision {
+                event_id: event.id.clone(),
+                sequence,
+            };
+            revision.is_valid().then_some(revision)
+        };
+        let mut title_input_revision = None;
+        // An already verified host revision survives Context compaction. This
+        // is a bounded read of prior immutable response boundaries for this
+        // exact Thread/Session, never a scan for today's newest input. Every
+        // normal annotated response carries the revision even if it has no title.
+        if restored_title_revision.is_none() {
+            for source in self
+                .store
+                .query(QueryFilter {
+                    context_id: Some(thread.context_id.clone()),
+                    session_id: Some(thread.session_id.clone()),
+                    thread_id: Some(thread.id.clone()),
+                    topics: vec![
+                        "chat/assistant_call".into(),
+                        "runtime/thread_waiting".into(),
+                    ],
+                    through_sequence: Some(manifest.event_sequence_upper_bound),
+                    event_visibility_snapshot: manifest.event_visibility_snapshot.clone(),
+                    latest_k: Some(32),
+                    ..Default::default()
+                })
+                .await?
+            {
+                let Ok(Some(bundle)) =
+                    response_annotations::annotations_from_authorized_event(&source, &scope)
+                else {
+                    continue;
+                };
+                if bundle.protocol != thread.response_annotations {
+                    continue;
+                }
+                let Some(revision) = bundle.title_input_revision else {
+                    continue;
+                };
+                // Historical display evidence is optional. A corrupt old
+                // candidate must not fail a legitimate new work response;
+                // the current recovery boundary remains fail-closed below.
+                let Ok(Some(source_manifest)) = persisted_context_view_manifest(&source) else {
+                    continue;
+                };
+                if revision.sequence > source_manifest.event_sequence_upper_bound {
+                    continue;
+                }
+                let Some(event) = self
+                    .context_engine
+                    .find_event(&thread.context_id, &revision.event_id)
+                    .await?
+                else {
+                    continue;
+                };
+                if input_revision(&event).as_ref() == Some(&revision)
+                    && title_input_revision.as_ref().is_none_or(
+                        |old: &response_annotations::TitleInputRevision| {
+                            old.sequence < revision.sequence
+                        },
+                    )
+                {
+                    title_input_revision = Some(revision);
+                }
+            }
+        }
+        for id in provided_event_ids.into_iter().collect::<HashSet<_>>() {
+            let Some(event) = self
+                .context_engine
+                .find_event(&thread.context_id, &id)
+                .await?
+            else {
+                continue;
+            };
+            if restored_title_revision.is_none() {
+                if let Some(revision) = input_revision(&event) {
+                    if title_input_revision.as_ref().is_none_or(
+                        |old: &response_annotations::TitleInputRevision| {
+                            old.sequence < revision.sequence
+                        },
+                    ) {
+                        title_input_revision = Some(revision);
+                    }
+                }
+            }
+            if event.event_type != TYPE_TOOL_OUTPUT
+                || crate::session_io::response::is_annotations_event(&event)
+                || event
+                    .sequence
+                    .is_none_or(|sequence| sequence > manifest.event_sequence_upper_bound)
+                || event
+                    .payload
+                    .get("session_id")
+                    .and_then(serde_json::Value::as_str)
+                    != Some(thread.session_id.as_str())
+                || event
+                    .payload
+                    .get("thread_id")
+                    .and_then(serde_json::Value::as_str)
+                    != Some(thread.id.as_str())
+                || event
+                    .payload
+                    .get("thread_generation")
+                    .and_then(serde_json::Value::as_u64)
+                    != Some(thread.generation)
+            {
+                continue;
+            }
+            observations.insert(
+                self.context_engine.event_reference(&event),
+                TrustedObservation {
+                    event_id: event.id,
+                    scope: scope.clone(),
+                    provided: true,
+                    allowed: true,
+                },
+            );
+        }
+        if let Some(saved_revision) = restored_title_revision {
+            // The validated immutable host boundary is the seen-input witness.
+            // Do not turn its revision ID into a newly "provided" model Event
+            // or upgrade an old response from Signals accepted after it.
+            title_input_revision = match saved_revision {
+                Some(revision) => {
+                    let event = self
+                        .context_engine
+                        .find_event(&thread.context_id, &revision.event_id)
+                        .await?
+                        .ok_or("recovered annotation input revision disappeared")?;
+                    if input_revision(&event).as_ref() != Some(&revision) {
+                        return Err(
+                            "recovered annotation input revision is outside its original boundary"
+                                .into(),
+                        );
+                    }
+                    Some(revision)
+                }
+                None => None,
+            };
+        }
+        Ok(NormalizationContext {
+            return_binding: self
+                .activation_route(&producer.attempt_id)
+                .map(|route| route.return_binding),
+            protocol: thread.response_annotations,
+            scope: Some(scope.clone()),
+            producer: Some(producer),
+            observations,
+            title_input_revision,
+            // A valid delivery is not necessarily a terminal Execution. Only
+            // the subsequent existing termination/wait boundary sets this.
+            execution_fact: Some(ExecutionFact {
+                scope,
+                status: thread.lifecycle.as_str().to_string(),
+                terminal: false,
+                terminal_sequence: None,
+            }),
+        })
+    }
+}

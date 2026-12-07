@@ -1,0 +1,3287 @@
+use super::*;
+
+impl Orchestrator {
+    pub(in crate::orchestrator::orchestrator) fn run_attempt<'a>(
+        &'a self,
+        session_id: &'a str,
+        activation: &'a ThreadActivationRecord,
+        fresh_activation: bool,
+        schedule_receipt: bool,
+        approval_resume_event_id: Option<&'a str>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), DynError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let mut refresh_context_snapshot = false;
+            loop {
+                // Keep the large Evaluation state machine out of this outer
+                // retry future's inline layout, including IO/steering and
+                // physical-approval recovery on default Tokio worker stacks.
+                let attempt = Box::pin(self.run_attempt_inner(
+                    session_id,
+                    activation,
+                    refresh_context_snapshot,
+                    fresh_activation,
+                    schedule_receipt,
+                    approval_resume_event_id,
+                ));
+                #[cfg(feature = "remote-store")]
+                let attempt = crate::memory::remote::observe_attempt(
+                    Arc::clone(&self.observability),
+                    &activation.root_turn_id,
+                    attempt,
+                );
+                match attempt.await {
+                    Err(error)
+                        if error
+                            .downcast_ref::<RefreshContextAfterConcurrentMaintenance>()
+                            .is_some() =>
+                    {
+                        refresh_context_snapshot = true;
+                        continue;
+                    }
+                    result => return result,
+                }
+            }
+        })
+    }
+
+    pub(in crate::orchestrator::orchestrator) async fn yield_to_pending_input(
+        &self,
+        activation: &ThreadActivationRecord,
+        thread_id: &str,
+        model_attempt_id: &str,
+        public_text: &str,
+    ) -> Result<bool, DynError> {
+        let Some(store) = self.context_engine.session_store() else {
+            return Ok(false);
+        };
+        let pending = store
+            .list_context_thread_signals_for_threads(
+                &activation.context_id,
+                &[thread_id.to_owned()],
+                Some(crate::memory::ThreadSignalStatus::Pending),
+            )
+            .await?;
+        let pending_input_ids = pending
+            .iter()
+            .filter(|signal| signal.kind == "chat/steering")
+            .map(|signal| signal.event_id.clone())
+            .collect::<Vec<_>>();
+        if pending_input_ids.is_empty() {
+            if let Some(supervisor) = &self.objective_supervisor {
+                if let Some(target) = supervisor.directed_input_thread(activation).await? {
+                    let pending = store
+                        .list_context_thread_signals_for_threads(
+                            &activation.context_id,
+                            std::slice::from_ref(&target.id),
+                            Some(crate::memory::ThreadSignalStatus::Pending),
+                        )
+                        .await?;
+                    if pending.iter().any(|signal| {
+                        signal.kind == "chat/steering"
+                            && signal.thread_generation == target.generation
+                    }) {
+                        // Close the source Dialogue with a Runtime handoff,
+                        // not a fabricated model response or a cancelled Job.
+                        // Finalize its Evaluation only after the terminal
+                        // receipt is durable, so crash recovery can finish it.
+                        Box::pin(self.publish_no_reply_with_attributes(
+                            &activation.session_id,
+                            &activation.id,
+                            None,
+                            vec![
+                                ("runtime_handoff".into(), json!("directed_objective_input")),
+                                ("handoff_thread_id".into(), json!(target.id)),
+                            ],
+                        ))
+                        .await?;
+                        // An unsettled Group can defer that terminal receipt.
+                        // In that case the owner remains bound and must keep
+                        // servicing its existing dependency, not disappear.
+                        if store
+                            .get_thread_activation(&activation.id)
+                            .await?
+                            .is_some_and(|current| current.status.is_terminal())
+                        {
+                            // The pending input belongs to a different root,
+                            // so the normal source-Thread completion refill
+                            // will not notify it. Reuse its durable Event.
+                            self.dispatch_next_pending_thread_signal(&target.root_turn_id)
+                                .await?;
+                            return Ok(true);
+                        }
+                        // A same-Thread input may also have won the terminal
+                        // commit race. Its existing handoff keeps this Thread
+                        // open, but still ends the old model request.
+                        return Ok(store
+                            .list_context_thread_signals_for_threads(
+                                &activation.context_id,
+                                &[thread_id.to_owned()],
+                                Some(crate::memory::ThreadSignalStatus::Pending),
+                            )
+                            .await?
+                            .iter()
+                            .any(|signal| signal.kind == "chat/steering"));
+                    }
+                }
+            }
+            return Ok(false);
+        }
+        // Keep the Event persistence future off the already deep recursive
+        // Evaluation/physical-action stack (notably debug/test builds).
+        Box::pin(self.publish_steering_draft(
+            &activation.session_id,
+            &activation.id,
+            model_attempt_id,
+            public_text,
+            &pending_input_ids,
+        ))
+        .await?;
+        if let Some(supervisor) = &self.objective_supervisor {
+            supervisor.yield_to_directed_input(&activation.id).await?;
+        }
+        tracing::info!(%thread_id, activation_id = %activation.id,
+            event_code = "orchestrator.input.safe_boundary_yield", "Yielded uncommitted model work to pending directed input");
+        Ok(true)
+    }
+
+    pub(in crate::orchestrator::orchestrator) async fn publish_steering_draft(
+        &self,
+        session_id: &str,
+        activation_id: &str,
+        model_attempt_id: &str,
+        public_text: &str,
+        pending_input_ids: &[String],
+    ) -> Result<(), DynError> {
+        if public_text.trim().is_empty() {
+            return Ok(());
+        }
+        // Cross the durable text boundary BEFORE yielding/releasing the
+        // Activation. This is a checkpoint, not an assistant_call (whose
+        // proposed tools recovery would replay) or a terminal chat/reply.
+        // A stable ID makes re-entry safe after persistence but before yield.
+        let mut payload = vec![
+            (
+                "context_id".into(),
+                json!(self.context_id_for_session(session_id)?),
+            ),
+            ("session_id".into(), json!(session_id)),
+            ("attempt_id".into(), json!(activation_id)),
+            ("model_attempt_id".into(), json!(model_attempt_id)),
+            ("text".into(), json!(public_text)),
+            ("disposition".into(), json!("steering_draft")),
+            ("pending_input_event_ids".into(), json!(pending_input_ids)),
+        ];
+        self.append_activation_route(activation_id, &mut payload);
+        self.bus
+            .publish(Event::new(
+                format!("steering_draft_{model_attempt_id}"),
+                "Agent-Morphz".into(),
+                TYPE_AGENT_CALL.into(),
+                "chat/progress".into(),
+                payload.into_iter().collect(),
+            ))
+            .await?;
+        Ok(())
+    }
+
+    pub(in crate::orchestrator::orchestrator) async fn run_attempt_inner(
+        &self,
+        session_id: &str,
+        activation: &ThreadActivationRecord,
+        refresh_context_snapshot: bool,
+        fresh_activation: bool,
+        schedule_receipt: bool,
+        approval_resume_event_id: Option<&str>,
+    ) -> Result<(), DynError> {
+        let recovery_scan_started = Instant::now();
+        let attempt_id = activation.id.clone();
+        // Resolve the approval-owned assistant identity first, then fetch the
+        // immutable recovery boundary with the existing exact-ID batch query.
+        // One bounded Store snapshot replaces separate assistant/final/trigger/
+        // root/parent reads without caching authority or weakening recovery.
+        let approval_checkpoint = self
+            .context_engine
+            .session_store()
+            .ok_or("Approval recovery requires a persistent SessionStore")?
+            .get_thread_activation_approval_wait(&activation.id)
+            .await?;
+        let assistant_call_event_id = approval_resume_event_id
+            .or_else(|| {
+                approval_checkpoint
+                    .as_ref()
+                    .map(|wait| wait.assistant_call_event_id.as_str())
+            })
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("call_{}", activation.id));
+        let final_response_event_id = format!("call_{}_final", activation.id);
+        let parent_call_event_id = activation
+            .parent_activation_id
+            .as_ref()
+            .map(|id| format!("call_{id}"));
+        let mut boundary_ids = vec![
+            assistant_call_event_id.as_str(),
+            final_response_event_id.as_str(),
+            activation.trigger_event_id.as_str(),
+            activation.root_turn_id.as_str(),
+        ];
+        if let Some(id) = parent_call_event_id.as_deref() {
+            boundary_ids.push(id);
+        }
+        let boundary = self
+            .context_engine
+            .find_events_by_ids(&activation.context_id, &boundary_ids)
+            .await?;
+        let mut persisted_assistant_call = boundary.get(&assistant_call_event_id).cloned();
+        let persisted_final_response = boundary.get(&final_response_event_id).cloned();
+        let trigger_event = boundary.get(&activation.trigger_event_id).cloned();
+        // Preserve this Activation's own recovery boundary before resolving a
+        // parent assistant plan for continuation semantics. Recovery used to
+        // perform the same two point reads again inside
+        // `resume_persisted_activation`, adding authority-free remote RTTs.
+        let persisted_current_boundary = persisted_final_response
+            .clone()
+            .or_else(|| persisted_assistant_call.clone());
+        let root_event = boundary.get(&activation.root_turn_id).cloned();
+        if persisted_assistant_call.is_none() {
+            persisted_assistant_call = parent_call_event_id
+                .as_ref()
+                .and_then(|id| boundary.get(id))
+                .cloned();
+        }
+        // A durable continuation does not always retain the originating
+        // Activation as its direct parent. Action Group settlement is the
+        // canonical example: the barrier Event owns the next Signal, while
+        // the Group remains the authority that links it to the assistant plan
+        // which selected the physical tools. Resolve that exact durable link
+        // before falling back to routing hints carried by the trigger Event.
+        if persisted_assistant_call.is_none() {
+            if let Some(trigger) = trigger_event.as_ref() {
+                if let Some(group_id) = trigger
+                    .payload
+                    .get("action_group_id")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    if let Some(group_store) = self.action_groups.as_ref() {
+                        if let Some(group) = group_store.get_action_group(group_id).await? {
+                            persisted_assistant_call = self
+                                .context_engine
+                                .find_event(&activation.context_id, &group.assistant_call_event_id)
+                                .await?;
+                        }
+                    }
+                }
+                if persisted_assistant_call.is_none() {
+                    if let Some(origin_activation_id) = trigger
+                        .payload
+                        .get("activation_id")
+                        .or_else(|| trigger.payload.get("attempt_id"))
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        persisted_assistant_call = self
+                            .context_engine
+                            .find_event(
+                                &activation.context_id,
+                                &format!("call_{origin_activation_id}"),
+                            )
+                            .await?;
+                    }
+                }
+            }
+        }
+        let persisted_physical_plan = persisted_assistant_call
+            .as_ref()
+            .is_some_and(event_contains_physical_tool_plan);
+        let persisted_terminal = persisted_final_response
+            .as_ref()
+            .or(persisted_assistant_call.as_ref())
+            .is_some_and(|event| {
+                event
+                    .payload
+                    .get("terminal_outcome")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false)
+            });
+        let root_dispatch_mode = root_event.as_ref().and_then(|event| {
+            event
+                .payload
+                .get("dispatch_mode")
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned)
+        });
+        self.observability.record_turn_stage(
+            &activation.root_turn_id,
+            Some(&activation.context_id),
+            Some(session_id),
+            "scheduler.recovery_scan",
+            recovery_scan_started.elapsed(),
+            "ok",
+            None,
+        );
+        let parallel_dialogue = root_dispatch_mode.as_deref() == Some("parallel");
+        let dialogue_gate = self.dialogue_thread_gate(session_id);
+        let dialogue_gate_started = Instant::now();
+        let dialogue_bound = if parallel_dialogue {
+            false
+        } else if matches!(
+            activation.trigger_kind.as_str(),
+            "chat/user_message" | "chat/dialogue_retry"
+        ) && !persisted_physical_plan
+        {
+            dialogue_gate.acquire(&activation.root_turn_id).await;
+            true
+        } else {
+            dialogue_gate.owns(&activation.root_turn_id).await
+        };
+        self.observability.record_turn_stage(
+            &activation.root_turn_id,
+            Some(&activation.context_id),
+            Some(session_id),
+            "scheduler.dialogue_gate",
+            dialogue_gate_started.elapsed(),
+            "ok",
+            None,
+        );
+        let mut dialogue_lease = dialogue_bound.then(|| {
+            DialogueThreadLease::new(Arc::clone(&dialogue_gate), activation.root_turn_id.clone())
+        });
+        let activation_policy_started = Instant::now();
+        let session_store = self
+            .context_engine
+            .session_store()
+            .ok_or("Thread requires a persistent SessionStore")?;
+        let (thread_record, session_record) = tokio::try_join!(
+            session_store.get_thread_by_root(&activation.root_turn_id),
+            session_store.get_session(session_id),
+        )?;
+        let mut thread = thread_record.ok_or_else(|| {
+            format!(
+                "Root Turn '{}' is missing its Thread",
+                activation.root_turn_id
+            )
+        })?;
+        let session_record =
+            session_record.ok_or_else(|| format!("Session '{session_id}' does not exist"))?;
+        let initial_objective_closure_review = activation.trigger_event_id
+            == activation.root_turn_id
+            && root_event.as_ref().is_some_and(|event| {
+                event
+                    .payload
+                    .get("objective_phase")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("closure-review")
+            });
+        // A physical assistant plan is the durable boundary at which the
+        // current DialogueTurn becomes an Execution Thread. Gate ownership is
+        // intentionally irrelevant: Context-maintenance continuations remain
+        // DialogueTurns even if another durable turn is queued.
+        if thread.kind == ThreadKind::DialogueTurn && persisted_physical_plan {
+            match session_store
+                .update_thread(
+                    &thread.id,
+                    thread.revision,
+                    Some(ThreadKind::Execution),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await?
+            {
+                ThreadMutation::Updated(updated) => thread = updated,
+                ThreadMutation::Conflict { current } if current.kind == ThreadKind::Execution => {
+                    thread = current;
+                }
+                ThreadMutation::Conflict { current } => {
+                    return Err(format!(
+                        "physical-execution upgrade for Thread '{}' encountered a concurrency conflict; current kind is '{}'",
+                        current.id,
+                        current.kind.as_str()
+                    )
+                    .into());
+                }
+                ThreadMutation::NotFound => {
+                    return Err(format!(
+                        "Thread '{}' disappeared during physical-execution promotion",
+                        thread.id
+                    )
+                    .into());
+                }
+            }
+        }
+        let thread_kind = thread.kind.as_str();
+        let response_annotations = thread.response_annotations;
+        let trigger_model_alias = trigger_event
+            .as_ref()
+            .and_then(|event| {
+                event
+                    .payload
+                    .get("model_alias")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|model| !model.is_empty())
+                    .map(ToOwned::to_owned)
+            })
+            .or_else(|| {
+                thread
+                    .model_alias
+                    .clone()
+                    .filter(|model| !model.trim().is_empty())
+            });
+        let trigger_reasoning_effort = trigger_event
+            .as_ref()
+            .and_then(|event| {
+                event
+                    .payload
+                    .get("reasoning_effort")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|effort| !effort.is_empty())
+                    .map(ToOwned::to_owned)
+            })
+            .or_else(|| thread.reasoning_effort.clone());
+        // Empty legacy/default Session selections mean "inherit", not an
+        // explicit empty model route. Unlabelled direct Clients still own a
+        // valid fixed route and must reach the fallback below.
+        let session_model_alias = session_record
+            .model_alias
+            .clone()
+            .filter(|model| !model.trim().is_empty());
+        let desired_model_alias = activation
+            .model_alias
+            .clone()
+            .filter(|model| !model.trim().is_empty())
+            .or_else(|| trigger_model_alias.clone())
+            .or(session_model_alias)
+            .or_else(|| self.client.model().filter(|model| !model.trim().is_empty()))
+            // A third-party direct Client may intentionally expose no
+            // operator-facing model alias. Its Client instance is already a
+            // fixed physical route, so freeze the stable internal route name
+            // instead of preventing the Evaluation from ever reaching it.
+            .unwrap_or_else(|| "direct".to_string());
+        let desired_reasoning_effort = activation
+            .reasoning_effort
+            .clone()
+            .or_else(|| trigger_reasoning_effort.clone())
+            .or_else(|| session_record.reasoning_effort.clone())
+            .or_else(|| {
+                self.client
+                    .reasoning_effort()
+                    .map(|effort| effort.as_str().to_string())
+            })
+            .unwrap_or_else(|| "provider_default".to_string());
+        let bound_activation = session_store
+            .bind_thread_activation_request_policy(
+                &activation.id,
+                &desired_model_alias,
+                &desired_reasoning_effort,
+            )
+            .await?
+            .ok_or_else(|| {
+                format!(
+                    "Thread Activation '{}' disappeared while binding its request policy",
+                    activation.id
+                )
+            })?;
+        let activation_model_alias = bound_activation.model_alias.clone().ok_or_else(|| {
+            format!(
+                "Thread Activation '{}' failed to persist its model binding",
+                activation.id
+            )
+        })?;
+        let activation_reasoning_effort =
+            bound_activation.reasoning_effort.clone().ok_or_else(|| {
+                format!(
+                    "Thread Activation '{}' failed to persist its reasoning policy",
+                    activation.id
+                )
+            })?;
+        let delivery_thread_ids = if thread_kind == "delivery" {
+            trigger_event
+                .as_ref()
+                .and_then(|event| {
+                    event
+                        .payload
+                        .get("completed_thread_ids")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|ids| {
+                            ids.iter()
+                                .filter_map(serde_json::Value::as_str)
+                                .map(ToOwned::to_owned)
+                                .collect::<Vec<_>>()
+                        })
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut return_binding = crate::session_io::response::ReturnBinding::new(
+            &thread.id,
+            thread.generation,
+            &activation.id,
+            !thread.response_annotations.is_off(),
+        )
+        .with_formats(
+            &root_event
+                .as_ref()
+                .and_then(|event| event.payload.get("session_io"))
+                .and_then(|io| io.get("binding"))
+                .and_then(|binding| binding.get("accept_formats"))
+                .and_then(|formats| {
+                    serde_json::from_value::<Vec<crate::session_io::FormatBinding>>(formats.clone())
+                        .ok()
+                })
+                .unwrap_or_default(),
+        );
+        let mut input_context_source = root_event.clone();
+        if thread.executor_kind == "plan_infer" {
+            // Infer's declared business decoder, not the root Chat format,
+            // owns this child return. Its built-in data/source carrier follows.
+            return_binding.caller = None;
+            let root = root_event.as_ref().ok_or("infer has no actual request")?;
+            let plan_id = root
+                .payload
+                .get("plan_execution_id")
+                .and_then(serde_json::Value::as_str)
+                .ok_or("infer request has no parent Plan binding")?;
+            let plan = self
+                .plan_store
+                .as_ref()
+                .ok_or("infer requires PlanStore")?
+                .get_plan_execution(plan_id)
+                .await?
+                .ok_or("infer parent Plan disappeared")?;
+            if plan.context_id != activation.context_id || plan.session_id != session_id {
+                return Err("infer caller format has a foreign Plan route".into());
+            }
+            // A Plan-owned infer has its own internal root. Follow its exact
+            // persisted parent Thread to the actual caller input, not the
+            // most recent message in the Session.
+            let mut parent_id = plan.thread_id.clone();
+            for depth in 0..crate::sexpr_eval::MAX_PROGRAM_DEPTH {
+                let parent = session_store
+                    .get_thread(&parent_id)
+                    .await?
+                    .filter(|parent| {
+                        parent.context_id == plan.context_id && parent.session_id == plan.session_id
+                    })
+                    .ok_or("infer input context has a missing or foreign parent Thread")?;
+                if parent.executor_kind != "plan_infer" {
+                    input_context_source = self
+                        .context_engine
+                        .find_event(&plan.context_id, &parent.root_turn_id)
+                        .await?;
+                    break;
+                }
+                if depth + 1 == crate::sexpr_eval::MAX_PROGRAM_DEPTH {
+                    return Err(
+                        "infer input context ancestry exceeds the Plan nesting limit".into(),
+                    );
+                }
+                parent_id = parent
+                    .supervision
+                    .parent_thread_id
+                    .ok_or("infer input context has no owning Thread")?;
+            }
+            let machine: crate::sexpr_eval::PlanMachine = serde_json::from_value(plan.state_json)?;
+            let Some(crate::sexpr_eval::PlanEffect::Infer {
+                sequence, result, ..
+            }) = machine.pending_effect()
+            else {
+                return Err("infer caller has no pending typed value".into());
+            };
+            if Some(*sequence)
+                != root
+                    .payload
+                    .get("plan_effect_sequence")
+                    .and_then(serde_json::Value::as_u64)
+            {
+                return Err("infer caller format belongs to another effect".into());
+            }
+            if let crate::sexpr_eval::InferResultKind::Json {
+                ty, definitions, ..
+            } = result
+            {
+                return_binding.body_value_schema = Some(
+                    crate::yao::json::json_schema(ty, definitions).map_err(|error| {
+                        format!("invalid admitted infer generation schema: {error}")
+                    })?,
+                );
+            }
+            if !matches!(
+                result,
+                crate::sexpr_eval::InferResultKind::Yao {
+                    ty: crate::yao::Type::Program { .. },
+                    ..
+                }
+            ) {
+                // The model supplies a native business value. Runtime performs
+                // the deterministic JSON transport encoding for the existing
+                // Yao decoder, including String quoting and null/Bool values.
+                return_binding.format = crate::session_io::OutputFormat {
+                    id: "morphz.data".into(),
+                    version: "1".into(),
+                    encoding: "json".into(),
+                    schema_hash: None,
+                    contract_hash: None,
+                };
+            } else {
+                return_binding.format.encoding = "utf8".into();
+            }
+        }
+        let selected_input = input_context_source
+            .filter(|event| {
+                event
+                    .payload
+                    .get("session_id")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(session_id)
+            })
+            .map(|event| {
+                let frame_selection = event
+                    .payload
+                    .get("session_io")
+                    .and_then(|io| io.pointer("/request/activation/input_context"))
+                    .filter(|value| !value.is_null())
+                    .cloned();
+                let Some(value) = frame_selection else {
+                    return Ok::<_, serde_json::Error>(None);
+                };
+                let scope: crate::session_io::InputContext = serde_json::from_value(value)?;
+                let mut events = vec![event];
+                for attached in [root_event.as_ref(), trigger_event.as_ref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if !events.iter().any(|item| item.id == attached.id) {
+                        events.push(attached.clone());
+                    }
+                }
+                Ok(Some(SelectedInputContext {
+                    frame_ids: scope.frame_ids,
+                    events,
+                }))
+            })
+            .transpose()?
+            .flatten();
+        // A recovered/continuing Execution must keep its frozen carrier,
+        // including historical native output. Only an actually new return
+        // boundary adopts native v3. IDs/eligible observations remain Runtime-owned
+        // and are refreshed for the current Evaluation, not copied from prose.
+        if let Some(source) = persisted_assistant_call.as_ref().filter(|source| {
+            source
+                .payload
+                .get("thread_id")
+                .and_then(serde_json::Value::as_str)
+                == Some(thread.id.as_str())
+                && source
+                    .payload
+                    .get("thread_generation")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(thread.generation)
+        }) {
+            if let Some(value) = source.payload.get(response_annotations::BUNDLE_PAYLOAD_KEY) {
+                let bundle: PersistedAnnotations = serde_json::from_value(value.clone())?;
+                if bundle.scope
+                    != (ExecutionScope {
+                        execution_id: thread.id.clone(),
+                        generation: thread.generation,
+                    })
+                    || bundle.protocol != thread.response_annotations
+                    || crate::memory::response_annotations_from_payload(&source.payload)?
+                        != bundle.protocol
+                {
+                    return Err(
+                        "Frozen Session IO source differs from its Execution scope or mode".into(),
+                    );
+                }
+                if let Some(frozen) = bundle.return_binding {
+                    if frozen.annotations_enabled != !thread.response_annotations.is_off() {
+                        return Err(
+                            "Frozen Session IO annotation choice differs from its Execution".into(),
+                        );
+                    }
+                    return_binding.format = frozen.format;
+                    return_binding.caller = frozen.caller;
+                    return_binding.body_value_schema = frozen.body_value_schema;
+                    return_binding.output = frozen.output;
+                    return_binding.carrier = frozen.carrier;
+                }
+            }
+        } else {
+            return_binding = return_binding.with_native_output();
+        }
+        self.activation_routes.insert(
+            attempt_id.clone(),
+            ActivationRoute {
+                return_binding,
+                native_calls_allowed: false,
+                thread_id: thread.id.clone(),
+                thread_generation: thread.generation,
+                response_annotations: thread.response_annotations,
+                activation_id: activation.id.clone(),
+                root_turn_id: activation.root_turn_id.clone(),
+                trigger_event_id: activation.trigger_event_id.clone(),
+                trigger_sequence: activation.trigger_sequence,
+                initiating_principal_id: activation.initiating_principal_id.clone(),
+                context_snapshot_version: activation.context_snapshot_version,
+                model_alias: activation_model_alias.clone(),
+                explicit_model_alias: trigger_model_alias,
+                explicit_reasoning_effort: trigger_reasoning_effort,
+                reasoning_effort: activation_reasoning_effort,
+                context_token_budget: None,
+                thread_kind,
+                internal_child_handoff: thread.executor_kind == "plan_infer",
+                inference_source: if thread.executor_kind == "plan_infer" {
+                    root_event.as_ref().and_then(|root| {
+                        Some(json!({
+                            "plan_execution_id": root.payload.get("plan_execution_id")?.as_str()?,
+                            "effect_sequence": root.payload.get("plan_effect_sequence")?.as_u64()?,
+                            "result_kind": root.payload.get("result_kind"),
+                        }))
+                    })
+                } else {
+                    None
+                },
+                delivery_thread_ids,
+            },
+        );
+        let recovering_completion_intent = if let (Some(supervisor), Some(binding)) = (
+            self.objective_supervisor.as_ref(),
+            self.objective_evaluations
+                .get_for_activation(&activation.id),
+        ) {
+            supervisor
+                .get(&binding.objective_id)
+                .await?
+                .and_then(|objective| objective.completion_intent)
+                .is_some_and(|intent| {
+                    intent.activation_id == activation.id
+                        && intent.evaluation_id == binding.evaluation_id
+                })
+        } else {
+            false
+        };
+        // Recovery includes the same physical executor as normal work, plus
+        // optional annotation validation. Keep that state machine off this
+        // already large Evaluation future even when the protocol is Off.
+        if (!recovering_completion_intent || persisted_final_response.is_some())
+            && Box::pin(self.resume_persisted_activation(
+                session_id,
+                activation,
+                persisted_current_boundary.as_ref(),
+            ))
+            .await?
+        {
+            if let Some(lease) = dialogue_lease.as_mut() {
+                if persisted_terminal {
+                    lease.release();
+                } else {
+                    lease.retain_for_continuation();
+                }
+            }
+            return Ok(());
+        }
+        // A recovered physical Job must not traverse the fresh-model poll
+        // frame. Keep the two phases in separate futures: boxing the child
+        // executor alone does not bound the caller's debug-build stack frame.
+        // This remains an inline await, with the same task, leases and errors.
+        Box::pin(async move {
+        if thread_kind == "delivery" && self.pending_delivery_threads(session_id).await?.is_empty()
+        {
+            tracing::info!(
+                session_id,
+                activation_id = %activation.id,
+                event_code = "orchestrator.completion_inbox.already_drained",
+                "Completion Inbox was drained by a concurrent Delivery Thread; skipping duplicate model evaluation"
+            );
+            self.publish_no_reply(session_id, &attempt_id, None).await?;
+            return Ok(());
+        }
+        self.observability.record_turn_stage(
+            &activation.root_turn_id,
+            Some(&activation.context_id),
+            Some(session_id),
+            "scheduler.activation_policy",
+            activation_policy_started.elapsed(),
+            "ok",
+            None,
+        );
+        let context_id = activation.context_id.clone();
+        // Tool protocol state is activation-local, not a second Context. Read
+        // the latest Mind first, then build only the one-shot Provider envelope
+        // for the tool batch that triggered this Activation. Earlier settled
+        // outputs remain ordinary observations and are never replayed here.
+        let mut context = self
+            .build_activation_context(
+                &context_id,
+                &bound_activation,
+                &HashSet::new(),
+                Some(&activation_model_alias),
+                selected_input.as_ref(),
+            )
+            .await?;
+        let continuation_started = Instant::now();
+        if let Some(mut route) = self.activation_routes.get_mut(&attempt_id) {
+            route.context_token_budget = Some(context.token_budget_policy.clone());
+        }
+        // Preserve the full current Observation projection for the optional
+        // ContextDelta encoder before the ordinary one-shot continuation path
+        // excludes the same outputs from the canonical Context message.
+        let prompt_cache_context_observations = context.observations.clone();
+        // Message ingress discloses resource metadata in the Context, never
+        // file bytes. Only an explicit Agent tool result may supply native
+        // media in the one-shot continuation. In particular, later Evaluations
+        // must not reread the root input's files behind the Agent's back.
+        let mut continuation = if fresh_activation && activation.trigger_kind != "chat/steering" {
+            ToolContinuationEnvelope::default()
+        } else {
+            self.tool_continuation_for_trigger(
+                session_id,
+                Some(&activation.root_turn_id),
+                Some(&activation.trigger_event_id),
+                &context.state.retired,
+                &prompt_cache_context_observations,
+                response_annotations,
+            )
+            .await?
+        };
+        let continuation_messages = continuation.messages.clone();
+        if !continuation.delivered_output_ids.is_empty() {
+            context = self
+                .build_activation_context(
+                    &context_id,
+                    &bound_activation,
+                    &continuation.delivered_output_ids,
+                    Some(&activation_model_alias),
+                    selected_input.as_ref(),
+                )
+                .await?;
+        }
+        self.observability.record_turn_stage(
+            &activation.root_turn_id,
+            Some(&context_id),
+            Some(session_id),
+            "request.continuation_load",
+            continuation_started.elapsed(),
+            "ok",
+            None,
+        );
+        let activation_snapshot_started = Instant::now();
+        if refresh_context_snapshot {
+            self.rebind_activation_context_snapshot_after_maintenance(
+                activation,
+                context.state.version,
+            )
+            .await?;
+        } else {
+            self.record_activation_context_snapshot(activation, context.state.version)
+                .await?;
+        }
+        self.observability.record_turn_stage(
+            &activation.root_turn_id,
+            Some(&context_id),
+            Some(session_id),
+            "request.activation_snapshot",
+            activation_snapshot_started.elapsed(),
+            "ok",
+            None,
+        );
+        if let Some(mut route) = self.activation_routes.get_mut(&attempt_id) {
+            route.context_snapshot_version = Some(context.state.version);
+        }
+        let request_policy_started = Instant::now();
+        let (context_tx_receipt, harness_activation, loaded_safety_refusal_recovery_state) = tokio::try_join!(
+            self.context_tx_receipt(&context),
+            self.harness_mount_for_activation(&context_id, activation),
+            self.load_safety_refusal_recovery_state(&context_id, session_id),
+        )?;
+        let objective_control_available = self
+            .objective_evaluations
+            .get_for_activation(&activation.id)
+            .is_some_and(|active| {
+                context.objectives.iter().any(|objective| {
+                    objective.id == active.objective_id
+                        && objective.coordinator_session_id == session_id
+                        && objective.status == crate::memory::ObjectiveStatus::Active
+                })
+            });
+        let objective_amend_available = !objective_control_available
+            && thread.kind == ThreadKind::DialogueTurn
+            && activation.trigger_kind == "chat/user_message";
+        let harness_context = harness_activation
+            .as_ref()
+            .map(|(_, _, rendered)| rendered.clone());
+        let harness_function_sources = harness_activation
+            .as_ref()
+            .map(|(_, harness, _)| Arc::new(harness.function_sources()))
+            .filter(|functions| !functions.is_empty());
+        let harness_type_sources = harness_activation
+            .as_ref()
+            .map(|(_, harness, _)| Arc::new(harness.type_sources()))
+            .filter(|types| !types.is_empty());
+        let harness_entry_program = harness_activation
+            .as_ref()
+            .and_then(|(_, harness, _)| harness.entry_program())
+            .map(|source| {
+                validate_harness_entry_program(
+                    &source,
+                    harness_function_sources
+                        .as_deref()
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                    self.registry.as_ref(),
+                    &self.orchestrator_config.eval_callable_tools,
+                    &self.tool_definitions,
+                )
+                .map(|program| (source, program))
+                .map_err(|error| -> DynError {
+                    format!("Bound Harness entry program failed complete validation: {error}")
+                        .into()
+                })
+            })
+            .transpose()?;
+        let model_harness_tool_scope = harness_relay_tool_scope(
+            harness_entry_program
+                .as_ref()
+                .map(|(_, program)| program.owner()),
+            &thread.executor_kind,
+            self.objective_evaluations
+                .get_for_activation(&activation.id)
+                .is_some(),
+            model_harness_tool_scope(
+                harness_entry_program
+                    .as_ref()
+                    .map(|(_, program)| (program.owner(), program.declared_tools())),
+            ),
+        );
+        let plan_infer_tools = if thread.executor_kind == "plan_infer" {
+            let request = self
+                .context_engine
+                .find_event(&context_id, &activation.root_turn_id)
+                .await?
+                .ok_or_else(|| {
+                    format!(
+                        "Plan infer Thread '{}' is missing root request Event '{}'",
+                        thread.id, activation.root_turn_id
+                    )
+                })?;
+            plan_infer_tool_scope(&request).map_err(|error| -> DynError { error.into() })?
+        } else {
+            None
+        };
+        let mut safety_refusal_recovery_limit = None;
+        let mut safety_refusal_recovery_canary = None;
+        let mut safety_refusal_recovery_active = false;
+        if let Some(state) = loaded_safety_refusal_recovery_state {
+            if state.model_alias != activation_model_alias {
+                tracing::debug!(
+                    context_id = %context_id,
+                    session_id,
+                    activation_id = %activation.id,
+                    recovery_model_alias = %state.model_alias,
+                    activation_model_alias = %activation_model_alias,
+                    event_code = "orchestrator.safety_refusal.recovery_model_mismatch",
+                    "Ignoring a safety-refusal recovery projection for a different logical model"
+                );
+            } else {
+                let current_fingerprint =
+                    observation_prefix_fingerprint(&context, state.failure_max_sequence);
+                if current_fingerprint == state.failure_prefix_fingerprint {
+                    let (total, visible) = self
+                        .context_engine
+                        .apply_safety_refusal_recovery_projection(
+                            &mut context,
+                            state.observation_limit,
+                            CRITICAL_MAINTENANCE_PREVIEW_CHARS,
+                        );
+                    safety_refusal_recovery_limit = Some(state.observation_limit);
+                    safety_refusal_recovery_active = true;
+                    tracing::info!(
+                        context_id = %context_id,
+                        session_id,
+                        activation_id = %activation.id,
+                        total_active_observations = total,
+                        projected_observations = visible,
+                        projection_limit = state.observation_limit,
+                        event_code = "orchestrator.safety_refusal.recovery_projection_restored",
+                        "Restored the durable safety-refusal recovery projection because the known failing historical evidence prefix is unchanged"
+                    );
+                } else {
+                    safety_refusal_recovery_canary = Some(state);
+                    tracing::info!(
+                        context_id = %context_id,
+                        session_id,
+                        activation_id = %activation.id,
+                        event_code = "orchestrator.safety_refusal.full_projection_canary",
+                        "Historical evidence changed after safety-refusal recovery; submitting one full-Context canary before clearing the durable projection"
+                    );
+                }
+            }
+        }
+        self.observability.record_turn_stage(
+            &activation.root_turn_id,
+            Some(&context_id),
+            Some(session_id),
+            "request.runtime_policy_load",
+            request_policy_started.elapsed(),
+            "ok",
+            None,
+        );
+        let prompt_prepare_started = Instant::now();
+        let (prompt_mode, stable_system_prompt) = configured_system_prompt()?;
+        let stable_system_prompt = if let Some(custom) = context.custom.as_ref() {
+            let rule=crate::context::system_rule_for_compiler(&custom.compiler_hash)?;
+            if prompt_mode==SystemPromptMode::SemanticSexprVm {
+                let SExpr::List(mut root)=crate::sexpr::parse(stable_system_prompt)? else {
+                    return Err("Semantic system prompt lost its root".into());
+                };
+                root.push(SExpr::List(vec![SExpr::Atom("custom-rule".into()),SExpr::Atom(rule.into())]));
+                std::borrow::Cow::Owned(SExpr::List(root).to_string())
+            } else {
+                std::borrow::Cow::Owned(format!("{stable_system_prompt}\n\n{rule}"))
+            }
+        } else {
+            std::borrow::Cow::Borrowed(stable_system_prompt)
+        };
+        let mut return_binding = self.activation_route(&attempt_id)
+            .ok_or("Session IO return requires its actual Evaluation route")?.return_binding;
+        if return_binding.annotations_enabled {
+            for observation in context.observations.iter().filter(|observation|observation.kind==TYPE_TOOL_OUTPUT) {
+                if let Some(event)=self.context_engine.find_event(&context_id,&observation.id).await? {
+                    if event.payload.get("thread_id").and_then(serde_json::Value::as_str)==Some(thread.id.as_str())
+                        && event.payload.get("thread_generation").and_then(serde_json::Value::as_u64)==Some(thread.generation)
+                        && event.payload.get("session_id").and_then(serde_json::Value::as_str)==Some(session_id)
+                        && !crate::session_io::response::is_annotations_event(&event) {
+                        return_binding.annotation_observation_refs.push(observation.reference.clone());
+                    }
+                }
+            }
+            return_binding.annotation_observation_refs.sort();return_binding.annotation_observation_refs.dedup();
+            if let Some(mut route)=self.activation_routes.get_mut(&attempt_id){route.return_binding=return_binding.clone();}
+        }
+        let context_message_prefix = "The Runtime provides the current Context Encoding below. It is not an ordinary user message. Execute the final evaluate entry and decide from protocol, inbox, and the current state that follows.";
+
+        // First measure a candidate request with full work capability. Pressure answers whether the
+        // current Context can continue normal work, so even if measurement leads to maintenance or
+        // reply-only mode, thresholds still use the full work toolset. This avoids oscillation caused
+        // by measuring a reduced toolset near a boundary.
+        let measurement_directive = if safety_refusal_recovery_active {
+            Some(("safety-refusal-recovery", SAFETY_REFUSAL_RECOVERY_PROMPT))
+        } else {
+            match context.turn_budget.phase.as_str() {
+                "soft-checkpoint" => Some(("soft-checkpoint", SOFT_CHECKPOINT_PROMPT)),
+                _ => None,
+            }
+        };
+        let measurement_overlay = EvaluationContextOverlay {
+            return_binding: Some(&return_binding),
+            evaluation_profile: harness_context.as_ref().map(|item| item.profile.as_str()),
+            harness_binding: harness_context.as_ref().map(|item| item.binding.as_str()),
+            runtime_directive: measurement_directive,
+        };
+        let mut measurement_messages = vec![
+            Message {
+                role: "system".to_string(),
+                content: stable_system_prompt.to_string(),
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+            },
+            compose_segmented_context_message(
+                context_message_prefix,
+                &context.sexpr,
+                measurement_overlay,
+            )?,
+        ];
+        measurement_messages.extend(continuation.messages.clone());
+        // Build the stable tool contract for this Evaluation route. Context
+        // capability bindings and Harness/plan scopes are semantic isolation
+        // boundaries, but transient Objective state and ordinary work-phase
+        // cooldowns must not rewrite this contract between consecutive work
+        // requests.
+        let mut stable_work_tools = self.tool_definitions.clone();
+        retain_context_bound_capability_tools(&mut stable_work_tools, &context.capability_bindings);
+        if thread_kind == "delivery" {
+            stable_work_tools.retain(|tool| tool.name == "deliver_message");
+        }
+        restrict_tools_to_scope(&mut stable_work_tools, plan_infer_tools.as_ref());
+        restrict_tools_to_scope(&mut stable_work_tools, model_harness_tool_scope.as_ref());
+        if thread.executor_kind == "self" && thread_kind != "delivery"
+            && thread.initiating_principal_id.is_some() && plan_infer_tools.is_none()
+            && model_harness_tool_scope.as_ref().is_none_or(|scope| scope.contains(crate::user_input::TOOL_NAME)) {
+            // Preserve the sorted work prefix and the existing no_reply tail
+            // across physical requests; question availability is route-stable.
+            let index = stable_work_tools.partition_point(|tool|
+                tool.name.as_str() < crate::user_input::TOOL_NAME);
+            stable_work_tools.insert(index, crate::user_input::definition());
+        }
+        if thread.executor_kind != "plan_infer" {
+            stable_work_tools.push(no_reply_tool_definition());
+        }
+        if self.activation_route(&attempt_id).is_some_and(|route| route.return_binding.is_native()) {
+            // Pure infer's actual requires scope excludes every action,
+            // including independent publication. No text heuristic is used.
+            if let Some(scope) = plan_infer_tools.as_ref() {
+                stable_work_tools.retain(|tool| scope.contains(&tool.name));
+            }
+            stable_work_tools = crate::session_io::native::model_tools(&stable_work_tools)?;
+        }
+        // Pressure measurement and Provider requests use the same stable route
+        // contract. Critical/final phases narrow execution admission below,
+        // never the schema bytes measured here or offered to the Provider.
+        let measurement_tools = stable_work_tools.clone();
+        let prompt_measurement = self
+            .refresh_context_pressure(
+                &mut context,
+                &mut measurement_messages,
+                &measurement_tools,
+                Some(&activation_model_alias),
+                context_message_prefix,
+                measurement_overlay,
+            )
+            .await?;
+        let critical_context_tx_available = critical_maintenance_transaction_available(
+            context.turn_budget.context_transactions_used,
+        );
+        if context.pressure.level == "critical" {
+            context.turn_budget.context_transactions_limit =
+                CRITICAL_MAINTENANCE_TRANSACTION_SAFETY_LIMIT;
+            context.turn_budget.context_tx_available = critical_context_tx_available;
+        }
+        let maintenance_budget_exhausted = should_force_final_for_maintenance(
+            &context.turn_budget.phase,
+            &context.pressure.level,
+            context.turn_budget.context_tx_available,
+        );
+        let mut effective_phase = if maintenance_budget_exhausted {
+            "final-reply".to_string()
+        } else if context.pressure.level == "critical" {
+            "critical-maintenance".to_string()
+        } else {
+            context.turn_budget.phase.clone()
+        };
+        if recovering_completion_intent {
+            effective_phase = "objective-finalization".to_string();
+        }
+        if schedule_receipt {
+            effective_phase = "schedule-receipt".to_string();
+        }
+        let mut bounded_critical_projection =
+            context.pressure.level == "critical" && !safety_refusal_recovery_active;
+        let mut recovery_observation_limit = 1usize;
+        let mut critical_recovery_source = None;
+        if bounded_critical_projection {
+            // The current one-shot tool envelope may carry full results while
+            // Context Encoding omits that same just-delivered batch. Once the
+            // request is already over limit, rebuild the active projection with
+            // all routed results available as ordinary recallable observations,
+            // then expose a deterministic bounded maintenance slice. Nothing
+            // is retired here and no settled Provider history is replayed.
+            let full_pressure = context.pressure.clone();
+            let mut recovery_context = self
+                .build_activation_context(
+                    &context_id,
+                    &bound_activation,
+                    &HashSet::new(),
+                    Some(&activation_model_alias),
+                    selected_input.as_ref(),
+                )
+                .await?;
+            recovery_observation_limit = recovery_context.observations.len().max(1);
+            recovery_context.pressure = full_pressure;
+            recovery_context.turn_budget = context.turn_budget.clone();
+            critical_recovery_source = Some(recovery_context.clone());
+            let (total, visible) = self.context_engine.apply_critical_maintenance_projection(
+                &mut recovery_context,
+                recovery_observation_limit,
+                CRITICAL_MAINTENANCE_PREVIEW_CHARS,
+            );
+            tracing::warn!(
+                context_id = %context_id,
+                session_id,
+                total_active_observations = total,
+                projected_observations = visible,
+                event_code = "orchestrator.context_pressure.critical_projection_enabled",
+                "Context exceeds the physical request budget; enabling a bounded critical-maintenance Projection"
+            );
+            context = recovery_context;
+        }
+        let context_tx_cooldown = effective_phase != "final-reply"
+            && context.pressure.level != "critical"
+            && context_tx_receipt == ContextTxReceipt::Committed;
+        let runtime_directive = if safety_refusal_recovery_active {
+            Some(("safety-refusal-recovery", SAFETY_REFUSAL_RECOVERY_PROMPT))
+        } else {
+            match effective_phase.as_str() {
+                "schedule-receipt" => Some(("schedule-receipt", SCHEDULE_RECEIPT_PROMPT)),
+                "final-reply" if maintenance_budget_exhausted => Some((
+                    effective_phase.as_str(),
+                    MAINTENANCE_BUDGET_EXHAUSTED_PROMPT,
+                )),
+                "critical-maintenance" => {
+                    Some((effective_phase.as_str(), CRITICAL_MAINTENANCE_PROMPT))
+                }
+                "soft-checkpoint" => Some((effective_phase.as_str(), SOFT_CHECKPOINT_PROMPT)),
+                _ if context_tx_cooldown => {
+                    Some((effective_phase.as_str(), CONTEXT_TX_COOLDOWN_PROMPT))
+                }
+                _ => None,
+            }
+        };
+        let request_overlay = EvaluationContextOverlay {
+            return_binding: Some(&return_binding),
+            evaluation_profile: harness_context.as_ref().map(|item| item.profile.as_str()),
+            harness_binding: harness_context.as_ref().map(|item| item.binding.as_str()),
+            runtime_directive,
+        };
+        let mut messages = vec![
+            Message {
+                role: "system".to_string(),
+                content: stable_system_prompt.to_string(),
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+            },
+            compose_segmented_context_message(
+                context_message_prefix,
+                &context.sexpr,
+                request_overlay,
+            )?,
+        ];
+        messages.extend(continuation_messages_for_projection(
+            &continuation_messages,
+            bounded_critical_projection,
+        ));
+
+        // `allowed_tools` is the independent Runtime admission set. During an
+        // ordinary work trajectory it can change without changing the
+        // Provider-visible `stable_work_tools` schema.
+        let mut allowed_tools = stable_work_tools.clone();
+        if !objective_control_available {
+            allowed_tools.retain(|tool| !is_objective_bound_tool(&tool.name));
+        }
+        if !objective_amend_available {
+            allowed_tools.retain(|tool| !is_dialogue_objective_tool(&tool.name));
+        }
+        if effective_phase == "final-reply" {
+            tracing::warn!(
+                session_id,
+                attempt = context.turn_budget.attempt,
+                maintenance_budget_exhausted,
+                event_code = "orchestrator.context_pressure.reply_only",
+                "Context is critical and maintenance budget is exhausted; entering reply-only final response"
+            );
+            retain_final_reply_control_tools(
+                &mut allowed_tools,
+                objective_control_available,
+                objective_amend_available,
+            );
+        } else {
+            if effective_phase == "soft-checkpoint" {
+                tracing::info!(
+                    session_id,
+                    attempt = context.turn_budget.attempt,
+                    interval = context.turn_budget.checkpoint_interval,
+                    event_code = "orchestrator.turn.soft_checkpoint_reached",
+                    "Reached a Turn soft checkpoint; retaining full tool capability and continuing"
+                );
+                self.publish_progress(
+                    session_id,
+                    &attempt_id,
+                    format!(
+                        "Completed {} model-evaluation soft checkpoints; reviewing progress without stopping the task.",
+                        context.turn_budget.attempt
+                    ),
+                )
+                .await?;
+            }
+            if context.pressure.level == "critical" {
+                tracing::warn!(
+                    session_id,
+                    event_code = "orchestrator.context_pressure.maintenance_required",
+                    "Context pressure is critical; pausing costly external actions until the agent maintains Context"
+                );
+                retain_context_maintenance_tools(
+                    &mut allowed_tools,
+                    objective_control_available,
+                    objective_amend_available,
+                );
+            }
+            if !context.turn_budget.context_tx_available {
+                tracing::warn!(
+                    session_id,
+                    used = context.turn_budget.context_transactions_used,
+                    limit = context.turn_budget.context_transactions_limit,
+                    event_code = "orchestrator.context_transaction.budget_exhausted",
+                    "Context-transaction budget is exhausted during ordinary work; preserving the physical work budget"
+                );
+                allowed_tools.retain(|tool| tool.name != "context_tx");
+            }
+            if context_tx_cooldown {
+                tracing::info!(
+                    session_id,
+                    event_code = "orchestrator.context_transaction.cooldown_started",
+                    "Standalone context_tx succeeded; disabling context_tx execution for this cooldown without changing the ordinary work schema"
+                );
+                allowed_tools.retain(|tool| tool.name != "context_tx");
+            }
+        }
+        restrict_tools_to_scope(&mut allowed_tools, plan_infer_tools.as_ref());
+        restrict_tools_to_scope(&mut allowed_tools, model_harness_tool_scope.as_ref());
+        if thread.executor_kind != "plan_infer"
+            && !allowed_tools
+                .iter()
+                .any(|tool| tool.name == NO_REPLY_TOOL_NAME)
+        {
+            allowed_tools.push(no_reply_tool_definition());
+        }
+        if recovering_completion_intent {
+            let (assistant_call, call, output) = self
+                .persisted_objective_completion_call(
+                    &activation.context_id,
+                    session_id,
+                    &activation.id,
+                )
+                .await?
+                .ok_or("Objective-finalization recovery is missing the persisted completion call or tool receipt")?;
+            let persisted_bundle = assistant_call.payload.get(response_annotations::BUNDLE_PAYLOAD_KEY)
+                .map(|value| serde_json::from_value::<PersistedAnnotations>(value.clone()))
+                .transpose()?;
+            let protocol_calls = persisted_bundle.as_ref().map(annotation_raw_tool_calls)
+                .unwrap_or_else(|| vec![call.clone()]);
+            let companions = crate::session_io::response::evaluation_publications(&assistant_call);
+            if let Some(continuation) = assistant_call.payload.get("provider_continuation")
+                .filter(|value| !value.is_null())
+            {
+                messages.push(provider_continuation_message(
+                    serde_json::from_value::<ProviderContinuation>(continuation.clone())?,
+                )?);
+            }
+            messages.push(Message {
+                role: "assistant".to_string(),
+                content: persisted_bundle.as_ref().map(|bundle| bundle.raw_response.content.clone()).unwrap_or_else(|| assistant_call
+                    .payload
+                    .get("text")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()),
+                name: None,
+                tool_call_id: None,
+                tool_calls: Some(protocol_calls.clone()),
+            });
+            for native_call in &protocol_calls {
+                let receipt = if native_call.id == call.id {
+                    output.clone()
+                } else {
+                    let companion = companions.iter().find(|event| event.payload.get("tool_call_id")
+                        .and_then(serde_json::Value::as_str) == Some(native_call.id.as_str()))
+                        .ok_or("Recovered native call has no bound IO receipt")?;
+                    self.context_engine.find_event(&activation.context_id, &companion.id).await?
+                        .ok_or("Recovered IO receipt is not durably committed")?
+                };
+                messages.push(self.standard_tool_result_message(native_call, &receipt));
+            }
+            if persisted_bundle.as_ref().is_some_and(annotation_uses_value_effects) {
+                messages.push(self.session_io_result_message(&call, &output));
+            }
+            messages.push(Message {
+                role: "user".to_string(),
+                content: OBJECTIVE_FINALIZATION_PROMPT.to_string(),
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+            });
+            allowed_tools.retain(|tool| {
+                tool.name == NO_REPLY_TOOL_NAME || tool.name == "deliver_message"
+            });
+        }
+        if schedule_receipt {
+            allowed_tools.retain(|tool| {
+                tool.name == NO_REPLY_TOOL_NAME || tool.name == "deliver_message"
+            });
+        }
+        // Definition bytes are route-owned and immutable. Current-phase
+        // admission is enforced separately by allowed_tool_names below.
+        let tools = stable_work_tools.clone();
+        // A Context-required coordinated Evaluation is the first evaluation
+        // step for an ordinary user root. Dispatch it before a Runtime-owned
+        // Harness entry so the Dashboard routing switch cannot be bypassed by
+        // another mounted entry point. The participant results wake a
+        // successor Activation, which performs the local synthesis exactly
+        // once.
+        if activation.trigger_event_id == activation.root_turn_id {
+            let root = root_event.as_ref().ok_or_else(|| {
+                format!(
+                    "required coordination is missing root request Event '{}'",
+                    activation.root_turn_id
+                )
+            })?;
+            if let Some(response) =
+                required_cognitive_coordination_response(root, &activation.root_turn_id)
+            {
+                tracing::info!(
+                    context_id = %activation.context_id,
+                    session_id,
+                    activation_id = %activation.id,
+                    root_turn_id = %activation.root_turn_id,
+                    event_code = "orchestrator.cognitive_coordination.required_dispatched",
+                    "Dispatching the Context-required coordinated Evaluation before local model synthesis"
+                );
+                if dialogue_lease.is_some()
+                    && session_store
+                        .release_dialogue_turn_activation(&activation.id, Utc::now())
+                        .await?
+                {
+                    tracing::debug!(
+                        activation_id = %activation.id,
+                        session_id,
+                        event_code = "orchestrator.dialogue_turn.channel_released",
+                        "Required coordination durably left the dialogue channel while participant Evaluations run"
+                    );
+                }
+                if let Some(lease) = dialogue_lease.as_mut() {
+                    lease.release();
+                }
+                self.refill_activation_admission_queue().await?;
+                // `run_attempt_inner` already carries a large async state
+                // machine. Keep the coordination tool executor behind a heap
+                // boundary so enabling this optional path does not increase
+                // every ordinary Evaluation's stack requirement.
+                Box::pin(self.execute_tool_calls(
+                    session_id,
+                    &attempt_id,
+                    response,
+                    "required-coordination",
+                    ToolExecutionOptions {
+                        response_annotation_bundle: None,
+                        context_tx_allowed: false,
+                        wake_on_output: true,
+                        plan_execution_id: None,
+                        continuation_tool_calls: None,
+                        allowed_tool_names: HashSet::from([
+                            crate::experimental::COGNITIVE_COORDINATION_TOOL_NAME.to_string(),
+                        ]),
+                        record_assistant_call: true,
+                        model_attempt_id: None,
+                        provider_continuation: None,
+                        prompt_cache_transport_seed: None,
+                        context_view_manifest: None,
+                        harness_functions: None,
+                        harness_types: None,
+                    },
+                ))
+                .await?;
+                return Ok(());
+            }
+        }
+        // A bound Harness entry is the root program for the current
+        // Evaluation. A `plan_infer` Thread is already a child node of that
+        // program: re-dispatching the mounted entry here would short-circuit
+        // the child model evaluation (the entry call is idempotently already
+        // present) and leave the parent Plan without an infer result Event.
+        if should_dispatch_runtime_harness_entry(&thread.executor_kind, &effective_phase) {
+            if let (Some((binding, _, _)), Some((_, program))) =
+                (harness_activation.as_ref(), harness_entry_program.as_ref())
+            {
+                if self
+                    .evaluate_harness_root_program(
+                        session_id,
+                        activation,
+                        &thread,
+                        binding,
+                        program,
+                    )
+                    .await?
+                {
+                    return Ok(());
+                }
+            }
+        }
+        // The model protocol/correction phase has a large debug poll frame.
+        // A Harness root never uses it, but an inline branch still reserves
+        // that frame before dispatching the Harness. Keep the phases behind
+        // separate heap boundaries, without spawning, yielding or changing
+        // the current Evaluation's leases and error propagation.
+        let model_directive = runtime_directive.map(|(phase, prompt)| (phase.to_owned(), prompt));
+        Box::pin(async move {
+        // Rebuild borrowed views inside their owning phase. Only the short
+        // directive label crosses the boundary as owned text; the Context,
+        // Harness metadata and return binding are moved, not deep-cloned.
+        let request_overlay = EvaluationContextOverlay {
+            return_binding: Some(&return_binding),
+            evaluation_profile: harness_context.as_ref().map(|item| item.profile.as_str()),
+            harness_binding: harness_context.as_ref().map(|item| item.binding.as_str()),
+            runtime_directive: model_directive.as_ref().map(|(phase, prompt)| (phase.as_str(), *prompt)),
+        };
+        let mut allowed_tool_names = allowed_tools
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect::<HashSet<_>>();
+        let mut request_prompt_measurement = if bounded_critical_projection {
+            self.count_projected_prompt_tokens(&context, &messages, &tools)
+                .await
+        } else {
+            prompt_measurement.clone()
+        };
+        if bounded_critical_projection {
+            let recovery_prompt_limit = context
+                .pressure
+                .hard_limit
+                .saturating_sub(context.pressure.maintenance_reserve)
+                .max(1);
+            // Pack the maintenance projection by the physical token budget,
+            // not by an arbitrary observation-count ceiling. Find the largest
+            // deterministic prefix that fits below hard-limit minus the
+            // configured maintenance/output reserve.
+            let source = critical_recovery_source
+                .as_ref()
+                .expect("critical recovery source must exist");
+            let total_candidates = source.observations.len().max(1);
+            let mut low = 1usize;
+            let mut high = total_candidates;
+            let mut best: Option<(usize, ContextView, Vec<Message>, PromptTokenCount)> = None;
+            while low <= high {
+                let candidate_limit = low + (high - low) / 2;
+                let mut candidate = source.clone();
+                self.context_engine.apply_critical_maintenance_projection(
+                    &mut candidate,
+                    candidate_limit,
+                    CRITICAL_MAINTENANCE_PREVIEW_CHARS,
+                );
+                let mut candidate_messages = messages.clone();
+                candidate_messages[1] = compose_segmented_context_message(
+                    context_message_prefix,
+                    &candidate.sexpr,
+                    request_overlay,
+                )?;
+                let candidate_measurement = self
+                    .count_projected_prompt_tokens(&candidate, &candidate_messages, &tools)
+                    .await;
+                match candidate_measurement {
+                    Some(measurement) if measurement.tokens < recovery_prompt_limit => {
+                        best = Some((candidate_limit, candidate, candidate_messages, measurement));
+                        low = candidate_limit.saturating_add(1);
+                    }
+                    Some(_) => {
+                        if candidate_limit == 1 {
+                            break;
+                        }
+                        high = candidate_limit - 1;
+                    }
+                    None => {
+                        // Without a counter, retain the current projection and
+                        // let the Provider remain the physical-limit authority.
+                        break;
+                    }
+                }
+            }
+            if let Some((limit, packed_context, packed_messages, measurement)) = best {
+                recovery_observation_limit = limit;
+                context = packed_context;
+                messages = packed_messages;
+                request_prompt_measurement = Some(measurement);
+            }
+            if request_prompt_measurement
+                .as_ref()
+                .is_some_and(|measurement| measurement.tokens >= recovery_prompt_limit)
+            {
+                // Local counting is deliberately advisory: it can trigger a
+                // bounded maintenance projection, but it must not pretend to
+                // be the Provider's physical context-limit authority. Submit
+                // the smallest useful projection and only enter the durable
+                // ContextLimit recovery path when the Provider confirms that
+                // the request is still too large.
+                tracing::warn!(
+                    context_id = %context_id,
+                    session_id,
+                    estimated_tokens = request_prompt_measurement
+                        .as_ref()
+                        .map(|measurement| measurement.tokens)
+                        .unwrap_or_default(),
+                    advisory_input_budget = recovery_prompt_limit,
+                    event_code = "orchestrator.context_pressure.minimum_projection_over_budget",
+                    "Minimum critical-maintenance Projection still exceeds the local estimated budget; submitting for final Provider adjudication"
+                );
+            }
+        }
+        let initial_request_policy = self
+            .effective_model_request_policy(session_id, &attempt_id)
+            .await?;
+        self.observability.record_turn_stage(
+            &activation.root_turn_id,
+            Some(&context_id),
+            Some(session_id),
+            "request.prompt_prepare",
+            prompt_prepare_started.elapsed(),
+            "ok",
+            None,
+        );
+        let continuation_restore_started = Instant::now();
+        let mut prompt_cache_transport_seed_to_persist = None;
+        let structured_delta_ids = continuation
+            .structured_deltas
+            .iter()
+            .map(|delta| delta.observation_id.as_str())
+            .collect::<HashSet<_>>();
+        let transport_shape_is_safe = !bounded_critical_projection
+            && cfg!(feature = "experimental-structured-context-delta-cache")
+            && !safety_refusal_recovery_active
+            && !recovering_completion_intent
+            && messages.len() >= 2
+            && messages.len() == 2 + continuation_messages.len()
+            && segmented_model_text(&messages[1]).is_some()
+            && !messages
+                .iter()
+                .any(|message| model_attachments(message).is_some())
+            && continuation.delivered_output_ids.len() == structured_delta_ids.len()
+            && continuation
+                .delivered_output_ids
+                .iter()
+                .all(|id| structured_delta_ids.contains(id.as_str()))
+            && self.client.prefers_structured_delta_cache_transport(Some(
+                initial_request_policy.model_alias.as_str(),
+            ));
+        if transport_shape_is_safe {
+            let legacy_contract_digest = prompt_cache_transport_contract_digest_with_custom(
+                &initial_request_policy.model_alias,
+                &initial_request_policy.reasoning_effort,
+                &effective_phase,
+                &messages[0],
+                &tools,
+                context.custom.as_ref(),
+            );
+            let contract_digest = if response_annotations.is_off() {
+                legacy_contract_digest
+            } else {
+                receipt_cache_contract_digest(
+                    legacy_contract_digest,
+                    response_annotations,
+                    &response_annotations::ExecutionScope { execution_id: thread.id.clone(), generation: thread.generation },
+                    &receipt_cache_owner_binding(&thread),
+                )
+            };
+            let current_context_message = messages[1].clone();
+            let current_seed = prompt_cache_transport_seed(
+                contract_digest.clone(),
+                &current_context_message,
+                context
+                    .observations
+                    .iter()
+                    .map(|observation| observation.id.clone())
+                    .collect(),
+                continuation.structured_deltas.clone(),
+            );
+            let prior_output_ids = continuation.delivered_output_ids.clone();
+            let structured = self
+                .structured_delta_cache_transport_for_root(
+                    session_id,
+                    &activation.root_turn_id,
+                    &contract_digest,
+                    &context.state.retired,
+                    &prompt_cache_context_observations,
+                    response_annotations,
+                )
+                .await?;
+            if let Some(structured) = structured.filter(|candidate| {
+                prior_output_ids
+                    .iter()
+                    .all(|id| candidate.delivered_output_ids.contains(id))
+            }) {
+                let seed = structured
+                    .prompt_cache_transport_seed
+                    .as_ref()
+                    .expect("Structured ContextDelta transport must carry its Context seed");
+                let candidate_messages = vec![
+                    messages[0].clone(),
+                    structured_context_delta_message(
+                        &seed.context_message,
+                        &structured.structured_deltas,
+                    )?,
+                ];
+                let candidate_measurement = if response_annotations.is_off() {
+                    None
+                } else {
+                    self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
+                        &initial_request_policy.model_alias, request_prompt_measurement.as_ref()).await
+                };
+                if response_annotations.is_off() || candidate_measurement.is_some() {
+                messages = candidate_messages;
+                continuation.delivered_output_ids = structured.delivered_output_ids;
+                continuation.delivered_output_sequence_upper_bound =
+                    structured.delivered_output_sequence_upper_bound;
+                continuation.structured_deltas = structured.structured_deltas;
+                request_prompt_measurement = if response_annotations.is_off() {
+                    self.count_projected_prompt_tokens(&context, &messages, &tools).await
+                } else { candidate_measurement };
+                tracing::info!(
+                    context_id = %context_id,
+                    session_id,
+                    activation_id = %activation.id,
+                    context_delta_blocks = continuation.structured_deltas.len(),
+                    replayed_output_count = continuation.delivered_output_ids.len(),
+                    contract_digest = %contract_digest,
+                    event_code = "orchestrator.prompt_cache.structured_delta_reused",
+                    "Reused one Event-backed canonical Context seed and projected ordered Structured ContextDelta blocks"
+                );
+                }
+            } else {
+                let candidate_messages = vec![
+                    messages[0].clone(),
+                    structured_context_delta_message(
+                        &current_context_message,
+                        &continuation.structured_deltas,
+                    )?,
+                ];
+                let candidate_measurement = if response_annotations.is_off() {
+                    None
+                } else {
+                    self.measure_receipt_delta_candidate(&context, &candidate_messages, &tools,
+                        &initial_request_policy.model_alias, request_prompt_measurement.as_ref()).await
+                };
+                if response_annotations.is_off() || candidate_measurement.is_some() {
+                messages = candidate_messages;
+                prompt_cache_transport_seed_to_persist = Some(current_seed);
+                if !response_annotations.is_off() { request_prompt_measurement = candidate_measurement; }
+                tracing::info!(
+                    context_id = %context_id,
+                    session_id,
+                    activation_id = %activation.id,
+                    context_delta_blocks = continuation.structured_deltas.len(),
+                    contract_digest = %contract_digest,
+                    event_code = "orchestrator.prompt_cache.structured_delta_started",
+                    "Started an experimental canonical Context plus Structured ContextDelta cache generation"
+                );
+                }
+            }
+        }
+        let mut base_protocol_messages = messages;
+        let restored_reasoning = if fresh_activation {
+            DurableReasoningContinuationState {
+                provider_continuation_chain_complete: true,
+                ..Default::default()
+            }
+        } else {
+            self.restore_reasoning_continuation_state(&context_id, session_id, &activation.id)
+                .await?
+        };
+        let mut protocol_messages = base_protocol_messages.clone();
+        // New records persist the exact physical model that owns the opaque
+        // continuation. Legacy records predate request-boundary switching, so
+        // their Activation snapshot is the correct fallback owner.
+        let restored_continuation_model_alias = restored_reasoning
+            .last_model_alias
+            .clone()
+            .unwrap_or_else(|| activation_model_alias.clone());
+        let mut reasoning_provider_continuation_chain_complete =
+            restored_reasoning.provider_continuation_chain_complete;
+        let mut restored_provider_continuations = restored_reasoning.provider_continuations;
+        if restored_reasoning.physical_continuations > 0
+            && initial_request_policy.model_alias != restored_continuation_model_alias
+        {
+            restored_provider_continuations.clear();
+            reasoning_provider_continuation_chain_complete = false;
+            tracing::info!(
+                session_id,
+                activation_id = %activation.id,
+                previous_model = %restored_continuation_model_alias,
+                current_model = %initial_request_policy.model_alias,
+                event_code = "orchestrator.reasoning_continuation.model_changed",
+                "Discarded opaque Provider continuation state after an explicit model switch; portable reasoning summaries remain available"
+            );
+        }
+        if restored_reasoning.physical_continuations > 0 {
+            append_reasoning_continuation_input(
+                &mut protocol_messages,
+                &restored_provider_continuations,
+                reasoning_provider_continuation_chain_complete,
+                &restored_reasoning.summaries,
+                &restored_reasoning.public_text,
+            )?;
+            // The restored protocol envelope is part of the next physical
+            // request. Re-measure it instead of reporting the pre-restart base
+            // Context as the request size.
+            request_prompt_measurement = self
+                .count_projected_prompt_tokens(&context, &protocol_messages, &tools)
+                .await;
+        }
+        if let Some(supervisor) = &self.objective_supervisor {
+            let tokens = request_prompt_measurement
+                .as_ref()
+                .map(|measurement| measurement.tokens)
+                .unwrap_or(context.pressure.estimated_tokens);
+            if let Err(error) = supervisor
+                .record_prompt_tokens_for_activation(&activation.id, tokens)
+                .await
+            {
+                tracing::warn!(
+                    session_id,
+                    activation_id = %activation.id,
+                    error = %error,
+                    event_code = "orchestrator.objective.prompt_accounting_failed",
+                    "Objective Prompt-token accounting failed; continuing the current Evaluation"
+                );
+            }
+        }
+        self.observability.record_turn_stage(
+            &activation.root_turn_id,
+            Some(&context_id),
+            Some(session_id),
+            "request.continuation_restore",
+            continuation_restore_started.elapsed(),
+            "ok",
+            None,
+        );
+        let no_delivered_output_ids = HashSet::new();
+        let mut visible_routed_input_ids = if bounded_critical_projection {
+            no_delivered_output_ids.clone()
+        } else {
+            continuation.delivered_output_ids.clone()
+        };
+        let mut visible_routed_input_sequence_upper_bound = if bounded_critical_projection {
+            context.event_sequence_upper_bound
+        } else {
+            context
+                .event_sequence_upper_bound
+                .max(continuation.delivered_output_sequence_upper_bound)
+        };
+        let mut context_maintenance_owner = None;
+        let mut context_maintenance_gate = None;
+        let mut protocol_errors = 0usize;
+        let mut safety_refusal_retries = 0usize;
+        let mut model_request_index = restored_reasoning.physical_continuations;
+        let mut reasoning_continuations = restored_reasoning.continuation_count;
+        let mut stalled_reasoning_continuations = restored_reasoning.stalled_count;
+        let mut previous_reasoning_summary = restored_reasoning.last_progress_key;
+        let mut reasoning_history = restored_reasoning.summaries;
+        let mut reasoning_provider_continuations = restored_provider_continuations;
+        let mut last_request_model_alias = restored_reasoning
+            .physical_continuations
+            .gt(&0)
+            .then(|| initial_request_policy.model_alias.clone());
+        // `initial_request_policy` was resolved immediately before entering
+        // this request loop. Re-reading the same Session before its first
+        // iteration cannot observe an intervening Runtime action and used to
+        // add one redundant remote round trip to every Evaluation.
+        let mut first_request_policy = Some(initial_request_policy.clone());
+        let mut interrupted_public_text = restored_reasoning.public_text;
+        let mut pending_input_draft = String::new();
+        let mut last_model_attempt_id = attempt_id.clone();
+        let mut completion_prepared = recovering_completion_intent;
+        let (
+            response,
+            terminal_decision,
+            terminal_model_attempt_id,
+            terminal_provider_continuation,
+            terminal_context_view_manifest,
+            terminal_response_annotations,
+        ) = loop {
+            if self
+                .yield_to_pending_input(
+                    activation,
+                    &thread.id,
+                    &last_model_attempt_id,
+                    if interrupted_public_text.is_empty() {
+                        &pending_input_draft
+                    } else {
+                        &interrupted_public_text
+                    },
+                )
+                .await?
+            {
+                return Ok(());
+            }
+            let request_index = model_request_index;
+            model_request_index = model_request_index.saturating_add(1);
+            let model_attempt_id = if request_index == 0 {
+                attempt_id.clone()
+            } else {
+                format!("{attempt_id}_response_retry_{request_index}")
+            };
+            last_model_attempt_id = model_attempt_id.clone();
+            let request_policy_resolve_started = Instant::now();
+            let request_policy = match first_request_policy.take() {
+                Some(policy) => policy,
+                None => {
+                    self.effective_model_request_policy(session_id, &model_attempt_id)
+                        .await?
+                }
+            };
+            self.observability.record_turn_stage(
+                &activation.root_turn_id,
+                Some(&context_id),
+                Some(session_id),
+                "request.policy_resolve",
+                request_policy_resolve_started.elapsed(),
+                "ok",
+                None,
+            );
+            if last_request_model_alias.as_deref() != Some(request_policy.model_alias.as_str())
+                && reasoning_continuations > 0
+            {
+                let previous_model = last_request_model_alias.as_deref().unwrap_or("unknown");
+                reasoning_provider_continuations.clear();
+                reasoning_provider_continuation_chain_complete = false;
+                protocol_messages = base_protocol_messages.clone();
+                append_reasoning_continuation_input(
+                    &mut protocol_messages,
+                    &reasoning_provider_continuations,
+                    reasoning_provider_continuation_chain_complete,
+                    &reasoning_history,
+                    &interrupted_public_text,
+                )?;
+                tracing::info!(
+                    session_id,
+                    activation_id = %activation.id,
+                    previous_model,
+                    current_model = %request_policy.model_alias,
+                    event_code = "orchestrator.reasoning_continuation.model_changed",
+                    "Discarded opaque Provider continuation state after an explicit model switch; portable reasoning summaries remain available"
+                );
+            }
+            last_request_model_alias = Some(request_policy.model_alias.clone());
+            let mut signal_input_ids = Vec::new();
+            if let Some(focus) = context.activation.as_ref() {
+                signal_input_ids.extend(
+                    focus
+                        .signal_batch
+                        .iter()
+                        .map(|signal| signal.event_id.clone()),
+                );
+            }
+            let visible_observation_ids = context
+                .observations
+                .iter()
+                .map(|observation| observation.id.as_str())
+                .collect::<HashSet<_>>();
+            signal_input_ids.extend(
+                context
+                    .thread_signals
+                    .iter()
+                    .filter(|signal| {
+                        signal.thread_id == thread.id
+                            && visible_observation_ids.contains(signal.event_id.as_str())
+                    })
+                    .map(|signal| signal.event_id.clone()),
+            );
+            signal_input_ids.sort();
+            signal_input_ids.dedup();
+            let signal_binding_started = Instant::now();
+            let bound_signals = session_store
+                .bind_activation_input_signals(&activation.id, &signal_input_ids)
+                .await?;
+            self.observability.record_turn_stage(
+                &activation.root_turn_id,
+                Some(&context_id),
+                Some(session_id),
+                "request.signal_binding",
+                signal_binding_started.elapsed(),
+                "ok",
+                None,
+            );
+
+            // A physical request can still see causal input whose scheduler
+            // Signal belongs to an earlier Activation (for example, the
+            // original user turn during Provider recovery). Keep that broader
+            // diagnostic set separate from the authoritative ownership set.
+            let mut request_input_ids =
+                visible_routed_input_ids.iter().cloned().collect::<Vec<_>>();
+            request_input_ids.extend(signal_input_ids);
+            if let Some(wake_event_id) = context.wake.event_id.as_deref() {
+                request_input_ids.push(wake_event_id.to_string());
+            }
+            request_input_ids.sort();
+            request_input_ids.dedup();
+            let mut request_context_view_manifest =
+                ContextViewManifest::from_view(&context, visible_routed_input_ids.iter().cloned());
+            request_context_view_manifest.event_sequence_upper_bound =
+                request_context_view_manifest
+                    .event_sequence_upper_bound
+                    .max(visible_routed_input_sequence_upper_bound);
+            if return_binding.annotations_enabled {
+                let mut physical_binding = return_binding.clone();
+                physical_binding.annotation_observation_refs.clear();
+                let supplied_ids = context.observations.iter()
+                    .filter(|observation| observation.kind == TYPE_TOOL_OUTPUT)
+                    .map(|observation| observation.id.clone())
+                    .chain(visible_routed_input_ids.iter().cloned())
+                    .collect::<HashSet<_>>();
+                for id in supplied_ids {
+                    if let Some(event) = self.context_engine.find_event(&context_id, &id).await? {
+                        if event.event_type == TYPE_TOOL_OUTPUT
+                            && !crate::session_io::response::is_annotations_event(&event)
+                            && event.sequence.is_some_and(|sequence| sequence <= request_context_view_manifest.event_sequence_upper_bound)
+                            && event.payload.get("session_id").and_then(serde_json::Value::as_str) == Some(session_id)
+                            && event.payload.get("thread_id").and_then(serde_json::Value::as_str) == Some(thread.id.as_str())
+                            && event.payload.get("thread_generation").and_then(serde_json::Value::as_u64) == Some(thread.generation)
+                        {
+                            physical_binding.annotation_observation_refs.push(self.context_engine.event_reference(&event));
+                        }
+                    }
+                }
+                physical_binding.annotation_observation_refs.sort();
+                physical_binding.annotation_observation_refs.dedup();
+                if physical_binding.annotation_observation_refs != return_binding.annotation_observation_refs {
+                    protocol_messages[1] = replace_context_return_binding(&protocol_messages[1], context_message_prefix, &physical_binding)?;
+                    request_prompt_measurement = self.count_projected_prompt_tokens(&context, &protocol_messages, &tools).await;
+                }
+                for key in [&attempt_id, &model_attempt_id] {
+                    if let Some(mut route) = self.activation_routes.get_mut(key) { route.return_binding = physical_binding.clone(); }
+                }
+                return_binding = physical_binding;
+            }
+            self.publish_model_request_snapshot(
+                session_id,
+                &model_attempt_id,
+                &context,
+                &protocol_messages,
+                &tools,
+                &request_input_ids,
+            )
+            .await;
+            // Register ownership before publishing the first non-terminal
+            // state. Cancellation may race this await; the cancellation owner
+            // must already know which physical Attempt to close.
+            self.active_model_attempts
+                .insert(activation.id.clone(), model_attempt_id.clone());
+            let attempt_state_started = Instant::now();
+            self.record_model_attempt_started(
+                session_id,
+                &model_attempt_id,
+                &effective_phase,
+                &context,
+                tools.len(),
+                bound_signals.len(),
+            )
+            .await?;
+            self.observability.record_turn_stage(
+                &activation.root_turn_id,
+                Some(&context_id),
+                Some(session_id),
+                "request.attempt_state_persist",
+                attempt_state_started.elapsed(),
+                "ok",
+                None,
+            );
+            if let Some(mut route) = self.activation_routes.get_mut(&model_attempt_id) {
+                route.native_calls_allowed = !allowed_tool_names.is_empty();
+            }
+            let completion = self
+                .request_model_completion_with_policy(
+                    session_id,
+                    &model_attempt_id,
+                    ModelCompletionInput {
+                        messages: protocol_messages.clone(),
+                        tools: tools.clone(),
+                        prompt_measurement: (request_index == 0)
+                            .then(|| request_prompt_measurement.clone())
+                            .flatten(),
+                        internal_return: None,
+                    },
+                    &request_policy,
+                )
+                .await;
+            if let Err(error) = &completion {
+                // A resumable Provider boundary may have already streamed
+                // public text even though it did not return a full Response.
+                if !error.is_runtime_failure() && !error.partial_text.is_empty() {
+                    let draft = format!("{interrupted_public_text}{}", error.partial_text);
+                    if self
+                        .yield_to_pending_input(activation, &thread.id, &model_attempt_id, &draft)
+                        .await?
+                    {
+                        self.record_model_attempt_terminal_state(
+                            session_id,
+                            &model_attempt_id,
+                            "completed",
+                            Some("Public draft preserved before directed input continuation"),
+                        )
+                        .await?;
+                        return Ok(());
+                    }
+                }
+            }
+            let (response, provider_continuation, annotation_bundle) = match completion {
+                Ok(ModelCompletion {
+                    mut response,
+                    provider_continuation,
+                    native_response,
+                    legacy_v2_return,
+                }) => {
+                    let annotation_bundle = {
+                            let bound = match legacy_v2_return {
+                                Some(bound) => bound,
+                                None => self.activation_route(&model_attempt_id)
+                                    .ok_or("Response has no active return binding")?.return_binding,
+                            };
+                            let parts = if let Some(evidence) = &native_response {
+                                crate::session_io::native::decode_messages(&response, &evidence.messages, &evidence.binding, &model_attempt_id)
+                            } else {
+                                crate::session_io::response::split_response(&response, &bound)
+                            };
+                            let terminal_carrier = parts
+                                .is_ok_and(|parts| parts.response.tool_calls.is_empty()
+                                    || parts.response.tool_calls.iter().any(|call| call.func_name == "no_reply"));
+                            let event_id = if terminal_carrier {
+                                // A control tool may have already persisted a
+                                // work decision in this same Activation. Keep
+                                // its immutable source separate from delivery
+                                // or waiting, including failed completion.
+                                format!("call_{attempt_id}_final")
+                            } else {
+                                format!("call_{model_attempt_id}")
+                            };
+                            let provided_event_ids = context
+                                .observations
+                                .iter()
+                                .map(|item| item.id.clone())
+                                .chain(visible_routed_input_ids.iter().cloned());
+                            let mut annotation_context = Box::pin(self.response_annotation_context(
+                                &thread,
+                                &request_context_view_manifest,
+                                provided_event_ids,
+                                Producer {
+                                    event_id,
+                                    attempt_id: model_attempt_id.clone(),
+                                    sequence: None,
+                                },
+                                None,
+                            ))
+                            .await?;
+                            annotation_context.return_binding = Some(bound);
+                            let normalized = match response_annotations::normalize_delivery(
+                                &response,
+                                &annotation_context,
+                                native_response.as_ref(),
+                            ) {
+                                Ok(normalized) => normalized,
+                                Err(error) => {
+                                    // The primary return and work/control
+                                    // structure remain strict. Preserve the
+                                    // rejected source; never fabricate or repair.
+                                    self.record_model_attempt_terminal_state(
+                                        session_id,
+                                        &model_attempt_id,
+                                        "protocol_invalid",
+                                        Some("Invalid Session IO return contract"),
+                                    )
+                                    .await?;
+                                    self.record_response_protocol_error(
+                                        session_id,
+                                        &model_attempt_id,
+                                        1,
+                                        "session_io_return",
+                                        &error.to_string(),
+                                        Some(&response),
+                                    )
+                                    .await?;
+                                    return Box::pin(self
+                                        .publish_response_return_protocol_failure(
+                                            session_id,
+                                            &model_attempt_id,
+                                            context.parent_session_id.as_deref(),
+                                        ))
+                                        .await;
+                                }
+                            };
+                            let bundle = PersistedAnnotations::from_normalized(
+                                annotation_context.scope.expect("trusted Thread scope"),
+                                &normalized,
+                            );
+                            response = normalized.execution_response;
+                            Some(bundle)
+                        };
+                    if !interrupted_public_text.is_empty() {
+                        response.content = format!("{interrupted_public_text}{}", response.content);
+                        interrupted_public_text.clear();
+                    }
+                    pending_input_draft = response.content.clone();
+                    if self
+                        .yield_to_pending_input(
+                            activation,
+                            &thread.id,
+                            &model_attempt_id,
+                            &response.content,
+                        )
+                        .await?
+                    {
+                        self.record_model_attempt_terminal_state(session_id, &model_attempt_id,
+                            "completed", Some("Public draft preserved; unadmitted actions yielded to directed input")).await?;
+                        return Ok(());
+                    }
+                    self.record_model_attempt_terminal_state(
+                        session_id,
+                        &model_attempt_id,
+                        "completed",
+                        Some("provider response received"),
+                    )
+                    .await?;
+                    (response, provider_continuation, annotation_bundle)
+                }
+                Err(error) if error.source.is::<response_annotations::ProtocolError>() => {
+                    self.record_model_attempt_terminal_state(
+                        session_id, &model_attempt_id, "protocol_invalid", Some(&error.to_string()),
+                    ).await?;
+                    self.record_response_protocol_error(
+                        session_id, &model_attempt_id, 1, "session_io_return",
+                        &error.to_string(), error.rejected_response.as_ref(),
+                    ).await?;
+                    return Box::pin(self.publish_response_return_protocol_failure(
+                        session_id, &model_attempt_id, context.parent_session_id.as_deref(),
+                    )).await;
+                }
+                Err(error) if error.is_runtime_failure() => {
+                    let failure_origin = match error.origin {
+                        ModelCompletionErrorOrigin::RuntimePersistence => "runtime_persistence",
+                        ModelCompletionErrorOrigin::RuntimeInternal => "runtime_internal",
+                        ModelCompletionErrorOrigin::RuntimeInput => "input_rejected",
+                        ModelCompletionErrorOrigin::Provider => unreachable!(
+                            "Provider failures are handled by the following model branches"
+                        ),
+                    };
+                    let detail = error.to_string();
+                    // This is not a Provider outcome. In particular, a
+                    // successful response followed by a usage/reasoning Event
+                    // persistence error must not poison the Provider circuit,
+                    // enter reasoning continuation, or block the Objective as
+                    // an unknown model failure. Returning an Activation error
+                    // leaves the durable Objective active so its lease/recovery
+                    // path can replay after storage recovers.
+                    if let Err(state_error) = self
+                        .record_model_attempt_terminal_state(
+                            session_id,
+                            &model_attempt_id,
+                            failure_origin,
+                            Some(&detail),
+                        )
+                        .await
+                    {
+                        tracing::warn!(
+                            session_id,
+                            attempt_id = %model_attempt_id,
+                            error = %state_error,
+                            event_code = "orchestrator.model_attempt.runtime_failure_persist_failed",
+                            "Could not persist the Model Attempt terminal state after a Runtime failure"
+                        );
+                    }
+                    tracing::error!(
+                        session_id,
+                        attempt_id = %model_attempt_id,
+                        origin = failure_origin,
+                        error = %detail,
+                        event_code = "orchestrator.model_evaluation.runtime_boundary_failure",
+                        "Runtime failure occurred at the model-evaluation boundary and is not classified as a Provider failure"
+                    );
+                    return Err(error.into_source());
+                }
+                Err(error) if error.failure().kind == ModelFailureKind::ContextLimit => {
+                    let failure = error.failure();
+                    self.record_model_attempt_terminal_state(
+                        session_id,
+                        &model_attempt_id,
+                        "context_limit",
+                        Some(&failure.to_string()),
+                    )
+                    .await?;
+
+                    let gate = self
+                        .context_maintenance_gates
+                        .entry(context_id.clone())
+                        .or_insert_with(|| Arc::new(ContextMaintenanceGate::default()))
+                        .clone();
+                    let observed_epoch = gate.completed_epoch.load(Ordering::Acquire);
+                    if context_maintenance_owner.is_none() {
+                        let owner = Arc::clone(&gate.owner).lock_owned().await;
+                        if gate.completed_epoch.load(Ordering::Acquire) != observed_epoch {
+                            // Another Activation repaired this Context while we
+                            // waited. Re-enter from the durable projection;
+                            // reusing this attempt's pre-error messages would
+                            // immediately submit the stale oversized request.
+                            drop(owner);
+                            return Err(Box::new(RefreshContextAfterConcurrentMaintenance));
+                        }
+                        context_maintenance_owner = Some(owner);
+                        context_maintenance_gate = Some(Arc::clone(&gate));
+                    }
+
+                    if bounded_critical_projection {
+                        if recovery_observation_limit <= 1 {
+                            return Box::pin(self.publish_runtime_failure(
+                                session_id,
+                                &model_attempt_id,
+                                "critical_maintenance_minimum_projection",
+                                &failure,
+                                context.parent_session_id.as_deref(),
+                                FailedModelRequest::from_completion(&error, &request_policy),
+                            ))
+                            .await;
+                        }
+                        recovery_observation_limit = (recovery_observation_limit / 2).max(1);
+                    } else {
+                        let mut recovery_context = self
+                            .build_activation_context(
+                                &context_id,
+                                &bound_activation,
+                                &HashSet::new(),
+                                Some(&activation_model_alias),
+                                selected_input.as_ref(),
+                            )
+                            .await?;
+                        recovery_observation_limit = recovery_context.observations.len().max(1);
+                        recovery_context.pressure.level = "critical".to_string();
+                        recovery_context.pressure.estimated_tokens = recovery_context
+                            .pressure
+                            .estimated_tokens
+                            .max(recovery_context.pressure.hard_limit);
+                        recovery_context.turn_budget.context_transactions_limit =
+                            CRITICAL_MAINTENANCE_TRANSACTION_SAFETY_LIMIT;
+                        recovery_context.turn_budget.context_tx_available =
+                            critical_maintenance_transaction_available(
+                                recovery_context.turn_budget.context_transactions_used,
+                            );
+                        critical_recovery_source = Some(recovery_context);
+                        bounded_critical_projection = true;
+                    }
+
+                    let mut recovery_context = critical_recovery_source
+                        .as_ref()
+                        .expect("Provider-triggered maintenance source must exist")
+                        .clone();
+                    let (total, visible) =
+                        self.context_engine.apply_critical_maintenance_projection(
+                            &mut recovery_context,
+                            recovery_observation_limit,
+                            CRITICAL_MAINTENANCE_PREVIEW_CHARS,
+                        );
+                    context = recovery_context;
+                    effective_phase = if schedule_receipt {
+                        "schedule-receipt"
+                    } else {
+                        "critical-maintenance"
+                    }
+                    .to_string();
+                    let recovery_overlay = EvaluationContextOverlay {
+                        return_binding: Some(&return_binding),
+                        evaluation_profile: harness_context
+                            .as_ref()
+                            .map(|item| item.profile.as_str()),
+                        harness_binding: harness_context.as_ref().map(|item| item.binding.as_str()),
+                        runtime_directive: Some((
+                            effective_phase.as_str(),
+                            if schedule_receipt {
+                                SCHEDULE_RECEIPT_PROMPT
+                            } else {
+                                CRITICAL_MAINTENANCE_PROMPT
+                            },
+                        )),
+                    };
+                    base_protocol_messages = vec![
+                        Message {
+                            role: "system".to_string(),
+                            content: stable_system_prompt.to_string(),
+                            name: None,
+                            tool_call_id: None,
+                            tool_calls: None,
+                        },
+                        compose_segmented_context_message(
+                            context_message_prefix,
+                            &context.sexpr,
+                            recovery_overlay,
+                        )?,
+                    ];
+                    protocol_messages = base_protocol_messages.clone();
+                    let mut recovery_allowed_tools = self.tool_definitions.clone();
+                    retain_context_bound_capability_tools(
+                        &mut recovery_allowed_tools,
+                        &context.capability_bindings,
+                    );
+                    if !objective_control_available {
+                        recovery_allowed_tools.retain(|tool| !is_objective_bound_tool(&tool.name));
+                    }
+                    if !objective_amend_available {
+                        recovery_allowed_tools
+                            .retain(|tool| !is_dialogue_objective_tool(&tool.name));
+                    }
+                    retain_context_maintenance_tools(
+                        &mut recovery_allowed_tools,
+                        objective_control_available,
+                        objective_amend_available,
+                    );
+                    restrict_tools_to_scope(&mut recovery_allowed_tools, plan_infer_tools.as_ref());
+                    recovery_allowed_tools.push(no_reply_tool_definition());
+                    if schedule_receipt {
+                        recovery_allowed_tools.retain(|tool| tool.name == NO_REPLY_TOOL_NAME || tool.name == "deliver_message");
+                    }
+                    allowed_tool_names = recovery_allowed_tools
+                        .iter()
+                        .map(|tool| tool.name.clone())
+                        .collect();
+                    // A changed Projection does not rewrite tool definitions;
+                    // the updated allowed_tool_names enforces maintenance.
+                    request_prompt_measurement = self
+                        .count_projected_prompt_tokens(&context, &protocol_messages, &tools)
+                        .await;
+                    visible_routed_input_ids.clear();
+                    protocol_errors = 0;
+                    reasoning_continuations = 0;
+                    stalled_reasoning_continuations = 0;
+                    previous_reasoning_summary = None;
+                    reasoning_history.clear();
+                    reasoning_provider_continuations.clear();
+                    reasoning_provider_continuation_chain_complete = true;
+                    interrupted_public_text.clear();
+                    tracing::warn!(
+                        context_id = %context_id,
+                        session_id,
+                        activation_id = %activation.id,
+                        total_active_observations = total,
+                        projected_observations = visible,
+                        projection_limit = recovery_observation_limit,
+                        event_code = "orchestrator.context_pressure.maintenance_owner_acquired",
+                        "Provider confirmed Context overflow; current Activation acquired sole maintenance ownership"
+                    );
+                    continue;
+                }
+                Err(error)
+                    if (!error.reasoning_summary.trim().is_empty()
+                        || error.provider_continuation.is_some()
+                        || !error.partial_text.is_empty()
+                        || error.failure().kind == ModelFailureKind::OutputLimit)
+                        && (error.partial_text.is_empty() || return_binding.output.is_none())
+                        && (error.failure().kind.is_resumable_request_boundary()
+                            || error.failure().kind == ModelFailureKind::EmptyResponse) =>
+                {
+                    let provider_error = error.to_string();
+                    self.record_model_attempt_terminal_state(
+                        session_id,
+                        &model_attempt_id,
+                        "continued",
+                        Some(&provider_error),
+                    )
+                    .await?;
+                    reasoning_continuations = reasoning_continuations.saturating_add(1);
+                    let reasoning_summary = error.reasoning_summary.trim().to_string();
+                    let progress_key = continuation_progress_key(&reasoning_summary, error.provider_continuation.as_ref(), &error.partial_text);
+                    if previous_reasoning_summary.as_deref() == Some(progress_key.as_str()) {
+                        stalled_reasoning_continuations =
+                            stalled_reasoning_continuations.saturating_add(1);
+                    } else {
+                        stalled_reasoning_continuations = 0;
+                    }
+                    previous_reasoning_summary = Some(progress_key);
+                    let checkpoint = ReasoningContinuationCheckpoint {
+                        continuation_count: reasoning_continuations,
+                        reasoning_chars: reasoning_summary.chars().count(),
+                        provider_error: &provider_error,
+                        provider_continuation: error.provider_continuation.as_ref(),
+                        model_alias: &request_policy.model_alias,
+                        partial_text: &error.partial_text,
+                        boundary_kind: error.failure().kind,
+                    };
+                    self.record_reasoning_continuation(session_id, &model_attempt_id, &checkpoint)
+                        .await?;
+                    let continuation_exhausted = self
+                        .orchestrator_config
+                        .reasoning_continuation_safety_limit
+                        .is_some_and(|limit| reasoning_continuations > limit);
+                    let reasoning_stalled =
+                        self.orchestrator_config.max_stalled_reasoning_continuations > 0
+                            && stalled_reasoning_continuations
+                                >= self.orchestrator_config.max_stalled_reasoning_continuations;
+                    if continuation_exhausted || reasoning_stalled {
+                        let reason = if reasoning_stalled {
+                            format!(
+                                "reasoning continuation stalled after {} identical segment(s)",
+                                stalled_reasoning_continuations
+                            )
+                        } else {
+                            format!(
+                                "reasoning continuation exceeded configured limit {}",
+                                self.orchestrator_config
+                                    .reasoning_continuation_safety_limit
+                                    .expect("continuation exhaustion requires a configured limit")
+                            )
+                        };
+                        self.record_reasoning_continuation_exhausted(
+                            session_id,
+                            &model_attempt_id,
+                            reasoning_continuations,
+                            stalled_reasoning_continuations,
+                            &reason,
+                        )
+                        .await?;
+                        let failure = ModelFailure::new(
+                            ModelFailureKind::ReasoningContinuationExhausted,
+                            reason,
+                        );
+                        return Box::pin(self.publish_runtime_failure(
+                            session_id,
+                            &model_attempt_id,
+                            "reasoning_continuation",
+                            &failure,
+                            context.parent_session_id.as_deref(),
+                            FailedModelRequest { configuration_snapshot: None, provider_resource_snapshot: None, policy: &request_policy },
+                        ))
+                        .await;
+                    }
+                    // This is a continuation, not a fresh protocol retry: the
+                    // next physical request receives the latest saved
+                    // reasoning progress. Keep the configured reasoning level
+                    // unchanged so the model can finish its reasoning on its
+                    // own terms. Replace older recovery prompts to avoid
+                    // repeatedly inflating Context across retries.
+                    if !reasoning_summary.is_empty() {
+                        reasoning_history.push(reasoning_summary);
+                    }
+                    // Preserve the complete native reasoning-item
+                    // chain. If this boundary has no replayable item, discard
+                    // the partial native chain and use every portable summary;
+                    // a later item cannot fill the missing causal boundary.
+                    if reasoning_provider_continuation_chain_complete {
+                        match error.provider_continuation {
+                            Some(provider_continuation) if replayable_reasoning(&provider_continuation) => {
+                                reasoning_provider_continuations.push(provider_continuation);
+                            }
+                            _ => {
+                                reasoning_provider_continuations.clear();
+                                reasoning_provider_continuation_chain_complete = false;
+                            }
+                        }
+                    }
+                    if !error.partial_text.is_empty() {
+                        interrupted_public_text.push_str(&error.partial_text);
+                    }
+                    protocol_messages = base_protocol_messages.clone();
+                    append_reasoning_continuation_input(
+                        &mut protocol_messages,
+                        &reasoning_provider_continuations,
+                        reasoning_provider_continuation_chain_complete,
+                        &reasoning_history,
+                        &interrupted_public_text,
+                    )?;
+                    continue;
+                }
+                Err(error) if error.failure().kind == ModelFailureKind::SafetyRefusal => {
+                    let failure = error.failure();
+                    self.record_model_attempt_terminal_state(
+                        session_id,
+                        &model_attempt_id,
+                        "safety_refusal",
+                        Some(&failure.to_string()),
+                    )
+                    .await?;
+                    safety_refusal_retries = safety_refusal_retries.saturating_add(1);
+                    if safety_refusal_retries > MAX_SAFETY_REFUSAL_RECOVERY_RETRIES {
+                        return Box::pin(self.publish_runtime_failure(
+                            session_id,
+                            &model_attempt_id,
+                            "safety_refusal",
+                            &failure,
+                            context.parent_session_id.as_deref(),
+                            FailedModelRequest::from_completion(&error, &request_policy),
+                        ))
+                        .await;
+                    }
+
+                    let recovery_limit = safety_refusal_recovery_limit
+                        .map(|limit: usize| (limit / 2).max(1))
+                        .unwrap_or(SAFETY_REFUSAL_RECOVERY_OBSERVATIONS);
+                    safety_refusal_recovery_limit = Some(recovery_limit);
+                    let mut recovery_context = self
+                        .build_activation_context(
+                            &context_id,
+                            &bound_activation,
+                            &HashSet::new(),
+                            Some(&activation_model_alias),
+                            selected_input.as_ref(),
+                        )
+                        .await?;
+                    let recovery_model_alias = error
+                        .model_configuration_snapshot()
+                        .map(|(_, binding)| binding.requested_alias.as_str())
+                        .unwrap_or(activation_model_alias.as_str());
+                    let recovery_state = safety_refusal_recovery_state(
+                        &recovery_context,
+                        recovery_limit,
+                        recovery_model_alias,
+                    );
+                    self.record_safety_refusal_recovery_state(
+                        session_id,
+                        &model_attempt_id,
+                        &recovery_state,
+                        false,
+                    )
+                    .await?;
+                    safety_refusal_recovery_canary = None;
+                    let (total, visible) = self
+                        .context_engine
+                        .apply_safety_refusal_recovery_projection(
+                            &mut recovery_context,
+                            recovery_limit,
+                            CRITICAL_MAINTENANCE_PREVIEW_CHARS,
+                        );
+                    context = recovery_context;
+                    let recovery_overlay = EvaluationContextOverlay {
+                        return_binding: Some(&return_binding),
+                        evaluation_profile: harness_context
+                            .as_ref()
+                            .map(|item| item.profile.as_str()),
+                        harness_binding: harness_context.as_ref().map(|item| item.binding.as_str()),
+                        runtime_directive: Some((
+                            "safety-refusal-recovery",
+                            SAFETY_REFUSAL_RECOVERY_PROMPT,
+                        )),
+                    };
+                    base_protocol_messages[1] = compose_segmented_context_message(
+                        context_message_prefix,
+                        &context.sexpr,
+                        recovery_overlay,
+                    )?;
+                    protocol_messages = base_protocol_messages.clone();
+                    request_prompt_measurement = self
+                        .count_projected_prompt_tokens(&context, &protocol_messages, &tools)
+                        .await;
+                    visible_routed_input_ids.clear();
+                    reasoning_continuations = 0;
+                    stalled_reasoning_continuations = 0;
+                    previous_reasoning_summary = None;
+                    reasoning_history.clear();
+                    reasoning_provider_continuations.clear();
+                    reasoning_provider_continuation_chain_complete = true;
+                    interrupted_public_text.clear();
+                    tracing::warn!(
+                        context_id = %context_id,
+                        session_id,
+                        activation_id = %activation.id,
+                        total_active_observations = total,
+                        projected_observations = visible,
+                        projection_limit = recovery_limit,
+                        refusal_retry = safety_refusal_retries,
+                        event_code = "orchestrator.safety_refusal.recovery_projection_enabled",
+                        "Provider explicitly refused this evidence combination; retrying from the current causal root and recent evidence instead of replaying the identical historical Inbox"
+                    );
+                    continue;
+                }
+                Err(error) if error.failure().kind == ModelFailureKind::EmptyResponse => {
+                    self.record_model_attempt_terminal_state(
+                        session_id,
+                        &model_attempt_id,
+                        "protocol_invalid",
+                        Some(EMPTY_RESPONSE_DETAIL),
+                    )
+                    .await?;
+                    protocol_errors += 1;
+                    self.record_response_protocol_error(
+                        session_id,
+                        &model_attempt_id,
+                        protocol_errors,
+                        "empty",
+                        "Model returned an empty response",
+                        None,
+                    )
+                    .await?;
+                    if protocol_errors > MAX_RESPONSE_PROTOCOL_RETRIES {
+                        return self
+                            .publish_response_protocol_failure(
+                                session_id,
+                                &model_attempt_id,
+                                context.parent_session_id.as_deref(),
+                            )
+                            .await;
+                    }
+                    protocol_messages = base_protocol_messages.clone();
+                    append_response_protocol_correction_input(
+                        &mut protocol_messages,
+                        None,
+                        None,
+                        "Model returned an empty response",
+                    )?;
+                    continue;
+                }
+                Err(error) => {
+                    let provider_error = error.to_string();
+                    let failure = error.failure();
+                    self.record_model_attempt_terminal_state(
+                        session_id,
+                        &model_attempt_id,
+                        "failed",
+                        Some(&provider_error),
+                    )
+                    .await?;
+                    return Box::pin(self.publish_runtime_failure(
+                        session_id,
+                        &model_attempt_id,
+                        "llm_completion",
+                        &failure,
+                        context.parent_session_id.as_deref(),
+                        FailedModelRequest::from_completion(&error, &request_policy),
+                    ))
+                    .await;
+                }
+            };
+
+            let native_arguments = annotation_bundle
+                .as_ref()
+                .is_some_and(|bundle| bundle.native_response.is_some());
+            let classification = validate_schedule_tx_response(&response, native_arguments)
+                .and_then(|_| validate_objective_completion_call(&response, native_arguments))
+                .and_then(|_| classify_terminal_response(&response, native_arguments))
+                .and_then(|decision| {
+                    if matches!(decision, Some(TerminalDecision::UserInput(_))) && !allowed_tool_names.contains(crate::user_input::TOOL_NAME) {
+                        Err("request_user_input is not available in this execution route or phase".into())
+                    } else { Ok(decision) }
+                })
+                .and_then(|decision| {
+                    validate_objective_closure_review_response(
+                        initial_objective_closure_review && !completion_prepared,
+                        decision,
+                    )
+                })
+                .and_then(|decision| {
+                    validate_final_reply_response(
+                        &effective_phase,
+                        objective_control_available,
+                        &response,
+                        decision,
+                    )
+                });
+            match classification {
+                Ok(None) if !completion_prepared && completed_objective_update_call(&response, native_arguments) => {
+                    let protocol_text = annotation_bundle.as_ref()
+                        .map(|bundle| bundle.raw_response.content.clone())
+                        .unwrap_or_else(|| response.content.clone());
+                    let call = response.tool_calls[0].clone();
+                    let protocol_call = crate::llm::ToolCall {
+                        id: call.id.clone(),
+                        r#type: call.r#type.clone(),
+                        function: crate::llm::FunctionCall {
+                            name: call.func_name.clone(),
+                            arguments: call.arguments.clone(),
+                        },
+                    };
+                    // Keep every tool-execution branch behind the same heap
+                    // boundary. Linux test workers use a smaller default
+                    // stack than the process main thread, and leaving this
+                    // branch inline still made the enclosing Evaluation
+                    // future exceed that stack even though the required-
+                    // coordination branch was already boxed.
+                    let outcome = Box::pin(self.execute_tool_calls(
+                        session_id,
+                        &attempt_id,
+                        response,
+                        &effective_phase,
+                        ToolExecutionOptions {
+                            response_annotation_bundle: annotation_bundle.clone(),
+                            context_tx_allowed: false,
+                            wake_on_output: false,
+                            plan_execution_id: None,
+                            continuation_tool_calls:
+                                annotation_bundle.as_ref().map(annotation_raw_tool_calls),
+                            allowed_tool_names: allowed_tool_names.clone(),
+                            record_assistant_call: true,
+                            model_attempt_id: Some(model_attempt_id.clone()),
+                            provider_continuation: provider_continuation.clone(),
+                            prompt_cache_transport_seed: None,
+                            context_view_manifest: Some(request_context_view_manifest.clone()),
+                            harness_functions: harness_function_sources.clone(),
+                            harness_types: harness_type_sources.clone(),
+                        },
+                    ))
+                    .await?;
+                    let outputs=outcome.outputs;
+                    let output=outputs.iter().find(|output|output.payload.get("tool_call_id").and_then(serde_json::Value::as_str)==Some(protocol_call.id.as_str()))
+                        .ok_or("Objective completion tool produced no matching persistent result")?;
+                    if let Some(provider_continuation)=provider_continuation {
+                        protocol_messages.push(provider_continuation_message(provider_continuation)?);
+                    }
+                    let protocol_calls=annotation_bundle.as_ref().map(annotation_raw_tool_calls).unwrap_or_else(||vec![protocol_call.clone()]);
+                    protocol_messages.push(Message{
+                        role:"assistant".into(),content:protocol_text,
+                        name:None,tool_call_id:None,tool_calls:Some(protocol_calls.clone()),
+                    });
+                    for call in &protocol_calls {
+                        let receipt=outputs.iter().find(|output|output.payload.get("tool_call_id").and_then(serde_json::Value::as_str)==Some(call.id.as_str()))
+                            .ok_or("Native call is missing its actual IO/work receipt")?;
+                        protocol_messages.push(self.standard_tool_result_message(call,receipt));
+                        visible_routed_input_ids.insert(receipt.id.clone());
+                        visible_routed_input_sequence_upper_bound=visible_routed_input_sequence_upper_bound.max(receipt.sequence.unwrap_or(0));
+                    }
+                    if annotation_bundle.as_ref().is_some_and(annotation_uses_value_effects) {
+                        protocol_messages.push(self.session_io_result_message(&protocol_call, output));
+                        visible_routed_input_ids.insert(output.id.clone());
+                        visible_routed_input_sequence_upper_bound=visible_routed_input_sequence_upper_bound.max(output.sequence.unwrap_or(0));
+                    }
+                    let completion_committed = output
+                        .payload
+                        .get("text")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                        .and_then(|receipt| {
+                            receipt
+                                .get("status")
+                                .and_then(serde_json::Value::as_str)
+                                .map(|status| status == "completion_prepared")
+                        })
+                        .unwrap_or(false);
+                    if completion_committed {
+                        completion_prepared = true;
+                        effective_phase = "objective-finalization".to_string();
+                        allowed_tool_names = HashSet::from([NO_REPLY_TOOL_NAME.to_string(), "deliver_message".into()]);
+                        protocol_messages.push(Message {
+                            role: "user".to_string(),
+                            content: OBJECTIVE_FINALIZATION_PROMPT.to_string(),
+                            name: None,
+                            tool_call_id: None,
+                            tool_calls: None,
+                        });
+                    } else {
+                        protocol_messages.push(Message {
+                            role: "user".to_string(),
+                            content: "The Objective completion request did not enter finalizing; reassess using the tool receipt and latest revision.".to_string(),
+                            name: None,
+                            tool_call_id: None,
+                            tool_calls: None,
+                        });
+                    }
+                    base_protocol_messages = protocol_messages.clone();
+                    continue;
+                }
+                Ok(Some(decision @ TerminalDecision::NoReply(NoReplyMode::Wait { .. }))) => {
+                    let active_root_tasks = self
+                        .owed_background_jobs_for_thread(
+                            session_id,
+                            &activation.context_id,
+                            &thread,
+                        )
+                        .await?;
+                    let pending_schedules = session_store
+                        .list_schedules(Some(&thread.id), Some(ScheduleStatus::Queued))
+                        .await?
+                        .len();
+                    // Group settlement atomically closes the Group and adds
+                    // its owner's Signal. Read the Group before the mailbox:
+                    // either the still-open fact or its newly queued wake is
+                    // visible across that commit boundary.
+                    let has_pending_thread_group =
+                        has_pending_owned_thread_group(session_store.as_ref(), activation).await?;
+                    let pending_routed_inputs = self.pending_routed_inputs(activation).await?;
+                    if thread_kind != "execution"
+                        || (active_root_tasks == 0
+                            && pending_schedules == 0
+                            && !has_pending_thread_group
+                            && pending_routed_inputs == 0)
+                    {
+                        let reason = if thread_kind != "execution" {
+                            "no_reply(mode=wait) was rejected: the current Thread is not an Execution Thread that can suspend while waiting for a physical event. Reply to the current Session directly, or use mode=silent only when silence is genuinely intended"
+                        } else {
+                            "no_reply(mode=wait) was rejected: the Runtime currently has no running background task, queued schedule, open owned Thread Group, or pending event. The latest completed or failed result is authoritative; handle it and reply or continue acting, or use mode=silent only when silence is genuinely intended"
+                        };
+                        protocol_errors += 1;
+                        self.record_response_protocol_error(
+                            session_id,
+                            &model_attempt_id,
+                            protocol_errors,
+                            "invalid_wait",
+                            reason,
+                            Some(&response),
+                        )
+                        .await?;
+                        if protocol_errors > MAX_RESPONSE_PROTOCOL_RETRIES {
+                            return self
+                                .publish_response_protocol_failure(
+                                    session_id,
+                                    &model_attempt_id,
+                                    context.parent_session_id.as_deref(),
+                                )
+                                .await;
+                        }
+                        protocol_messages = base_protocol_messages.clone();
+                        append_response_protocol_correction_input(
+                            &mut protocol_messages,
+                            provider_continuation.as_ref(),
+                            Some(
+                                annotation_bundle
+                                    .as_ref()
+                                    .map(|bundle| &bundle.raw_response)
+                                    .unwrap_or(&response),
+                            ),
+                            reason,
+                        )?;
+                        continue;
+                    }
+                    break (
+                        response,
+                        Some(decision),
+                        model_attempt_id,
+                        provider_continuation,
+                        request_context_view_manifest,
+                        annotation_bundle,
+                    );
+                }
+                Ok(decision) => {
+                    break (
+                        response,
+                        decision,
+                        model_attempt_id,
+                        provider_continuation,
+                        request_context_view_manifest,
+                        annotation_bundle,
+                    )
+                }
+                Err(reason) => {
+                    protocol_errors += 1;
+                    self.record_response_protocol_error(
+                        session_id,
+                        &model_attempt_id,
+                        protocol_errors,
+                        "invalid",
+                        &reason,
+                        Some(&response),
+                    )
+                    .await?;
+                    if protocol_errors > MAX_RESPONSE_PROTOCOL_RETRIES {
+                        return self
+                            .publish_response_protocol_failure(
+                                session_id,
+                                &model_attempt_id,
+                                context.parent_session_id.as_deref(),
+                            )
+                            .await;
+                    }
+                    protocol_messages = base_protocol_messages.clone();
+                    append_response_protocol_correction_input(
+                        &mut protocol_messages,
+                        provider_continuation.as_ref(),
+                        Some(
+                            annotation_bundle
+                                .as_ref()
+                                .map(|bundle| &bundle.raw_response)
+                                .unwrap_or(&response),
+                        ),
+                        &reason,
+                    )?;
+                }
+            }
+        };
+
+        // The model response has not been committed as an Action yet. A
+        // durable human correction takes precedence here; never cancel or
+        // replay a Job that has already crossed its side-effect boundary.
+        if self
+            .yield_to_pending_input(
+                activation,
+                &thread.id,
+                &terminal_model_attempt_id,
+                &response.content,
+            )
+            .await?
+        {
+            return Ok(());
+        }
+
+        if let Some(state) = safety_refusal_recovery_canary.take() {
+            self.record_safety_refusal_recovery_state(
+                session_id,
+                &terminal_model_attempt_id,
+                &state,
+                true,
+            )
+            .await?;
+            tracing::info!(
+                context_id = %context_id,
+                session_id,
+                activation_id = %activation.id,
+                event_code = "orchestrator.safety_refusal.recovery_cleared",
+                "Full-Context canary produced a valid response boundary; cleared the durable safety-refusal recovery projection"
+            );
+        }
+
+        if let Some(decision) = terminal_decision {
+            if let TerminalDecision::UserInput(request) = &decision {
+                let call_id = self.record_terminal_response(session_id, &attempt_id, &effective_phase,
+                    &response, &decision, TerminalResponseEvidence {
+                        model_attempt_id: &terminal_model_attempt_id,
+                        annotation_bundle: terminal_response_annotations.as_ref(),
+                        context_view_manifest: &terminal_context_view_manifest,
+                        provider_continuation: terminal_provider_continuation.as_ref(),
+                    }).await?;
+                let call = self.context_engine.find_event(&activation.context_id, &call_id).await?
+                    .ok_or("Question native-call boundary is not durable")?;
+                // Keep the question outcome's state machine off the already
+                // large Evaluation frame on ordinary Tokio worker stacks.
+                Box::pin(self.publish_user_input_request(activation, &thread, &call, request)).await?;
+                if let Some(lease) = dialogue_lease.as_mut() { lease.release(); }
+                return Ok(());
+            }
+            // A lifecycle control does not silence a progress explanation.
+            // Preserve the model's text as progress while the independently
+            // validated control decides waiting or non-delivery of a final reply.
+            if matches!(decision, TerminalDecision::NoReply(_))
+                && !response.content.trim().is_empty()
+            {
+                self.publish_progress(session_id, &attempt_id, response.content.clone())
+                    .await?;
+            }
+            let active_root_tasks = self
+                .owed_background_jobs_for_thread(session_id, &activation.context_id, &thread)
+                .await?;
+            let pending_schedules = session_store
+                .list_schedules(Some(&thread.id), Some(ScheduleStatus::Queued))
+                .await?
+                .len();
+            let has_pending_thread_group =
+                has_pending_owned_thread_group(session_store.as_ref(), activation).await?;
+            let pending_routed_inputs = self.pending_routed_inputs(activation).await?;
+            let explicit_wait = decision.wait_spec().is_some();
+            let (mut wait_secs, wait_explicitly_requested) = decision
+                .wait_spec()
+                .unwrap_or((DEFAULT_NO_REPLY_WAIT_SECS, false));
+            if !wait_explicitly_requested
+                && has_pending_thread_group
+                && active_root_tasks == 0
+                && pending_schedules == 0
+                && pending_routed_inputs == 0
+            {
+                if let Some(scheduled_wait) =
+                    owned_group_next_schedule_wait_secs(session_store.as_ref(), activation).await?
+                {
+                    wait_secs = wait_secs.max(scheduled_wait);
+                }
+            }
+            if !completion_prepared
+                && (explicit_wait
+                    || (thread_kind != "dialogue_turn"
+                        && (active_root_tasks > 0
+                            || pending_schedules > 0
+                            || has_pending_thread_group
+                            || pending_routed_inputs > 0)))
+            {
+                let mut waiting_annotations = terminal_response_annotations.as_ref();
+                if let TerminalDecision::Deliver(content) = &decision {
+                    // `reply(deliver)` is the model's own judgement that the
+                    // turn is answered, and yielding does not overrule it.
+                    // Reporting it as progress instead left a finished answer
+                    // looking interim for good whenever the Agent had started a
+                    // long-lived process: a dev server never exits, so the
+                    // follow-up that the downgrade implied could never arrive.
+                    //
+                    // The question here is whether a person is waiting on this
+                    // turn, not how a finished Execution result would be
+                    // routed: `execution_result_is_interactive` answers the
+                    // latter and reports false as soon as the Thread holds a
+                    // detached job, which is exactly the case this fixes.
+                    // Work rooted in anything but a user message has no one
+                    // waiting, so it keeps reporting progress.
+                    let answers_a_waiting_user = self
+                        .context_engine
+                        .find_event(&activation.context_id, &activation.root_turn_id)
+                        .await?
+                        .is_some_and(|root| crate::event::is_input_event(&root));
+                    if answers_a_waiting_user {
+                        // Persist the response at the interactive delivery
+                        // boundary, independently of any remaining owned work.
+                        // A completed Thread needs no wait; an attached Group
+                        // may still need one without duplicating this source.
+                        // Off keeps its original Event and lifecycle behavior.
+                        if terminal_response_annotations.is_some() {
+                            self.record_terminal_response(
+                                session_id,
+                                &attempt_id,
+                                &effective_phase,
+                                &response,
+                                &decision,
+                                TerminalResponseEvidence {
+                                    model_attempt_id: &terminal_model_attempt_id,
+                                    annotation_bundle: terminal_response_annotations.as_ref(),
+                                    context_view_manifest: &terminal_context_view_manifest,
+                                    provider_continuation: terminal_provider_continuation.as_ref(),
+                                },
+                            )
+                            .await?;
+                            // Delivery may leave an attached child Group open.
+                            // Its subsequent wait is a lifecycle fact, not a
+                            // second publication of this same model response.
+                            waiting_annotations = None;
+                        }
+                        self.publish_reply_for_model_attempt(
+                            session_id,
+                            &attempt_id,
+                            Some(&terminal_model_attempt_id),
+                            content.clone(),
+                            context.parent_session_id.as_deref(),
+                        )
+                        .await?;
+                    } else {
+                        self.publish_progress(session_id, &attempt_id, content.clone())
+                            .await?;
+                    }
+                }
+                self.yield_thread(
+                    session_id,
+                    &attempt_id,
+                    decision.disposition(),
+                    ThreadYieldState {
+                        active_background_tasks: active_root_tasks,
+                        pending_schedules,
+                        has_pending_thread_group,
+                        pending_routed_inputs,
+                        wait_secs,
+                        wait_explicitly_requested,
+                    },
+                    &response,
+                    TerminalResponseEvidence {
+                        model_attempt_id: &terminal_model_attempt_id,
+                        annotation_bundle: waiting_annotations,
+                        context_view_manifest: &terminal_context_view_manifest,
+                        provider_continuation: terminal_provider_continuation.as_ref(),
+                    },
+                )
+                .await?;
+                if let Some(lease) = dialogue_lease.as_mut() {
+                    lease.release();
+                }
+                return Ok(());
+            }
+            self.record_terminal_response(
+                session_id,
+                &attempt_id,
+                &effective_phase,
+                &response,
+                &decision,
+                TerminalResponseEvidence {
+                    model_attempt_id: &terminal_model_attempt_id,
+                    annotation_bundle: terminal_response_annotations.as_ref(),
+                    context_view_manifest: &terminal_context_view_manifest,
+                    provider_continuation: terminal_provider_continuation.as_ref(),
+                },
+            )
+            .await?;
+            let result = match decision {
+                TerminalDecision::Deliver(content) => {
+                    self.publish_evaluation_result(
+                        session_id, activation, &thread,
+                        Some(&terminal_model_attempt_id), content,
+                        context.parent_session_id.as_deref(), Vec::new(),
+                    ).await
+                }
+                TerminalDecision::NoReply(_) => {
+                    self.publish_no_reply(
+                        session_id,
+                        &attempt_id,
+                        context.parent_session_id.as_deref(),
+                    )
+                    .await
+                }
+                TerminalDecision::UserInput(_) => unreachable!("questions suspend before terminal delivery"),
+            };
+            if let Some(lease) = dialogue_lease.as_mut() {
+                lease.release();
+            }
+            return result;
+        }
+
+        debug_assert_ne!(effective_phase, "final-reply");
+
+        if !response.tool_calls.is_empty() {
+            if !response.content.trim().is_empty() {
+                self.publish_progress(session_id, &attempt_id, response.content.clone())
+                    .await?;
+            }
+            let context_maintenance_only = response
+                .tool_calls
+                .iter()
+                .all(|call| call.func_name == "context_tx");
+            if !context_maintenance_only {
+                if dialogue_lease.is_some()
+                    && session_store
+                        .release_dialogue_turn_activation(&activation.id, Utc::now())
+                        .await?
+                {
+                    tracing::debug!(
+                        activation_id = %activation.id,
+                        session_id,
+                    event_code = "orchestrator.dialogue_turn.channel_released",
+                    "DialogueTurn durably left the dialogue channel while physical tools continue in the original Activation"
+                    );
+                }
+                if let Some(lease) = dialogue_lease.as_mut() {
+                    lease.release();
+                }
+                // A later user message may already be durably queued behind
+                // this Activation. Releasing the process-local gate alone
+                // cannot wake the DB-backed admission queue, so refill it at
+                // the same semantic boundary.
+                self.refill_activation_admission_queue().await?;
+            }
+            let result = Box::pin(
+                self.execute_tool_calls(
+                    session_id,
+                    &attempt_id,
+                    response,
+                    &effective_phase,
+                    ToolExecutionOptions {
+                        response_annotation_bundle: terminal_response_annotations.clone(),
+                        context_tx_allowed: context.turn_budget.context_tx_available
+                            && !context_tx_cooldown,
+                        wake_on_output: true,
+                        plan_execution_id: None,
+                        continuation_tool_calls: terminal_response_annotations
+                            .as_ref()
+                            .map(annotation_raw_tool_calls),
+                        allowed_tool_names,
+                        record_assistant_call: true,
+                        model_attempt_id: Some(terminal_model_attempt_id.clone()),
+                        provider_continuation: terminal_provider_continuation,
+                        prompt_cache_transport_seed: prompt_cache_transport_seed_to_persist,
+                        context_view_manifest: Some(terminal_context_view_manifest),
+                        harness_functions: harness_function_sources.clone(),
+                        harness_types: harness_type_sources.clone(),
+                    },
+                ),
+            )
+            .await;
+            let outcome = result?;
+            if outcome.context_tx_succeeded {
+                if let Some(gate) = context_maintenance_gate.as_ref() {
+                    gate.completed_epoch.fetch_add(1, Ordering::AcqRel);
+                    tracing::info!(
+                        context_id = %context_id,
+                        activation_id = %activation.id,
+                    event_code = "orchestrator.context_maintenance.transaction_committed",
+                    "Context maintenance owner committed a transaction; waiters will re-evaluate from the new Projection"
+                    );
+                }
+                if context_maintenance_only {
+                    // The context_tx receipt was appended as a durable Signal
+                    // while this Activation still owned Thread single-flight.
+                    // A successor therefore cannot be claimed until the
+                    // current Activation is terminal. Complete it first and
+                    // redispatch that exact pending Signal. Do not wait for
+                    // the successor row here: this caller still owns the
+                    // root Thread gate that the successor must acquire before
+                    // it can materialize. Durability remains in the pending
+                    // Signal, and the outer completion path is idempotent.
+                    self.finish_thread_activation(activation, ThreadActivationStatus::Succeeded)
+                        .await?;
+                    self.dispatch_next_pending_thread_signal(&activation.root_turn_id)
+                        .await?;
+                }
+            }
+            if context_maintenance_only {
+                if let Some(lease) = dialogue_lease.as_mut() {
+                    // The successor Signal is durable above. Keep the
+                    // process-local lane for that same root so a later user
+                    // turn cannot overtake its final reply while the Thread
+                    // gate is handed to the successor.
+                    lease.retain_for_continuation();
+                }
+            }
+            return Ok(());
+        }
+
+        unreachable!("A tool-free response must be handled by terminal-protocol classification, correction, or the circuit breaker")
+        }).await
+        }).await
+    }
+}

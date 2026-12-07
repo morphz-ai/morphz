@@ -1,0 +1,848 @@
+use super::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::orchestrator::orchestrator) enum TerminalDecision {
+    Deliver(String),
+    NoReply(NoReplyMode),
+    UserInput(crate::user_input::RequestUserInput),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::orchestrator::orchestrator) enum NoReplyMode {
+    /// The Agent intentionally chooses not to send a Session message.
+    Silent,
+    /// The current Execution yields until a durable Runtime event wakes it or
+    /// the finite fallback timer expires, whichever happens first.
+    Wait {
+        wait_secs: u64,
+        explicitly_requested: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::orchestrator::orchestrator) struct ThreadYieldState {
+    pub(in crate::orchestrator::orchestrator) active_background_tasks: usize,
+    pub(in crate::orchestrator::orchestrator) pending_schedules: usize,
+    pub(in crate::orchestrator::orchestrator) has_pending_thread_group: bool,
+    pub(in crate::orchestrator::orchestrator) pending_routed_inputs: usize,
+    pub(in crate::orchestrator::orchestrator) wait_secs: u64,
+    pub(in crate::orchestrator::orchestrator) wait_explicitly_requested: bool,
+}
+
+/// Immutable provenance from the same model attempt as the terminal response.
+/// Keep these related inputs together without altering their Event projection.
+pub(in crate::orchestrator::orchestrator) struct TerminalResponseEvidence<'a> {
+    pub(in crate::orchestrator::orchestrator) model_attempt_id: &'a str,
+    pub(in crate::orchestrator::orchestrator) annotation_bundle: Option<&'a PersistedAnnotations>,
+    pub(in crate::orchestrator::orchestrator) context_view_manifest: &'a ContextViewManifest,
+    pub(in crate::orchestrator::orchestrator) provider_continuation:
+        Option<&'a ProviderContinuation>,
+}
+
+/// A dispatched attached child is no longer a queued Schedule, but its
+/// unsettled Group remains an authoritative wake source for its exact owner.
+/// Never infer this from arbitrary running work in the Session or from a
+/// bounded Context projection. The generation filter is applied by the Store
+/// before LIMIT so obsolete open Groups cannot hide a current dependency.
+pub(in crate::orchestrator::orchestrator) async fn has_pending_owned_thread_group(
+    store: &dyn SessionStore,
+    activation: &ThreadActivationRecord,
+) -> Result<bool, DynError> {
+    let Some(current) = store.get_thread_by_root(&activation.root_turn_id).await? else {
+        return Ok(false);
+    };
+    if current.lifecycle != ThreadLifecycle::Open
+        || current.kind != ThreadKind::Execution
+        || current.agent_id != activation.agent_id
+        || current.context_id != activation.context_id
+        || current.session_id != activation.session_id
+        || current.initiating_principal_id != activation.initiating_principal_id
+        || current.root_turn_id != activation.root_turn_id
+        || current.generation != activation.generation
+    {
+        return Ok(false);
+    }
+    Ok(store
+        .list_thread_groups(ThreadGroupFilter {
+            context_id: Some(current.context_id.clone()),
+            session_id: Some(current.session_id.clone()),
+            supervisor_kind: Some(ThreadSupervisorKind::Thread),
+            supervisor_id: Some(current.id.clone()),
+            generation: Some(current.generation),
+            status: Some(crate::memory::ThreadGroupStatus::Open),
+            limit: Some(1),
+            ..Default::default()
+        })
+        .await?
+        .into_iter()
+        .any(|group| {
+            group.context_id == current.context_id
+                && group.session_id == current.session_id
+                && group.supervisor_kind == ThreadSupervisorKind::Thread
+                && group.supervisor_id == current.id
+                && group.generation == current.generation
+                && group.status == crate::memory::ThreadGroupStatus::Open
+        }))
+}
+
+/// A parent waiting only for attached children with future queued schedules
+/// needs a finite recovery wake, but not a fresh model call every 60 seconds.
+/// The schedule dispatcher will signal the child at its due time; group
+/// settlement will signal the parent. Keep the short fallback if any pending
+/// member has no future schedule, since it may already be doing work.
+pub(in crate::orchestrator::orchestrator) async fn owned_group_next_schedule_wait_secs(
+    store: &dyn SessionStore,
+    activation: &ThreadActivationRecord,
+) -> Result<Option<u64>, DynError> {
+    let Some(current) = store.get_thread_by_root(&activation.root_turn_id).await? else {
+        return Ok(None);
+    };
+    if current.lifecycle != ThreadLifecycle::Open
+        || current.kind != ThreadKind::Execution
+        || current.agent_id != activation.agent_id
+        || current.context_id != activation.context_id
+        || current.session_id != activation.session_id
+        || current.initiating_principal_id != activation.initiating_principal_id
+        || current.generation != activation.generation
+    {
+        return Ok(None);
+    }
+    let groups = store
+        .list_thread_groups(ThreadGroupFilter {
+            context_id: Some(current.context_id.clone()),
+            session_id: Some(current.session_id.clone()),
+            supervisor_kind: Some(ThreadSupervisorKind::Thread),
+            supervisor_id: Some(current.id.clone()),
+            generation: Some(current.generation),
+            status: Some(crate::memory::ThreadGroupStatus::Open),
+            ..Default::default()
+        })
+        .await?;
+    if groups.is_empty() {
+        return Ok(None);
+    }
+    let now = Utc::now();
+    let mut earliest_due: Option<DateTime<Utc>> = None;
+    for group in groups {
+        if group.context_id != current.context_id
+            || group.session_id != current.session_id
+            || group.supervisor_kind != ThreadSupervisorKind::Thread
+            || group.supervisor_id != current.id
+            || group.generation != current.generation
+            || group.status != crate::memory::ThreadGroupStatus::Open
+        {
+            return Ok(None);
+        }
+        let members = store.list_thread_group_members(&group.id).await?;
+        let mut pending = false;
+        for member in members {
+            if member.status != crate::memory::ThreadGroupMemberStatus::Pending {
+                continue;
+            }
+            pending = true;
+            let due = store
+                .list_schedules(Some(&member.thread_id), Some(ScheduleStatus::Queued))
+                .await?
+                .into_iter()
+                .filter_map(|schedule| schedule.not_before)
+                .filter(|due| *due > now)
+                .min();
+            let Some(due) = due else {
+                return Ok(None);
+            };
+            earliest_due = Some(earliest_due.map_or(due, |earliest| earliest.min(due)));
+        }
+        if !pending {
+            return Ok(None);
+        }
+    }
+    let Some(due) = earliest_due else {
+        return Ok(None);
+    };
+    let until_due = due.signed_duration_since(now).num_seconds().max(0) as u64;
+    Ok(Some(until_due.saturating_add(60).min(24 * 60 * 60)))
+}
+
+pub(in crate::orchestrator::orchestrator) fn new_response_protocol_error_id(
+) -> Result<String, DynError> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| format!("Failed to generate response protocol error identity: {error}"))?;
+    let random = bytes
+        .into_iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    Ok(format!("response_protocol_error_{random}"))
+}
+
+impl TerminalDecision {
+    pub(in crate::orchestrator::orchestrator) fn disposition(&self) -> &'static str {
+        match self {
+            Self::Deliver(_) => "deliver",
+            Self::NoReply(NoReplyMode::Silent) => "no_reply",
+            Self::NoReply(NoReplyMode::Wait { .. }) => "wait",
+            Self::UserInput(_) => crate::user_input::DISPOSITION,
+        }
+    }
+
+    pub(in crate::orchestrator::orchestrator) fn wait_spec(&self) -> Option<(u64, bool)> {
+        match self {
+            Self::NoReply(NoReplyMode::Wait {
+                wait_secs,
+                explicitly_requested,
+            }) => Some((*wait_secs, *explicitly_requested)),
+            _ => None,
+        }
+    }
+}
+
+pub(in crate::orchestrator::orchestrator) fn no_reply_tool_definition() -> crate::llm::ToolDefinition
+{
+    crate::llm::ToolDefinition {
+        name: NO_REPLY_TOOL_NAME.to_string(),
+        description: format!("End this Evaluation without a separate final reply, or yield for ongoing work. mode=silent ends the Evaluation. Accompanying ordinary text is preserved as a progress update. mode=wait temporarily yields only because a Runtime-verifiable background task, schedule, open Thread Group owned by the current Thread generation, or pending event still exists; it always has a finite fallback wake. Set wait_secs to choose that upper bound, or omit it for the Runtime default of {DEFAULT_NO_REPLY_WAIT_SECS} seconds. A physical event wakes the Thread immediately and cancels the remaining delay. The Runtime validates wait; if the event already completed or failed, process the latest result and reply or continue instead. no_reply neither completes an Objective nor cancels background work. It must be the only work/control call; progress text may accompany it. Display metadata never requires another model turn."),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "mode": {
+                    "type": "string",
+                    "enum": ["silent", "wait"],
+                    "description": "silent intentionally sends no message; wait yields for a nonterminal event known to the Runtime"
+                },
+                "wait_secs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": format!("Finite fallback wake in seconds for mode=wait. Omit for {DEFAULT_NO_REPLY_WAIT_SECS} seconds. Ignored values are not accepted with mode=silent.")
+                }
+            },
+            "required": ["mode"],
+            "additionalProperties": false
+        }),
+    }
+}
+
+pub(in crate::orchestrator::orchestrator) fn classify_terminal_response(
+    response: &crate::llm::Response,
+    native_arguments: bool,
+) -> Result<Option<TerminalDecision>, String> {
+    if let Some(request) = crate::user_input::classify(response, native_arguments)? {
+        return Ok(Some(TerminalDecision::UserInput(request)));
+    }
+    let no_reply_calls = response
+        .tool_calls
+        .iter()
+        .filter(|call| {
+            call.func_name == NO_REPLY_TOOL_NAME
+                && (!native_arguments
+                    || crate::session_io::native::parse_tool_arguments(&call.arguments).is_ok())
+        })
+        .collect::<Vec<_>>();
+    if no_reply_calls.is_empty() {
+        if response.tool_calls.is_empty() {
+            let content = response.content.trim();
+            if content.is_empty() {
+                return Err(
+                    "Response contained neither non-empty text nor a no_reply call".to_string(),
+                );
+            }
+            return Ok(Some(TerminalDecision::Deliver(response.content.clone())));
+        }
+        return Ok(None);
+    }
+    if no_reply_calls.len() != 1 || response.tool_calls.len() != 1 {
+        return Err("no_reply must be the only call in the response and appear once".to_string());
+    }
+    let arguments: serde_json::Value = serde_json::from_str(&no_reply_calls[0].arguments)
+        .map_err(|error| format!("Invalid no_reply argument JSON: {error}"))?;
+    let object = arguments
+        .as_object()
+        .ok_or_else(|| "no_reply arguments must be a JSON object".to_string())?;
+    if object
+        .keys()
+        .any(|key| !matches!(key.as_str(), "mode" | "wait_secs"))
+    {
+        return Err("no_reply accepts only mode and optional wait_secs".to_string());
+    }
+    let mode = match object.get("mode").and_then(|value| value.as_str()) {
+        Some("silent") => {
+            if object.contains_key("wait_secs") {
+                return Err("no_reply.wait_secs is valid only with mode=\"wait\"".to_string());
+            }
+            NoReplyMode::Silent
+        }
+        Some("wait") => {
+            let explicitly_requested = object.contains_key("wait_secs");
+            let wait_secs = match object.get("wait_secs") {
+                Some(value) => value.as_u64().ok_or_else(|| {
+                    "no_reply.wait_secs must be a positive integer number of seconds".to_string()
+                })?,
+                None => DEFAULT_NO_REPLY_WAIT_SECS,
+            };
+            if wait_secs == 0 {
+                return Err("no_reply.wait_secs must be at least 1 second".to_string());
+            }
+            NoReplyMode::Wait {
+                wait_secs,
+                explicitly_requested,
+            }
+        }
+        _ => return Err("no_reply.mode supports only silent or wait".to_string()),
+    };
+    Ok(Some(TerminalDecision::NoReply(mode)))
+}
+
+pub(in crate::orchestrator::orchestrator) fn validate_objective_closure_review_response(
+    initial_closure_review: bool,
+    decision: Option<TerminalDecision>,
+) -> Result<Option<TerminalDecision>, String> {
+    if initial_closure_review && decision.is_some() {
+        Err(OBJECTIVE_CLOSURE_REVIEW_PROTOCOL_ERROR.to_string())
+    } else {
+        Ok(decision)
+    }
+}
+
+pub(in crate::orchestrator::orchestrator) fn validate_final_reply_response(
+    effective_phase: &str,
+    objective_control_available: bool,
+    response: &crate::llm::Response,
+    decision: Option<TerminalDecision>,
+) -> Result<Option<TerminalDecision>, String> {
+    if effective_phase == "schedule-receipt" {
+        return match decision {
+            Some(TerminalDecision::Deliver(_))
+            | Some(TerminalDecision::NoReply(NoReplyMode::Silent)) => Ok(decision),
+            _ => Err("The scheduling wait is committed. Explain the arrangement using the active response format and enabled annotation contract, or exclusively call no_reply(mode=silent). No further work tools or new waits are permitted in this receipt-only response.".into()),
+        };
+    }
+    if effective_phase == "objective-finalization" {
+        return match decision {
+            Some(TerminalDecision::Deliver(_))
+            | Some(TerminalDecision::NoReply(NoReplyMode::Silent)) => Ok(decision),
+            Some(TerminalDecision::NoReply(NoReplyMode::Wait { .. })) => Err(
+                "Objective finalization cannot enter a waiting state; submit the complete final report, or call no_reply(mode=silent) only when no message is needed"
+                    .to_string(),
+            ),
+            Some(TerminalDecision::UserInput(_)) => Err("Objective finalization cannot ask a new user question".into()),
+            None => Err(
+                "Objective finalization must return final content using the active response format and enabled annotation contract, without work tools, or exclusively call no_reply(mode=silent)"
+                    .to_string(),
+            ),
+        };
+    }
+    if effective_phase != "final-reply" || decision.is_some() {
+        return Ok(decision);
+    }
+    let is_objective_control = objective_control_available
+        && response.tool_calls.len() == 1
+        && response.tool_calls[0].func_name == "objective_update";
+    if is_objective_control {
+        Ok(None)
+    } else {
+        Err(
+            "The final-reply phase must return final content using the active response format and enabled annotation contract, exclusively call no_reply, or exclusively call objective_update for the currently bound active Objective"
+                .to_string(),
+        )
+    }
+}
+
+pub(in crate::orchestrator::orchestrator) fn completed_objective_update_call(
+    response: &crate::llm::Response,
+    native_arguments: bool,
+) -> bool {
+    if response.tool_calls.len() != 1 || !response.content.trim().is_empty() {
+        return false;
+    }
+    let call = &response.tool_calls[0];
+    if call.func_name != "objective_update"
+        || (native_arguments
+            && crate::session_io::native::parse_tool_arguments(&call.arguments).is_err())
+    {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(&call.arguments)
+        .ok()
+        .and_then(|arguments| {
+            arguments
+                .get("status")
+                .and_then(serde_json::Value::as_str)
+                .map(|status| status == "completed")
+        })
+        .unwrap_or(false)
+}
+
+pub(in crate::orchestrator::orchestrator) fn validate_objective_completion_call(
+    response: &crate::llm::Response,
+    native_arguments: bool,
+) -> Result<(), String> {
+    let completion_calls = response
+        .tool_calls
+        .iter()
+        .filter(|call| {
+            call.func_name == "objective_update"
+                && (!native_arguments
+                    || crate::session_io::native::parse_tool_arguments(&call.arguments).is_ok())
+                && serde_json::from_str::<serde_json::Value>(&call.arguments)
+                    .ok()
+                    .and_then(|arguments| {
+                        arguments
+                            .get("status")
+                            .and_then(serde_json::Value::as_str)
+                            .map(|status| status == "completed")
+                    })
+                    .unwrap_or(false)
+        })
+        .count();
+    if completion_calls == 0 {
+        return Ok(());
+    }
+    if completed_objective_update_call(response, native_arguments) {
+        Ok(())
+    } else {
+        Err("objective_update(status=completed) must be the only tool call in the response and cannot be accompanied by ordinary text; Runtime will provide a dedicated final-delivery Attempt in the same Activation".to_string())
+    }
+}
+
+pub(in crate::orchestrator::orchestrator) fn validate_schedule_tx_response(
+    response: &crate::llm::Response,
+    native_arguments: bool,
+) -> Result<(), String> {
+    let schedule_calls = response
+        .tool_calls
+        .iter()
+        .filter(|call| {
+            call.func_name == "schedule_tx"
+                && (!native_arguments
+                    || crate::session_io::native::parse_tool_arguments(&call.arguments).is_ok())
+        })
+        .count();
+    if schedule_calls == 0 {
+        return Ok(());
+    }
+    if schedule_calls != 1 || response.tool_calls.len() != 1 {
+        return Err(
+            "schedule_tx must be the only tool in the response and appear once; it cannot be mixed with physical tools, context_tx, or another schedule_tx"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+pub(in crate::orchestrator::orchestrator) const PROMPT_CACHE_TRANSPORT_SEED_VERSION: u8 = 3;
+pub(in crate::orchestrator::orchestrator) const STRUCTURED_CONTEXT_DELTA_VERSION: u8 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(in crate::orchestrator::orchestrator) struct PromptCacheStructuredDelta {
+    pub(in crate::orchestrator::orchestrator) source_sequence: u64,
+    pub(in crate::orchestrator::orchestrator) observation_id: String,
+    /// Optional receipt provenance. Off retains the original serialized bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::orchestrator::orchestrator) source_observation_id: Option<String>,
+    pub(in crate::orchestrator::orchestrator) text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub(in crate::orchestrator::orchestrator) struct PromptCacheTransportSeed {
+    pub(in crate::orchestrator::orchestrator) version: u8,
+    pub(in crate::orchestrator::orchestrator) contract_digest: String,
+    /// One complete canonical Context. It is always the first content block
+    /// and remains independently evaluable even when every delta is rebuilt.
+    pub(in crate::orchestrator::orchestrator) context_message: Message,
+    /// Exact active Observation identities represented inside context_message.
+    /// Retiring one of these requires a new seed; retiring a delta Observation
+    /// only rebuilds the delta projection after this immutable base.
+    pub(in crate::orchestrator::orchestrator) context_observation_ids: BTreeSet<String>,
+    /// Deltas already visible in the request which produced the assistant_call
+    /// carrying this seed. They predate that Event and therefore cannot be
+    /// reconstructed solely by scanning later Event rows.
+    pub(in crate::orchestrator::orchestrator) initial_deltas: Vec<PromptCacheStructuredDelta>,
+}
+
+#[derive(Debug, Default)]
+pub(in crate::orchestrator::orchestrator) struct ToolContinuationEnvelope {
+    pub(in crate::orchestrator::orchestrator) messages: Vec<Message>,
+    pub(in crate::orchestrator::orchestrator) delivered_output_ids: HashSet<String>,
+    pub(in crate::orchestrator::orchestrator) delivered_output_sequence_upper_bound: u64,
+    pub(in crate::orchestrator::orchestrator) structured_deltas: Vec<PromptCacheStructuredDelta>,
+    pub(in crate::orchestrator::orchestrator) prompt_cache_transport_seed:
+        Option<PromptCacheTransportSeed>,
+}
+
+pub(in crate::orchestrator::orchestrator) fn retain_pending_continuation_calls(
+    attempt_id: &str,
+    calls: Vec<crate::llm::ToolCall>,
+    outputs: &HashMap<(String, String), Event>,
+    retired_observation_ids: &BTreeSet<String>,
+) -> Vec<crate::llm::ToolCall> {
+    calls
+        .into_iter()
+        .filter(|call| {
+            outputs
+                .get(&(attempt_id.to_string(), call.id.clone()))
+                .is_some_and(|output| {
+                    // A successful context transaction is already reflected by
+                    // the freshly compiled Mind projection. Replaying its large
+                    // request/receipt pair through the Provider protocol creates
+                    // a second, non-retirable context and can make maintenance
+                    // increase pressure instead of relieving it. Failures remain
+                    // in the current envelope so the model can correct the transaction.
+                    !context_tx_output_succeeded(output)
+                        && !retired_observation_ids.contains(&output.id)
+                })
+        })
+        .collect()
+}
+
+pub(in crate::orchestrator::orchestrator) fn prompt_cache_transport_contract_digest(
+    model_alias: &str,
+    reasoning_effort: &str,
+    phase: &str,
+    system_message: &Message,
+    tools: &[ToolDefinition],
+) -> String {
+    let encoded = serde_json::to_vec(&json!({
+        "version": PROMPT_CACHE_TRANSPORT_SEED_VERSION,
+        "model_alias": model_alias,
+        "reasoning_effort": reasoning_effort,
+        "phase": phase,
+        "system_role": system_message.role,
+        "system_content": model_visible_message_text(system_message),
+        "tools": tools,
+    }))
+    .unwrap_or_default();
+    format!("sha256:{:x}", Sha256::digest(encoded))
+}
+
+pub(in crate::orchestrator::orchestrator) fn prompt_cache_transport_contract_digest_with_custom(
+    model_alias: &str,
+    reasoning_effort: &str,
+    phase: &str,
+    system_message: &Message,
+    tools: &[ToolDefinition],
+    rom: Option<&crate::context::ThreadCustomManifest>,
+) -> String {
+    let legacy = prompt_cache_transport_contract_digest(
+        model_alias,
+        reasoning_effort,
+        phase,
+        system_message,
+        tools,
+    );
+    let Some(rom) = rom.filter(|rom| !rom.entries.is_empty()) else {
+        return legacy;
+    };
+    // The structured transport can substitute an older Context message. A
+    // stable System/tools contract alone must never authorize a stale Custom seed.
+    // Existing Threads retain their exact legacy transport contract. Renaming
+    // current concepts must not invalidate an already-persisted cache seed.
+    let refs = rom
+        .entries
+        .iter()
+        .map(|e| (&e.entry_id, e.revision, &e.content_hash))
+        .collect::<Vec<_>>();
+    let payload = if rom.compiler_hash == crate::context::legacy_compiler_hash() {
+        json!({
+            "base": legacy,
+            "rom_manifest": rom.manifest_hash,
+            "rom_compiler": rom.compiler_hash,
+            "rom_versions": refs,
+        })
+    } else {
+        json!({
+            "base": legacy,
+            "custom_manifest": rom.manifest_hash,
+            "custom_compiler": rom.compiler_hash,
+            "custom_versions": refs,
+        })
+    };
+    let encoded = serde_json::to_vec(&payload).expect("Custom cache contract serializes");
+    format!("sha256:{:x}", Sha256::digest(encoded))
+}
+
+pub(in crate::orchestrator::orchestrator) fn receipt_cache_owner_binding(
+    thread: &ThreadRecord,
+) -> serde_json::Value {
+    json!({
+        "agent_id":thread.agent_id,"context_id":thread.context_id,
+        "session_id":thread.session_id,"root_turn_id":thread.root_turn_id,
+        "initiating_principal_id":thread.initiating_principal_id,
+    })
+}
+
+pub(in crate::orchestrator::orchestrator) fn receipt_cache_contract_digest(
+    legacy: String,
+    protocol: ResponseAnnotationProtocol,
+    scope: &response_annotations::ExecutionScope,
+    owner: &serde_json::Value,
+) -> String {
+    if protocol.is_off() {
+        return legacy;
+    }
+    let encoded = serde_json::to_vec(&json!({
+        "base": legacy,
+        "response_annotation_receipt_encoding": response_annotations::RECEIPT_ENCODING_VERSION,
+        "protocol": protocol,
+        "scope": scope,
+        "owner": owner,
+    }))
+    .expect("Receipt cache contract serializes");
+    format!("sha256:{:x}", Sha256::digest(encoded))
+}
+
+pub(in crate::orchestrator::orchestrator) fn receipt_cache_seed_sources_visible(
+    seed: &PromptCacheTransportSeed,
+    observations: &[ContextObservation],
+) -> bool {
+    let visible = observations
+        .iter()
+        .map(|observation| observation.id.as_str())
+        .collect::<HashSet<_>>();
+    seed.context_observation_ids
+        .iter()
+        .all(|id| visible.contains(id.as_str()))
+        && seed.initial_deltas.iter().all(|delta| {
+            delta
+                .source_observation_id
+                .as_deref()
+                .is_none_or(|id| visible.contains(id))
+        })
+}
+
+pub(in crate::orchestrator::orchestrator) fn receipt_delta_candidate_measurement(
+    baseline: Option<&PromptTokenCount>,
+    mut candidate: PromptTokenCount,
+    pressure: &ContextPressure,
+) -> Option<PromptTokenCount> {
+    let baseline = baseline?;
+    if baseline.model != candidate.model
+        || local_counter_source(&baseline.source) != local_counter_source(&candidate.source)
+        || baseline.calibration_shape != candidate.calibration_shape
+    {
+        return None;
+    }
+    match (&baseline.accuracy, &candidate.accuracy) {
+        (PromptTokenAccuracy::Exact, PromptTokenAccuracy::Exact) => {}
+        (PromptTokenAccuracy::Exact, _) | (_, PromptTokenAccuracy::Exact) => return None,
+        _ => {
+            if baseline.base_estimate_tokens == 0 || candidate.base_estimate_tokens == 0 {
+                return None;
+            }
+            // Compare with the already measured Full request's calibration,
+            // not a different scope's provider/default-model estimate. Keep
+            // the candidate's own actual-request calibration identity.
+            candidate.tokens = apply_prompt_estimate_delta(
+                baseline.tokens,
+                candidate.base_estimate_tokens,
+                baseline.base_estimate_tokens,
+            );
+            candidate.source = baseline.source.clone();
+            candidate.accuracy = baseline.accuracy.clone();
+        }
+    }
+    let critical_at = pressure
+        .hard_limit
+        .saturating_sub(pressure.maintenance_reserve);
+    let notice_at = pressure.soft_limit.saturating_mul(3) / 4;
+    let rank = |tokens: usize| {
+        if tokens >= critical_at {
+            3
+        } else if tokens >= pressure.soft_limit {
+            2
+        } else if tokens >= notice_at {
+            1
+        } else {
+            0
+        }
+    };
+    // The optional transport may not expand Runtime admission/maintenance.
+    // If unmeasurable or stricter, retain the already measured Full/FC request.
+    // This local estimate is advisory; it never pretends to be Provider proof.
+    if rank(baseline.tokens) == 3 || rank(candidate.tokens) > rank(baseline.tokens) {
+        return None;
+    }
+    Some(candidate)
+}
+
+pub(in crate::orchestrator::orchestrator) fn prompt_cache_transport_seed(
+    contract_digest: String,
+    context_message: &Message,
+    context_observation_ids: BTreeSet<String>,
+    initial_deltas: Vec<PromptCacheStructuredDelta>,
+) -> PromptCacheTransportSeed {
+    PromptCacheTransportSeed {
+        version: PROMPT_CACHE_TRANSPORT_SEED_VERSION,
+        contract_digest,
+        context_message: context_message.clone(),
+        context_observation_ids,
+        initial_deltas,
+    }
+}
+
+pub(in crate::orchestrator::orchestrator) fn structured_context_delta_message(
+    context_message: &Message,
+    deltas: &[PromptCacheStructuredDelta],
+) -> Result<Message, DynError> {
+    let context = segmented_model_text(context_message)
+        .ok_or("Structured ContextDelta transport requires a segmented Context message")?;
+    let mut parts = Vec::with_capacity(1 + deltas.len());
+    parts.push(ModelTextPart {
+        // The seed is one complete, closed Context block. Internal Context
+        // segmentation belongs to the canonical/default transport and must
+        // not leak into this append-only experiment.
+        text: context.visible_text(),
+        cache_boundary_after: true,
+        cache_boundary_candidate_after: true,
+    });
+    parts.extend(deltas.iter().map(|delta| ModelTextPart {
+        text: format!("\n{}", delta.text),
+        cache_boundary_after: true,
+        cache_boundary_candidate_after: true,
+    }));
+    Ok(segmented_text_message(
+        "user",
+        SegmentedModelText {
+            parts,
+            prompt_cache_key: context.prompt_cache_key,
+        },
+    )?)
+}
+
+pub(in crate::orchestrator::orchestrator) fn prompt_cache_seed_requires_rebase(
+    seed: &PromptCacheTransportSeed,
+    retired_observation_ids: &BTreeSet<String>,
+) -> bool {
+    !seed
+        .context_observation_ids
+        .is_disjoint(retired_observation_ids)
+}
+
+pub(in crate::orchestrator::orchestrator) fn active_prompt_cache_seed_deltas(
+    seed: &PromptCacheTransportSeed,
+    retired_observation_ids: &BTreeSet<String>,
+) -> Vec<PromptCacheStructuredDelta> {
+    seed.initial_deltas
+        .iter()
+        .filter(|delta| !retired_observation_ids.contains(&delta.observation_id))
+        .cloned()
+        .collect()
+}
+
+pub(in crate::orchestrator::orchestrator) fn prompt_cache_transport_context_commit_after_sequence(
+    events: &[Event],
+) -> u64 {
+    events
+        .iter()
+        .filter(|event| event.event_type == TYPE_TOOL_OUTPUT)
+        .filter(|event| context_tx_output_succeeded(event))
+        .filter_map(|event| event.sequence)
+        .max()
+        .unwrap_or(0)
+}
+
+pub(in crate::orchestrator::orchestrator) fn delta_atom(value: impl ToString) -> SExpr {
+    SExpr::Atom(value.to_string())
+}
+
+pub(in crate::orchestrator::orchestrator) fn delta_pair(name: &str, value: SExpr) -> SExpr {
+    SExpr::List(vec![delta_atom(name), value])
+}
+
+pub(in crate::orchestrator::orchestrator) fn delta_list(
+    name: &str,
+    mut values: Vec<SExpr>,
+) -> SExpr {
+    let mut items = Vec::with_capacity(values.len() + 1);
+    items.push(delta_atom(name));
+    items.append(&mut values);
+    SExpr::List(items)
+}
+
+pub(in crate::orchestrator::orchestrator) fn context_observation_supports_delta(
+    observation: &ContextObservation,
+) -> bool {
+    !observation.protected
+        && observation.retrievable
+        && observation.freshness == Default::default()
+        && observation.usage == Default::default()
+}
+
+pub(in crate::orchestrator::orchestrator) fn prompt_cache_structured_delta(
+    assistant_call: &Event,
+    call: &crate::llm::ToolCall,
+    observation: &ContextObservation,
+    source_observation: Option<&ContextObservation>,
+    protocol: ResponseAnnotationProtocol,
+) -> Option<PromptCacheStructuredDelta> {
+    if !context_observation_supports_delta(observation) {
+        return None;
+    }
+    // Metadata cannot silently resurrect a retired or omitted call source.
+    // Falling back preserves the actual output in the ordinary Full/FC path.
+    if !protocol.is_off() && source_observation.is_none() {
+        return None;
+    }
+    let attempt_id = assistant_call
+        .payload
+        .get("attempt_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let assistant_text = assistant_call
+        .payload
+        .get("text")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let mut source_fields = vec![
+        delta_pair("attempt", delta_atom(attempt_id)),
+        delta_pair("assistant-text", delta_atom(assistant_text)),
+        delta_list(
+            "tool-call",
+            vec![
+                delta_pair("id", delta_atom(&call.id)),
+                delta_pair("name", delta_atom(&call.function.name)),
+                delta_pair("arguments", delta_atom(&call.function.arguments)),
+            ],
+        ),
+    ];
+    if !protocol.is_off() {
+        if let Some(receipt) =
+            source_observation.and_then(|source| source.response_annotation_receipt.as_ref())
+        {
+            source_fields.push(receipt.expression());
+        }
+    }
+    let mut form = delta_list(
+        "context-delta",
+        vec![
+            delta_list(
+                "protocol",
+                vec![
+                    delta_pair("version", delta_atom(STRUCTURED_CONTEXT_DELTA_VERSION)),
+                    delta_pair("base", delta_atom("preceding-context")),
+                    delta_pair("operation", delta_atom("append-inbox-observation")),
+                    delta_pair(
+                        "evaluation",
+                        delta_atom("evaluate the preceding closed context followed by all ordered context-delta forms as one Structured Context; preserve Observation refs and apply retire through Runtime projection rather than conversational inference"),
+                    ),
+                ],
+            ),
+            delta_list("source", source_fields),
+            delta_list(
+                "inbox-append",
+                vec![render_context_delta_observation(observation)],
+            ),
+        ],
+    );
+    if let Some(definitions) = crate::orchestrator::context::render_session_io_definitions(
+        std::slice::from_ref(observation),
+    ) {
+        if let crate::sexpr::SExpr::List(fields) = &mut form {
+            fields.push(definitions);
+        }
+    }
+    Some(PromptCacheStructuredDelta {
+        source_sequence: observation.sequence,
+        observation_id: observation.id.clone(),
+        source_observation_id: (!protocol.is_off()).then(|| source_observation.unwrap().id.clone()),
+        text: form.to_string(),
+    })
+}
