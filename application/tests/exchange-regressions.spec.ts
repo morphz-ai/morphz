@@ -342,15 +342,28 @@ test("独立读写卡片保留克制底色，文字可读且增强对比度仍�
   // the input's intentional keyboard-focus accent.
   await page.getByRole("button", { name: "收起交流记录", exact: true }).focus();
   const composer = page.locator(".composer");
-  for (const appearance of ["light", "dark"]) {
-    await page.locator(".app").evaluate((el, mode) => {
-      el.setAttribute("data-appearance", mode);
-    }, appearance);
-    const colors = await composer.evaluate((el) => {
+  const luminance = (rgb: number[]) => {
+    const linear = rgb.map((v) => {
+      const c = v / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return linear[0]! * 0.2126 + linear[1]! * 0.7152 + linear[2]! * 0.0722;
+  };
+  const contrast = (ink: number[], fill: number[]) => {
+    const a = luminance(ink),
+      b = luminance(fill);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  };
+  const paint = async () =>
+    composer.evaluate((el) => {
       const style = getComputedStyle(el);
       const canvas = document.createElement("canvas").getContext("2d")!;
-      const rgb = (value: string) => {
+      const rgb = (value: string, backing?: string) => {
         canvas.clearRect(0, 0, 1, 1);
+        if (backing) {
+          canvas.fillStyle = backing;
+          canvas.fillRect(0, 0, 1, 1);
+        }
         canvas.fillStyle = value;
         canvas.fillRect(0, 0, 1, 1);
         return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
@@ -360,45 +373,44 @@ test("独立读写卡片保留克制底色，文字可读且增强对比度仍�
       el.append(probe);
       const token = (name: string) => {
         probe.style.backgroundColor = `var(${name})`;
-        return rgb(getComputedStyle(probe).backgroundColor);
+        return getComputedStyle(probe).backgroundColor;
       };
+      const paper = token("--studio-canvas");
+      const fill = style.backgroundColor;
       const result = {
-        background: rgb(style.backgroundColor),
-        paper: token("--paper"),
-        previousBackground: token("--surface-raised"),
-        border: rgb(style.borderTopColor),
-        previousBorder: token("--line"),
-        text: rgb(getComputedStyle(el.querySelector("textarea")!).color),
+        background: rgb(fill, paper),
+        paper: rgb(paper),
+        raised: rgb(token("--studio-surface-raised"), paper),
+        border: rgb(style.borderTopColor, fill),
+        strongBorder: rgb(token("--studio-border-strong"), fill),
+        popupBorder: rgb(token("--studio-popup-line"), fill),
+        text: rgb(getComputedStyle(el.querySelector("textarea")!).color, fill),
         placeholder: rgb(
           getComputedStyle(el.querySelector("textarea")!, "::placeholder")
             .color,
+          fill,
         ),
       };
       probe.remove();
       return result;
     });
+  for (const appearance of ["light", "dark"]) {
+    await page.locator(".app").evaluate((el, mode) => {
+      el.setAttribute("data-appearance", mode);
+    }, appearance);
+    const colors = await paint();
     const distance = (a: number[], b: number[]) =>
       Math.max(...a.map((channel, i) => Math.abs(channel - b[i]!)));
     expect(distance(colors.background, colors.paper)).toBeLessThanOrEqual(
-      distance(colors.previousBackground, colors.paper),
+      distance(colors.raised, colors.paper),
     );
-    expect(distance(colors.border, colors.paper)).toBeLessThanOrEqual(
-      distance(colors.previousBorder, colors.paper),
-    );
-    const luminance = (rgb: number[]) => {
-      const linear = rgb.map((v) => {
-        const c = v / 255;
-        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-      });
-      return linear[0]! * 0.2126 + linear[1]! * 0.7152 + linear[2]! * 0.0722;
-    };
-    for (const ink of [colors.text, colors.placeholder]) {
-      const a = luminance(ink),
-        b = luminance(colors.background);
-      expect(
-        (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05),
-      ).toBeGreaterThanOrEqual(4.5);
-    }
+    expect(colors.border).toEqual(colors.strongBorder);
+    expect(contrast(colors.border, colors.background)).toBeGreaterThan(1);
+    // The ordinary separator remains quieter than an explicit accessibility
+    // boundary; the two enhanced-contrast paths below must meet that floor.
+    expect(contrast(colors.border, colors.background)).toBeLessThan(3);
+    for (const ink of [colors.text, colors.placeholder])
+      expect(contrast(ink, colors.background)).toBeGreaterThanOrEqual(4.5);
   }
   for (const mode of ["media", "native"]) {
     if (mode === "media") await page.emulateMedia({ contrast: "more" });
@@ -408,11 +420,12 @@ test("独立读写卡片保留克制底色，文字可读且增强对比度仍�
         el.setAttribute("data-native-contrast", "more");
       });
     }
-    const border = await composer.evaluate(
-      (el) => getComputedStyle(el).borderTopColor,
+    const colors = await paint();
+    expect(colors.border).toEqual(
+      mode === "media" ? colors.strongBorder : colors.popupBorder,
     );
-    expect(border).toBe(
-      mode === "media" ? "rgb(142, 142, 152)" : "rgb(152, 152, 152)",
+    expect(contrast(colors.border, colors.background)).toBeGreaterThanOrEqual(
+      3,
     );
     await expect(input).toHaveValue("TEST 只调整读写衔接颜色，不发送");
   }

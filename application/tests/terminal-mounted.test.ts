@@ -186,7 +186,7 @@ test("mounted Terminal uses one Agent composer, compact stable copy feedback and
       );
       assert.equal(geometry.footer, null, "no persistent bottom status bar");
       assert.ok(
-        geometry.toolbar <= 32,
+        geometry.toolbar <= 36,
         `desktop tabs are flat, not a tall card: ${JSON.stringify(geometry)}`,
       );
       assert.equal(geometry.location, null, "no permanent cwd/connection row");

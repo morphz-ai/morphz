@@ -332,6 +332,30 @@ test("执行流光亮暗四主题整圈连续，多帧没有背景色断段且�
       await message.scrollIntoViewIfNeeded();
       await settleTransitions(page);
       const box = (await message.boundingBox())!;
+      const track = await message.evaluate((el) => {
+        const box = getComputedStyle(el),
+          halo = getComputedStyle(el, "::before");
+        // A positioned pseudo-element starts at the card's padding box. Sample
+        // the middle of its painted track, not the drop shadow beyond it.
+        return {
+          top:
+            parseFloat(box.borderTopWidth) +
+            parseFloat(halo.top) +
+            parseFloat(halo.paddingTop) / 2,
+          bottom:
+            parseFloat(box.borderBottomWidth) +
+            parseFloat(halo.bottom) +
+            parseFloat(halo.paddingBottom) / 2,
+          left:
+            parseFloat(box.borderLeftWidth) +
+            parseFloat(halo.left) +
+            parseFloat(halo.paddingLeft) / 2,
+          right:
+            parseFloat(box.borderRightWidth) +
+            parseFloat(halo.right) +
+            parseFloat(halo.paddingRight) / 2,
+        };
+      });
       const clip = {
         x: Math.floor(box.x - 8),
         y: Math.floor(box.y - 8),
@@ -340,11 +364,11 @@ test("执行流光亮暗四主题整圈连续，多帧没有背景色断段且�
       };
       const points = [
         ...[0.15, 0.3, 0.5, 0.7, 0.85].flatMap((position) => [
-          [box.x + box.width * position, box.y - 1],
-          [box.x + box.width * position, box.y + box.height + 1],
+          [box.x + box.width * position, box.y + track.top],
+          [box.x + box.width * position, box.y + box.height - track.bottom],
         ]),
-        [box.x - 1, box.y + box.height / 2],
-        [box.x + box.width + 1, box.y + box.height / 2],
+        [box.x + track.left, box.y + box.height / 2],
+        [box.x + box.width - track.right, box.y + box.height / 2],
       ];
       const frames = [];
       for (const time of [0, 900, 1800, 2700, 3599, 3601]) {
@@ -383,7 +407,10 @@ test("执行流光亮暗四主题整圈连续，多帧没有背景色断段且�
         );
         // This checks painted pixels, not only a gradient's CSS string: every
         // sampled edge remains distinct from its light/dark canvas throughout.
-        expect(Math.min(...separation)).toBeGreaterThan(20);
+        expect(
+          Math.min(...separation),
+          `${appearance}/${accent}, ${time}ms: edge separation ${separation.join(",")}`,
+        ).toBeGreaterThan(20);
         frames.push({ time, ring, separation });
       }
       const difference = (a: number[][], b: number[][]) =>

@@ -370,7 +370,22 @@ test(
             "12px",
             "feature Browser recipe follows coarse common16",
           );
-          assert.equal(addressPart.style["min-width"], "60px");
+          if (migration) {
+            assert.equal(addressPart.style["min-width"], "60px");
+          } else {
+            // The toolbar form supplies the floor; the flexing input must be
+            // allowed to shrink without pushing siblings out of the viewport.
+            assert.equal(addressPart.style["min-width"], "0px");
+            const form = (await page
+              .locator(".browser-toolbar form")
+              .boundingBox())!;
+            assert.ok(addressPart.rect[2]! > 0);
+            assert.ok(addressPart.rect[0]! >= form.x - 1);
+            assert.ok(
+              addressPart.rect[0]! + addressPart.rect[2]! <=
+                form.x + form.width + 1,
+            );
+          }
           assert.equal(addressPart.style["border-top-width"], "0px");
           assert.equal(
             addressPart.style["background-color"],
