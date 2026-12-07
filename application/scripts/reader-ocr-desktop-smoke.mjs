@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readingOcrModels } from "../dist/service/packages/application/src/reader-ocr.js";
+import { importReaderSmokeFile } from "./reader-smoke-file.mjs";
 
 // Isolated fixtures only. Books/models are explicitly supplied, never read from user data.
 const models = process.argv[2];
@@ -122,11 +123,7 @@ try {
     .getByRole("button", { name: "阅读 1.0.0" })
     .click();
   beginPhase("import");
-  const picker = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "导入读物", exact: true }).click();
-  await (
-    await picker
-  ).setFiles({
+  await importReaderSmokeFile(page, {
     name: "TEST OCR 本地识别.pdf",
     mimeType: "application/pdf",
     buffer: readFileSync(resolve("tests/fixtures/reader.pdf")),
@@ -259,11 +256,7 @@ try {
       JSON.stringify({ ...sample, sha256 }, null, 2),
     );
     await page.getByRole("button", { name: "全部读物", exact: true }).click();
-    const scanPicker = page.waitForEvent("filechooser");
-    await page.getByRole("button", { name: "导入读物", exact: true }).click();
-    await (
-      await scanPicker
-    ).setFiles({
+    await importReaderSmokeFile(page, {
       name: `${sample.title}.pdf`,
       mimeType: "application/pdf",
       buffer: pdf,

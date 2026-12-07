@@ -1,13 +1,20 @@
+#[cfg(unix)]
 use super::routing_and_policy::shell_quote;
 use super::TargetExecutionError;
 use crate::memory::{ExecutionTargetKind, ExecutionTargetRecord};
+#[cfg(windows)]
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::io::Read as _;
 use std::io::Write as _;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt as _;
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(windows)]
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use zeroize::Zeroizing;
 

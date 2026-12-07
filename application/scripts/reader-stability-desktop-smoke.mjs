@@ -10,6 +10,7 @@ import {
 import { basename, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { readingOcrModels } from "../dist/service/packages/application/src/reader-ocr.js";
+import { importReaderSmokeFile } from "./reader-smoke-file.mjs";
 
 // Production Desktop with isolated, explicitly supplied fixtures only. No Runtime,
 // model provider, personal profile or discovered book path is used by this test.
@@ -181,11 +182,7 @@ try {
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "阅读 1.0.0" })
     .click();
-  const picker = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "导入读物", exact: true }).click();
-  await (
-    await picker
-  ).setFiles({
+  await importReaderSmokeFile(page, {
     name: "TEST 阅读稳定性.pdf",
     mimeType: "application/pdf",
     buffer: readFileSync(pdfPath),

@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { runtimeBinaryPath } from "./runtime-path.mjs";
+import { importReaderSmokeFile } from "./reader-smoke-file.mjs";
 
 const binary = runtimeBinaryPath();
 assert.ok(existsSync(binary), "Build the current Runtime first");
@@ -262,11 +263,7 @@ try {
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "阅读 1.0.0" })
     .click();
-  const picker = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "导入读物", exact: true }).click();
-  await (
-    await picker
-  ).setFiles({
+  await importReaderSmokeFile(page, {
     name: "TEST 流式伴读.md",
     mimeType: "text/markdown",
     buffer: Buffer.from(
