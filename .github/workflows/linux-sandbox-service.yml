@@ -20,8 +20,9 @@ permissions:
   contents: read
 
 concurrency:
-  # Reusable release gates must not compete with this workflow's push runs.
-  group: linux-sandbox-service-${{ github.workflow }}-${{ github.ref }}
+  # All setup is runner-local. Each caller needs its own exact-commit receipt:
+  # a branch-wide group replaces pending runs even with cancellation disabled.
+  group: linux-sandbox-service-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:

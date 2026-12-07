@@ -75,6 +75,20 @@ test("full main and release CI cannot be filtered out by changed paths", () => {
   assert.ok(ci.includes("python3 -B -m unittest discover -s scripts/tests -p 'test_release_*.py' -v"));
 });
 
+test("sandbox validation cannot replace an older caller's queued exact-commit check", () => {
+  const source = fs.readFileSync(path.join(root, ".github/workflows/linux-sandbox-service.yml"), "utf8");
+  function verify(workflow) {
+    const [header] = workflow.split("\njobs:\n", 1);
+    assert.match(header, /^concurrency:\n(?:  #[^\n]*\n)*  group: linux-sandbox-service-\$\{\{ github\.run_id \}\}\n  cancel-in-progress: false$/m);
+  }
+  verify(source);
+  for (const changed of [
+    source.replace("${{ github.run_id }}", "${{ github.workflow }}-${{ github.ref }}"),
+    source.replace("${{ github.run_id }}", "${{ github.sha }}"),
+    source.replace("cancel-in-progress: false", "cancel-in-progress: true"),
+  ]) assert.throws(() => verify(changed));
+});
+
 test("publish needs exact-commit complete CI and explicit channel flags", () => {
   const release = fs.readFileSync(path.join(root, ".github/workflows/release.yml"), "utf8");
   const publish = release.split("\n  publish:\n")[1];
