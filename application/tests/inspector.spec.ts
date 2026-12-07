@@ -56,7 +56,10 @@ async function preserveReadOnlyState(page: Page, client: PlatformClient) {
       path !== "/api/platform/spaces/ensure" &&
       !(
         request.method() === "POST" &&
-        ["/api/platform/scripts/editor/head", "/api/platform/cognitive-apps/list"].includes(path)
+        [
+          "/api/platform/scripts/editor/head",
+          "/api/platform/cognitive-apps/list",
+        ].includes(path)
       )
     )
       writes.push(request.method() + " " + path);
@@ -154,10 +157,17 @@ async function geometry(
     .toBeLessThan(2);
   if (mode === "docked") {
     const w = (await page.locator(".workspace").boundingBox())!;
-    const canvas = (await page.locator(".workspace-body").boundingBox())!;
     const p = (await panel.boundingBox())!;
     expect(p.x - w.x).toBeGreaterThanOrEqual(639);
-    expect(Math.abs(canvas.x + canvas.width + 8 - p.x)).toBeLessThan(2);
+    const canvasEdge = await page
+      .locator(".workspace-canvas")
+      .evaluate((el) => ({
+        right: el.getBoundingClientRect().right,
+        inset: parseFloat(getComputedStyle(el).marginRight),
+      }));
+    // The neighboring columns meet at the canvas's outer margin, which is
+    // intentionally zero when the navigation sidebar is hidden.
+    expect(Math.abs(canvasEdge.right + canvasEdge.inset - p.x)).toBeLessThan(2);
   }
   expect(await panel.evaluate((el) => el.parentElement?.className)).toBe(
     "workspace",
@@ -328,7 +338,14 @@ test("三栏通用开关保持同形同位，收起再展开恢复原内容", as
   await expect(panel.locator(".execution-sidebar-scroll")).toBeVisible();
   await expect(right.locator(".lucide-panel-right")).toHaveCount(1);
   expect(await right.boundingBox()).toEqual(before);
+  const activityHint = page.getByRole("tooltip").filter({ hasText: /^活动 ·/ });
+  await expect(activityHint).toBeVisible();
   await page.keyboard.press("Escape");
+  await expect(activityHint).toHaveCount(0);
+  await expect(activity).toBeFocused();
+  await expect(panel).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
   await expect(right).toBeFocused();
   await page.screenshot({ path: "test-results/sidebar-toggle-pair.png" });
   await finish();
@@ -522,6 +539,12 @@ test("对象批注和主体活动、设定共用全高列、调宽、焦点和�
     .click();
   await expect(activityTab).toHaveAttribute("aria-selected", "true");
   await activityTab.focus();
+  const hint = page.getByRole("tooltip").filter({ hasText: /^活动 ·/ });
+  if (await hint.isVisible()) {
+    await page.keyboard.press("Escape");
+    await expect(hint).toHaveCount(0);
+    await expect(activityTab).toBeFocused();
+  }
   await page.keyboard.press("Escape");
   await expect(page.locator(".workspace-inspector")).toHaveCount(0);
   await expect(

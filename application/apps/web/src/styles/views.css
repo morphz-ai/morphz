@@ -2988,6 +2988,7 @@ body:has(dialog[open]) .cognitive-application-frame {
   white-space: nowrap;
 }
 .conversation .human-message {
+  --human-message-frame-width: 0px;
   position: relative;
   width: fit-content;
   max-width: 82%;
@@ -3000,7 +3001,8 @@ body:has(dialog[open]) .cognitive-application-frame {
   box-shadow: none;
 }
 .conversation .human-message:not([data-execution-record]) {
-  border: 1px solid var(--human-message-border);
+  --human-message-frame-width: 1px;
+  border: var(--human-message-frame-width) solid var(--human-message-border);
 }
 .conversation .human-message:first-child {
   border-top: 0;
@@ -3341,13 +3343,14 @@ body:has(dialog[open]) .cognitive-application-frame {
 }
 .conversation .human-message .message-peek {
   position: absolute;
-  top: 100%;
+  /* The absolute-positioning origin is the padding box, not the outer edge. */
+  top: calc(100% + var(--human-message-frame-width));
   right: 0;
   white-space: nowrap;
 }
 .conversation .human-message .message-meta[data-work-actions] {
   position: absolute;
-  top: 100%;
+  top: calc(100% + var(--human-message-frame-width));
   right: 0;
   width: max-content;
   max-width: calc(100cqw - 24px);

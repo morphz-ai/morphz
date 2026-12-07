@@ -103,11 +103,13 @@ test("长多段引用默认一行ellipsis，全文与评论未截断，引用-on
   const metrics = await message.evaluate((e) => {
     const comment = e.querySelector(".text-quote-comment")!;
     const line = e.querySelector(".sent-text-quote > span > span")!;
+    const style = getComputedStyle(e);
     return {
       bottomGap:
         e.getBoundingClientRect().bottom -
         comment.getBoundingClientRect().bottom,
-      padding: Number.parseFloat(getComputedStyle(e).paddingBottom),
+      inset:
+        parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth),
       lines:
         line.getBoundingClientRect().height /
         Number.parseFloat(getComputedStyle(line).lineHeight),
@@ -118,7 +120,7 @@ test("长多段引用默认一行ellipsis，全文与评论未截断，引用-on
     };
   });
   expect(metrics.lines).toBeCloseTo(1, 1);
-  expect(metrics.bottomGap).toBeCloseTo(metrics.padding, 1);
+  expect(metrics.bottomGap).toBeCloseTo(metrics.inset, 1);
   expect(metrics.horizontalOverflow).toBe(false);
   expect(metrics.emptyParagraphs).toBe(0);
   // One line of source text plus the existing padding, not a hidden author row.

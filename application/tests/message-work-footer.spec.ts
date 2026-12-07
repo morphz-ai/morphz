@@ -2,6 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import type { PlatformHistory } from "../apps/web/src/platform-client.js";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
 import {
+  expectPlainBodyFillsBubble,
   mockPlatformConversation,
   test,
 } from "./platform-conversation-fixture.js";
@@ -308,13 +309,12 @@ test("工作动作在气泡外同一 footer：简短图标、真实状态、保�
       document.documentElement.style.zoom = String(scale);
     }, zoom);
     await f.message.hover();
-    const bubble = (await f.message.boundingBox())!,
-      text = (await f.message.locator(":scope > p").boundingBox())!;
+    const bubble = (await f.message.boundingBox())!;
     const footer = (await f.message.locator(".message-meta").boundingBox())!;
     const column = (await page
       .getByRole("log", { name: "对话消息" })
       .boundingBox())!;
-    expect(bubble.height - text.height).toBeLessThanOrEqual(21 * zoom);
+    await expectPlainBodyFillsBubble(f.message);
     expect(footer.y).toBeGreaterThanOrEqual(bubble.y + bubble.height);
     expect(footer.x).toBeGreaterThanOrEqual(column.x - 1);
     expect(footer.x + footer.width).toBeLessThanOrEqual(

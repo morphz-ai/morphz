@@ -71,14 +71,17 @@ test("引用没有额外空行或叠加的首尾段距，多段、嵌套、列�
               lastMargin: getComputedStyle(last).marginBottom,
               top: first.getBoundingClientRect().top - rect.top,
               bottom: rect.bottom - last.getBoundingClientRect().bottom,
-              paddingTop: parseFloat(style.paddingTop),
-              paddingBottom: parseFloat(style.paddingBottom),
+              insetTop:
+                parseFloat(style.paddingTop) + parseFloat(style.borderTopWidth),
+              insetBottom:
+                parseFloat(style.paddingBottom) +
+                parseFloat(style.borderBottomWidth),
             };
           });
           expect(spacing.firstMargin).toBe("0px");
           expect(spacing.lastMargin).toBe("0px");
-          expect(spacing.top).toBeCloseTo(spacing.paddingTop, 1);
-          expect(spacing.bottom).toBeCloseTo(spacing.paddingBottom, 1);
+          expect(spacing.top).toBeCloseTo(spacing.insetTop, 1);
+          expect(spacing.bottom).toBeCloseTo(spacing.insetBottom, 1);
         }
         const multi = section.locator("blockquote").nth(1);
         await expect(multi.locator("p")).toHaveCount(2);

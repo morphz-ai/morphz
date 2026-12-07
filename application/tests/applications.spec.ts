@@ -38,6 +38,8 @@ test("正常关闭应用不产生常驻提示，关闭失败仍显示错误且�
   await card.click();
   await expect(tab).toBeVisible();
   await close.click();
+  await expect(tab).toHaveCount(0);
+  await launcher(page);
   await expect(card).toBeVisible();
   await expect(page.locator(".statusbar")).toHaveCount(0);
   await card.click();
@@ -59,9 +61,10 @@ test("正常关闭应用不产生常驻提示，关闭失败仍显示错误且�
   await page.getByRole("button", { name: "关闭提示", exact: true }).click();
   await page.unroute("**/api/platform/app-views/close");
   await close.click();
-  await expect(card).toBeVisible();
   await expect(tab).toHaveCount(0);
   await expect(page.locator(".statusbar")).toHaveCount(0);
+  await launcher(page);
+  await expect(card).toBeVisible();
 });
 
 test("应用卡片单击打开，忙碌时不重复请求，失败后可重试", async ({ page }) => {
@@ -132,6 +135,8 @@ test("应用卡片单击打开，忙碌时不重复请求，失败后可重试",
   await page
     .getByRole("button", { name: "关闭应用 阅读", exact: true })
     .click();
+  await expect(page.getByRole("tab", { name: "阅读", exact: true })).toHaveCount(0);
+  await launcher(page);
   await expect(tile).toBeVisible();
 });
 

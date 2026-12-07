@@ -3,6 +3,7 @@ import { openInput } from "./interaction-helpers.js";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
 import type { PlatformHistory } from "../apps/web/src/platform-client.js";
 import {
+  expectPlainBodyFillsBubble,
   mockPlatformConversation,
   test,
 } from "./platform-conversation-fixture.js";
@@ -54,8 +55,7 @@ test("已完成的人类消息不为隐藏操作留出空行，悬停操作在�
       await page.getByLabel("AI 输入内容").focus();
       await page.mouse.move(0, 0);
       const bubble = (await message.boundingBox())!;
-      const paragraph = (await message.locator(":scope > p").boundingBox())!;
-      expect(bubble.height - paragraph.height).toBeLessThanOrEqual(21);
+      await expectPlainBodyFillsBubble(message);
       expect(
         (await message.locator(".message-meta").boundingBox())!.height,
       ).toBe(0);

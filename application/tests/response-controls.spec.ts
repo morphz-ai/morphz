@@ -8,6 +8,7 @@ import type { ConversationRuntime } from "../packages/core/src/conversation.js";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
 import type { PlatformHistory } from "../apps/web/src/platform-client.js";
 import {
+  expectPlainBodyFillsBubble,
   mockPlatformConversation,
   test,
 } from "./platform-conversation-fixture.js";
@@ -160,76 +161,64 @@ test("本人气泡使用清透主题面色，四主题明暗可读且不增加�
       // Theme changes transition the nested quote button independently of the
       // bubble. Measure both at rest, not a dark-ink/light-surface midpoint.
       await settleTransitions(page);
-      const paint = await message.evaluate(async (element) => {
-        await Promise.all(element.getAnimations().map((a) => a.finished));
-        const canvas = document.createElement("canvas").getContext("2d")!;
-        const rgb = (color: string) => {
+      const paint = await message.evaluate(
+        async (element, { appearance, accent }) => {
+          await Promise.all(element.getAnimations().map((a) => a.finished));
+          const canvas = document.createElement("canvas").getContext("2d")!;
+          const rgb = (color: string) => {
+            canvas.clearRect(0, 0, 1, 1);
+            canvas.fillStyle = color;
+            canvas.fillRect(0, 0, 1, 1);
+            return [...canvas.getImageData(0, 0, 1, 1).data];
+          };
+          const probe = document.createElement("span");
+          // The current Studio design intentionally uses a subtle OKLab surface
+          // tint, not the old saturated pastels or 25% sRGB dark blend.
+          const weight =
+            accent === "mono" ? 20 : appearance === "dark" ? 22 : 14;
+          probe.style.color =
+            accent === "mono" && appearance === "light"
+              ? "#eef0f3"
+              : `color-mix(in oklab, var(--studio-accent) ${weight}%, var(--studio-canvas))`;
+          element.append(probe);
+          const expectedFill = rgb(getComputedStyle(probe).color);
+          probe.remove();
+          const style = getComputedStyle(element);
+          // The quote's translucent inner fill composites over the real bubble,
+          // not over white. Check the source label on that effective surface.
+          const quote = element.querySelector(".sent-text-quote")!;
           canvas.clearRect(0, 0, 1, 1);
-          canvas.fillStyle = color;
+          canvas.fillStyle = style.backgroundColor;
           canvas.fillRect(0, 0, 1, 1);
-          return [...canvas.getImageData(0, 0, 1, 1).data];
-        };
-        const probe = document.createElement("span");
-        probe.style.color = "var(--accent)";
-        element.append(probe);
-        const accent = rgb(getComputedStyle(probe).color);
-        probe.remove();
-        const style = getComputedStyle(element);
-        // The quote's translucent inner fill composites over the real bubble,
-        // not over white. Check the source label on that effective surface.
-        const quote = element.querySelector(".sent-text-quote")!;
-        canvas.clearRect(0, 0, 1, 1);
-        canvas.fillStyle = style.backgroundColor;
-        canvas.fillRect(0, 0, 1, 1);
-        canvas.fillStyle = getComputedStyle(quote).backgroundColor;
-        canvas.fillRect(0, 0, 1, 1);
-        const quoteFill = [...canvas.getImageData(0, 0, 1, 1).data];
-        return {
-          ink: rgb(style.color),
-          fill: rgb(style.backgroundColor),
-          paper: rgb(
-            getComputedStyle(document.querySelector(".workspace-canvas")!)
-              .backgroundColor,
-          ),
-          accent,
-          shadow: style.boxShadow,
-          quoteFill,
-          quoteInk: rgb(getComputedStyle(quote.querySelector("small")!).color),
-        };
-      });
+          canvas.fillStyle = getComputedStyle(quote).backgroundColor;
+          canvas.fillRect(0, 0, 1, 1);
+          const quoteFill = [...canvas.getImageData(0, 0, 1, 1).data];
+          return {
+            ink: rgb(style.color),
+            fill: rgb(style.backgroundColor),
+            paper: rgb(
+              getComputedStyle(document.querySelector(".workspace-canvas")!)
+                .backgroundColor,
+            ),
+            expectedFill,
+            shadow: style.boxShadow,
+            quoteFill,
+            quoteInk: rgb(
+              getComputedStyle(quote.querySelector("small")!).color,
+            ),
+          };
+        },
+        { appearance, accent },
+      );
       expect(paint.shadow).toBe("none");
       expect(paint.fill[3]).toBe(255);
       if (appearance === "light")
         expect(paint.paper).toEqual([255, 255, 255, 255]);
-      if (appearance === "light") {
-        // A dark, readable foreground diluted with white looked dusty. Large
-        // surfaces retain the theme's hue but use a clear high-chroma pastel.
-        const expected = {
-          cyan: [197, 245, 252],
-          iris: [208, 197, 252],
-          coral: [252, 203, 197],
-          mono: [240, 240, 240],
-        }[accent]!;
-        for (let channel = 0; channel < 3; channel++)
-          expect(
-            Math.abs(paint.fill[channel]! - expected[channel]!),
-          ).toBeLessThanOrEqual(1);
-        if (accent !== "mono") {
-          const channels = paint.fill.slice(0, 3);
-          expect(
-            Math.max(...channels) - Math.min(...channels),
-          ).toBeGreaterThanOrEqual(50);
-        }
-      } else {
-        for (let channel = 0; channel < 3; channel++) {
-          expect(
-            Math.abs(
-              paint.fill[channel]! -
-                (paint.accent[channel]! * 0.25 + paint.paper[channel]! * 0.75),
-            ),
-          ).toBeLessThanOrEqual(1);
-        }
-      }
+      expect(paint.fill).not.toEqual(paint.paper);
+      for (let channel = 0; channel < 3; channel++)
+        expect(
+          Math.abs(paint.fill[channel]! - paint.expectedFill[channel]!),
+        ).toBeLessThanOrEqual(1);
       const luminance = (rgb: number[]) => {
         const linear = rgb.slice(0, 3).map((v) => {
           const c = v / 255;
@@ -285,11 +274,8 @@ test("中间投递状态不占气泡空间，红色停止图标悬停显示在�
     for (const width of [1440, 760]) {
       await page.setViewportSize({ width, height: 960 });
       await input.focus();
-      for (const message of await page.locator(".human-message").all()) {
-        const bubble = (await message.boundingBox())!;
-        const text = (await message.locator(":scope > p").boundingBox())!;
-        expect(bubble.height - text.height).toBeLessThanOrEqual(21);
-      }
+      for (const message of await page.locator(".human-message").all())
+        await expectPlainBodyFillsBubble(message);
       for (const control of await page.locator(".response-controls").all()) {
         expect((await control.boundingBox())!.height).toBe(24);
         expect(await control.textContent()).toBe("");

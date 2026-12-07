@@ -25,6 +25,7 @@ async function paint(button: Locator) {
     // This is CSS background-color ancestry composition, not a screen-pixel
     // sample: it does not claim to model sibling content or backdrop blur.
     // Keep alpha in source-over painting. Transparent is not opaque black.
+    const buttonTop = element.getBoundingClientRect().top;
     for (const node of backgrounds) {
       const layer = getComputedStyle(node);
       if (
@@ -38,10 +39,28 @@ async function paint(button: Locator) {
         );
       for (const pseudo of ["::before", "::after"]) {
         const decoration = getComputedStyle(node, pseudo);
-        if (decoration.content !== "none" && decoration.content !== "normal")
+        if (decoration.content !== "none" && decoration.content !== "normal") {
+          // The canvas header divider is generated outside the control. Only
+          // exclude the known one-pixel line after proving it cannot overlap.
+          const canvasZoom =
+            (node as HTMLElement & { currentCSSZoom?: number })
+              .currentCSSZoom ?? 1;
+          if (
+            pseudo === "::after" &&
+            node.classList.contains("workspace-canvas") &&
+            layer.position === "relative" &&
+            decoration.position === "absolute" &&
+            decoration.height === "1px" &&
+            decoration.transform === "none" &&
+            node.getBoundingClientRect().top +
+              (node.clientTop + parseFloat(decoration.top) + 1) * canvasZoom <=
+              buttonTop
+          )
+            continue;
           throw new Error(
-            "Contrast helper cannot model generated decoration: " + pseudo,
+            `Contrast helper cannot model generated decoration: ${node.className}${pseudo}`,
           );
+        }
       }
       context.fillStyle = layer.backgroundColor;
       context.fillRect(0, 0, 1, 1);

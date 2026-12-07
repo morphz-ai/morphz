@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { test as base, type Page } from "@playwright/test";
+import {
+  expect,
+  test as base,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 import {
   PlatformClient,
   platformHistorySchema,
@@ -11,6 +16,33 @@ type Presentation = Pick<PlatformHistory, "inputs" | "runtime">;
 const navigation = /\/api\/platform\/runtime-navigation(?:\?.*)?$/;
 const history =
   /\/api\/platform\/projects\/[^/]+\/conversations\/[^/]+\/history(?:\?.*)?$/;
+
+/** A plain body occupies the whole inner bubble; no hidden action may hold space. */
+export async function expectPlainBodyFillsBubble(message: Locator) {
+  const bodyInsets = await message.evaluate((element) => {
+    const body = element.querySelector(":scope > p")!;
+    const bubble = element.getBoundingClientRect();
+    const text = body.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    let zoom = (element as HTMLElement & { currentCSSZoom?: number })
+      .currentCSSZoom;
+    if (!zoom) {
+      zoom = 1;
+      for (let node: Element | null = element; node; node = node.parentElement)
+        zoom *= Number(getComputedStyle(node).getPropertyValue("zoom")) || 1;
+    }
+    return {
+      top: (text.top - bubble.top) / zoom,
+      bottom: (bubble.bottom - text.bottom) / zoom,
+      expectedTop:
+        parseFloat(style.paddingTop) + parseFloat(style.borderTopWidth),
+      expectedBottom:
+        parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth),
+    };
+  });
+  expect(bodyInsets.top).toBeCloseTo(bodyInsets.expectedTop, 1);
+  expect(bodyInsets.bottom).toBeCloseTo(bodyInsets.expectedBottom, 1);
+}
 
 /** Route callbacks can outlive the last assertion. Drain them before Playwright
  * disposes the context/HTTP responses; preserve failures instead of swallowing them. */
