@@ -7,6 +7,7 @@ import type { ScriptLibraryEntry, ScriptOverview } from "./platform-client.js";
 export function useVisibleScriptOverview<T extends HTMLElement>(
   client: WorkspaceClient,
   entry: ScriptLibraryEntry,
+  enabled = true,
 ) {
   const element = useRef<T>(null);
   const read = useRef(client.readScriptOverview);
@@ -20,7 +21,7 @@ export function useVisibleScriptOverview<T extends HTMLElement>(
   const key = `${client.boot?.csrfToken ?? ""}:${entry.contentId}:${entry.catalogRevision}:${entry.activityRevision}`;
 
   useEffect(() => {
-    if (visible) return;
+    if (!enabled || visible) return;
     const node = element.current;
     if (!node) return;
     if (typeof IntersectionObserver === "undefined") {
@@ -37,10 +38,10 @@ export function useVisibleScriptOverview<T extends HTMLElement>(
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [entry.contentId, visible]);
+  }, [entry.contentId, enabled, visible]);
 
   useEffect(() => {
-    if (!visible || !client.boot) return;
+    if (!enabled || !visible || !client.boot) return;
     let current = true;
     void read.current(entry).then(
       (overview) => {
@@ -53,7 +54,7 @@ export function useVisibleScriptOverview<T extends HTMLElement>(
     return () => {
       current = false;
     };
-  }, [entry.contentId, key, visible]);
+  }, [entry.contentId, enabled, key, visible]);
 
   return {
     element,

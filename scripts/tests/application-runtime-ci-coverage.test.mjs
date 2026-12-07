@@ -159,6 +159,12 @@ test("settings diagnostic trigger omissions, narrowed files and hidden failures 
 function verifyNativeRuntimeArtifact(source) {
   const job = jobSource(source, "native-sandbox-macos");
   const steps = job.split("\n      - ");
+  const stamp = steps.findIndex((step) =>
+    step.includes("name: Pin native test binary source identity"),
+  );
+  const firstNativeTest = steps.findIndex((step) =>
+    step.includes("name: Verify native sandbox boundary"),
+  );
   const lastContract = steps.findIndex((step) =>
     step.includes("name: Verify signed Edge installer contract"),
   );
@@ -171,6 +177,13 @@ function verifyNativeRuntimeArtifact(source) {
     step.includes("name: Preserve the native-tested macOS development Runtime"),
   );
   assert.ok(lastContract >= 0 && stage > lastContract && upload > stage);
+  assert.ok(stamp >= 0 && stamp < firstNativeTest);
+  assert.ok(
+    steps[stamp].includes(
+      'printf \'MORPHZ_BUILD_GIT_COMMIT=%s\\n\' "$(git rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"',
+    ),
+  );
+  assert.doesNotMatch(steps[stamp], /\bif:|continue-on-error|\|\|\s*true/);
   assert.match(steps[stage], /test -x target\/debug\/morphz/);
   assert.ok(
     steps[stage].includes('expected_commit="$(git rev-parse --short=12 HEAD)"'),
@@ -213,6 +226,7 @@ test("macOS acceptance uses a commit-fenced, checksummed artifact only after nat
   );
   verifyNativeRuntimeArtifact(runtimeWorkflow);
   for (const [before, after] of [
+    ["MORPHZ_BUILD_GIT_COMMIT=%s", "MORPHZ_UNUSED_GIT_COMMIT=%s"],
     ['*"$expected_commit"*) ;;', "*) ;;"],
     ["shasum -a 256 morphz > morphz.sha256", "true"],
     [

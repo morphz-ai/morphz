@@ -1691,6 +1691,7 @@ test("冷启动只读目录；多个已打开原件使用全局并发上限", as
       "morphz.reader",
       "morphz.script-studio",
       "morphz.terminal",
+      "morphz.writing",
     ],
     "The content catalog is navigation, not another launchable application",
   );

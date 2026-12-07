@@ -69,6 +69,7 @@ type GenerationDraft = {
 };
 type Props = {
   client: WorkspaceClient;
+  activeView?: boolean;
   production: ScriptEditorProduction;
   item: ScriptDirectoryItem;
   deliveryTarget?: ScriptLocation & { requestId: string };
@@ -92,6 +93,7 @@ export function ScriptItemEditor(props: Props) {
         props.item.id,
         props.item.revision,
       ),
+    props.activeView ?? true,
   );
   useLayoutEffect(() => {
     if (read.value) props.onReady?.();
@@ -119,6 +121,7 @@ export function ScriptItemEditor(props: Props) {
 }
 function ScriptItemEditorView({
   client,
+  activeView = true,
   production,
   item,
   deliveryTarget,
@@ -212,7 +215,8 @@ function ScriptItemEditorView({
     `base:${boot.csrfToken}:${production.id}:${item.id}:${local.baseRevision}`,
     local.baseRevision,
     () => client.readScriptVersion(production, item.id, local.baseRevision),
-    local.baseRevision !== version.revision &&
+    activeView &&
+      local.baseRevision !== version.revision &&
       confirmedBase?.baseRevision !== local.baseRevision,
   );
   const base =
@@ -245,20 +249,20 @@ function ScriptItemEditorView({
     `reviews:${boot.csrfToken}:${production.id}:${item.id}`,
     production.activityRevision,
     () => client.readScriptEditorPage(production, "reviews", item.id),
-    pane === "reviews" || pane === "checks",
+    activeView && (pane === "reviews" || pane === "checks"),
   );
   const reviews = reviewRead.value?.reviews ?? [];
   const historyRead = useScriptEditorRead(
     `versions:${boot.csrfToken}:${production.id}:${item.id}`,
     production.activityRevision,
     () => client.readScriptEditorPage(production, "versions", item.id),
-    pane === "history",
+    activeView && pane === "history",
   );
   const previewRead = useScriptEditorRead(
     `history:${boot.csrfToken}:${production.id}:${item.id}:${historyRevision}`,
     historyRevision,
     () => client.readScriptVersion(production, item.id, historyRevision),
-    pane === "history",
+    activeView && pane === "history",
   );
   const eventRead = useScriptEditorRead(
     `events:${boot.csrfToken}:${production.id}:${item.id}`,
@@ -288,7 +292,7 @@ function ScriptItemEditorView({
       }
       return { ...page, titles };
     },
-    pane === "history",
+    activeView && pane === "history",
   );
   const [metadataOpen, setMetadataOpen] = useState(false);
   const dependencyRead = useScriptEditorRead(
@@ -314,7 +318,7 @@ function ScriptItemEditorView({
         );
       return versions;
     },
-    metadataOpen,
+    activeView && metadataOpen,
   );
   const issues = reviewRead.value
     ? scriptIssues({ head: production, items: production.items, reviews })
@@ -1009,6 +1013,7 @@ function ScriptItemEditorView({
         >
           <ScriptCandidates
             client={client}
+            activeView={activeView}
             production={production}
             item={item}
             canWrite={canWrite}
@@ -1452,6 +1457,7 @@ function ScriptItemEditorView({
       {sourceOpen && (
         <SourceDialog
           client={client}
+          activeView={activeView}
           projectId={production.projectId}
           onClose={() => setSourceOpen(false)}
           onSubmit={(source) => {
@@ -1866,24 +1872,30 @@ function GenerationDialog({
 }
 function SourceDialog({
   client,
+  activeView,
   projectId,
   onClose,
   onSubmit,
 }: {
   client: WorkspaceClient;
+  activeView: boolean;
   projectId: string;
   onClose: () => void;
   onSubmit: (reference: ScriptDraft["sources"][number]) => void;
 }) {
   const [query, setQuery] = useState("");
-  const directory = useContentDirectory(client, {
-    projectId,
-    appIds: ["morphz.objects"],
-    kinds: ["document", "pdf", "interactive"],
-    availability: "available",
-    query,
-    sort: "updated",
-  });
+  const directory = useContentDirectory(
+    client,
+    {
+      projectId,
+      appIds: ["morphz.objects"],
+      kinds: ["document", "pdf", "interactive"],
+      availability: "available",
+      query,
+      sort: "updated",
+    },
+    activeView,
+  );
   const loaded = client.boot!.workspace.artifacts.filter(
     (a) =>
       a.projectId === projectId &&
@@ -1913,7 +1925,7 @@ function SourceDialog({
     `source:${client.boot!.csrfToken}:${artifactId}:${revision}`,
     revision,
     () => client.resolveArtifact(artifactId, revision),
-    !!artifactId,
+    activeView && !!artifactId,
   );
   const artifact =
     originalRead.value ?? loaded.find((a) => a.id === artifactId);

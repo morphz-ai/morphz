@@ -344,7 +344,7 @@ test("事项状态与安排选择器鼠标保留焦点不留外框，键盘提�
     expect((await focusStyle(project)).outline).toBe("none");
     await page.keyboard.press("Escape");
     await page.getByRole("heading", { name: "事项", exact: true }).click();
-    const search = page.getByLabel("搜索事项").filter({ visible: true });
+    const search = page.getByRole("textbox", { name: "搜索事项", exact: true });
     await search.click();
     await expect(search).toBeFocused();
     expect((await focusStyle(search.locator(".."))).outline).toBe("solid");

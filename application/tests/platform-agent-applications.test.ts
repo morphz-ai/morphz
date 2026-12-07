@@ -17,6 +17,7 @@ import { localAccess, morphzAgentAccess } from "../packages/core/src/model.js";
 import {
   browserApplication,
   scriptStudioApplication,
+  writingApplication,
   type ApplicationInstance,
 } from "../packages/core/src/applications.js";
 
@@ -116,12 +117,19 @@ for (const backend of ["sqlite", "postgres"] as const) {
           action: "applications",
           applications: { action: "list" },
         });
-        assert.equal(headerList.total, 5);
+        assert.equal(headerList.total, 6);
         assert.ok(
           headerList.applications.some(
             (app) =>
               app.id === scriptStudioApplication.id &&
               app.version === scriptStudioApplication.version,
+          ),
+        );
+        assert.ok(
+          headerList.applications.some(
+            (app) =>
+              app.id === writingApplication.id &&
+              app.version === writingApplication.version,
           ),
         );
         const manifest = {
@@ -150,10 +158,10 @@ for (const backend of ["sqlite", "postgres"] as const) {
           operations: {
             action: "invoke",
             operationId: "applications.list",
-            parameters: { offset: 5, limit: 1 },
+            parameters: { offset: headerList.total, limit: 1 },
           },
         });
-        assert.equal(installed.total, 6);
+        assert.equal(installed.total, 7);
         assert.equal(installed.applications[0]!.id, manifest.id);
         assert.equal(installed.hasMore, false);
         assert.doesNotMatch(
@@ -365,7 +373,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           action: "applications",
           applications: { action: "list" },
         });
-        assert.equal(restoredList.total, 6);
+        assert.equal(restoredList.total, 7);
         assert.equal(restoredList.instances.length, 2);
 
         // This is a genuine Platform task admission and a controlled Runtime

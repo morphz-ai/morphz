@@ -15,6 +15,7 @@ export function ScriptStudioLibrary({
   projectId,
   projects,
   client,
+  activeView = true,
   global = false,
   lastOpenedId,
   query,
@@ -26,6 +27,7 @@ export function ScriptStudioLibrary({
   projectId: string;
   projects: Workspace["projects"];
   client: WorkspaceClient;
+  activeView?: boolean;
   global?: boolean;
   lastOpenedId: string;
   query: string;
@@ -34,14 +36,18 @@ export function ScriptStudioLibrary({
   onOpen: (id: string) => void;
   disabled: boolean;
 }) {
-  const directory = useContentDirectory(client, {
-    ...(!global ? { projectId } : {}),
-    appIds: ["morphz.script-studio"],
-    kind: "script",
-    availability: "available",
-    ...(query.trim() ? { query: query.trim() } : {}),
-    sort: "updated",
-  });
+  const directory = useContentDirectory(
+    client,
+    {
+      ...(!global ? { projectId } : {}),
+      appIds: ["morphz.script-studio"],
+      kind: "script",
+      availability: "available",
+      ...(query.trim() ? { query: query.trim() } : {}),
+      sort: "updated",
+    },
+    activeView,
+  );
   const matches = directory.items.map(scriptLibraryEntryFromContent);
   useLayoutEffect(() => {
     if (!directory.busy) onReady();
@@ -92,6 +98,7 @@ export function ScriptStudioLibrary({
               production={p}
               ownerTitle={ownerTitles.get(p.projectId) ?? "所属项目不可用"}
               client={client}
+              activeView={activeView}
               global={global}
               lastOpenedId={lastOpenedId}
               disabled={disabled}
@@ -124,6 +131,7 @@ function ScriptLibraryCard({
   production: p,
   ownerTitle,
   client,
+  activeView,
   global,
   lastOpenedId,
   disabled,
@@ -132,6 +140,7 @@ function ScriptLibraryCard({
   production: ScriptLibraryEntry;
   ownerTitle: string;
   client: WorkspaceClient;
+  activeView: boolean;
   global: boolean;
   lastOpenedId: string;
   disabled: boolean;
@@ -140,6 +149,7 @@ function ScriptLibraryCard({
   const { element, overview, error } = useVisibleScriptOverview<HTMLLIElement>(
     client,
     p,
+    activeView,
   );
   const {
     episodes,

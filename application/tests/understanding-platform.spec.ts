@@ -10,7 +10,9 @@ import { seedProjectUnderstanding } from "./platform-understanding-fixture.js";
 import { openInput } from "./interaction-helpers.js";
 import { openLibrary } from "./application-helpers.js";
 
-test("已撤下的当前理解入口不恢复，正式摘要与精确来源版本仍保留", async ({ page }) => {
+test("已撤下的当前理解入口不恢复，正式摘要与精确来源版本仍保留", async ({
+  page,
+}) => {
   const client = await PlatformClient.connect(
     new HttpApplicationClient("http://127.0.0.1:65421"),
   );
@@ -52,24 +54,49 @@ test("已撤下的当前理解入口不恢复，正式摘要与精确来源版�
   const deliveries = (await client.navigationRuntime()).runtime.deliveries;
   const submissions: string[] = [];
   page.on("request", (request) => {
-    if (request.method() === "POST" &&
-      new URL(request.url()).pathname === "/api/platform/messages")
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === "/api/platform/messages"
+    )
       submissions.push(request.url());
   });
 
   await page.goto("/");
   await page.setViewportSize({ width: 760, height: 540 });
-  await page.getByRole("button", { name: projectTitle, exact: true }).click();
+  const projectLink = page
+    .getByRole("complementary", { name: "工作空间导航", exact: true })
+    .getByRole("button", { name: projectTitle, exact: true });
+  await projectLink.click();
   const draft = "保留项目草稿，不自动发送梳理指令";
   await (await openInput(page)).fill(draft);
   // See acf76a53 and docs/13 (2026-10-04 content catalogue regression):
   // withdrawal removes the entry, not the authorized data or its sources.
-  await expect(page.getByRole("button", { name: "工作空间选项", exact: true, includeHidden: true })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "当前理解", exact: true, includeHidden: true })).toHaveCount(0);
-  await expect(page.getByRole("complementary", { name: "当前理解", exact: true, includeHidden: true })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", {
+      name: "工作空间选项",
+      exact: true,
+      includeHidden: true,
+    }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", {
+      name: "当前理解",
+      exact: true,
+      includeHidden: true,
+    }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("complementary", {
+      name: "当前理解",
+      exact: true,
+      includeHidden: true,
+    }),
+  ).toHaveCount(0);
   await page.setViewportSize({ width: 1000, height: 700 });
   await openLibrary(page);
-  await page.getByRole("button", { name: `打开内容：${source.title}`, exact: true }).click();
+  await page
+    .getByRole("button", { name: `打开内容：${source.title}`, exact: true })
+    .click();
   await page.getByRole("button", { name: "版本历史", exact: true }).click();
   await page.getByLabel("查看版本", { exact: true }).selectOption("1");
   await expect(page.locator(".object-paper")).toContainText(
@@ -78,11 +105,13 @@ test("已撤下的当前理解入口不恢复，正式摘要与精确来源版�
   await expect(page.locator(".object-paper")).not.toContainText(
     "这是修订后的第二版",
   );
-  await page.getByRole("button", { name: projectTitle, exact: true }).click();
+  await projectLink.click();
   await page.getByRole("button", { name: "应用启动台", exact: true }).click();
   await expect(await openInput(page)).toHaveValue(draft);
   await expect(page.getByLabel("AI 输入内容")).toBeFocused();
   expect(await client.projectUnderstanding(projectId)).toEqual(understanding);
-  expect((await client.navigationRuntime()).runtime.deliveries).toEqual(deliveries);
+  expect((await client.navigationRuntime()).runtime.deliveries).toEqual(
+    deliveries,
+  );
   expect(submissions).toEqual([]);
 });

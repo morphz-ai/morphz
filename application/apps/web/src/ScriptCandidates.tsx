@@ -23,6 +23,7 @@ const statusLabels = {
 
 export function ScriptCandidates({
   client,
+  activeView,
   production,
   item,
   canWrite,
@@ -32,6 +33,7 @@ export function ScriptCandidates({
   onShowBody,
 }: {
   client: WorkspaceClient;
+  activeView: boolean;
   production: ScriptEditorProduction;
   item: ScriptDirectoryItem;
   canWrite: boolean;
@@ -44,6 +46,7 @@ export function ScriptCandidates({
     `candidates:${client.boot!.csrfToken}:${production.id}:${item.id}`,
     production.activityRevision,
     () => client.readScriptEditorPage(production, "candidates", item.id),
+    activeView,
   );
   const candidates = page.value?.candidates ?? [];
   const [selected, setSelected] = useState(deliveryTarget?.candidateId ?? "");
@@ -91,7 +94,7 @@ export function ScriptCandidates({
         }
       return { candidate, before: before.draft, titles };
     },
-    !!summary,
+    activeView && !!summary,
   );
   const candidate = detail.value?.candidate;
   useEffect(() => {

@@ -377,6 +377,7 @@ export function ScriptStudio({
       {library ? (
         <ScriptStudioLibrary
           client={client}
+          activeView={activeView}
           projectId={instance.workspaceId}
           projects={boot.workspace.projects}
           global={globalLibrary}
@@ -417,6 +418,7 @@ export function ScriptStudio({
               <ScriptItemEditor
                 key={`${boot.centerId}:${boot.principalId}:${production.id}:${item.id}`}
                 client={client}
+                activeView={activeView}
                 production={production}
                 item={item}
                 deliveryTarget={

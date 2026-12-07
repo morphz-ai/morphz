@@ -317,7 +317,7 @@ export function useScriptStudioWorkspace({
     `${boot.csrfToken}:${productionId}`,
     catalogEntry?.activityRevision ?? 0,
     () => client.readScriptEditor(productionId),
-    view === "editor" && !!productionId && !!catalogEntry,
+    activeView && view === "editor" && !!productionId && !!catalogEntry,
   );
   const production = catalogEntry ? editorRead.value : undefined;
   const [issuesOpen, setIssuesOpen] = useState(false);
@@ -325,7 +325,7 @@ export function useScriptStudioWorkspace({
     `issues:${boot.csrfToken}:${productionId}`,
     production?.activityRevision ?? 0,
     () => client.readScriptEditorPage(production!, "reviews"),
-    !!production && issuesOpen,
+    activeView && !!production && issuesOpen,
   );
   const issues = production
     ? reviewRead.value
@@ -357,7 +357,7 @@ export function useScriptStudioWorkspace({
       }
       return result;
     },
-    !!production && historyOpen,
+    activeView && !!production && historyOpen,
   );
   const currentProductionRef = useRef(production?.id);
   currentProductionRef.current = production?.id;

@@ -9,6 +9,7 @@ import react from "@vitejs/plugin-react";
 import { chromium, expect, type Browser, type Page } from "@playwright/test";
 import { build } from "vite";
 import { selectScriptOption } from "./script-studio-ui-helpers.js";
+import { mountedAppPostcss } from "./fixtures/current-app-css.js";
 import {
   emptyScriptBrief,
   defaultScriptExportTemplate,
@@ -131,6 +132,7 @@ mountScriptWorkspace(ScriptStudio);`;
         configFile: false,
         root: resolve("apps/web"),
         cacheDir: cache,
+        css: { postcss: mountedAppPostcss() },
         mode: "development",
         define: {
           "process.env.NODE_ENV": JSON.stringify("development"),
@@ -423,6 +425,26 @@ mountScriptWorkspace(ScriptStudio);`;
       );
       return observe("export submitted");
     }
+
+    if (!migration)
+      await context.test(
+        "hidden retained Studio makes no editor reads on a new revision",
+        async () => {
+          await reset();
+          await each((page) => body(page).fill("保留后台草稿"));
+          await command("set", { active: false });
+          const before = (await current("retained in background")).requests
+            .length;
+          const hidden = await command("revise", null);
+          assert.deepEqual(hidden.requests.slice(before), []);
+          const shown = await command("set", { active: true });
+          assert.deepEqual(kinds(shown, "editor").at(-1)?.args, [
+            "production-A",
+          ]);
+          assert.ok(shown.requests.length > before);
+          await each((page) => expect(body(page)).toHaveValue("保留后台草稿"));
+        },
+      );
 
     await context.test(
       "location/render storage, directory widths, keyboard and same DOM",

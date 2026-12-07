@@ -890,7 +890,9 @@ test("Agent 阅读经已认证的 Platform 范围进入与 UI 相同的 Reader �
       appIds: ["morphz.objects", "morphz.reader"],
       kinds: ["document", "publication"],
       availability: "available",
-      limit: 100,
+      before: undefined,
+      // One lookahead row for the continuation cursor, not a 100-row scan.
+      limit: 21,
     },
   ]);
   const read = (await tools.call(route, scope, {

@@ -180,7 +180,7 @@ test("正式事项面板与核心投影统一显示停止待确认，终态观�
         onRespond() {},
       }),
     );
-    assert.match(html, /<button disabled="">停止待确认<\/button>/);
+    assert.match(html, /<button\b[^>]* disabled="">停止待确认<\/button>/);
     assert.ok(html.includes(presentation.reason));
     assert.doesNotMatch(html, /正在停止|已停止|已完成|重新执行|重试/);
   }

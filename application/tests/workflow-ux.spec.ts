@@ -201,7 +201,9 @@ test("browser has an address field before creating an object; attachment draft p
   expect(toggleBounds.x + toggleBounds.width).toBeLessThanOrEqual(
     sidebarBounds.x + sidebarBounds.width,
   );
-  await expect(page.locator(".browser-toolbar form button")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "打开网址", exact: true }),
+  ).toBeDisabled();
   await expect(
     page.getByRole("button", { name: "返回工作空间", exact: true }),
   ).toContainText("工作台");

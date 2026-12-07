@@ -274,6 +274,7 @@ test("执行面板显示真实协议状态，批准只限单次，停止不会�
   await composerAction(page, "查看交流记录");
   await expect(page.locator(".conversation-heading")).toHaveCount(0);
   const trigger = page.locator(".inspector-toggle");
+  const workspace = page.locator(".app > .workspace");
   await page.getByLabel("AI 输入内容").fill("打开执行记录时保留的草稿");
   await openExecutionPanel(page);
   const dialog = page.getByRole("complementary", {
@@ -285,11 +286,11 @@ test("执行面板显示真实协议状态，批准只限单次，停止不会�
   for (const width of [1440, 1000, 760, 390]) {
     await page.setViewportSize({ width, height: 800 });
     const bounds = (await dialog.boundingBox())!;
-    const workspace = (await page.locator(".workspace").boundingBox())!;
+    const workArea = (await workspace.boundingBox())!;
     expect(
-      Math.abs(bounds.x + bounds.width - workspace.x - workspace.width),
+      Math.abs(bounds.x + bounds.width - workArea.x - workArea.width),
     ).toBeLessThan(2);
-    expect(bounds.x).toBeGreaterThanOrEqual(workspace.x);
+    expect(bounds.x).toBeGreaterThanOrEqual(workArea.x);
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(800);
     await expect(
       dialog.getByRole("button", { name: "仅允许这一次" }),
@@ -353,9 +354,7 @@ test("执行面板显示真实协议状态，批准只限单次，停止不会�
     await openInput(page);
     const composer = page.getByRole("region", { name: "AI 输入", exact: true });
     const execution = (await trigger.boundingBox())!;
-    expect(
-      execution.y - (await page.locator(".workspace").boundingBox())!.y,
-    ).toBeLessThan(48);
+    expect(execution.y - (await workspace.boundingBox())!.y).toBeLessThan(48);
     await expect(composer.getByLabel("执行记录与审批")).toHaveCount(0);
     expect(
       await composer.evaluate((el) => el.scrollWidth <= el.clientWidth),

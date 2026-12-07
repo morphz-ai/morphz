@@ -167,7 +167,12 @@ async function command(page: Page, input: ScriptCommand): Promise<string> {
 }
 const button = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
-const editor = (page: Page) => page.getByLabel("剧本正文", { exact: true });
+const studio = (page: Page) =>
+  page.getByRole("region", { name: "剧本工作区", exact: true });
+const editor = (page: Page) =>
+  studio(page).getByRole("textbox", { name: "剧本正文", exact: true });
+const manuscriptTitle = (page: Page) =>
+  studio(page).getByRole("textbox", { name: "文稿标题", exact: true });
 const openScript = (page: Page, title: string) =>
   button(page, `打开剧本：${title}`);
 
@@ -302,7 +307,7 @@ test("剧本入口：列表搜索、键盘打开与返回、草稿恢复及空�
   await page.keyboard.press("Enter");
   await expect(editor(page)).toHaveValue(unsaved);
   await expect(button(page, "保存文稿")).toBeEnabled();
-  await expect(page.getByLabel("文稿标题", { exact: true })).toBeFocused();
+  await expect(manuscriptTitle(page)).toBeFocused();
   await button(page, "全部剧本").click();
   await expect(search).toHaveValue(p.title);
   await clickStudioAction(page, "构思新剧");
@@ -523,8 +528,8 @@ async function createItem(
     await dialog.getByLabel("所属分集", { exact: true }).selectOption(parent);
   await dialog.getByRole("button", { name: "创建条目", exact: true }).click();
   await expect(dialog).not.toBeVisible();
-  await expect(page.getByLabel("文稿标题", { exact: true })).toHaveValue(title);
-  await expect(page.getByLabel("文稿标题", { exact: true })).toBeFocused();
+  await expect(manuscriptTitle(page)).toHaveValue(title);
+  await expect(manuscriptTitle(page)).toBeFocused();
 }
 async function saveText(page: Page, text: string) {
   await editor(page).fill(text);
@@ -560,7 +565,9 @@ async function saveText(page: Page, text: string) {
       await page.evaluate(() => ({
         active: document.activeElement?.outerHTML.slice(0, 1200),
         anchors: Array.from(
-          document.querySelectorAll(".script-studio [data-script-focus-anchor]"),
+          document.querySelectorAll(
+            ".script-studio [data-script-focus-anchor]",
+          ),
         ).map((element) => element.outerHTML.slice(0, 500)),
         dialogs: Array.from(document.querySelectorAll("dialog[open]")).map(
           (element) => element.getAttribute("aria-label"),
@@ -1379,6 +1386,46 @@ test("真实空态创建、编辑草稿刷新与后台改版 CAS 不覆盖", asy
   await expect(editor(page)).toHaveValue(currentScriptDraft(item).text);
   await page.reload();
   await expect(editor(page)).toHaveValue(currentScriptDraft(item).text);
+});
+
+test("后台剧本不读取文稿；重新显示才刷新并保留草稿", async ({ page }) => {
+  const script = await setup(page);
+  await createItem(page, "后台读取回归");
+  await saveText(page, "当前已保存版本");
+  const original = (await production(page, script.id)).items[0]!;
+  await editor(page).fill("保留这个未提交草稿");
+  await expect(button(page, "保存文稿")).toBeEnabled();
+  await button(page, "应用启动台").click();
+  await expect(studio(page)).toHaveCount(0);
+
+  const reads: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/api/platform/scripts/editor/")) reads.push(path);
+  });
+  await command(page, {
+    action: "revise-item",
+    productionId: script.id,
+    itemId: original.id,
+    expectedRevision: original.revision,
+    draft: { ...currentScriptDraft(original), text: "后台提交的新版本" },
+  });
+  // A later workspace change must reach this same live browser. This avoids
+  // treating a broken subscription (or a sleep shorter than delivery) as silence.
+  const marker = `TEST 后台剧本变更 ${randomUUID().slice(0, 8)}`;
+  const client = await platform(page);
+  await client.createProject(marker, randomUUID(), randomUUID());
+  await expect(
+    page.getByRole("button", { name: marker, exact: true }),
+  ).toBeVisible();
+  expect(reads).toEqual([]);
+
+  await page.getByRole("tab", { name: "剧本工作室", exact: true }).click();
+  await expect(editor(page)).toHaveValue("保留这个未提交草稿");
+  await expect(studio(page).locator(".script-warning")).toContainText(
+    "中心已有",
+  );
+  expect(reads).toContain("/api/platform/scripts/editor/head");
 });
 
 test("构思新剧只切换意图：重复点击、附件、移除和刷新不改正文或发送", async ({
