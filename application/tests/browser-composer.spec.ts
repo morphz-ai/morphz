@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { openInput, openExchangeReading } from "./interaction-helpers.js";
+import { showScriptLibrary } from "./script-studio-ui-helpers.js";
 import {
   sidebarLayout,
   sidebarPreference,
@@ -22,7 +23,7 @@ test("认知应用的交流面板悬浮，不改变画布尺寸；固定和收�
   await page
     .getByRole("button", { name: "剧本工作室 1.0.0", exact: true })
     .click();
-  await expect(page.getByLabel("查找剧本", { exact: true })).toBeVisible();
+  await showScriptLibrary(page);
   await openInput(page);
   await page
     .getByRole("button", { name: "收起 AI 输入框", exact: true })

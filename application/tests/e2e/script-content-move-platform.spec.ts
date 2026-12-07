@@ -1,6 +1,9 @@
 import { test, expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { selectScriptOption } from "../script-studio-ui-helpers.js";
+import {
+  selectScriptOption,
+  showScriptLibrary,
+} from "../script-studio-ui-helpers.js";
 
 test("剧本设置项目沿 Platform 目录移动同一应用原件，刷新后仍能打开", async ({
   page,
@@ -17,6 +20,7 @@ test("剧本设置项目沿 Platform 目录移动同一应用原件，刷新后�
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "剧本工作室 1.0.0" })
     .click();
+  await showScriptLibrary(page);
   await page.getByRole("button", { name: "手动新建剧本" }).click();
   const create = page.getByRole("dialog", { name: "手动新建剧本" });
   await create.getByLabel("剧本名称").fill(title);
@@ -76,6 +80,7 @@ test("剧本设置项目沿 Platform 目录移动同一应用原件，刷新后�
     .getByRole("region", { name: "应用", exact: true })
     .getByRole("button", { name: "剧本工作室 1.0.0" })
     .click();
+  await showScriptLibrary(page);
   await page.getByRole("button", { name: `打开剧本：${title}` }).click();
   await expect(page.getByLabel("当前剧本")).toContainText(title);
   await expect(page.getByLabel("当前剧本")).toHaveAttribute(
