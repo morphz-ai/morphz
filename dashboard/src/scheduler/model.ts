@@ -269,14 +269,18 @@ export function attentionDeliveryKey(snapshot: SchedulerThreadSnapshot): string 
   ].join(':')
 }
 
+export function threadJobCount(thread: SchedulerThreadSnapshot): number {
+  const loaded = thread.activations.reduce((sum, activation) => sum + activation.jobs.length, 0)
+  return Math.max(loaded, thread.job_count ?? 0)
+}
+
 /**
  * Pure dialogue is already visible in the message stream. Once a DialogueTurn
  * owns an ExecutionJob, however, hiding the Thread also hides the physical work
  * reported by the authoritative Scheduler summary.
  */
 export function threadCarriesExecution(thread: SchedulerThreadSnapshot): boolean {
-  return thread.thread.kind !== 'dialogue_turn'
-    || thread.activations.some(activation => activation.jobs.length > 0)
+  return thread.thread.kind !== 'dialogue_turn' || threadJobCount(thread) > 0
 }
 
 /**

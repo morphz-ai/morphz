@@ -16633,7 +16633,8 @@ impl ThreadStore for SqliteStore {
              OR EXISTS(SELECT 1 FROM thread_signals s WHERE s.thread_id=t.id AND s.status='pending')) AS runnable,
             (EXISTS(SELECT 1 FROM scheduler_dependencies d WHERE d.owner_kind='thread' AND d.owner_id=t.id AND d.owner_generation=t.generation AND d.required=TRUE AND d.status='pending')
              OR EXISTS(SELECT 1 FROM execution_jobs j WHERE j.thread_id=t.id AND j.status='waiting_approval')
-             OR EXISTS(SELECT 1 FROM schedules s WHERE s.thread_id=t.id AND s.status IN ('queued','paused'))) AS waiting
+             OR EXISTS(SELECT 1 FROM schedules s WHERE s.thread_id=t.id AND s.status IN ('queued','paused'))) AS waiting,
+            (SELECT COUNT(*) FROM execution_jobs j WHERE j.context_id=t.context_id AND j.thread_id=t.id) AS job_count
             FROM threads t WHERE t.context_id="#,
         );
         query.push_bind(context_id).push(" AND t.id IN (");
@@ -16650,6 +16651,7 @@ impl ThreadStore for SqliteStore {
                 running: row.get("running"),
                 runnable: row.get("runnable"),
                 waiting: row.get("waiting"),
+                job_count: usize::try_from(row.get::<i64, _>("job_count")).unwrap_or(0),
                 schedule_intent: row.get("schedule_intent"),
             })
             .collect())
@@ -47213,6 +47215,12 @@ mod tests {
                 "EXPLAIN QUERY PLAN SELECT j.* FROM execution_jobs j JOIN threads t ON t.id = j.thread_id AND t.status = 'open' WHERE j.tool_name = 'exec/background' AND j.status IN ('succeeded', 'failed', 'cancelled', 'lost') AND j.result_event_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM thread_signals s WHERE s.event_id = j.result_event_id) ORDER BY j.finished_at, j.id",
                 "idx_execution_jobs_tool_status",
                 true,
+            ),
+            (
+                "thread activity job count",
+                "EXPLAIN QUERY PLAN SELECT t.id, (SELECT COUNT(*) FROM execution_jobs j WHERE j.context_id=t.context_id AND j.thread_id=t.id) AS job_count FROM threads t WHERE t.context_id = 'ctx' AND t.id IN ('t1', 't2')",
+                "idx_inspection_job_thread",
+                false,
             ),
         ];
         for (name, sql, expected_index, permits_result_sort) in cases {

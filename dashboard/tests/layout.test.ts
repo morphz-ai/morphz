@@ -70,8 +70,11 @@ test('message-adjacent thread cards do not repeat the message intent', () => {
   assert.doesNotMatch(reference, /thread-assignment|threadAssignment\(snapshot\)/)
   assert.match(reference, /threadKindLabel\(snapshot\.thread\.kind, t\)/)
   assert.match(reference, /conversation\.threadJobs/)
+  assert.match(reference, /threadJobCount\(snapshot\)/)
+  assert.match(reference, /loadJobs\(snapshot\.thread\.context_id, snapshot\.thread\.id\)/)
   assert.match(reference, /<code title=\{snapshot\.thread\.id\}/)
   assert.doesNotMatch(appCss, /\.message-thread-capsule code\s*\{[^}]*display:\s*none/)
+  assert.match(appSource, /\/scheduler\?include_terminal=false&limit=50&include_job_details=false/)
 })
 
 test('standalone thread intent and directed composer metadata stay compact with full hover text', () => {

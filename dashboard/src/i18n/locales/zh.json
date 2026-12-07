@@ -1115,6 +1115,7 @@
     "openThread": "打开完整因果链",
     "threadJobs": "{{count}} 个执行作业",
     "threadToolChain": "工具调用链",
+    "threadToolChainLoading": "正在加载执行作业…",
     "threadToolChainEmpty": "线程已经建立，尚未产生工具调用。",
     "threadToolChainHint": "点击打开完整因果链",
     "toolCalls": {

@@ -186,6 +186,7 @@ export interface SchedulerThreadSnapshot {
   intent?: string | null
   thread: ThreadRecord
   phase: 'idle' | 'runnable' | 'running' | 'waiting'
+  job_count?: number
   outcome?: ThreadOutcomeRecord
   pending_signals: ThreadSignalRecord[]
   activations: SchedulerActivationSnapshot[]

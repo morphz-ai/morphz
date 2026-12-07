@@ -126,6 +126,10 @@ pub struct SchedulerThreadSnapshot {
     pub intent: Option<String>,
     pub thread: ThreadRecord,
     pub phase: ThreadPhase,
+    /// Authoritative total ExecutionJob count for this Thread, populated from
+    /// an indexed aggregate even when `include_job_details=false` omits job payloads.
+    #[serde(default)]
+    pub job_count: usize,
     pub outcome: Option<ThreadOutcomeRecord>,
     pub pending_signals: Vec<ThreadSignalRecord>,
     pub activations: Vec<SchedulerActivationSnapshot>,

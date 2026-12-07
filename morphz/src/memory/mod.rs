@@ -3468,6 +3468,7 @@ pub struct ThreadActivityFlags {
     pub running: bool,
     pub runnable: bool,
     pub waiting: bool,
+    pub job_count: usize,
     pub schedule_intent: Option<String>,
 }
 

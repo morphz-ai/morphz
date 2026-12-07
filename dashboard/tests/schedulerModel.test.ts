@@ -23,6 +23,7 @@ import {
   schedulerScheduleInventory,
   schedulerSchedules,
   threadCarriesExecution,
+  threadJobCount,
   threadNeedsControlVisibility,
   retryableDialogueThread,
 } from '../src/scheduler/model.ts'
@@ -479,4 +480,19 @@ test('collapsed snapshot surfaces pending_human approvals from pending_approvals
   assert.equal(entries[0]?.toolName, 'exec')
   assert.equal(entries[0]?.allowsReusableApproval, true)
   assert.equal(entries[0]?.hasObjectiveScope, true)
+});
+
+test('collapsed scheduler snapshot surfaces indexed thread job_count for badges and dialogue threads', () => {
+  const snapshot = fixture()
+  snapshot.threads[0]!.thread.kind = 'dialogue_turn'
+  snapshot.threads[0]!.activations[0]!.jobs = []
+  snapshot.threads[0]!.job_count = 2
+  snapshot.detail_bounds.include_job_details = false
+
+  assert.equal(threadJobCount(snapshot.threads[0]!), 2)
+  assert.equal(threadCarriesExecution(snapshot.threads[0]!), true)
+
+  snapshot.threads[0]!.job_count = 0
+  assert.equal(threadJobCount(snapshot.threads[0]!), 0)
+  assert.equal(threadCarriesExecution(snapshot.threads[0]!), false)
 });

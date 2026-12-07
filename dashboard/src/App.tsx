@@ -104,6 +104,7 @@ import {
   schedulerDetailsTruncated,
   schedulerScheduleInventory,
   threadCarriesExecution,
+  threadJobCount,
   threadNeedsControlVisibility,
   retryableDialogueThread,
 } from './scheduler/model'
@@ -144,6 +145,7 @@ import type {
   ApprovalDecision,
   ApprovalRecord,
   ScheduleRecord,
+  SchedulerJobSnapshot,
   SchedulerSnapshot,
   SchedulerThreadSnapshot,
   ObjectiveRecord,
@@ -285,24 +287,43 @@ export function MessageThreadReference({
   snapshot,
   objectiveIds,
   tintStyleFor,
+  targetLabels,
+  loadJobs,
   onOpen,
   t,
 }: {
   snapshot: SchedulerThreadSnapshot
   objectiveIds: string[]
   tintStyleFor: TintStyleResolver
+  targetLabels?: ReadonlyMap<string, string>
+  loadJobs?: (contextId: string, threadId: string) => Promise<SchedulerJobSnapshot[]>
   onOpen: () => void
   t: TFunction
 }) {
   const referenceRef = useRef<HTMLDivElement>(null)
   const toolchainRef = useRef<HTMLElement>(null)
   const toolchainHideTimerRef = useRef<number | null>(null)
-  const jobs = snapshot.activations
+  const inFlightKeyRef = useRef('')
+  const mountedRef = useRef(true)
+  const inlineJobs = snapshot.activations
     .flatMap((activation, activationIndex) => activation.jobs.map((job, jobIndex) => ({
       snapshot: job,
       order: activationIndex * 10_000 + jobIndex,
     })))
     .sort((left, right) => left.snapshot.job.created_at.localeCompare(right.snapshot.job.created_at) || left.order - right.order)
+  const snapshotJobCount = Math.max(inlineJobs.length, threadJobCount(snapshot))
+  const cacheKey = `${snapshot.thread.id}:${snapshot.thread.revision}:${snapshot.thread.updated_at}:${snapshotJobCount}:${snapshot.phase}`
+  const [loadedJobsState, setLoadedJobsState] = useState<{ key: string; jobs: SchedulerJobSnapshot[] } | null>(null)
+  const [loadingJobs, setLoadingJobs] = useState(false)
+  const [loadJobsError, setLoadJobsError] = useState('')
+  const jobs = inlineJobs.length > 0
+    ? inlineJobs
+    : (loadedJobsState?.key === cacheKey
+        ? [...loadedJobsState.jobs]
+            .sort((left, right) => left.job.created_at.localeCompare(right.job.created_at) || left.job.id.localeCompare(right.job.id))
+            .map((job, order) => ({ snapshot: job, order }))
+        : [])
+  const totalJobCount = Math.max(jobs.length, snapshotJobCount)
   const displayState = snapshot.phase === 'idle' ? snapshot.thread.lifecycle : snapshot.phase
   const previewId = `thread-tool-chain-${snapshot.thread.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`
   // Only ids of the dimension in effect hold a slot, so at most one of these
@@ -328,8 +349,7 @@ export function MessageThreadReference({
     toolchainHideTimerRef.current = window.setTimeout(hideToolchain, 120)
   }
 
-  const showToolchain = () => {
-    cancelToolchainHide()
+  const positionToolchain = () => {
     const reference = referenceRef.current
     const toolchain = toolchainRef.current
     if (!reference || !toolchain) return
@@ -367,7 +387,53 @@ export function MessageThreadReference({
     toolchain.classList.add('is-positioned')
   }
 
-  useEffect(() => () => cancelToolchainHide(), [])
+  const ensureToolchainJobs = () => {
+    if (inlineJobs.length > 0 || !loadJobs || totalJobCount === 0) return
+    if (inFlightKeyRef.current === cacheKey) return
+    const cached = loadedJobsState?.key === cacheKey ? loadedJobsState.jobs : null
+    if (cached && cached.every(item => !['queued', 'running', 'waiting_approval'].includes(item.job.status))) {
+      return
+    }
+    const requestKey = cacheKey
+    inFlightKeyRef.current = requestKey
+    setLoadingJobs(true)
+    setLoadJobsError('')
+    void loadJobs(snapshot.thread.context_id, snapshot.thread.id)
+      .then(fetched => {
+        if (!mountedRef.current) return
+        setLoadedJobsState({ key: requestKey, jobs: fetched })
+        setLoadingJobs(false)
+        window.requestAnimationFrame(() => {
+          if (mountedRef.current && toolchainRef.current?.matches(':popover-open')) {
+            positionToolchain()
+          }
+        })
+      })
+      .catch(reason => {
+        if (!mountedRef.current) return
+        setLoadingJobs(false)
+        setLoadJobsError(reason instanceof Error ? reason.message : String(reason))
+      })
+      .finally(() => {
+        if (inFlightKeyRef.current === requestKey) {
+          inFlightKeyRef.current = ''
+        }
+      })
+  }
+
+  const showToolchain = () => {
+    cancelToolchainHide()
+    ensureToolchainJobs()
+    positionToolchain()
+  }
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      cancelToolchainHide()
+    }
+  }, [])
 
   return (
     <div
@@ -391,12 +457,12 @@ export function MessageThreadReference({
         type="button"
         onClick={onOpen}
         aria-describedby={previewId}
-        aria-label={`${threadKindLabel(snapshot.thread.kind, t)} · ${shortId(snapshot.thread.id, 18)} · ${statusLabel(displayState, t)} · ${t('conversation.threadJobs', { count: jobs.length })}`}
+        aria-label={`${threadKindLabel(snapshot.thread.kind, t)} · ${shortId(snapshot.thread.id, 18)} · ${statusLabel(displayState, t)} · ${t('conversation.threadJobs', { count: totalJobCount })}`}
       >
         <span className="message-thread-mark" aria-hidden="true"><GitBranch size={13} /></span>
         <span className="message-thread-copy">
           <strong>{threadKindLabel(snapshot.thread.kind, t)}</strong>
-          <small><i className={`thread-state-dot ${displayState}`} />{statusLabel(displayState, t)} · {t('conversation.threadJobs', { count: jobs.length })}</small>
+          <small><i className={`thread-state-dot ${displayState}`} />{statusLabel(displayState, t)} · {t('conversation.threadJobs', { count: totalJobCount })}</small>
           {objectiveIds.length > 0 && (
             <em className="message-thread-objective" title={objectiveIds.join(', ')}>
               {t('conversation.lineage.objective')} · {shortId(objectiveIds[0], 18)}{objectiveIds.length > 1 ? ` +${objectiveIds.length - 1}` : ''}
@@ -418,7 +484,7 @@ export function MessageThreadReference({
       >
         <header>
           <span><GitBranch size={12} />{t('conversation.threadToolChain')}</span>
-          <small>{t('conversation.threadJobs', { count: jobs.length })}</small>
+          <small>{t('conversation.threadJobs', { count: totalJobCount })}</small>
         </header>
         {jobs.length > 0 ? (
           <ol>
@@ -426,6 +492,10 @@ export function MessageThreadReference({
               const { job } = jobSnapshot
               const summary = summarizeToolCall(job.tool_name, JSON.stringify(job.request), t)
               const failed = job.status === 'failed' || job.status === 'lost'
+              const targetLabel = job.target_id && job.target_id !== 'target-default'
+                ? targetLabels?.get(job.target_id)
+                  ?? (job.target_id.startsWith('target-ssh-') ? 'SSH' : shortId(job.target_id, 18))
+                : undefined
               return (
                 <li className={job.status} key={job.id}>
                   <span className="toolchain-step" aria-hidden="true">
@@ -439,7 +509,7 @@ export function MessageThreadReference({
                   </span>
                   <span className="toolchain-copy">
                     <strong>{summary.title}</strong>
-                    <small>{summary.target || shortId(job.id, 16)}</small>
+                    <small>{targetLabel ? `${targetLabel} · ` : ''}{summary.target || shortId(job.id, 16)}</small>
                   </span>
                   <em>{statusLabel(job.status, t)}</em>
                 </li>
@@ -447,7 +517,7 @@ export function MessageThreadReference({
             })}
           </ol>
         ) : (
-          <p>{t('conversation.threadToolChainEmpty')}</p>
+          <p>{loadingJobs ? t('conversation.threadToolChainLoading') : (loadJobsError || t('conversation.threadToolChainEmpty'))}</p>
         )}
         <footer>{t('conversation.threadToolChainHint')}</footer>
       </aside>
@@ -2019,6 +2089,7 @@ export function DialogueActivityDock({
                 const activationIds = new Set(effective.activations.map(item => item.activation.id))
                 const attempts = liveModelAttempts.filter(attempt => activationIds.has(attempt.activationId))
                 const jobs = effective.activations.flatMap(item => item.jobs)
+                const jobCount = Math.max(jobs.length, threadJobCount(effective))
                 const activeJob = jobs.find(item => ['queued', 'waiting_approval', 'running'].includes(item.job.status))
                   ?? jobs.at(-1)
                 const jobSummary = activeJob
@@ -2055,9 +2126,9 @@ export function DialogueActivityDock({
                         </span>
                       </button>
                       <div className="dialogue-thread-card-tools">
-                        <span className="dialogue-thread-counts" title={t('steering.threadCounts', { activations: effective.activations.length, jobs: jobs.length })} aria-label={t('steering.threadCounts', { activations: effective.activations.length, jobs: jobs.length })}>
+                        <span className="dialogue-thread-counts" title={t('steering.threadCounts', { activations: effective.activations.length, jobs: jobCount })} aria-label={t('steering.threadCounts', { activations: effective.activations.length, jobs: jobCount })}>
                           <span>{effective.activations.length}<small>A</small></span>
-                          <span>{jobs.length}<small>J</small></span>
+                          <span>{jobCount}<small>J</small></span>
                         </span>
                         {effective.thread.lifecycle === 'open' && (
                           <div className="dialogue-thread-card-actions">
@@ -4805,6 +4876,13 @@ export default function App() {
       threadDetailQueued.current = null
       if (queued) void readThreadDetail(queued.contextId, queued.threadId)
     }
+  }, [])
+
+  const loadThreadToolchainJobs = useCallback(async (contextId: string, threadId: string) => {
+    const response = await DASHBOARD_API.get<{ jobs?: SchedulerJobSnapshot[] }>(
+      `/api/admin/contexts/${encodeURIComponent(contextId)}/threads/${encodeURIComponent(threadId)}/records?kind=jobs&limit=32`,
+    )
+    return Array.isArray(response.jobs) ? response.jobs : []
   }, [])
 
   const loadMindTransactions = useCallback(async (contextId: string) => {
@@ -9373,6 +9451,8 @@ export default function App() {
                               snapshot={snapshot}
                               objectiveIds={objectiveLineage.objectiveIdsByThread.get(snapshot.thread.id) ?? []}
                               tintStyleFor={tintStyleFor}
+                              targetLabels={executionTargetLabels}
+                              loadJobs={loadThreadToolchainJobs}
                               onOpen={() => navigate(threadPath(selectedContextId, snapshot.thread.id))}
                               t={t}
                             />
@@ -9599,6 +9679,8 @@ export default function App() {
                                     snapshot={snapshot}
                                     objectiveIds={objectiveLineage.objectiveIdsByThread.get(snapshot.thread.id) ?? []}
                                     tintStyleFor={tintStyleFor}
+                                    targetLabels={executionTargetLabels}
+                                    loadJobs={loadThreadToolchainJobs}
                                     onOpen={() => navigate(threadPath(selectedContextId, snapshot.thread.id))}
                                     t={t}
                                   />

@@ -1116,6 +1116,7 @@
     "threadJobs_one": "{{count}} Execution Job",
     "threadJobs_other": "{{count}} Execution Jobs",
     "threadToolChain": "Tool call chain",
+    "threadToolChainLoading": "Loading Execution Jobs…",
     "threadToolChainEmpty": "The Thread exists but has not produced a tool call yet.",
     "threadToolChainHint": "Open the complete causal chain",
     "toolCalls": {

@@ -10209,6 +10209,9 @@ impl MorphzRuntime {
                                 objective.stated_objective.chars().take(1000).collect()
                             })
                     }),
+                job_count: flag
+                    .job_count
+                    .max(thread_activations.iter().map(|a| a.jobs.len()).sum()),
                 thread,
                 phase,
                 outcome,
@@ -11945,6 +11948,7 @@ impl MorphzRuntime {
             snapshot: SchedulerThreadSnapshot {
                 dependencies_loaded: false,
                 wait_head: None,
+                job_count: flags.job_count,
                 thread,
                 phase,
                 dependencies: None,
@@ -12132,6 +12136,9 @@ impl MorphzRuntime {
                     })
                     .or(primary_objective_intent),
                 outcome: self.inner.store.get_thread_outcome(&thread.id).await?,
+                job_count: flags
+                    .job_count
+                    .max(activation_snapshots.iter().map(|a| a.jobs.len()).sum()),
                 thread,
                 phase,
                 pending_signals,
@@ -21149,6 +21156,10 @@ mod tests {
             collapsed_thread.phase, causal_thread.phase,
             "phase comes from complete native activity flags"
         );
+        assert_eq!(
+            collapsed_thread.job_count, 1,
+            "collapsed scheduler snapshots retain indexed per-thread job_count"
+        );
         assert!(collapsed_thread
             .activations
             .iter()
@@ -21210,6 +21221,10 @@ mod tests {
             .unwrap()
             .expect("exact Thread aggregate must be addressable independently of list limits");
         assert_eq!(detail.snapshot.thread.id, thread.id);
+        assert_eq!(
+            detail.snapshot.job_count, 1,
+            "thread detail retains indexed per-thread job_count"
+        );
         assert_eq!(
             detail.snapshot.dependencies.as_ref().unwrap()[0].id,
             thread_dependency_id
