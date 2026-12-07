@@ -60,7 +60,7 @@ function verify(source) {
   const web = jobSource(source, "web-browser");
   assert.match(
     web,
-    /^      - run: xvfb-run -a --server-args="-screen 0 1920x1200x24" npm run test:e2e -- --shard=\$\{\{ matrix.shard \}\}\/2 --forbid-only\s*$/m,
+    /^      - run: xvfb-run -a --server-args="-screen 0 1920x1200x24" npm run test:e2e -- --shard=\$\{\{ matrix.shard \}\}\/4 --forbid-only\s*$/m,
     "the complete browser inventory needs an authenticated native display too",
   );
 }

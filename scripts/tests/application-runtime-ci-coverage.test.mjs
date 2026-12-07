@@ -454,14 +454,14 @@ function verifyCompleteWebPartitions(source) {
     assert.ok(complete.includes(`WEB_NODE_REPORT_${index}: \${{ needs.web-node.outputs.report_${index} }}`));
   }
   assert.doesNotMatch(browser, /\bnpm test\b/);
-  assert.match(browser, /fail-fast: false\s+matrix:\s+shard: \[1, 2\]/);
+  assert.match(browser, /fail-fast: false\s+matrix:\s+shard: \[1, 2, 3, 4\]/);
   assert.doesNotMatch(
     browser,
     /(?:include|exclude):|continue-on-error|--grep|--last-failed/,
   );
   assert.match(
     browser,
-    /npm run test:e2e -- --shard=\$\{\{ matrix.shard \}\}\/2 --forbid-only\s*$/m,
+    /npm run test:e2e -- --shard=\$\{\{ matrix.shard \}\}\/4 --forbid-only\s*$/m,
   );
   assert.match(
     browser,
@@ -501,8 +501,8 @@ test("full Node and complementary browser shards cannot be cancelled behind a gr
     ["steps.coverage.outputs.report_2", "steps.coverage.outputs.report_1"],
     ["needs: [impact, web-node-complete, web-browser]", "needs: [impact, web-node-complete]"],
     ['test "$BROWSER_RESULT" = success', "true"],
-    ["/2 --forbid-only", "/3 --forbid-only"],
-    ["/2 --forbid-only", "/2 --forbid-only --grep focused"],
+    ["/4 --forbid-only", "/3 --forbid-only"],
+    ["/4 --forbid-only", "/4 --forbid-only --grep focused"],
   ])
     assert.throws(() =>
       verifyCompleteWebPartitions(workflow.replace(before, after)),
@@ -519,7 +519,7 @@ test("full Node and complementary browser shards cannot be cancelled behind a gr
   ]) assert.throws(() => verifyCompleteWebPartitions(workflow.replace(complete, changed)));
   const browser = jobSource(workflow, "web-browser");
   for (const changed of [
-    browser.replace("shard: [1, 2]", "shard: [1]"),
+    browser.replace("shard: [1, 2, 3, 4]", "shard: [1, 2, 3]"),
     browser.replace("fail-fast: false", "fail-fast: true"),
   ]) assert.throws(() => verifyCompleteWebPartitions(workflow.replace(browser, changed)));
 });

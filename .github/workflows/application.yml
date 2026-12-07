@@ -114,13 +114,13 @@ jobs:
   web-browser:
     needs: impact
     if: ${{ needs.impact.outputs.application == 'true' }}
-    name: Complete Web browser inventory (${{ matrix.shard }}/2)
+    name: Complete Web browser inventory (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     defaults:
       run:
         working-directory: application
@@ -153,9 +153,10 @@ jobs:
         run: ../scripts/cargo-dev.sh build --locked --manifest-path ../Cargo.toml -p morphz --bin morphz
       # The browser inventory also launches real cross-platform Electron
       # windows. Only the explicitly macOS-only cases skip on this runner.
-      # Shards are complete complementary partitions, not selected files or
-      # retries. Keep one worker inside each isolated runner for native focus.
-      - run: xvfb-run -a --server-args="-screen 0 1920x1200x24" npm run test:e2e -- --shard=${{ matrix.shard }}/2 --forbid-only
+      # A complete half exceeded the 90-minute job budget before reaching all
+      # test files. Keep complementary quarters and one worker per runner so
+      # real Electron windows do not compete for focus; retain every test.
+      - run: xvfb-run -a --server-args="-screen 0 1920x1200x24" npm run test:e2e -- --shard=${{ matrix.shard }}/4 --forbid-only
       - uses: ./.github/actions/upload-ci-artifact
         if: failure() || cancelled()
         with:
@@ -164,7 +165,7 @@ jobs:
           if-no-files-found: ignore
 
   web:
-    # Preserve the existing required-check identity. Every Node case and both
+    # Preserve the existing required-check identity. Every Node case and all
     # browser partitions must succeed; a cancelled/skipped dependency is red.
     name: Shared application and Web
     needs: [impact, web-node-complete, web-browser]
