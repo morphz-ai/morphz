@@ -14,6 +14,7 @@ my @relative_paths = (
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'web', '*.rs')),
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'context', '*.rs')),
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'orchestrator', '*.rs')),
+    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'tool', '*.rs')),
     map { File::Spec->catfile($repo_root, 'morphz', 'src', $_) } (
         'approval.rs',
         'approval_authority.rs',
@@ -37,7 +38,12 @@ my @relative_paths = (
         'plan_execution.rs',
         'provider.rs',
         'provider/auth.rs',
+        'provider/catalog_and_credentials.rs',
+        'provider/errors_and_cache.rs',
+        'provider/protocol_client.rs',
         'provider/routing.rs',
+        'provider/streaming.rs',
+        'provider/wire_codecs.rs',
         'recovery/reconciler.rs',
         'runtime.rs',
         'runtime/builder.rs',
@@ -95,6 +101,7 @@ for my $path (@relative_paths) {
 my @model_visible_paths = (
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'context', '*.rs')),
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'orchestrator', '*.rs')),
+    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'tool', '*.rs')),
     map { File::Spec->catfile($repo_root, 'morphz', 'src', $_) } (
         'event.rs',
         'execution_target.rs',
