@@ -7,6 +7,14 @@ const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8
 const indexCss = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8')
 const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
 const mainSource = readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8')
+const commentDiscussionsSource = readFileSync(
+  new URL('../src/components/CommentDiscussions.tsx', import.meta.url),
+  'utf8',
+)
+const userInputDialogSource = readFileSync(
+  new URL('../src/components/UserInputDialog.tsx', import.meta.url),
+  'utf8',
+)
 const dashboardViewportSource = readFileSync(
   new URL('../src/app/dashboardViewport.ts', import.meta.url),
   'utf8',
@@ -775,8 +783,38 @@ test('mobile shell follows the usable visual viewport without a scrollable root 
   )
   assert.match(
     appCss,
-    /@media \(pointer:\s*coarse\)\s*\{[\s\S]*?textarea,[\s\S]*?select[\s\S]*?font-size:\s*max\(16px,\s*1rem\)/s,
-    'coarse touch inputs and selects must stay >= 16px so mobile Safari does not auto-zoom on focus',
+    /@media \(pointer:\s*coarse\)\s*\{[\s\S]*?:is\(\s*textarea,\s*input:not\([^\n]+\)\s*\)\s*\{\s*font-size:\s*max\(16px,\s*1rem\);/s,
+    'coarse touch text inputs and textareas must stay >= 16px without forcing selects to 16px',
+  )
+  assert.doesNotMatch(
+    appCss,
+    /@media \(pointer:\s*coarse\)\s*\{\s*:is\(\.morphz-shell[^}]*\)\s*:is\([^)]*select[^)]*\)\s*\{\s*font-size:\s*max\(16px,\s*1rem\)/s,
+    'native selects must stay compact rather than inheriting 16px keyboard-input sizing',
+  )
+  assert.match(
+    appSource,
+    /data-policy-open=\{mobileComposerControlsOpen \? 'true' : 'false'\}[\s\S]*?className=\{`composer-policy-toggle[\s\S]*?aria-expanded=\{mobileComposerControlsOpen\}[\s\S]*?aria-controls="composer-policy-controls"/s,
+    'mobile composer control strip must expose an accessible toggle for policy/model selectors',
+  )
+  assert.match(
+    appCss,
+    /\.composer-control-strip\[data-policy-open="false"\] \.composer-policy-controls\s*\{\s*display:\s*none;\s*\}[\s\S]*?\.composer-control-strip\[data-policy-open="true"\] \.composer-policy-controls\s*\{[^}]*flex-wrap:\s*wrap/s,
+    'collapsed mobile policy controls hide cleanly and wrap cleanly when expanded',
+  )
+  assert.match(
+    appSource,
+    /if \(!hasModifier && !shouldSubmitOnEnter\(\)\) return/,
+    'main composer Enter key must insert newline on touch-only mobile keyboards',
+  )
+  assert.match(
+    commentDiscussionsSource,
+    /shouldSubmitOnEnter\(\)/,
+    'comment discussion composer Enter key must respect mobile newline behavior',
+  )
+  assert.match(
+    userInputDialogSource,
+    /shouldSubmitOnEnter\(\)/,
+    'user input dialog Enter key must respect mobile newline behavior',
   )
   assert.match(
     appSource,

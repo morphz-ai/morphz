@@ -5,6 +5,7 @@ import {
   dashboardViewportMetrics,
   installDashboardViewportGuard,
   shouldAutoFocusTextInput,
+  shouldSubmitOnEnter,
 } from '../src/app/dashboardViewport.ts'
 
 test('Dashboard bounds itself to the unzoomed visual viewport', () => {
@@ -307,6 +308,17 @@ test('shouldAutoFocusTextInput suppresses auto-focus on coarse touch screens and
   )
   assert.equal(
     shouldAutoFocusTextInput({ matchMedia: () => ({ matches: false }) } as unknown as Window),
+    true,
+  )
+})
+
+test('shouldSubmitOnEnter treats Enter as newline on touch phones and submits on desktop', () => {
+  assert.equal(
+    shouldSubmitOnEnter({ matchMedia: () => ({ matches: true }) } as unknown as Window),
+    false,
+  )
+  assert.equal(
+    shouldSubmitOnEnter({ matchMedia: () => ({ matches: false }) } as unknown as Window),
     true,
   )
 })

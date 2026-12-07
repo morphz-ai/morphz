@@ -25,13 +25,22 @@ function isEditableElement(node: Element | null | undefined): boolean {
   return Boolean((node as { isContentEditable?: boolean }).isContentEditable)
 }
 
+function isTouchOnlyViewport(target: Window): boolean {
+  try {
+    return Boolean(target.matchMedia?.('(hover: none) and (pointer: coarse)')?.matches)
+  } catch {
+    return false
+  }
+}
+
 /** Avoid popping up the soft keyboard uninvited when opening or switching views on touch phones. */
 export function shouldAutoFocusTextInput(target: Window = window): boolean {
-  try {
-    return !(target.matchMedia?.('(hover: none) and (pointer: coarse)')?.matches)
-  } catch {
-    return true
-  }
+  return !isTouchOnlyViewport(target)
+}
+
+/** Submit on bare Enter on desktop; treat Enter as a newline on touch-only mobile keyboards. */
+export function shouldSubmitOnEnter(target: Window = window): boolean {
+  return !isTouchOnlyViewport(target)
 }
 
 export interface DashboardViewportMetrics {

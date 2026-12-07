@@ -4,7 +4,7 @@ import { StreamStatus } from './components/StreamStatus'
 import { useCommentDiscussions } from './components/useCommentDiscussions'
 import {observeTextPopover,positionTextPopover} from '../../application/packages/core/src/text-popover-layout'
 import { sessionReadPlan } from './app/sessionReadPlan'
-import { shouldAutoFocusTextInput } from './app/dashboardViewport'
+import { shouldAutoFocusTextInput, shouldSubmitOnEnter } from './app/dashboardViewport'
 import { readDirectoryPage, readNavigationHead, mergeDirectoryPage } from './app/directoryPage'
 import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { CSSProperties, RefObject } from 'react'
@@ -66,6 +66,7 @@ import {
   Search,
   Send,
   Server,
+  SlidersHorizontal,
   Square,
   Sun,
   Trash2,
@@ -3299,6 +3300,7 @@ export const Composer = memo(function Composer({
           autoComplete="off"
           autoCorrect="off"
           autoCapitalize="off"
+          enterKeyHint={shouldSubmitOnEnter() ? undefined : 'enter'}
           spellCheck={false}
           disabled={sending || readOnly}
           onChange={event => {
@@ -3347,6 +3349,8 @@ export const Composer = memo(function Composer({
               }
             }
             if (event.key === 'Enter' && !event.shiftKey) {
+              const hasModifier = event.altKey || event.ctrlKey || event.metaKey
+              if (!hasModifier && !shouldSubmitOnEnter()) return
               event.preventDefault()
               if (event.altKey) {
                 void submit('parallel')
@@ -3612,6 +3616,7 @@ export default function App() {
   const executionOutputListRef = useRef<HTMLDivElement>(null)
   const executionOutputPinnedToEnd = useRef(true)
   const composerInputRef = useRef<HTMLTextAreaElement>(null)
+  const [mobileComposerControlsOpen, setMobileComposerControlsOpen] = useState(false)
   const [messageWindow, setMessageWindow] = useState<MessageWindowState>(() => freshMessageWindow())
   const [eventHistoryCursor, setEventHistoryCursor] = useState<number | null>(null)
   const [loadingOlderEvents, setLoadingOlderEvents] = useState(false)
@@ -10579,7 +10584,10 @@ export default function App() {
         </div>
 
         <footer className="composer-area">
-          <div className={`composer-control-strip ${composerPendingApprovals.length > 0 ? 'has-approval' : ''}`}>
+          <div
+            className={`composer-control-strip ${composerPendingApprovals.length > 0 ? 'has-approval' : ''}`}
+            data-policy-open={mobileComposerControlsOpen ? 'true' : 'false'}
+          >
             <button className={`composer-task-status ${taskStrip.state}`} type="button" onClick={() => setView(current => current === 'scheduler' ? 'dialogue' : 'scheduler')} title={t('nav.toggleTasks')}>
               <i className={composerActivations.length || turnPending ? 'busy' : taskStrip.state} />
               <strong>{turnPending ? turnStatus : taskStrip.label}</strong>
@@ -10589,6 +10597,21 @@ export default function App() {
                 executing: composerExecutionCount,
                 waiting: composerWaitingCount,
               })}</em>
+            </button>
+            <button
+              className={`composer-policy-toggle ${selectedPermissionMode === 'full_access' ? 'is-danger' : selectedExecutionTargetStatus === 'offline' ? 'is-unavailable' : ''}`}
+              type="button"
+              aria-expanded={mobileComposerControlsOpen}
+              aria-controls="composer-policy-controls"
+              title={mobileComposerControlsOpen ? t('composer.controlsCollapse') : t('composer.controlsExpand')}
+              onClick={() => setMobileComposerControlsOpen(open => !open)}
+            >
+              <SlidersHorizontal size={11} />
+              <span>{t('composer.controlsToggle')}</span>
+              {(selectedPermissionMode === 'full_access' || selectedExecutionTargetStatus === 'offline') && (
+                <i className="composer-policy-toggle-dot" aria-hidden="true" />
+              )}
+              <ChevronDown className="composer-policy-toggle-chevron" size={11} aria-hidden="true" />
             </button>
             {composerPendingApprovals[0] && (
               <div className="composer-approval-actions" aria-label={t('work.approvals.quickActions')}>
@@ -10639,7 +10662,7 @@ export default function App() {
                 </button>
               </div>
             )}
-            <div className="composer-policy-controls">
+            <div className="composer-policy-controls" id="composer-policy-controls">
               <label
                 className={`composer-reasoning-control composer-permission-control ${selectedPermissionMode === 'full_access' ? 'is-danger' : ''}`}
                 title={t('permission.title')}

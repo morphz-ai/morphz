@@ -1543,6 +1543,9 @@
     "send": "Send",
     "inputAriaLabel": "Message input",
     "cancelTitle": "Cancel current Session execution",
+    "controlsToggle": "Controls",
+    "controlsExpand": "Show permission, target and model controls",
+    "controlsCollapse": "Hide permission, target and model controls",
     "modes": {
       "menu": "Choose how to send",
       "defaultHint": "Send with the configured default behavior",

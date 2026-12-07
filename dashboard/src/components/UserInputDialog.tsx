@@ -7,6 +7,7 @@ import {
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { shouldSubmitOnEnter } from "../app/dashboardViewport";
 import {
   userInputAnswerText,
   type PendingUserInputRequest,
@@ -110,7 +111,8 @@ export function UserInputDialog({
           event.key === "Enter" &&
           !event.shiftKey &&
           !event.nativeEvent.isComposing &&
-          event.nativeEvent.keyCode !== 229
+          event.nativeEvent.keyCode !== 229 &&
+          (shouldSubmitOnEnter() || event.ctrlKey || event.metaKey)
         ) {
           event.preventDefault();
           if (canSend) onSubmit();
@@ -225,6 +227,7 @@ export function UserInputDialog({
                   <textarea
                     id={textId}
                     rows={1}
+                    enterKeyHint={shouldSubmitOnEnter() ? undefined : "enter"}
                     placeholder={t(
                       question.options?.length
                         ? "userInput.extraPlaceholder"

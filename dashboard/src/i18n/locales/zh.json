@@ -1543,6 +1543,9 @@
     "send": "发送",
     "inputAriaLabel": "消息输入",
     "cancelTitle": "取消当前会话执行",
+    "controlsToggle": "选项",
+    "controlsExpand": "展开权限、目标与模型设置",
+    "controlsCollapse": "收起权限、目标与模型设置",
     "modes": {
       "menu": "选择发送方式",
       "defaultHint": "按当前配置的默认行为发送",
