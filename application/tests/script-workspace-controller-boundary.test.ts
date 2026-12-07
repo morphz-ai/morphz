@@ -848,7 +848,9 @@ function validate(current: Sources) {
     expectedRows.length,
     "renderer-row-composition",
   );
-  const titleLabel = composed[0]!.parent.properties.find(
+  const titleAttributes = composed[0]!.parent;
+  assert.ok(ts.isJsxAttributes(titleAttributes), "current-script-title-attributes");
+  const titleLabel = titleAttributes.properties.find(
     (attribute) =>
       ts.isJsxAttribute(attribute) && attribute.name.getText() === "aria-label",
   );
