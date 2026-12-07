@@ -1295,6 +1295,60 @@ async fn one_activation_can_create_multiple_objectives_that_start_concurrently()
 #[tokio::test]
 async fn abandoned_execution_jobs_reconcile_after_startup_without_replaying_unsafe_work() {
     use crate::memory::{ExecutionJobMutation, ExecutionRetrySafety, NewExecutionJob};
+    use sqlx::{sqlite::SqliteConnectOptions, Connection as _, SqliteConnection};
+    use tracing_subscriber::prelude::*;
+
+    #[derive(Default)]
+    struct RecoveryRetry {
+        armed: AtomicBool,
+        observed: tokio::sync::Notify,
+    }
+
+    struct ObserveRecoveryRetry(Arc<RecoveryRetry>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ObserveRecoveryRetry {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _context: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if !self.0.armed.load(Ordering::SeqCst) {
+                return;
+            }
+            #[derive(Default)]
+            struct RetryEvent {
+                recovery_retry: bool,
+                writer_busy: bool,
+            }
+            impl tracing::field::Visit for RetryEvent {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "error" {
+                        self.writer_busy = format!("{value:?}").contains("database is locked");
+                    }
+                }
+
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    if field.name() == "event_code" {
+                        self.recovery_retry =
+                            value == "runtime.execution_jobs.abandoned_owner_recovery_failed";
+                    }
+                }
+            }
+            let mut retry = RetryEvent::default();
+            event.record(&mut retry);
+            if retry.recovery_retry && retry.writer_busy {
+                self.0.observed.notify_one();
+            }
+        }
+    }
+
+    let retry = Arc::new(RecoveryRetry::default());
+    let _subscriber = tracing::subscriber::set_default(
+        tracing_subscriber::registry().with(ObserveRecoveryRetry(retry.clone())),
+    );
     let database = TempSqliteDb::new().unwrap();
     let mut config = AppConfig::default();
     config.permissions.mode = PermissionMode::Custom;
@@ -1310,6 +1364,13 @@ async fn abandoned_execution_jobs_reconcile_after_startup_without_replaying_unsa
         .await
         .unwrap();
     runtime.start().await.unwrap();
+    let mut writer = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(database.path())
+            .busy_timeout(std::time::Duration::from_secs(5)),
+    )
+    .await
+    .unwrap();
     runtime
         .ensure_session(NewSession {
             id: "session-periodic-job-recovery".into(),
@@ -1382,18 +1443,18 @@ async fn abandoned_execution_jobs_reconcile_after_startup_without_replaying_unsa
             ExecutionJobStatus::Running,
         ),
         (
-            "unknown-expiring",
-            "runtime:unknown:0".into(),
-            ExecutionRetrySafety::Idempotent,
-            1,
-            ExecutionJobStatus::Queued,
-        ),
-        (
             "background",
             "background-worker:test".into(),
             ExecutionRetrySafety::ReconcileRequired,
             1,
             ExecutionJobStatus::Running,
+        ),
+        (
+            "unknown-expiring",
+            "runtime:unknown:0".into(),
+            ExecutionRetrySafety::Idempotent,
+            4,
+            ExecutionJobStatus::Queued,
         ),
     ];
     for (id, owner, safety, seconds, _) in &cases {
@@ -1440,20 +1501,49 @@ async fn abandoned_execution_jobs_reconcile_after_startup_without_replaying_unsa
             ExecutionJobMutation::Updated(_)
         ));
     }
-    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+    // The last job cannot be classified before its lease expires. Keep the
+    // isolated WAL writer across that expiry and a full busy timeout, and
+    // observe the retry from the actual background reconciler before release.
+    let writer_lock = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    retry.armed.store(true, Ordering::SeqCst);
+    assert_eq!(
+        store
+            .get_execution_job("unknown-expiring")
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        ExecutionJobStatus::Running
+    );
+    tokio::time::timeout(
+        std::time::Duration::from_secs(18),
+        retry.observed.notified(),
+    )
+    .await
+    .expect("periodic recovery must report a retry while the SQLite writer is held");
+    writer_lock.rollback().await.unwrap();
+
+    let mut remaining = Vec::new();
+    let reconciled = tokio::time::timeout(std::time::Duration::from_secs(18), async {
         loop {
-            let mut complete = true;
+            remaining.clear();
             for (id, _, _, _, expected) in &cases {
-                complete &= store.get_execution_job(id).await.unwrap().unwrap().status == *expected;
+                let status = store.get_execution_job(id).await.unwrap().unwrap().status;
+                if status != *expected {
+                    remaining.push((*id, status, *expected));
+                }
             }
-            if complete {
+            if remaining.is_empty() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     })
-    .await
-    .expect("periodic recovery must reconcile without another Runtime restart");
+    .await;
+    assert!(
+        reconciled.is_ok(),
+        "periodic recovery must reconcile without restarting after the SQLite writer is released; (Job, actual, expected): {remaining:?}"
+    );
     let lost = store
         .get_execution_job("dead-unsafe")
         .await

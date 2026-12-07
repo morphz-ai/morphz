@@ -2023,6 +2023,7 @@ async fn assert_dialogue_interrupt_replays_inputs<S: RuntimeStore + 'static>(
     store: Arc<S>,
     maintenance_before_interrupt: bool,
 ) {
+    const IO_GUARD: std::time::Duration = std::time::Duration::from_secs(15);
     let artifacts = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let first_entered = Arc::new(tokio::sync::Notify::new());
@@ -2084,9 +2085,17 @@ async fn assert_dialogue_interrupt_replays_inputs<S: RuntimeStore + 'static>(
         .await
         .unwrap();
     assert!(!first.interrupted);
-    tokio::time::timeout(std::time::Duration::from_secs(2), first_entered.notified())
+    // The model signals this barrier only after the real maintenance commit
+    // and next model request (or on the first request without maintenance).
+    // Allow one SQLite busy window in addition to the normal durable work.
+    tokio::time::timeout(IO_GUARD, first_entered.notified())
         .await
-        .expect("first model request did not start");
+        .unwrap_or_else(|_| {
+            panic!(
+                "interruptible model request did not start (after maintenance: {maintenance_before_interrupt}, calls: {})",
+                client.calls.load(Ordering::SeqCst)
+            )
+        });
 
     let second = session
         .send(
@@ -2097,7 +2106,7 @@ async fn assert_dialogue_interrupt_replays_inputs<S: RuntimeStore + 'static>(
         .await
         .unwrap();
     assert!(second.interrupted);
-    let reply = tokio::time::timeout(std::time::Duration::from_secs(5), replies.recv())
+    let reply = tokio::time::timeout(IO_GUARD, replies.recv())
         .await
         .expect("replacement DialogueTurn did not reply")
         .unwrap();
