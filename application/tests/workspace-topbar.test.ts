@@ -69,9 +69,30 @@ function candidateProps(
   };
 }
 function equivalent(scenario: TopbarScenario) {
+  // The reviewed primitive migration adds these exact attributes without
+  // altering the original native tree or any per-branch semantics.
+  const raw = renderToStaticMarkup(
+    createElement(WorkspaceTopbar, candidateProps(scenario)),
+  );
+  const approvedButtons =
+    raw.match(
+      /<button type="button" data-slot="button" data-variant="unstyled" data-size="none"(?=\s|>)/g,
+    ) ?? [];
+  const expectedButtonCount =
+    2 +
+    Number(Boolean(scenario.artifact)) +
+    Number(!scenario.applicationWorkspaceOpen && !!scenario.artifact) +
+    Number(
+      !scenario.applicationWorkspaceOpen &&
+        scenario.artifact?.content.kind !== "task" &&
+        scenario.prefs.view === "projects" &&
+        scenario.prefs.projectOpen,
+    );
+  assert.equal(approvedButtons.length, expectedButtonCount);
   assert.equal(
-    renderToStaticMarkup(
-      createElement(WorkspaceTopbar, candidateProps(scenario)),
+    raw.replaceAll(
+      '<button type="button" data-slot="button" data-variant="unstyled" data-size="none"',
+      "<button",
     ),
     renderToStaticMarkup(
       createElement(OriginalWorkspaceTopbar, {
@@ -196,7 +217,19 @@ function shellContract(text: string) {
       node.forEachChild(visit);
     };
     visit(source);
-    assert.deepEqual(runtimeImports, ["lucide-react", "../SidebarToggle.js"]);
+    assert.deepEqual(runtimeImports, [
+      "lucide-react",
+      "../SidebarToggle.js",
+      "../components/ui/index.js",
+    ]);
+    const primitive = source.statements
+      .filter(isImportDeclaration)
+      .find(
+        (node) =>
+          isStringLiteral(node.moduleSpecifier) &&
+          node.moduleSpecifier.text === "../components/ui/index.js",
+      );
+    assert.equal(primitive?.importClause?.getText(), "{ Button }");
     assert.deepEqual(refs, [
       "{slots.application}",
       "{slots.page}",
@@ -327,8 +360,30 @@ function appTopbarContract(text: string) {
     );
     assert.equal(
       parentClass.initializer.text,
-      "workspace",
-      "keep workspace direct child",
+      "workspace-canvas",
+      "topbar is a direct child of the persistent canvas",
+    );
+    const shell = render.parent.parent;
+    assert.ok(isJsxElement(shell));
+    assert.equal(shell.openingElement.tagName.getText(), "div");
+    assert.equal(
+      shell.openingElement.attributes.properties.some(
+        (attribute) =>
+          isJsxAttribute(attribute) && attribute.name.getText() === "key",
+      ),
+      false,
+      "no workspace remount key above the canvas",
+    );
+    assert.ok(
+      shell.openingElement.attributes.properties.some(
+        (attribute) =>
+          isJsxAttribute(attribute) &&
+          attribute.name.getText() === "className" &&
+          attribute.initializer &&
+          isStringLiteral(attribute.initializer) &&
+          attribute.initializer.text === "workspace",
+      ),
+      "the canvas remains a direct child of the workspace",
     );
     assert.equal(
       render.attributes.properties.some(
@@ -513,6 +568,13 @@ test("actual App consumes the imported topbar once with direct original state-se
       text.replace(
         'className="workspace"',
         'key={contextKey} className="workspace"',
+      ),
+    ],
+    [
+      "canvas remount key",
+      text.replace(
+        'className="workspace-canvas"',
+        'key={contextKey} className="workspace-canvas"',
       ),
     ],
     [

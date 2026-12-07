@@ -562,15 +562,14 @@ test("four actual consumers are sole direct returned symbols and retain full ori
     owner,
     /one direct preparation consumer no alias wrapper or extra invocation prepareSearchQuote/,
   );
-  const artifact = referencePreparationFixed.spans.artifactElement.replace(
-    "onSelect={" + referencePreparationFixed.spans.select + "}",
-    "onSelect={selectArtifactQuote}",
-  );
+  // The current oracle checks the ArtifactEditor key. Mutate that exact
+  // identity expression, not the frozen copy of every sibling prop.
+  const artifactKey = "key={\n                        artifact.id +";
   rejected(
     changed(
       app,
-      artifact,
-      artifact.replace("artifact.id +", "artifact.projectId +"),
+      artifactKey,
+      artifactKey.replace("artifact.id +", "artifact.projectId +"),
     ),
     owner,
     /complete original Artifact consumer identity keys captured callbacks and selection/,

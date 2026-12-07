@@ -34,12 +34,16 @@ test("shared Script status meanings and exact native dialog SSR preserve origina
     );
     assert.match(
       markup,
-      /<dialog class="create-dialog script-dialog(?: script-dialog-compact)?" aria-label="原剧本标题">/,
+      /^<dialog data-slot="dialog" data-size="(?:sm|md)" class="create-dialog script-dialog(?: script-dialog-compact)?" aria-label="原剧本标题">/,
+    );
+    assert.equal(
+      markup.match(/^<dialog[^>]*data-size="(sm|md)"/)?.[1],
+      compact ? "sm" : "md",
     );
     assert.equal(markup.includes("script-dialog-compact"), compact);
     assert.match(
       markup,
-      /<header><h2>原剧本标题<\/h2><button type="button" class="icon-button" aria-label="关闭">/,
+      /<header data-slot="dialog-header"[^>]*><h2 data-slot="dialog-title"[^>]*>原剧本标题<\/h2><button type="button" data-slot="button" data-variant="ghost" data-size="icon"[^>]* aria-label="关闭">/,
     );
     assert.match(
       markup,

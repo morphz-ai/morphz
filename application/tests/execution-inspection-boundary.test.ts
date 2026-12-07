@@ -16,7 +16,7 @@ import {
   isImportDeclaration,
   isJsxAttribute,
   isJsxExpression,
-  isJsxElement,
+  isJsxOpeningElement,
   isNamedImports,
   isObjectBindingPattern,
   isObjectLiteralExpression,
@@ -981,14 +981,30 @@ function validate(contents: Sources) {
     1,
     "single-direct-inspection-consumer",
   );
-  const nativeRefs = inside(component)
-    .filter(isJsxAttribute)
-    .filter(
-      (node) =>
-        node.name.getText() === "ref" &&
-        isJsxElement(node.parent.parent.parent) &&
-        node.parent.parent.parent.openingElement.tagName.getText() === "dialog",
-    );
+  const carrier = imported(dialog, "./components/ui/index.js", "Dialog");
+  const carrierSymbol = dialog.symbols.get(carrier);
+  assert.ok(carrierSymbol !== undefined);
+  const carriers = inside(component)
+    .filter(isJsxOpeningElement)
+    .filter((node) => dialog.symbols.get(node.tagName) === carrierSymbol);
+  assert.equal(carriers.length, 1, "exactly one actual native dialog carrier");
+  const attributes = carriers[0]!.attributes.properties.filter(isJsxAttribute);
+  const managed = attributes.filter(
+    (node) => node.name.getText() === "managedModal",
+  );
+  assert.equal(
+    managed.length,
+    1,
+    "the original inspection hook alone owns modality",
+  );
+  const mode = managed[0]!.initializer;
+  assert.ok(
+    mode &&
+      isJsxExpression(mode) &&
+      mode.expression?.kind === SyntaxKind.FalseKeyword,
+    "the original inspection hook alone owns modality",
+  );
+  const nativeRefs = attributes.filter((node) => node.name.getText() === "ref");
   assert.equal(nativeRefs.length, 1, "native-ref-same-renderer-node");
   const ref = nativeRefs[0]!.initializer;
   assert.ok(
@@ -1076,6 +1092,17 @@ test("independent Git114 finite lifecycle/signatures and seventeen registration 
 });
 test("actual inspection controller and direct real renderer preserve complete bounded lifecycle", () =>
   validate(sources));
+
+test("the shared native carrier must keep the exact inspection ref and cannot take over modality", () => {
+  reject(
+    changed("Dialog", "managedModal={false}", "managedModal={true}"),
+    "the original inspection hook alone owns modality",
+  );
+  reject(
+    changed("Dialog", "ref={dialog}", "ref={() => undefined}"),
+    "native-ref-same-renderer-node",
+  );
+});
 test("consumer shorthand values must be borrowed from actual renderer parameters and native ref", () => {
   reject(
     {

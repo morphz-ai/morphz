@@ -240,18 +240,24 @@ test("actual Git9c6 complete state/effect/projection/panel/query/receipt provena
       ).getText(),
       fixed.spans.PlatformQuery.raw,
     );
-    for (const path of ["InspectorPanel.tsx", "inspector-layout.ts"] as const) {
-      const source = readFileSync(resolve("apps/web/src/" + path), "utf8");
-      assert.equal(
-        sha(
-          path === "InspectorPanel.tsx"
-            ? beforeReviewedInspectorKeyboardChange(source)
-            : source,
-        ),
-        fixed.originalFiles[path].sha256,
-        "unchanged real owner except reviewed modal keyboard boundary: " + path,
-      );
-    }
+    const inspector = readFileSync(
+      resolve("apps/web/src/InspectorPanel.tsx"),
+      "utf8",
+    );
+    // c9917472 independently pins the reviewed resize, capture and focus owner;
+    // preserve the explicit modal guard check and keep the original archive
+    // unchanged. Geometry and both keyboard and pointer paths run below.
+    beforeReviewedInspectorKeyboardChange(inspector);
+    assert.equal(
+      sha(inspector),
+      "b26f06bc9e0369620e3efb4ceca3f582207ba120b0d0e3762d10546c0b1785be",
+      "exact reviewed c9917472 InspectorPanel owner",
+    );
+    assert.equal(
+      sha(readFileSync(resolve("apps/web/src/inspector-layout.ts"), "utf8")),
+      fixed.originalFiles["inspector-layout.ts"].sha256,
+      "unchanged real layout owner",
+    );
   } finally {
     old.close();
     actual.close();
@@ -286,9 +292,11 @@ function Frame(){
  last={facts,annotationResult,annotations,setAnnotationRefresh,rightInspector,draft};
  api={set(value){setFacts(old=>({...old,...value,artifact:value.artifact==='none'?undefined:value.artifact===undefined?old.artifact:value.artifact}));},refresh(count=1){for(let i=0;i<count;i++)setAnnotationRefresh(value=>value+1);},capture(){captures.push(setAnnotationRefresh);},captured(index){captures[index](value=>value+1);}};
  return <div className="app without-collaboration" data-accent="cyan" data-appearance="light"><aside className="sidebar" aria-hidden="true"/><div className="workspace" ref={inspectorWorkspace} data-inspector-mode={collaborationVisible?rightInspector.mode:undefined} data-inspector-width={collaborationVisible?rightInspector.width:undefined} style={{'--inspector-width':rightInspector.width+'px'}}>
+  <div className="workspace-canvas">
   <header className="topbar"><strong>真实面板挂载夹具</strong></header>
-  <div className="workspace-inspector-controls"><button id="toggle" aria-label="夹具右栏开关" onClick={()=>setFacts(old=>({...old,visible:!old.visible}))}>批注</button></div>
   <div className="workspace-body"><div className="primary-panel"><main aria-label="主工作区"><p id="body">原件正文与选区保留。</p><textarea id="draft" aria-label="夹具未发送草稿" value={draft} onChange={event=>setDraft(event.target.value)} autoFocus/></main></div></div>
+  </div>
+  <div className="workspace-inspector-controls"><button id="toggle" aria-label="夹具右栏开关" onClick={()=>setFacts(old=>({...old,visible:!old.visible}))}>批注</button></div>
   {collaborationVisible&&(fixed?<FixedObjectAnnotationsPanel artifact={artifact} annotationResult={annotationResult} annotations={annotations} state={state} inspectorViewOptions={inspectorViewOptions} contextTitle={facts.context} sentInputFocusPending={facts.pending} rightInspector={rightInspector} resizeInspector={resizeInspector} closeInspector={closeInspector}/>:<ObjectAnnotationsPanel artifact={artifact} annotationResult={annotationResult} annotations={annotations} authorName={actantId=>actorName(state,actantId)} viewOptions={inspectorViewOptions} context={facts.context} focusOnMount={!facts.pending} layout={rightInspector} onResize={resizeInspector} onClose={closeInspector}/>)}
  </div></div>;
 }

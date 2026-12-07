@@ -192,10 +192,26 @@ function exported(parsed: Parsed, module: string, name: string) {
         ),
     );
 }
+const uiModule = "../../components/ui/index.js";
 const expected = parse({
-  Dialog:
-    'import {useRef,type ReactNode} from "react";import {X} from "lucide-react";import {useModal} from "../../useModal.js";\n' +
-    fixed.dialog.raw,
+  // c9917472 moves native modality to the shared Dialog; the independently
+  // frozen legacy source remains intact and the mounted test covers behavior.
+  Dialog: `import { type ReactNode } from "react";
+    import { Dialog, DialogClose, DialogHeader, DialogTitle } from "${uiModule}";
+    export function StudioDialog({ title, children, onClose, compact = false }: {
+      title: string; children: ReactNode; onClose: () => void; compact?: boolean;
+    }) {
+      return (
+        <Dialog className={\`script-dialog\${compact ? " script-dialog-compact" : ""}\`}
+          size={compact ? "sm" : "md"} aria-label={title} onClose={onClose}>
+          <DialogHeader className="items-center">
+            <DialogTitle>{title}</DialogTitle>
+            <DialogClose aria-label="关闭" onClick={onClose} />
+          </DialogHeader>
+          {children}
+        </Dialog>
+      );
+    }`,
   Labels: fixed.labels.raw,
 });
 function validate(values: Sources) {
@@ -211,9 +227,10 @@ function validate(values: Sources) {
     "synchronous-studio-dialog",
   );
   for (const [name, module, typeOnly] of [
-    ["useRef", "react", false],
-    ["useModal", "../../useModal.js", false],
-    ["X", "lucide-react", false],
+    ["Dialog", uiModule, false],
+    ["DialogClose", uiModule, false],
+    ["DialogHeader", uiModule, false],
+    ["DialogTitle", uiModule, false],
     ["ReactNode", "react", true],
   ] as const) {
     const uses = nodes(component)
@@ -389,15 +406,15 @@ test("actual shared dialog and vocabulary retain seven direct consumers and comp
 test("wrong nominal actual origins and runtime parent back-imports are rejected", () => {
   reject(
     "Dialog",
-    'from "../../useModal.js"',
+    'from "../../components/ui/index.js"',
     'from "./foreign.js"',
-    "actual-dialog-value:useModal",
+    "actual-dialog-value:Dialog",
   );
   reject(
     "Dialog",
-    "import { useRef, type ReactNode }",
-    "import type { useRef, ReactNode }",
-    "actual-dialog-value:useRef",
+    "  Dialog,\n  DialogClose,",
+    "  type Dialog,\n  DialogClose,",
+    "actual-dialog-value:Dialog",
   );
   reject(
     "Editor",
@@ -469,20 +486,20 @@ test("wrong nominal actual origins and runtime parent back-imports are rejected"
 test("modal recipe, original props and exact four-state meanings cannot drift", () => {
   reject(
     "Dialog",
-    "  useModal(dialog);",
-    "  if (compact) useModal(dialog);",
+    '      size={compact ? "sm" : "md"}',
+    '      size={compact ? "md" : "sm"}',
     "original-studio-dialog-recipe",
   );
   reject(
     "Dialog",
-    "      ref={dialog}",
-    "      ref={{current:dialog.current}}",
+    "      aria-label={title}",
+    '      aria-label="固定标题"',
     "original-studio-dialog-recipe",
   );
   reject(
     "Dialog",
-    "        e.preventDefault();\n        onClose();",
-    "        onClose();\n        e.preventDefault();",
+    '<DialogClose aria-label="关闭" onClick={onClose} />',
+    '<DialogClose aria-label="关闭" onClick={() => onClose()} />',
     "original-studio-dialog-recipe",
   );
   reject(
@@ -525,14 +542,14 @@ test("modal recipe, original props and exact four-state meanings cannot drift", 
 test("actual import and const aliases plus unrelated consumed React growth remain legal", () => {
   const dialog =
     sources.Dialog.replace(
-      "import { useRef, type ReactNode }",
-      "import { useRef as ref, type ReactNode as Child }",
+      "import { type ReactNode }",
+      "import { type ReactNode as Child }",
     )
-      .replace("import { useModal }", "import { useModal as modalHook }")
       .replace(/\bReactNode\b(?=;)/g, "Child")
-      .replace("useRef<HTMLDialogElement>", "ref<HTMLDialogElement>")
-      .replace("  useModal(dialog);", "  modal(dialog);") +
-    "\nconst modal=modalHook;\nexport const version=1;\n";
+      .replace("  Dialog,", "  Dialog as NativeDialog,")
+      .replace("<Dialog\n", "<Alias\n")
+      .replace("</Dialog>", "</Alias>") +
+    "\nconst Alias=NativeDialog;\nexport const version=1;\n";
   const editor =
     sources.Editor.replace(
       "import { StudioDialog }",
