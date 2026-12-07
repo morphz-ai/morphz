@@ -13929,14 +13929,6 @@ Body
         assert_eq!(due_events.len(), 1);
         assert_eq!(
             recovered_store
-                .list_signal_outbox(crate::memory::SignalOutboxStatus::Pending, 16)
-                .await
-                .unwrap()
-                .len(),
-            0
-        );
-        assert_eq!(
-            recovered_store
                 .list_context_thread_signals("context-scheduler-test", None)
                 .await
                 .unwrap()
@@ -16317,17 +16309,6 @@ Body
         );
         assert_eq!(
             store
-                .list_signal_outbox(crate::memory::SignalOutboxStatus::Pending, 16)
-                .await
-                .unwrap()
-                .into_iter()
-                .filter(|outbox| outbox.event_id == completion.id)
-                .count(),
-            0,
-            "an already-materialized direct Thread Signal must not retain a pending Outbox row"
-        );
-        assert_eq!(
-            store
                 .list_context_thread_signals(&parent.context_id, None)
                 .await
                 .unwrap()
@@ -16939,14 +16920,6 @@ Body
             .await
             .unwrap();
         assert_eq!(completion_events.len(), 1);
-        let completion_outboxes = store
-            .list_signal_outbox(crate::memory::SignalOutboxStatus::Pending, 16)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|outbox| outbox.event_id == completion.id)
-            .collect::<Vec<_>>();
-        assert!(completion_outboxes.is_empty());
         assert_eq!(
             store
                 .list_context_thread_signals(&parent.context_id, None)
@@ -17213,17 +17186,6 @@ Body
                 .unwrap()
                 .len(),
             1
-        );
-        assert_eq!(
-            store
-                .list_signal_outbox(crate::memory::SignalOutboxStatus::Pending, 16)
-                .await
-                .unwrap()
-                .into_iter()
-                .filter(|outbox| outbox.event_id == lost_event_id)
-                .count(),
-            0,
-            "direct terminal recovery must not leave a second pending transport envelope"
         );
         assert_eq!(
             store
@@ -17844,12 +17806,6 @@ Body
             recovered_queued.result_event_id.as_deref(),
             Some(queued_output.id.as_str())
         );
-        assert!(store
-            .list_signal_outbox(crate::memory::SignalOutboxStatus::Pending, 16)
-            .await
-            .unwrap()
-            .into_iter()
-            .all(|entry| entry.event_id != output.id));
     }
 
     #[tokio::test]

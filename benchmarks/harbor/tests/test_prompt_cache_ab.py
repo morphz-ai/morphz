@@ -54,6 +54,7 @@ class PromptCacheAbTests(unittest.TestCase):
             command = ab.arm_command(
                 binary=Path("/runtime/morphz"),
                 watcher=Path("/runtime/watcher"),
+                toolchain_lock=Path("/runtime/contextdb.lock.json"),
                 jobs_dir=Path("/jobs/implicit"),
                 task="prove-plus-comm",
             )
@@ -63,6 +64,7 @@ class PromptCacheAbTests(unittest.TestCase):
         self.assertEqual(command[command.index("--attempts") + 1], "1")
         self.assertEqual(command[command.index("--concurrency") + 1], "1")
         self.assertEqual(command[command.index("--expect-trials") + 1], "1")
+        self.assertEqual(command[command.index("--toolchain-lock") + 1], "/runtime/contextdb.lock.json")
 
     def test_report_aggregates_provider_usage_and_reward(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

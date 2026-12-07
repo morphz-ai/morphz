@@ -40,9 +40,22 @@ function close(db) {
 function rows(db, table) {
   return db.prepare(`SELECT * FROM ${quote(table)}`).all();
 }
-function compareTable(before, after, table, normalize = (row) => row) {
+function tableExists(db, table) {
+  return Boolean(
+    db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
+      .get(table),
+  );
+}
+function compareTable(
+  before,
+  after,
+  table,
+  normalize = (row) => row,
+  afterTable = table,
+) {
   const oldRows = rows(before, table),
-    newRows = rows(after, table);
+    newRows = rows(after, afterTable);
   const fields = before
     .prepare(`PRAGMA table_info(${quote(table)})`)
     .all()
@@ -63,7 +76,8 @@ function compareTable(before, after, table, normalize = (row) => row) {
       current.get(key(row)) !== serialized(normalize(row, true)),
   ).length;
   return {
-    table,
+    table: afterTable,
+    ...(afterTable === table ? {} : { beforeTable: table }),
     before: oldRows.length,
     after: newRows.length,
     missing,
@@ -594,8 +608,6 @@ try {
     "scheduler_dependencies",
     "runtime_timers",
     "thread_outcomes",
-    "experimental_contextdb_nodes",
-    "experimental_contextdb_receipts",
     "approval_requests",
     "capability_leases",
     "work_assignments",
@@ -605,6 +617,39 @@ try {
   ].map((table) =>
     compareTable(oldRuntime, runtime, table, normalizeRuntime(table)),
   );
+  const contextDbMappings = [
+    ["experimental_contextdb_contexts", "contextdb_contexts", true],
+    ["experimental_contextdb_runtime_heads", "contextdb_runtime_heads", true],
+    ["experimental_contextdb_nodes", "contextdb_nodes", true],
+    ["experimental_contextdb_receipts", "contextdb_receipts", true],
+  ];
+  for (const [legacyTable, canonicalTable, required] of contextDbMappings) {
+    assert.ok(
+      tableExists(runtime, canonicalTable),
+      `Missing canonical ContextDB table after cutover: ${canonicalTable}`,
+    );
+    const beforeTable = tableExists(oldRuntime, canonicalTable)
+      ? canonicalTable
+      : tableExists(oldRuntime, legacyTable)
+        ? legacyTable
+        : null;
+    if (!beforeTable) {
+      assert.ok(
+        !required,
+        `Missing ContextDB baseline table in backup: ${canonicalTable} or ${legacyTable}`,
+      );
+      continue;
+    }
+    runtimeTables.push(
+      compareTable(
+        oldRuntime,
+        runtime,
+        beforeTable,
+        normalizeRuntime(canonicalTable),
+        canonicalTable,
+      ),
+    );
+  }
   const acceptedRuns = [
     ...(hasLiveAcceptance ? [acceptance] : []),
     ...(hasConcurrentAcceptance

@@ -20,7 +20,7 @@ use std::time::Duration;
 const SCHEMA_VERSION: u32 = 1;
 const MAX_TREE_DEPTH: usize = 128;
 pub(crate) const MAX_TRANSACTION_OPERATIONS: usize = 4_096;
-const MAX_TRANSACTION_BODY_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_TRANSACTION_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 pub type ContextDbResult<T> = Result<T, ContextDbError>;
 
@@ -357,8 +357,40 @@ impl SqliteContextDb {
     }
 
     async fn initialize(&self) -> ContextDbResult<()> {
+        let mut transaction = self.pool.begin().await?;
+        Self::initialize_in_transaction(&mut transaction).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) fn from_pool_uninitialized(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
+    pub(crate) async fn initialize_in_transaction(
+        transaction: &mut sqlx::Transaction<'_, Sqlite>,
+    ) -> ContextDbResult<()> {
+        let has_pre_batch2_tables: i64 = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM sqlite_master
+                   WHERE type = 'table' AND name IN (
+                       'experimental_contextdb_contexts',
+                       'experimental_contextdb_runtime_heads',
+                       'experimental_contextdb_nodes',
+                       'experimental_contextdb_receipts'
+                   )
+               )"#,
+        )
+        .fetch_one(&mut **transaction)
+        .await?;
+        if has_pre_batch2_tables != 0 {
+            return Err(ContextDbError::Precondition(
+                "SQLite file contains pre-Batch-2 experimental_contextdb_* tables; upgrade via Morphz Runtime or morphz-migrate-legacy-contextdb before opening standalone ContextDB"
+                    .to_string(),
+            ));
+        }
         sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS experimental_contextdb_contexts (
+            r#"CREATE TABLE IF NOT EXISTS contextdb_contexts (
                    context_id TEXT PRIMARY KEY,
                    tenant_id TEXT NOT NULL,
                    agent_id TEXT NOT NULL,
@@ -370,10 +402,10 @@ impl SqliteContextDb {
                    updated_at TEXT NOT NULL
                )"#,
         )
-        .execute(&self.pool)
+        .execute(&mut **transaction)
         .await?;
         sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS experimental_contextdb_nodes (
+            r#"CREATE TABLE IF NOT EXISTS contextdb_nodes (
                    context_id TEXT NOT NULL,
                    node_id TEXT NOT NULL,
                    parent_id TEXT,
@@ -385,23 +417,23 @@ impl SqliteContextDb {
                    subtree_hash TEXT NOT NULL,
                    PRIMARY KEY(context_id, node_id),
                    FOREIGN KEY(context_id)
-                     REFERENCES experimental_contextdb_contexts(context_id)
+                     REFERENCES contextdb_contexts(context_id)
                      ON DELETE CASCADE
                )"#,
         )
-        .execute(&self.pool)
+        .execute(&mut **transaction)
         .await?;
         sqlx::query(
-            r#"CREATE INDEX IF NOT EXISTS idx_experimental_contextdb_nodes_parent
-               ON experimental_contextdb_nodes(context_id, parent_id, order_key, node_id)"#,
+            r#"CREATE INDEX IF NOT EXISTS idx_contextdb_nodes_parent
+               ON contextdb_nodes(context_id, parent_id, order_key, node_id)"#,
         )
-        .execute(&self.pool)
+        .execute(&mut **transaction)
         .await?;
         // This is an idempotency receipt cache, not an application Event Log.
         // It stores no replayable Context history or model content beyond the
         // transaction digest and bounded receipt.
         sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS experimental_contextdb_receipts (
+            r#"CREATE TABLE IF NOT EXISTS contextdb_receipts (
                    context_id TEXT NOT NULL,
                    idempotency_key TEXT NOT NULL,
                    request_hash TEXT NOT NULL,
@@ -409,11 +441,11 @@ impl SqliteContextDb {
                    committed_at TEXT NOT NULL,
                    PRIMARY KEY(context_id, idempotency_key),
                    FOREIGN KEY(context_id)
-                     REFERENCES experimental_contextdb_contexts(context_id)
+                     REFERENCES contextdb_contexts(context_id)
                      ON DELETE CASCADE
                )"#,
         )
-        .execute(&self.pool)
+        .execute(&mut **transaction)
         .await?;
         Ok(())
     }
@@ -449,7 +481,7 @@ impl SqliteContextDb {
         );
         let now = now_string();
         let inserted = sqlx::query(
-            r#"INSERT OR IGNORE INTO experimental_contextdb_contexts
+            r#"INSERT OR IGNORE INTO contextdb_contexts
                (context_id, tenant_id, agent_id, revision, root_node_id,
                 root_hash, schema_version, created_at, updated_at)
                VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)"#,
@@ -471,7 +503,7 @@ impl SqliteContextDb {
             )));
         }
         sqlx::query(
-            r#"INSERT INTO experimental_contextdb_nodes
+            r#"INSERT INTO contextdb_nodes
                (context_id, node_id, parent_id, order_key, owner_domain,
                 node_revision, body_sexpr, content_hash, subtree_hash)
                VALUES (?, ?, NULL, ?, ?, 1, ?, ?, ?)"#,
@@ -532,7 +564,7 @@ impl SqliteContextDb {
 
         if let Some(row) = sqlx::query(
             r#"SELECT request_hash, receipt_json
-               FROM experimental_contextdb_receipts
+               FROM contextdb_receipts
                WHERE context_id = ? AND idempotency_key = ?"#,
         )
         .bind(&request.context_id)
@@ -564,7 +596,7 @@ impl SqliteContextDb {
             .checked_add(1)
             .ok_or_else(|| ContextDbError::Invalid("Context revision overflow".to_string()))?;
         let claimed = sqlx::query(
-            r#"UPDATE experimental_contextdb_contexts
+            r#"UPDATE contextdb_contexts
                SET revision = ?, updated_at = ?
                WHERE context_id = ? AND revision = ?"#,
         )
@@ -611,7 +643,7 @@ impl SqliteContextDb {
         )
         .await?;
         sqlx::query(
-            r#"UPDATE experimental_contextdb_contexts
+            r#"UPDATE contextdb_contexts
                SET root_hash = ?, updated_at = ?
                WHERE context_id = ? AND revision = ?"#,
         )
@@ -637,7 +669,7 @@ impl SqliteContextDb {
             idempotent_replay: false,
         };
         sqlx::query(
-            r#"INSERT INTO experimental_contextdb_receipts
+            r#"INSERT INTO contextdb_receipts
                (context_id, idempotency_key, request_hash, receipt_json, committed_at)
                VALUES (?, ?, ?, ?, ?)"#,
         )
@@ -742,13 +774,13 @@ impl ContextStore for SqliteContextDb {
         let row = sqlx::query(
             r#"SELECT COUNT(*) AS node_count,
                       COALESCE(SUM(LENGTH(CAST(body_sexpr AS BLOB))), 0) AS body_bytes
-               FROM experimental_contextdb_nodes WHERE context_id = ?"#,
+               FROM contextdb_nodes WHERE context_id = ?"#,
         )
         .bind(context_id)
         .fetch_one(&mut *transaction)
         .await?;
         let receipt_count = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM experimental_contextdb_receipts WHERE context_id = ?",
+            "SELECT COUNT(*) FROM contextdb_receipts WHERE context_id = ?",
         )
         .bind(context_id)
         .fetch_one(&mut *transaction)
@@ -914,7 +946,7 @@ async fn load_context_meta_tx(
     let row = sqlx::query(
         r#"SELECT context_id, tenant_id, agent_id, revision,
                   root_node_id, root_hash, schema_version
-           FROM experimental_contextdb_contexts WHERE context_id = ?"#,
+           FROM contextdb_contexts WHERE context_id = ?"#,
     )
     .bind(context_id)
     .fetch_optional(&mut **transaction)
@@ -948,7 +980,7 @@ async fn load_nodes_tx(
     let rows = sqlx::query(
         r#"SELECT node_id, parent_id, order_key, owner_domain, node_revision,
                   body_sexpr, content_hash, subtree_hash
-           FROM experimental_contextdb_nodes
+           FROM contextdb_nodes
            WHERE context_id = ?
            ORDER BY parent_id, order_key, node_id"#,
     )
@@ -1108,7 +1140,7 @@ async fn load_node_tx(
     let row = sqlx::query(
         r#"SELECT node_id, parent_id, order_key, owner_domain, node_revision,
                   body_sexpr, content_hash, subtree_hash
-           FROM experimental_contextdb_nodes
+           FROM contextdb_nodes
            WHERE context_id = ? AND node_id = ?"#,
     )
     .bind(context_id)
@@ -1126,7 +1158,7 @@ async fn load_child_hashes_tx(
 ) -> ContextDbResult<Vec<(i64, String, String)>> {
     let rows = sqlx::query(
         r#"SELECT order_key, node_id, subtree_hash
-           FROM experimental_contextdb_nodes
+           FROM contextdb_nodes
            WHERE context_id = ? AND parent_id = ?
            ORDER BY order_key, node_id"#,
     )
@@ -1152,7 +1184,7 @@ async fn node_exists_tx(
     node_id: &str,
 ) -> ContextDbResult<bool> {
     Ok(sqlx::query_scalar::<_, i64>(
-        r#"SELECT COUNT(*) FROM experimental_contextdb_nodes
+        r#"SELECT COUNT(*) FROM contextdb_nodes
            WHERE context_id = ? AND node_id = ?"#,
     )
     .bind(context_id)
@@ -1194,7 +1226,7 @@ async fn apply_operation(
             let subtree_hash =
                 calculate_subtree_hash(&node.node_id, node.owner_domain, &body_sexpr, &[]);
             sqlx::query(
-                r#"INSERT INTO experimental_contextdb_nodes
+                r#"INSERT INTO contextdb_nodes
                    (context_id, node_id, parent_id, order_key, owner_domain,
                     node_revision, body_sexpr, content_hash, subtree_hash)
                    VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)"#,
@@ -1235,7 +1267,7 @@ async fn apply_operation(
                 .checked_add(1)
                 .ok_or_else(|| ContextDbError::Invalid("Node revision overflow".to_string()))?;
             sqlx::query(
-                r#"UPDATE experimental_contextdb_nodes
+                r#"UPDATE contextdb_nodes
                    SET node_revision = ?, body_sexpr = ?, content_hash = ?, subtree_hash = ?
                    WHERE context_id = ? AND node_id = ? AND node_revision = ?"#,
             )
@@ -1292,11 +1324,11 @@ async fn apply_operation(
                        SELECT ?
                    UNION
                    SELECT n.node_id
-                       FROM experimental_contextdb_nodes n
+                       FROM contextdb_nodes n
                        JOIN subtree s ON n.parent_id = s.node_id
                        WHERE n.context_id = ?
                    )
-                   DELETE FROM experimental_contextdb_nodes
+                   DELETE FROM contextdb_nodes
                    WHERE context_id = ? AND node_id IN (SELECT node_id FROM subtree)"#,
             )
             .bind(node_id)
@@ -1343,7 +1375,7 @@ async fn apply_operation(
                 .checked_add(1)
                 .ok_or_else(|| ContextDbError::Invalid("Node revision overflow".to_string()))?;
             sqlx::query(
-                r#"UPDATE experimental_contextdb_nodes
+                r#"UPDATE contextdb_nodes
                    SET parent_id = ?, order_key = ?, node_revision = ?
                    WHERE context_id = ? AND node_id = ? AND node_revision = ?"#,
             )
@@ -1377,13 +1409,13 @@ async fn load_subtree_tx(
                SELECT ?
                UNION
                SELECT n.node_id
-               FROM experimental_contextdb_nodes n
+               FROM contextdb_nodes n
                JOIN subtree s ON n.parent_id = s.node_id
                WHERE n.context_id = ?
            )
            SELECT node_id, parent_id, order_key, owner_domain, node_revision,
                   body_sexpr, content_hash, subtree_hash
-           FROM experimental_contextdb_nodes
+           FROM contextdb_nodes
            WHERE context_id = ? AND node_id IN (SELECT node_id FROM subtree)"#,
     )
     .bind(root_node_id)
@@ -1417,7 +1449,7 @@ async fn ensure_move_is_acyclic(
             )));
         }
         current = sqlx::query_scalar::<_, Option<String>>(
-            r#"SELECT parent_id FROM experimental_contextdb_nodes
+            r#"SELECT parent_id FROM contextdb_nodes
                WHERE context_id = ? AND node_id = ?"#,
         )
         .bind(context_id)
@@ -1457,7 +1489,7 @@ async fn recompute_dirty_hashes(
         .push(
             r#"), ancestors(node_id, parent_id) AS (
                    SELECT n.node_id, n.parent_id
-                   FROM experimental_contextdb_nodes n
+                   FROM contextdb_nodes n
                    JOIN requested r ON r.node_id = n.node_id
                    WHERE n.context_id = "#,
         )
@@ -1466,7 +1498,7 @@ async fn recompute_dirty_hashes(
             r#"
                    UNION
                    SELECT p.node_id, p.parent_id
-                   FROM experimental_contextdb_nodes p
+                   FROM contextdb_nodes p
                    JOIN ancestors child ON child.parent_id = p.node_id
                    WHERE p.context_id = "#,
         )
@@ -1476,7 +1508,7 @@ async fn recompute_dirty_hashes(
                )
                SELECT n.node_id, n.parent_id, n.order_key, n.owner_domain,
                       n.node_revision, n.body_sexpr, n.content_hash, n.subtree_hash
-               FROM experimental_contextdb_nodes n
+               FROM contextdb_nodes n
                JOIN ancestors a ON a.node_id = n.node_id
                WHERE n.context_id = "#,
         )
@@ -1501,7 +1533,7 @@ async fn recompute_dirty_hashes(
     // their stored Merkle root; their bodies are never loaded or rewritten.
     let mut children_query = QueryBuilder::<Sqlite>::new(
         r#"SELECT parent_id, order_key, node_id, subtree_hash
-           FROM experimental_contextdb_nodes
+           FROM contextdb_nodes
            WHERE context_id = "#,
     );
     children_query
@@ -1559,7 +1591,7 @@ async fn recompute_dirty_hashes(
         );
         if subtree_hash != node.subtree_hash {
             sqlx::query(
-                r#"UPDATE experimental_contextdb_nodes SET subtree_hash = ?
+                r#"UPDATE contextdb_nodes SET subtree_hash = ?
                    WHERE context_id = ? AND node_id = ?"#,
             )
             .bind(&subtree_hash)
@@ -1982,7 +2014,7 @@ mod tests {
         .unwrap();
         sqlx::query(
             r#"CREATE TRIGGER test_contextdb_track_node_updates
-               AFTER UPDATE ON experimental_contextdb_nodes
+               AFTER UPDATE ON contextdb_nodes
                BEGIN
                  INSERT INTO test_contextdb_node_updates(node_id) VALUES (NEW.node_id);
                END"#,
@@ -2491,7 +2523,7 @@ mod tests {
             .unwrap();
         sqlx::query(
             r#"CREATE TRIGGER test_large_contextdb_track_updates
-               AFTER UPDATE ON experimental_contextdb_nodes
+               AFTER UPDATE ON contextdb_nodes
                BEGIN
                  INSERT INTO test_large_contextdb_updates(node_id) VALUES (NEW.node_id);
                END"#,
@@ -2538,7 +2570,7 @@ mod tests {
         let harness = TestStore::new().await;
         create_mind_with_frames(&harness.store, "audit", 1).await;
         sqlx::query(
-            r#"UPDATE experimental_contextdb_nodes
+            r#"UPDATE contextdb_nodes
                SET content_hash = 'corrupt'
                WHERE context_id = 'audit' AND node_id = 'frame-0'"#,
         )
@@ -2671,5 +2703,49 @@ mod tests {
             canonicalize_body("(frame) (second-root)"),
             Err(ContextDbError::Invalid(message)) if message.contains("exactly one")
         ));
+    }
+
+    #[tokio::test]
+    async fn standalone_context_db_refuses_pre_batch2_experimental_tables() {
+        let directory = tempfile::tempdir().unwrap();
+        let db_path = directory.path().join("legacy-contextdb.sqlite");
+        let options = SqliteConnectOptions::new()
+            .filename(&db_path)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE experimental_contextdb_contexts (context_id TEXT PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        let err = SqliteContextDb::open(&db_path).await.unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("experimental_contextdb_*"), "{message}");
+
+        let verify_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&db_path)
+                    .read_only(true),
+            )
+            .await
+            .unwrap();
+        let created_canonical: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('contextdb_contexts', 'contextdb_nodes', 'contextdb_receipts'))",
+        )
+        .fetch_one(&verify_pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            created_canonical, 0,
+            "standalone open must fail before creating empty canonical tables"
+        );
+        verify_pool.close().await;
     }
 }

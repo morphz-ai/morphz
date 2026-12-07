@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from benchmarks.harbor.run_benchmark import LOCK_PATH, REPO_ROOT
+from benchmarks.harbor.run_benchmark import CONTEXTDB_CONTRACT, LOCK_PATH, REPO_ROOT
 
 
 PROTOCOL = "contextdb-me08-against-preserved-history-v1"
@@ -295,6 +295,7 @@ def build_toolchain_lock(
         "git_tag": f"contextdb-final-{commit[:12]}",
         "git_commit": commit,
         "build_git_commit": commit,
+        "cognitive_store_contract": CONTEXTDB_CONTRACT,
         "build_profile": "release",
         "build_features": ["context-db"],
         "build_command": (
@@ -384,9 +385,21 @@ def audit_context_store_receipts(job: Path, expected: int) -> dict[str, int]:
     for database_path in databases:
         connection = sqlite3.connect(f"file:{database_path}?mode=ro", uri=True)
         try:
-            rows = connection.execute(
-                "SELECT context_id FROM experimental_contextdb_contexts"
-            ).fetchall()
+            canonical = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contextdb_contexts'"
+            ).fetchone()
+            if canonical is not None:
+                table = "contextdb_contexts"
+            else:
+                legacy = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'experimental_contextdb_contexts'"
+                ).fetchone()
+                if legacy is None:
+                    raise RuntimeError(
+                        f"ContextDB authority table is unavailable: {database_path}"
+                    )
+                table = "experimental_contextdb_contexts"
+            rows = connection.execute(f"SELECT context_id FROM {table}").fetchall()
         except sqlite3.Error as error:
             raise RuntimeError(
                 f"ContextDB authority table is unavailable: {database_path}"

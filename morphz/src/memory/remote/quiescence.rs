@@ -49,7 +49,6 @@ pub(super) async fn inspect(store: &SqliteStore) -> Result<Quiescence, StoreErro
                 WHERE pw.group_id = g.id AND pw.group_revision = g.revision AND pw.group_status = g.status
                   AND g.activation_id = w.id))"#),
         ("edge_command", "SELECT EXISTS(SELECT 1 FROM edge_execution_commands WHERE status IN ('queued','claimed','cancel_requested'))"),
-        ("signal_outbox", "SELECT EXISTS(SELECT 1 FROM signal_outbox WHERE status = 'pending')"),
         ("thread_signal", r#"SELECT EXISTS(SELECT 1 FROM thread_signals s
             WHERE s.status IN ('pending','claimed') AND NOT EXISTS (
                 SELECT 1 FROM activation_signals link JOIN parked_approvals w ON w.id = link.activation_id

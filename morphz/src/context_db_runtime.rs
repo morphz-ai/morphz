@@ -19,8 +19,7 @@ use crate::context_store::{
     ContextNodeValue, ContextStateCommitment, ContextStateHead, ContextStateMutation,
     ContextStateRecord,
 };
-use crate::memory::{MindProjectionHead, MindProjectionRecord, NewMindProjection};
-use crate::orchestrator::context::{mind_state_hash, mind_state_hash_matches, MindState};
+use crate::orchestrator::context::{mind_state_hash, MindState};
 use chrono::{DateTime, Utc};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -111,44 +110,60 @@ impl DesiredNode {
     }
 }
 
+pub(crate) async fn ensure_schema_in_transaction(
+    transaction: &mut sqlx::Transaction<'_, Sqlite>,
+) -> ContextDbResult<()> {
+    SqliteContextDb::initialize_in_transaction(transaction).await?;
+    initialize_runtime_heads_in_transaction(transaction).await?;
+    Ok(())
+}
+
 async fn initialize_runtime_heads(pool: &SqlitePool) -> ContextDbResult<()> {
     let mut transaction = pool.begin().await?;
+    initialize_runtime_heads_in_transaction(&mut transaction).await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+async fn initialize_runtime_heads_in_transaction(
+    transaction: &mut sqlx::Transaction<'_, Sqlite>,
+) -> ContextDbResult<()> {
     sqlx::query(
-        r#"CREATE TABLE IF NOT EXISTS experimental_contextdb_runtime_heads (
+        r#"CREATE TABLE IF NOT EXISTS contextdb_runtime_heads (
                context_id TEXT PRIMARY KEY,
                revision INTEGER NOT NULL CHECK(revision >= 0),
                state_hash TEXT NOT NULL,
                head_event_id TEXT,
                updated_at TEXT NOT NULL,
                FOREIGN KEY(context_id)
-                 REFERENCES experimental_contextdb_contexts(context_id)
+                 REFERENCES contextdb_contexts(context_id)
                  ON DELETE CASCADE
            )"#,
     )
-    .execute(&mut *transaction)
+    .execute(&mut **transaction)
     .await?;
     // One-time, idempotent upgrade for ContextDB files created before the
     // explicit Runtime Mind head existed. Only the small metadata Node is read;
     // the full AST never has to be reconstructed during startup migration.
     let missing_heads = sqlx::query(
         r#"SELECT context_db.context_id, meta.body_sexpr
-           FROM experimental_contextdb_contexts context_db
-           JOIN experimental_contextdb_nodes meta
+           FROM contextdb_contexts context_db
+           JOIN contextdb_nodes meta
              ON meta.context_id = context_db.context_id
             AND meta.node_id = ?
-           LEFT JOIN experimental_contextdb_runtime_heads head
+           LEFT JOIN contextdb_runtime_heads head
              ON head.context_id = context_db.context_id
            WHERE head.context_id IS NULL"#,
     )
     .bind(META_NODE_ID)
-    .fetch_all(&mut *transaction)
+    .fetch_all(&mut **transaction)
     .await?;
     for row in missing_heads {
         let context_id = row.get::<String, _>("context_id");
         let meta = decode_context_head(&row.get::<String, _>("body_sexpr"))
             .map_err(ContextDbError::Corrupt)?;
         persist_runtime_head(
-            &mut transaction,
+            transaction,
             &context_id,
             meta.revision,
             &meta.state_hash,
@@ -157,7 +172,6 @@ async fn initialize_runtime_heads(pool: &SqlitePool) -> ContextDbResult<()> {
         )
         .await?;
     }
-    transaction.commit().await?;
     Ok(())
 }
 
@@ -170,7 +184,7 @@ async fn persist_runtime_head(
     updated_at: DateTime<Utc>,
 ) -> ContextDbResult<()> {
     sqlx::query(
-        r#"INSERT INTO experimental_contextdb_runtime_heads
+        r#"INSERT INTO contextdb_runtime_heads
            (context_id, revision, state_hash, head_event_id, updated_at)
            VALUES (?, ?, ?, ?, ?)
            ON CONFLICT(context_id) DO UPDATE SET
@@ -200,6 +214,12 @@ impl ContextDbRuntimeAdapter {
         Ok(Self { db })
     }
 
+    pub(crate) fn from_pool_uninitialized(pool: SqlitePool) -> Self {
+        Self {
+            db: SqliteContextDb::from_pool_uninitialized(pool),
+        }
+    }
+
     pub(crate) async fn install_context_state_in_transaction(
         &self,
         transaction: &mut sqlx::Transaction<'_, Sqlite>,
@@ -217,7 +237,7 @@ impl ContextDbRuntimeAdapter {
             ));
         }
         let context_exists = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM experimental_contextdb_contexts WHERE context_id = ?",
+            "SELECT COUNT(*) FROM contextdb_contexts WHERE context_id = ?",
         )
         .bind(context_id)
         .fetch_one(&mut **transaction)
@@ -270,91 +290,6 @@ impl ContextDbRuntimeAdapter {
             created.into(),
         )
         .await
-    }
-
-    pub(crate) async fn install_projection_in_transaction(
-        &self,
-        transaction: &mut sqlx::Transaction<'_, Sqlite>,
-        projection: &NewMindProjection,
-        updated_at: DateTime<Utc>,
-    ) -> ContextDbResult<MindProjectionRecord> {
-        let context_exists = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM experimental_contextdb_contexts WHERE context_id = ?",
-        )
-        .bind(&projection.context_id)
-        .fetch_one(&mut **transaction)
-        .await?
-            != 0;
-        if context_exists {
-            // Match the legacy `initialize_mind_projection` contract: once a
-            // Context has an authoritative Mind, initialization is a read and
-            // cannot overwrite it with a stale caller-side default.
-            return self
-                .load_projection_in_transaction(transaction, &projection.context_id)
-                .await?
-                .ok_or_else(|| {
-                    ContextDbError::Corrupt(format!(
-                        "Runtime Context '{}' exists without an authoritative Mind",
-                        projection.context_id
-                    ))
-                });
-        }
-        let agent_id =
-            sqlx::query_scalar::<_, String>("SELECT agent_id FROM cognitive_contexts WHERE id = ?")
-                .bind(&projection.context_id)
-                .fetch_optional(&mut **transaction)
-                .await?
-                .ok_or_else(|| {
-                    ContextDbError::NotFound(format!("Runtime Context '{}'", projection.context_id))
-                })?;
-        let created = self
-            .db
-            .create_context_in_transaction(
-                transaction,
-                CreateContextRequest {
-                    context_id: projection.context_id.clone(),
-                    // Runtime does not yet expose a first-class tenant ID.
-                    // Agent ownership is the narrowest durable isolation
-                    // boundary available at this adapter layer.
-                    tenant_id: agent_id.clone(),
-                    agent_id,
-                    authority: runtime_authority(),
-                    root: ContextNodeDraft {
-                        node_id: ROOT_NODE_ID.to_string(),
-                        parent_id: None,
-                        order_key: 0,
-                        owner_domain: AuthorityDomain::RuntimeControl,
-                        body_sexpr: ROOT_BODY.to_string(),
-                    },
-                },
-            )
-            .await?;
-        let state = validate_new_projection(projection)?;
-        self.sync_projection_against_snapshot(
-            transaction,
-            projection,
-            updated_at,
-            state,
-            created.into(),
-        )
-        .await
-    }
-
-    pub(crate) async fn sync_projection_in_transaction(
-        &self,
-        transaction: &mut sqlx::Transaction<'_, Sqlite>,
-        projection: &NewMindProjection,
-        updated_at: DateTime<Utc>,
-    ) -> ContextDbResult<MindProjectionRecord> {
-        let state = validate_new_projection(projection)?;
-        let snapshot = self
-            .load_runtime_snapshot_in_transaction(transaction, &projection.context_id)
-            .await?
-            .ok_or_else(|| {
-                ContextDbError::NotFound(format!("Context '{}'", projection.context_id))
-            })?;
-        self.sync_projection_against_snapshot(transaction, projection, updated_at, state, snapshot)
-            .await
     }
 
     /// Applies the domain-emitted Context Mutation plan without reconstructing
@@ -498,34 +433,29 @@ impl ContextDbRuntimeAdapter {
         })
     }
 
-    async fn sync_projection_against_snapshot(
+    pub(crate) async fn sync_context_state_in_transaction(
         &self,
         transaction: &mut sqlx::Transaction<'_, Sqlite>,
-        projection: &NewMindProjection,
+        context_id: &str,
+        state: &MindState,
+        commitment: &ContextStateCommitment,
+        head_event_id: Option<&str>,
         updated_at: DateTime<Utc>,
-        state: MindState,
-        snapshot: RuntimeContextSnapshot,
-    ) -> ContextDbResult<MindProjectionRecord> {
-        let commitment = context_state_commitment(&state).map_err(ContextDbError::Invalid)?;
-        let committed = self
-            .sync_context_state_against_snapshot(
-                transaction,
-                &projection.context_id,
-                &state,
-                &commitment,
-                projection.head_event_id.as_deref(),
-                updated_at,
-                snapshot,
-            )
-            .await?;
-        Ok(MindProjectionRecord {
-            context_id: committed.context_id,
-            revision: committed.revision,
-            state: serde_json::to_value(committed.state)?,
-            state_hash: committed.state_hash,
-            head_event_id: committed.head_event_id,
-            updated_at: committed.updated_at,
-        })
+    ) -> ContextDbResult<ContextStateRecord> {
+        let snapshot = self
+            .load_runtime_snapshot_in_transaction(transaction, context_id)
+            .await?
+            .ok_or_else(|| ContextDbError::NotFound(format!("Context '{context_id}'")))?;
+        self.sync_context_state_against_snapshot(
+            transaction,
+            context_id,
+            state,
+            commitment,
+            head_event_id,
+            updated_at,
+            snapshot,
+        )
+        .await
     }
 
     // These fields form one fenced snapshot/AST synchronization boundary;
@@ -632,17 +562,6 @@ impl ContextDbRuntimeAdapter {
         })
     }
 
-    pub(crate) async fn load_projection_in_transaction(
-        &self,
-        transaction: &mut sqlx::Transaction<'_, Sqlite>,
-        context_id: &str,
-    ) -> ContextDbResult<Option<MindProjectionRecord>> {
-        self.load_runtime_snapshot_in_transaction(transaction, context_id)
-            .await?
-            .map(|snapshot| decode_projection(&snapshot))
-            .transpose()
-    }
-
     pub(crate) async fn load_context_state_in_transaction(
         &self,
         transaction: &mut sqlx::Transaction<'_, Sqlite>,
@@ -669,46 +588,6 @@ impl ContextDbRuntimeAdapter {
             .transpose()
     }
 
-    pub(crate) async fn load_projection_heads_in_transaction(
-        &self,
-        transaction: &mut sqlx::Transaction<'_, Sqlite>,
-        context_ids: &[String],
-    ) -> ContextDbResult<Vec<MindProjectionHead>> {
-        if context_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let rows = sqlx::query(
-            r#"SELECT context_id, revision, updated_at
-               FROM experimental_contextdb_runtime_heads
-               WHERE context_id IN (SELECT value FROM json_each(?))"#,
-        )
-        .bind(serde_json::to_string(context_ids)?)
-        .fetch_all(&mut **transaction)
-        .await?;
-        let mut heads = rows
-            .into_iter()
-            .map(|row| {
-                let context_id = row.get::<String, _>("context_id");
-                Ok(MindProjectionHead {
-                    context_id,
-                    revision: u64::try_from(row.get::<i64, _>("revision")).map_err(|_| {
-                        ContextDbError::Corrupt("invalid Runtime Mind revision".to_string())
-                    })?,
-                    updated_at: DateTime::parse_from_rfc3339(&row.get::<String, _>("updated_at"))
-                        .map_err(|error| ContextDbError::Corrupt(error.to_string()))?
-                        .with_timezone(&Utc),
-                })
-            })
-            .collect::<ContextDbResult<Vec<_>>>()?;
-        heads.sort_by(|left, right| {
-            right
-                .updated_at
-                .cmp(&left.updated_at)
-                .then_with(|| left.context_id.cmp(&right.context_id))
-        });
-        Ok(heads)
-    }
-
     pub(crate) async fn load_context_state_heads_in_transaction(
         &self,
         transaction: &mut sqlx::Transaction<'_, Sqlite>,
@@ -719,7 +598,7 @@ impl ContextDbRuntimeAdapter {
         }
         let rows = sqlx::query(
             r#"SELECT context_id, revision, state_hash, head_event_id, updated_at
-               FROM experimental_contextdb_runtime_heads
+               FROM contextdb_runtime_heads
                WHERE context_id IN (SELECT value FROM json_each(?))"#,
         )
         .bind(serde_json::to_string(context_ids)?)
@@ -750,6 +629,298 @@ impl ContextDbRuntimeAdapter {
         Ok(heads)
     }
 
+    pub(crate) async fn load_context_ids_page_in_transaction(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Sqlite>,
+        after_context_id: Option<&str>,
+        limit: usize,
+    ) -> ContextDbResult<Vec<String>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = i64::try_from(limit).map_err(|_| {
+            ContextDbError::Invalid("Context page limit exceeds SQLite INTEGER".to_string())
+        })?;
+        let rows = if let Some(after_context_id) = after_context_id {
+            sqlx::query_scalar::<_, String>(
+                "SELECT context_id FROM contextdb_contexts WHERE context_id > ? ORDER BY context_id ASC LIMIT ?",
+            )
+            .bind(after_context_id)
+            .bind(limit)
+            .fetch_all(&mut **transaction)
+            .await?
+        } else {
+            sqlx::query_scalar::<_, String>(
+                "SELECT context_id FROM contextdb_contexts ORDER BY context_id ASC LIMIT ?",
+            )
+            .bind(limit)
+            .fetch_all(&mut **transaction)
+            .await?
+        };
+        Ok(rows)
+    }
+
+    pub(crate) async fn load_retired_event_ids_page_for_context_in_transaction(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Sqlite>,
+        context_id: &str,
+        after_cursor: Option<(i64, &str)>,
+        limit: usize,
+    ) -> ContextDbResult<Vec<(i64, String, String)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = i64::try_from(limit).map_err(|_| {
+            ContextDbError::Invalid("Retired event page limit exceeds SQLite INTEGER".to_string())
+        })?;
+        let rows = if let Some((after_order_key, after_node_id)) = after_cursor {
+            sqlx::query_as::<_, (i64, String, String)>(
+                r#"SELECT order_key, node_id, body_sexpr
+                   FROM contextdb_nodes
+                   WHERE context_id = ? AND parent_id = ?
+                     AND (order_key, node_id) > (?, ?)
+                   ORDER BY order_key ASC, node_id ASC
+                   LIMIT ?"#,
+            )
+            .bind(context_id)
+            .bind(RETIRED_NODE_ID)
+            .bind(after_order_key)
+            .bind(after_node_id)
+            .bind(limit)
+            .fetch_all(&mut **transaction)
+            .await?
+        } else {
+            sqlx::query_as::<_, (i64, String, String)>(
+                r#"SELECT order_key, node_id, body_sexpr
+                   FROM contextdb_nodes
+                   WHERE context_id = ? AND parent_id = ?
+                   ORDER BY order_key ASC, node_id ASC
+                   LIMIT ?"#,
+            )
+            .bind(context_id)
+            .bind(RETIRED_NODE_ID)
+            .bind(limit)
+            .fetch_all(&mut **transaction)
+            .await?
+        };
+        rows.into_iter()
+            .map(|(order_key, node_id, body_sexpr)| {
+                Ok((order_key, node_id, decode_retired_event_id(&body_sexpr)?))
+            })
+            .collect()
+    }
+
+    pub(crate) async fn is_event_retired_in_transaction(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Sqlite>,
+        context_id: &str,
+        event_id: &str,
+    ) -> ContextDbResult<bool> {
+        let node_id = runtime_node_id(ContextCollection::Retired, event_id)?;
+        let exists = sqlx::query_scalar::<_, i64>(
+            "SELECT EXISTS(SELECT 1 FROM contextdb_nodes WHERE context_id = ? AND node_id = ? AND parent_id = ?)",
+        )
+        .bind(context_id)
+        .bind(&node_id)
+        .bind(RETIRED_NODE_ID)
+        .fetch_one(&mut **transaction)
+        .await?;
+        Ok(exists != 0)
+    }
+
+    pub(crate) async fn load_retiring_entry_in_transaction(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Sqlite>,
+        context_id: &str,
+        frame_id: &str,
+    ) -> ContextDbResult<Option<crate::context_state::FrameRetirement>> {
+        let node_id = runtime_node_id(ContextCollection::Retiring, frame_id)?;
+        let body_sexpr: Option<String> = sqlx::query_scalar(
+            "SELECT body_sexpr FROM contextdb_nodes WHERE context_id = ? AND node_id = ? AND parent_id = ?",
+        )
+        .bind(context_id)
+        .bind(&node_id)
+        .bind(RETIRING_NODE_ID)
+        .fetch_optional(&mut **transaction)
+        .await?;
+        body_sexpr
+            .map(
+                |body| match decode_context_value(&body, ContextCollection::Retiring) {
+                    Ok(ContextNodeValue::Retiring(entry)) => Ok(entry),
+                    Ok(_) => Err(ContextDbError::Corrupt(
+                        "Retiring collection decoded another value".to_string(),
+                    )),
+                    Err(err) => Err(ContextDbError::Corrupt(err)),
+                },
+            )
+            .transpose()
+    }
+
+    async fn load_collection_nodes_byte_bounded_page_in_transaction(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Sqlite>,
+        context_id: &str,
+        parent_id: &str,
+        after_cursor: Option<(i64, &str)>,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> ContextDbResult<Vec<(i64, String, String)>> {
+        if max_rows == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = i64::try_from(max_rows).map_err(|_| {
+            ContextDbError::Invalid("Collection page limit exceeds SQLite INTEGER".to_string())
+        })?;
+        let sizes = if let Some((after_order_key, after_node_id)) = after_cursor {
+            sqlx::query_as::<_, (i64, String, i64)>(
+                r#"SELECT order_key, node_id, COALESCE(octet_length(body_sexpr), 0)
+                   FROM contextdb_nodes
+                   WHERE context_id = ? AND parent_id = ?
+                     AND (order_key, node_id) > (?, ?)
+                   ORDER BY order_key ASC, node_id ASC
+                   LIMIT ?"#,
+            )
+            .bind(context_id)
+            .bind(parent_id)
+            .bind(after_order_key)
+            .bind(after_node_id)
+            .bind(limit)
+            .fetch_all(&mut **transaction)
+            .await?
+        } else {
+            sqlx::query_as::<_, (i64, String, i64)>(
+                r#"SELECT order_key, node_id, COALESCE(octet_length(body_sexpr), 0)
+                   FROM contextdb_nodes
+                   WHERE context_id = ? AND parent_id = ?
+                   ORDER BY order_key ASC, node_id ASC
+                   LIMIT ?"#,
+            )
+            .bind(context_id)
+            .bind(parent_id)
+            .bind(limit)
+            .fetch_all(&mut **transaction)
+            .await?
+        };
+        if sizes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut total_bytes: usize = 0;
+        let mut cutoff: Option<(i64, String)> = None;
+        for (order_key, node_id, byte_len) in sizes {
+            let entry_bytes = usize::try_from(byte_len.max(0)).unwrap_or(usize::MAX);
+            if entry_bytes > crate::context_db::MAX_TRANSACTION_BODY_BYTES {
+                return Err(ContextDbError::Precondition(format!(
+                    "Context '{context_id}' Node '{node_id}' exceeds the single-Node read budget"
+                )));
+            }
+            if cutoff.is_some() && total_bytes.saturating_add(entry_bytes) > max_bytes {
+                break;
+            }
+            total_bytes = total_bytes.saturating_add(entry_bytes);
+            cutoff = Some((order_key, node_id));
+        }
+        let (cut_order_key, cut_node_id) = cutoff.expect("non-empty sizes yields cutoff");
+        let rows = if let Some((after_order_key, after_node_id)) = after_cursor {
+            sqlx::query_as::<_, (i64, String, String)>(
+                r#"SELECT order_key, node_id, body_sexpr
+                   FROM contextdb_nodes
+                   WHERE context_id = ? AND parent_id = ?
+                     AND (order_key, node_id) > (?, ?)
+                     AND (order_key, node_id) <= (?, ?)
+                   ORDER BY order_key ASC, node_id ASC"#,
+            )
+            .bind(context_id)
+            .bind(parent_id)
+            .bind(after_order_key)
+            .bind(after_node_id)
+            .bind(cut_order_key)
+            .bind(&cut_node_id)
+            .fetch_all(&mut **transaction)
+            .await?
+        } else {
+            sqlx::query_as::<_, (i64, String, String)>(
+                r#"SELECT order_key, node_id, body_sexpr
+                   FROM contextdb_nodes
+                   WHERE context_id = ? AND parent_id = ?
+                     AND (order_key, node_id) <= (?, ?)
+                   ORDER BY order_key ASC, node_id ASC"#,
+            )
+            .bind(context_id)
+            .bind(parent_id)
+            .bind(cut_order_key)
+            .bind(&cut_node_id)
+            .fetch_all(&mut **transaction)
+            .await?
+        };
+        Ok(rows)
+    }
+
+    pub(crate) async fn load_frame_nodes_byte_bounded_page_in_transaction(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Sqlite>,
+        context_id: &str,
+        after_cursor: Option<(i64, &str)>,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> ContextDbResult<Vec<(i64, String, crate::orchestrator::context::ContextFrame)>> {
+        let rows = self
+            .load_collection_nodes_byte_bounded_page_in_transaction(
+                transaction,
+                context_id,
+                FRAMES_NODE_ID,
+                after_cursor,
+                max_rows,
+                max_bytes,
+            )
+            .await?;
+        rows.into_iter()
+            .map(|(order_key, node_id, body_sexpr)| {
+                let ContextNodeValue::Frame(frame) =
+                    decode_context_value(&body_sexpr, ContextCollection::Frame)
+                        .map_err(ContextDbError::Corrupt)?
+                else {
+                    return Err(ContextDbError::Corrupt(
+                        "Frame collection decoded another value".to_string(),
+                    ));
+                };
+                Ok((order_key, node_id, frame))
+            })
+            .collect()
+    }
+
+    pub(crate) async fn load_relations_byte_bounded_page_in_transaction(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Sqlite>,
+        context_id: &str,
+        after_cursor: Option<(i64, &str)>,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> ContextDbResult<Vec<(i64, String, crate::orchestrator::context::ContextRelation)>> {
+        let rows = self
+            .load_collection_nodes_byte_bounded_page_in_transaction(
+                transaction,
+                context_id,
+                RELATIONS_NODE_ID,
+                after_cursor,
+                max_rows,
+                max_bytes,
+            )
+            .await?;
+        rows.into_iter()
+            .map(|(order_key, node_id, body_sexpr)| {
+                let ContextNodeValue::Relation(relation) =
+                    decode_context_value(&body_sexpr, ContextCollection::Relation)
+                        .map_err(ContextDbError::Corrupt)?
+                else {
+                    return Err(ContextDbError::Corrupt(
+                        "Relation collection decoded another value".to_string(),
+                    ));
+                };
+                Ok((order_key, node_id, relation))
+            })
+            .collect()
+    }
+
     /// Loads the structural Runtime view in one SQL statement without
     /// materializing the public full canonical S-expression. Runtime decoding
     /// already parses every managed leaf and verifies the exact Mind hash, so
@@ -759,80 +930,8 @@ impl ContextDbRuntimeAdapter {
         transaction: &mut sqlx::Transaction<'_, Sqlite>,
         context_id: &str,
     ) -> ContextDbResult<Option<RuntimeContextSnapshot>> {
-        let rows = sqlx::query(
-            r#"SELECT context.context_id, context.revision AS context_revision,
-                      context.root_node_id, context.root_hash,
-                      node.node_id, node.parent_id, node.order_key,
-                      node.owner_domain, node.node_revision, node.body_sexpr,
-                      node.content_hash, node.subtree_hash
-               FROM experimental_contextdb_contexts context
-               LEFT JOIN experimental_contextdb_nodes node
-                 ON node.context_id = context.context_id
-               WHERE context.context_id = ?
-               ORDER BY node.parent_id, node.order_key, node.node_id"#,
-        )
-        .bind(context_id)
-        .fetch_all(&mut **transaction)
-        .await?;
-        let Some(first) = rows.first() else {
-            return Ok(None);
-        };
-        if first.get::<Option<String>, _>("node_id").is_none() {
-            return Err(ContextDbError::Corrupt(format!(
-                "Context '{context_id}' contains no root Node"
-            )));
-        }
-        let snapshot_context_id = first.get("context_id");
-        let snapshot_revision = u64::try_from(first.get::<i64, _>("context_revision"))
-            .map_err(|_| ContextDbError::Corrupt("invalid ContextDB revision".to_string()))?;
-        let snapshot_root_node_id = first.get("root_node_id");
-        let snapshot_root_hash = first.get("root_hash");
-        let mut nodes = Vec::with_capacity(rows.len());
-        for row in rows {
-            nodes.push(ContextNodeRecord {
-                node_id: row
-                    .get::<Option<String>, _>("node_id")
-                    .ok_or_else(|| ContextDbError::Corrupt("missing Node identity".to_string()))?,
-                parent_id: row.get("parent_id"),
-                order_key: row
-                    .get::<Option<i64>, _>("order_key")
-                    .ok_or_else(|| ContextDbError::Corrupt("missing Node order".to_string()))?,
-                owner_domain: AuthorityDomain::from_storage(
-                    &row.get::<Option<String>, _>("owner_domain")
-                        .ok_or_else(|| {
-                            ContextDbError::Corrupt("missing Node authority domain".to_string())
-                        })?,
-                )?,
-                node_revision: u64::try_from(
-                    row.get::<Option<i64>, _>("node_revision").ok_or_else(|| {
-                        ContextDbError::Corrupt("missing Node revision".to_string())
-                    })?,
-                )
-                .map_err(|_| ContextDbError::Corrupt("invalid Node revision".to_string()))?,
-                body_sexpr: row.get::<Option<String>, _>("body_sexpr").ok_or_else(|| {
-                    ContextDbError::Corrupt("missing Node S-expression".to_string())
-                })?,
-                content_hash: row
-                    .get::<Option<String>, _>("content_hash")
-                    .ok_or_else(|| {
-                        ContextDbError::Corrupt("missing Node content hash".to_string())
-                    })?,
-                subtree_hash: row
-                    .get::<Option<String>, _>("subtree_hash")
-                    .ok_or_else(|| {
-                        ContextDbError::Corrupt("missing Node subtree hash".to_string())
-                    })?,
-            });
-        }
-        let snapshot = RuntimeContextSnapshot {
-            context_id: snapshot_context_id,
-            revision: snapshot_revision,
-            root_node_id: snapshot_root_node_id,
-            root_hash: snapshot_root_hash,
-            nodes,
-        };
-        validate_runtime_snapshot(&snapshot)?;
-        Ok(Some(snapshot))
+        load_runtime_snapshot_from_tables_in_transaction(transaction, "contextdb_", context_id)
+            .await
     }
 
     async fn load_runtime_mutation_basis(
@@ -841,7 +940,7 @@ impl ContextDbRuntimeAdapter {
         plan: &ContextMutationPlan,
     ) -> ContextDbResult<RuntimeMutationBasis> {
         let context_revision = sqlx::query_scalar::<_, i64>(
-            "SELECT revision FROM experimental_contextdb_contexts WHERE context_id = ?",
+            "SELECT revision FROM contextdb_contexts WHERE context_id = ?",
         )
         .bind(&plan.context_id)
         .fetch_optional(&mut **transaction)
@@ -912,7 +1011,7 @@ impl ContextDbRuntimeAdapter {
                                   OR parent_id IN (SELECT value FROM json_each(?))
                            THEN content_hash ELSE NULL END AS content_hash,
                       subtree_hash
-               FROM experimental_contextdb_nodes
+               FROM contextdb_nodes
                WHERE context_id = ?
                  AND (node_id IN (SELECT value FROM json_each(?))
                       OR parent_id = ?
@@ -1877,52 +1976,10 @@ pub(crate) fn desired_nodes(
 
 /// Materializes the exact Runtime AST used by every ContextDB backend.
 ///
-/// PostgreSQL migration/initialization and SQLite creation must not each
-/// invent their own schema tree or Merkle calculation.  This pure constructor
-/// is the shared compatibility boundary: if it decodes back to a projection,
-/// that projection is byte-for-byte equivalent to the supplied Mind record.
-pub(crate) fn materialize_runtime_snapshot(
-    context_id: &str,
-    projection: &NewMindProjection,
-    updated_at: DateTime<Utc>,
-) -> ContextDbResult<RuntimeContextSnapshot> {
-    if context_id != projection.context_id {
-        return Err(ContextDbError::Precondition(format!(
-            "Runtime Context identity '{context_id}' differs from projection identity '{}'",
-            projection.context_id
-        )));
-    }
-    let state = validate_new_projection(projection)?;
-    let commitment = context_state_commitment(&state).map_err(ContextDbError::Invalid)?;
-    let snapshot = materialize_context_state_snapshot(
-        context_id,
-        &state,
-        &commitment,
-        projection.head_event_id.as_deref(),
-        updated_at,
-    )?;
-    let reconstructed = decode_projection(&snapshot)?;
-    let expected = MindProjectionRecord {
-        context_id: projection.context_id.clone(),
-        revision: projection.revision,
-        state: projection.state.clone(),
-        state_hash: projection.state_hash.clone(),
-        head_event_id: projection.head_event_id.clone(),
-        updated_at,
-    };
-    if reconstructed != expected {
-        return Err(ContextDbError::Corrupt(format!(
-            "materialized Runtime Context '{context_id}' did not reproduce its exact legacy Mind Projection"
-        )));
-    }
-    Ok(snapshot)
-}
-
 /// Materializes the exact native ContextStore AST used by every backend.
 ///
 /// Initialization, migration verification and explicit broad replacement all
-/// share this constructor. The authoritative typed state never serializes
-/// through `NewMindProjection` on these native paths.
+/// share this constructor.
 pub(crate) fn materialize_context_state_snapshot(
     context_id: &str,
     state: &MindState,
@@ -2558,7 +2615,7 @@ fn verify_runtime_node_hash(
     // exact stored bytes is sufficient for the content/Merkle commitment;
     // parsing and serializing every body here would duplicate the typed
     // decoder immediately below. Fixed schema bodies are checked exactly and
-    // every record body is still parsed once by `decode_projection`.
+    // every record body is still parsed once by `decode_context_state`.
     let content_hash = format!("{:x}", Sha256::digest(node.body_sexpr.as_bytes()));
     if content_hash != node.content_hash {
         return Err(ContextDbError::Corrupt(format!(
@@ -2581,18 +2638,104 @@ fn verify_runtime_node_hash(
     Ok(calculated)
 }
 
-pub(crate) fn decode_projection(
-    snapshot: &RuntimeContextSnapshot,
-) -> ContextDbResult<MindProjectionRecord> {
-    let record = decode_context_state(snapshot)?;
-    Ok(MindProjectionRecord {
-        context_id: record.context_id,
-        revision: record.revision,
-        state: serde_json::to_value(record.state)?,
-        state_hash: record.state_hash,
-        head_event_id: record.head_event_id,
-        updated_at: record.updated_at,
-    })
+pub(crate) fn decode_retired_event_id(body_sexpr: &str) -> ContextDbResult<String> {
+    let ContextNodeValue::Retired(event_id) =
+        decode_context_value(body_sexpr, ContextCollection::Retired)
+            .map_err(ContextDbError::Corrupt)?
+    else {
+        return Err(ContextDbError::Corrupt(
+            "Retired collection decoded another value".to_string(),
+        ));
+    };
+    Ok(event_id)
+}
+
+async fn load_runtime_snapshot_from_tables_in_transaction(
+    transaction: &mut sqlx::Transaction<'_, Sqlite>,
+    table_prefix: &str,
+    context_id: &str,
+) -> ContextDbResult<Option<RuntimeContextSnapshot>> {
+    let (contexts_table, nodes_table) = match table_prefix {
+        "contextdb_" => ("contextdb_contexts", "contextdb_nodes"),
+        "experimental_contextdb_" => (
+            "experimental_contextdb_contexts",
+            "experimental_contextdb_nodes",
+        ),
+        other => {
+            return Err(ContextDbError::Invalid(format!(
+                "unsupported ContextDB table prefix '{other}'"
+            )));
+        }
+    };
+    let rows = sqlx::query(&format!(
+        r#"SELECT context.context_id, context.revision AS context_revision,
+                  context.root_node_id, context.root_hash,
+                  node.node_id, node.parent_id, node.order_key,
+                  node.owner_domain, node.node_revision, node.body_sexpr,
+                  node.content_hash, node.subtree_hash
+           FROM {contexts_table} context
+           LEFT JOIN {nodes_table} node
+             ON node.context_id = context.context_id
+           WHERE context.context_id = ?
+           ORDER BY node.parent_id, node.order_key, node.node_id"#
+    ))
+    .bind(context_id)
+    .fetch_all(&mut **transaction)
+    .await?;
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
+    if first.get::<Option<String>, _>("node_id").is_none() {
+        return Err(ContextDbError::Corrupt(format!(
+            "Context '{context_id}' contains no root Node"
+        )));
+    }
+    let snapshot_context_id = first.get("context_id");
+    let snapshot_revision = u64::try_from(first.get::<i64, _>("context_revision"))
+        .map_err(|_| ContextDbError::Corrupt("invalid ContextDB revision".to_string()))?;
+    let snapshot_root_node_id = first.get("root_node_id");
+    let snapshot_root_hash = first.get("root_hash");
+    let mut nodes = Vec::with_capacity(rows.len());
+    for row in rows {
+        nodes.push(ContextNodeRecord {
+            node_id: row
+                .get::<Option<String>, _>("node_id")
+                .ok_or_else(|| ContextDbError::Corrupt("missing Node identity".to_string()))?,
+            parent_id: row.get("parent_id"),
+            order_key: row
+                .get::<Option<i64>, _>("order_key")
+                .ok_or_else(|| ContextDbError::Corrupt("missing Node order".to_string()))?,
+            owner_domain: AuthorityDomain::from_storage(
+                &row.get::<Option<String>, _>("owner_domain")
+                    .ok_or_else(|| {
+                        ContextDbError::Corrupt("missing Node authority domain".to_string())
+                    })?,
+            )?,
+            node_revision: u64::try_from(
+                row.get::<Option<i64>, _>("node_revision")
+                    .ok_or_else(|| ContextDbError::Corrupt("missing Node revision".to_string()))?,
+            )
+            .map_err(|_| ContextDbError::Corrupt("invalid Node revision".to_string()))?,
+            body_sexpr: row
+                .get::<Option<String>, _>("body_sexpr")
+                .ok_or_else(|| ContextDbError::Corrupt("missing Node S-expression".to_string()))?,
+            content_hash: row
+                .get::<Option<String>, _>("content_hash")
+                .ok_or_else(|| ContextDbError::Corrupt("missing Node content hash".to_string()))?,
+            subtree_hash: row
+                .get::<Option<String>, _>("subtree_hash")
+                .ok_or_else(|| ContextDbError::Corrupt("missing Node subtree hash".to_string()))?,
+        });
+    }
+    let snapshot = RuntimeContextSnapshot {
+        context_id: snapshot_context_id,
+        revision: snapshot_revision,
+        root_node_id: snapshot_root_node_id,
+        root_hash: snapshot_root_hash,
+        nodes,
+    };
+    validate_runtime_snapshot(&snapshot)?;
+    Ok(Some(snapshot))
 }
 
 /// Decodes the authoritative Runtime AST directly into the typed Context
@@ -2771,63 +2914,6 @@ fn canonical_mind_state_hash(state: &MindState) -> ContextDbResult<String> {
     mind_state_hash(state).map_err(ContextDbError::Invalid)
 }
 
-/// Converts a valid historical Mind Projection into the one canonical hash
-/// schema written by ContextDB.
-///
-/// Legacy Projection readers deliberately accept several historical hash
-/// views because serde-defaulted fields changed the serialized fence without
-/// changing the Mind. ContextDB must not carry that compatibility matrix into
-/// its authoritative hot path: explicit migration validates the recorded
-/// historical fence once, materializes all defaults, and writes the current
-/// canonical hash.
-pub(crate) fn canonicalize_legacy_projection(
-    projection: &NewMindProjection,
-) -> ContextDbResult<NewMindProjection> {
-    let state: MindState = serde_json::from_value(projection.state.clone())?;
-    if state.version != projection.revision {
-        return Err(ContextDbError::Precondition(format!(
-            "Mind state version {} does not match projection revision {}",
-            state.version, projection.revision
-        )));
-    }
-    let recorded_hash_matches =
-        mind_state_hash_matches(&state, &projection.state_hash).map_err(ContextDbError::Invalid)?;
-    if !recorded_hash_matches {
-        return Err(ContextDbError::Precondition(format!(
-            "Mind state does not match supplied historical projection hash '{}'",
-            projection.state_hash
-        )));
-    }
-    Ok(NewMindProjection {
-        context_id: projection.context_id.clone(),
-        revision: projection.revision,
-        state: serde_json::to_value(&state)?,
-        state_hash: canonical_mind_state_hash(&state)?,
-        head_event_id: projection.head_event_id.clone(),
-        recall_documents: projection.recall_documents.clone(),
-    })
-}
-
-pub(crate) fn validate_new_projection(
-    projection: &NewMindProjection,
-) -> ContextDbResult<MindState> {
-    let state: MindState = serde_json::from_value(projection.state.clone())?;
-    let calculated_hash = canonical_mind_state_hash(&state)?;
-    if calculated_hash != projection.state_hash {
-        return Err(ContextDbError::Precondition(format!(
-            "Mind state hash '{}' does not match supplied projection hash '{}'",
-            calculated_hash, projection.state_hash
-        )));
-    }
-    if state.version != projection.revision {
-        return Err(ContextDbError::Precondition(format!(
-            "Mind state version {} does not match projection revision {}",
-            state.version, projection.revision
-        )));
-    }
-    Ok(state)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2936,34 +3022,39 @@ mod tests {
             .all(|node| !node.body_sexpr.contains("morphz-record")));
     }
 
-    fn projection(state: &MindState, event_id: &str) -> NewMindProjection {
-        NewMindProjection {
-            context_id: "context-a".to_string(),
-            revision: state.version,
-            state: serde_json::to_value(state).unwrap(),
-            state_hash: mind_state_hash(state).unwrap(),
-            head_event_id: Some(event_id.to_string()),
-            recall_documents: Vec::new(),
-        }
+    fn materialize_snapshot_for_test(
+        state: &MindState,
+        event_id: &str,
+        updated_at: DateTime<Utc>,
+    ) -> RuntimeContextSnapshot {
+        let commitment = context_state_commitment(state).unwrap();
+        materialize_context_state_snapshot(
+            "context-a",
+            state,
+            &commitment,
+            Some(event_id),
+            updated_at,
+        )
+        .unwrap()
     }
 
     #[test]
     fn materialized_runtime_tree_round_trips_and_verifies_every_merkle_hash() {
         let state = sample_state();
-        let projection = projection(&state, "event-seven");
+        let state_hash = mind_state_hash(&state).unwrap();
         let updated_at = DateTime::parse_from_rfc3339("2026-09-01T00:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        let snapshot = materialize_runtime_snapshot("context-a", &projection, updated_at).unwrap();
+        let snapshot = materialize_snapshot_for_test(&state, "event-seven", updated_at);
 
         validate_runtime_snapshot(&snapshot).unwrap();
         assert_eq!(
-            decode_projection(&snapshot).unwrap(),
-            MindProjectionRecord {
+            decode_context_state(&snapshot).unwrap(),
+            ContextStateRecord {
                 context_id: "context-a".to_string(),
                 revision: 7,
-                state: projection.state,
-                state_hash: projection.state_hash,
+                state,
+                state_hash,
                 head_event_id: Some("event-seven".to_string()),
                 updated_at,
             }
@@ -2985,19 +3076,18 @@ mod tests {
     #[test]
     fn direct_full_state_commitment_matches_materialized_runtime_tree() {
         let state = sample_state();
-        let projection = projection(&state, "event-seven");
+        let state_hash = mind_state_hash(&state).unwrap();
         let updated_at = DateTime::parse_from_rfc3339("2026-09-01T00:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        let materialized =
-            materialize_runtime_snapshot("context-a", &projection, updated_at).unwrap();
+        let materialized = materialize_snapshot_for_test(&state, "event-seven", updated_at);
         let commitment = context_state_commitment(&state).unwrap();
         let direct = expected_runtime_root_hash_from_commitment(
             &commitment,
             ProjectionMeta {
-                revision: projection.revision,
-                state_hash: projection.state_hash.clone(),
-                head_event_id: projection.head_event_id.clone(),
+                revision: state.version,
+                state_hash: state_hash.clone(),
+                head_event_id: Some("event-seven".to_string()),
                 updated_at,
             },
         )
@@ -3005,9 +3095,9 @@ mod tests {
         let independently_materialized = expected_runtime_root_hash_from_state_materialized(
             &state,
             ProjectionMeta {
-                revision: projection.revision,
-                state_hash: projection.state_hash.clone(),
-                head_event_id: projection.head_event_id.clone(),
+                revision: state.version,
+                state_hash,
+                head_event_id: Some("event-seven".to_string()),
                 updated_at,
             },
         )
@@ -3020,12 +3110,10 @@ mod tests {
     #[test]
     fn bounded_native_patch_matches_full_next_state_materialization() {
         let current = sample_state();
-        let current_projection = projection(&current, "event-seven");
         let current_time = DateTime::parse_from_rfc3339("2026-09-01T00:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        let snapshot =
-            materialize_runtime_snapshot("context-a", &current_projection, current_time).unwrap();
+        let snapshot = materialize_snapshot_for_test(&current, "event-seven", current_time);
 
         let mut next = current.clone();
         next.version = 8;
@@ -3035,7 +3123,7 @@ mod tests {
         next.frames.swap(0, 1);
         next.protected.remove("frame-a");
         next.mutation_clocks.frame_order_version = 8;
-        let next_projection = projection(&next, "event-eight");
+        let next_hash = mind_state_hash(&next).unwrap();
         let next_time = DateTime::parse_from_rfc3339("2026-09-01T00:00:01Z")
             .unwrap()
             .with_timezone(&Utc);
@@ -3043,7 +3131,7 @@ mod tests {
             &next,
             ProjectionMeta {
                 revision: 8,
-                state_hash: next_projection.state_hash.clone(),
+                state_hash: next_hash.clone(),
                 head_event_id: Some("event-eight".to_string()),
                 updated_at: next_time,
             },
@@ -3053,10 +3141,9 @@ mod tests {
         let basis = mutation_basis_from_snapshot_for_test(&snapshot);
         let patch = apply_runtime_operations_to_basis("context-a", &basis, &operations).unwrap();
 
-        let expected =
-            materialize_runtime_snapshot("context-a", &next_projection, next_time).unwrap();
+        let expected = materialize_snapshot_for_test(&next, "event-eight", next_time);
         assert_eq!(patch.root_hash, expected.root_hash);
-        assert_eq!(patch.state_hash, next_projection.state_hash);
+        assert_eq!(patch.state_hash, next_hash);
 
         let mut patched = snapshot
             .nodes
@@ -3084,10 +3171,7 @@ mod tests {
             nodes: patched_nodes,
         };
         validate_runtime_snapshot(&patched_snapshot).unwrap();
-        assert_eq!(
-            decode_projection(&patched_snapshot).unwrap().state,
-            next_projection.state
-        );
+        assert_eq!(decode_context_state(&patched_snapshot).unwrap().state, next);
     }
 
     fn mutation_basis_from_snapshot_for_test(
@@ -3111,19 +3195,17 @@ mod tests {
     #[test]
     fn bounded_patch_uses_sibling_hash_without_loading_sibling_payload() {
         let current = sample_state();
-        let current_projection = projection(&current, "event-seven");
         let current_time = DateTime::parse_from_rfc3339("2026-09-01T00:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        let snapshot =
-            materialize_runtime_snapshot("context-a", &current_projection, current_time).unwrap();
+        let snapshot = materialize_snapshot_for_test(&current, "event-seven", current_time);
 
         let mut next = current.clone();
         next.version = 8;
         next.frames[0].body = "(fact revised)".to_string();
         next.frames[0].revision += 1;
         next.frames[0].updated_version = 8;
-        let next_projection = projection(&next, "event-eight");
+        let next_hash = mind_state_hash(&next).unwrap();
         let next_time = DateTime::parse_from_rfc3339("2026-09-01T00:00:01Z")
             .unwrap()
             .with_timezone(&Utc);
@@ -3131,7 +3213,7 @@ mod tests {
             &next,
             ProjectionMeta {
                 revision: 8,
-                state_hash: next_projection.state_hash.clone(),
+                state_hash: next_hash,
                 head_event_id: Some("event-eight".to_string()),
                 updated_at: next_time,
             },
@@ -3146,8 +3228,7 @@ mod tests {
         basis.hash_only_node_ids.insert(sibling_id.clone());
 
         let patch = apply_runtime_operations_to_basis("context-a", &basis, &operations).unwrap();
-        let expected =
-            materialize_runtime_snapshot("context-a", &next_projection, next_time).unwrap();
+        let expected = materialize_snapshot_for_test(&next, "event-eight", next_time);
         assert_eq!(patch.root_hash, expected.root_hash);
         assert!(!patch
             .updated_nodes

@@ -48,10 +48,6 @@ pub(super) async fn migrate(pool: &PgPool) -> Result<(), StoreError> {
            ON threads(context_id, session_id, parent_thread_id, created_at, id)"#,
         r#"CREATE INDEX IF NOT EXISTS idx_pg_threads_group
            ON threads(thread_group_id, status, updated_at DESC)"#,
-        r#"ALTER TABLE signal_outbox ADD COLUMN IF NOT EXISTS signal_id TEXT"#,
-        r#"ALTER TABLE signal_outbox ADD COLUMN IF NOT EXISTS resolved_at TEXT"#,
-        r#"CREATE INDEX IF NOT EXISTS idx_pg_signal_outbox_status_created
-           ON signal_outbox(status, created_at, event_id)"#,
     ] {
         sqlx::query(statement).execute(pool).await?;
     }
@@ -1167,13 +1163,6 @@ impl ThreadStore for PostgresStore {
             r#"SELECT DISTINCT pending.session_id
                FROM threads AS pending
                WHERE pending.delivery_status = 'pending'
-                 AND NOT EXISTS (
-                   SELECT 1 FROM signal_outbox AS outbox
-                   JOIN events AS event ON event.id = outbox.event_id
-                   WHERE event.session_id = pending.session_id
-                     AND event.topic = 'chat/thread_completion_ready'
-                     AND outbox.status = 'pending'
-                 )
                  AND NOT EXISTS (
                    SELECT 1 FROM threads AS delivery
                    WHERE delivery.session_id = pending.session_id

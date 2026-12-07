@@ -4,7 +4,10 @@ mod temp_sqlite;
 use morphz::approval_authority::stable_approval_identity;
 use morphz::config::AppConfig;
 use morphz::context_state::MindState;
-use morphz::context_store::context_state_hash;
+use morphz::context_store::{
+    context_state_commitment, context_state_hash, ContextMutationPlan, ContextNodeValue,
+    ContextStateCommit, ContextStateMutation,
+};
 use morphz::event::Event;
 use morphz::execution::ExecutionJobManager;
 use morphz::llm::{Client, Message, Response, ToolDefinition};
@@ -23,27 +26,26 @@ use morphz::memory::{
     CapabilityLeaseRestriction, CapabilityLeaseScope, CapabilityLeaseStatus, CapabilityLeaseStore,
     CognitiveClockStore, ContextActivationCausalitySnapshot, ContextExecutionResourcesSnapshot,
     ContextRuntimeDirectoryRequest, ContextRuntimeSchedulerSnapshot, ContextRuntimeSessionFilter,
-    DelegationFilter, DelegationStatus, DelegationStore, DeliveryFlushCommit, DeliveryIngressStore,
-    DeliveryStatus, EventAppend, EventStore, ExecutionApprovalMutation, ExecutionApprovalStore,
-    ExecutionJobMutation, ExecutionJobStatus, ExecutionJobStore, ExecutionJobTerminal,
-    ExecutionRetrySafety, ExecutionTargetAuthorizationFilter, ExecutionTargetAuthorizationMutation,
-    ExecutionTargetAuthorizationScope, ExecutionTargetAuthorizationStatus,
-    ExecutionTargetAuthorizationStore, ExecutionTargetFilter, ExecutionTargetKind,
-    ExecutionTargetMutation, ExecutionTargetRegistration, ExecutionTargetStatus,
-    ExecutionTargetStore, MessageClaim, MessageDispatchMode, MindProjectionCommit,
-    MindProjectionStore, NewActionGroup, NewActionGroupMember, NewAgent, NewApprovalRequest,
-    NewCapabilityLease, NewCognitiveContext, NewDelegation, NewEdgeCommand, NewExecutionJob,
-    NewExecutionNodeChallenge, NewExecutionTargetAuthorization, NewMindProjection,
-    NewNodePairingCode, NewObjective, NewPrincipal, NewRuntimeTimer, NewSession, NewThread,
-    NewThreadActivation, NewThreadSignal, ObjectiveMutation, ObjectiveStatus, ObjectiveStore,
-    ObjectiveWaitCondition, PairExecutionNode, ProviderAccountStateMutation,
-    ProviderAccountStateStore, ProviderAccountStatus, QueryFilter, RecallDocument,
-    RecallDocumentKind, RecallProjectionStore, RuntimeTimerKind, RuntimeTimerStatus,
-    ScheduleMutation, ScheduleStatus, ScheduleStore, SessionAttentionState, SessionAttentionUpdate,
-    SessionContextSharing, SessionMountKind, SessionProjectionMutation, SessionProjectionStore,
-    SessionSignalClaim, SessionStatus, SessionUpdate, SignalOutboxStatus, StorageMaintenanceStore,
-    ThreadActivationMutation, ThreadActivationStatus, ThreadControlAction, ThreadGroupStore,
-    ThreadKind, ThreadLifecycle, ThreadMutation, ThreadSignalStatus, ThreadStore,
+    ContextStore, DelegationFilter, DelegationStatus, DelegationStore, DeliveryFlushCommit,
+    DeliveryIngressStore, DeliveryStatus, EventAppend, EventStore, ExecutionApprovalMutation,
+    ExecutionApprovalStore, ExecutionJobMutation, ExecutionJobStatus, ExecutionJobStore,
+    ExecutionJobTerminal, ExecutionRetrySafety, ExecutionTargetAuthorizationFilter,
+    ExecutionTargetAuthorizationMutation, ExecutionTargetAuthorizationScope,
+    ExecutionTargetAuthorizationStatus, ExecutionTargetAuthorizationStore, ExecutionTargetFilter,
+    ExecutionTargetKind, ExecutionTargetMutation, ExecutionTargetRegistration,
+    ExecutionTargetStatus, ExecutionTargetStore, MessageClaim, MessageDispatchMode, NewActionGroup,
+    NewActionGroupMember, NewAgent, NewApprovalRequest, NewCapabilityLease, NewCognitiveContext,
+    NewDelegation, NewEdgeCommand, NewExecutionJob, NewExecutionNodeChallenge,
+    NewExecutionTargetAuthorization, NewNodePairingCode, NewObjective, NewPrincipal,
+    NewRuntimeTimer, NewSession, NewThread, NewThreadActivation, NewThreadSignal,
+    ObjectiveMutation, ObjectiveStatus, ObjectiveStore, ObjectiveWaitCondition, PairExecutionNode,
+    ProviderAccountStateMutation, ProviderAccountStateStore, ProviderAccountStatus, QueryFilter,
+    RecallDocument, RecallDocumentKind, RecallProjectionStore, RuntimeTimerKind,
+    RuntimeTimerStatus, ScheduleMutation, ScheduleStatus, ScheduleStore, SessionAttentionState,
+    SessionAttentionUpdate, SessionContextSharing, SessionMountKind, SessionProjectionMutation,
+    SessionProjectionStore, SessionSignalClaim, SessionStatus, SessionUpdate,
+    StorageMaintenanceStore, ThreadActivationMutation, ThreadActivationStatus, ThreadControlAction,
+    ThreadGroupStore, ThreadKind, ThreadLifecycle, ThreadMutation, ThreadSignalStatus, ThreadStore,
     ThreadSupervision, TimerStore, TransientStorageRetention,
 };
 use morphz::permission::{PermissionMode, ReviewerKind, SandboxMode};
@@ -667,9 +669,7 @@ async fn remote_runtime_store_satisfies_operational_conformance_and_restores() {
 }
 
 /// Native Context + Event + Session projection conformance, shared by local and
-/// remote backends. Unlike the frozen legacy suite below, hashes and mutation
-/// plans are genuine typed ContextDB commitments.
-#[cfg(feature = "context-db")]
+/// remote backends.
 async fn assert_native_context_store_conformance<S: morphz::memory::RuntimeStore + 'static>(
     store: Arc<S>,
 ) {
@@ -868,11 +868,10 @@ async fn assert_native_context_store_conformance<S: morphz::memory::RuntimeStore
         .any(|event| event.id == observation.id));
 }
 
-#[cfg(feature = "context-db")]
 #[tokio::test]
 async fn sqlite_native_context_satisfies_remote_common_conformance() {
     let store = Arc::new(
-        SqliteStore::new_with_context_db(
+        SqliteStore::new_with_config(
             ":memory:",
             &morphz::config::SqliteStorageConfig {
                 max_connections: 1,
@@ -930,28 +929,39 @@ fn sqlite_two_process_context_cas_is_fenced() {
                 &format!("sqlite-process-event-{role}"),
                 "sqlite-process-context",
             );
+            let initial = MindState::default();
+            let mut next = MindState {
+                version: 1,
+                ..MindState::default()
+            };
+            next.retired.insert(format!("worker-{role}"));
+            let plan = ContextMutationPlan {
+                context_id: "sqlite-process-context".to_string(),
+                expected_revision: 0,
+                next_revision: 1,
+                expected_state_hash: context_state_hash(&initial).unwrap(),
+                next_state_hash: context_state_hash(&next).unwrap(),
+                mutations: vec![ContextStateMutation::Upsert {
+                    value: ContextNodeValue::Retired(format!("worker-{role}")),
+                    order: None,
+                }],
+            };
             store
-                .commit_mind_projection_transaction(
+                .commit_context_mutation_transaction(
                     &event,
                     &[],
                     &SessionProjectionMutation::default(),
-                    None,
-                    0,
-                    NewMindProjection {
-                        context_id: "sqlite-process-context".to_string(),
-                        revision: 1,
-                        state: json!({"version": 1, "worker": role}),
-                        state_hash: format!("sqlite-process-hash-{role}"),
-                        head_event_id: Some(event.id.clone()),
-                        recall_documents: Vec::new(),
-                    },
+                    &plan,
+                    &next,
+                    &context_state_commitment(&next).unwrap(),
+                    &[],
                 )
                 .await
                 .unwrap()
         });
         let outcome = match result {
-            MindProjectionCommit::Committed { .. } => "committed",
-            MindProjectionCommit::Conflict { .. } => "conflict",
+            ContextStateCommit::Committed { .. } => "committed",
+            ContextStateCommit::Conflict { .. } => "conflict",
         };
         std::fs::write(sync.join(format!("result-{role}")), outcome).unwrap();
         return;
@@ -981,15 +991,15 @@ fn sqlite_two_process_context_cas_is_fenced() {
             })
             .await
             .unwrap();
+        let initial = MindState::default();
         store
-            .initialize_mind_projection(NewMindProjection {
-                context_id: "sqlite-process-context".to_string(),
-                revision: 0,
-                state: json!({"version": 0}),
-                state_hash: "sqlite-process-hash-0".to_string(),
-                head_event_id: None,
-                recall_documents: Vec::new(),
-            })
+            .initialize_context_state(
+                "sqlite-process-context",
+                &initial,
+                &context_state_commitment(&initial).unwrap(),
+                None,
+                &[],
+            )
             .await
             .unwrap();
     });
@@ -2703,12 +2713,6 @@ where
         clock.last_signal_batch_id.as_deref(),
         Some(first.id.as_str())
     );
-    assert!(store
-        .list_signal_outbox(SignalOutboxStatus::Pending, 16)
-        .await
-        .unwrap()
-        .iter()
-        .all(|outbox| outbox.event_id != event.id));
     assert_eq!(
         store
             .list_activation_signals(&first.id)
@@ -6965,32 +6969,50 @@ where
 /// Runtime configuration.
 async fn assert_context_transaction_conformance<S, F>(store: Arc<S>, read_attention: F)
 where
-    S: EventStore + MindProjectionStore + Send + Sync + 'static,
+    S: EventStore + ContextStore + Send + Sync + 'static,
     F: for<'a> Fn(&'a S, &'a str) -> AttentionFuture<'a>,
 {
     let context_id = "conformance-context";
     let session_id = "conformance-session";
+    let initial_state = MindState::default();
     let initial = store
-        .initialize_mind_projection(NewMindProjection {
-            context_id: context_id.to_string(),
-            revision: 0,
-            state: json!({"version": 0, "frames": []}),
-            state_hash: "hash-0".to_string(),
-            head_event_id: None,
-            recall_documents: Vec::new(),
-        })
+        .initialize_context_state(
+            context_id,
+            &initial_state,
+            &context_state_commitment(&initial_state).unwrap(),
+            None,
+            &[],
+        )
         .await
         .unwrap();
     assert_eq!(initial.revision, 0);
 
     let first_event = context_event("conformance-tx-a", context_id);
     let second_event = context_event("conformance-tx-b", context_id);
+    let first_base = initial_state.clone();
     let first = {
         let store = Arc::clone(&store);
         let event = first_event.clone();
+        let base_hash = context_state_hash(&first_base).unwrap();
         tokio::spawn(async move {
+            let mut next = MindState {
+                version: 1,
+                ..MindState::default()
+            };
+            next.retired.insert("winner-a".to_string());
+            let plan = ContextMutationPlan {
+                context_id: context_id.to_string(),
+                expected_revision: 0,
+                next_revision: 1,
+                expected_state_hash: base_hash,
+                next_state_hash: context_state_hash(&next).unwrap(),
+                mutations: vec![ContextStateMutation::Upsert {
+                    value: ContextNodeValue::Retired("winner-a".to_string()),
+                    order: None,
+                }],
+            };
             store
-                .commit_mind_projection_transaction(
+                .commit_context_mutation_transaction(
                     &event,
                     &[SessionAttentionUpdate {
                         session_id: session_id.to_string(),
@@ -7002,16 +7024,10 @@ where
                         event_id: event.id.clone(),
                     }],
                     &SessionProjectionMutation::default(),
-                    None,
-                    0,
-                    NewMindProjection {
-                        context_id: context_id.to_string(),
-                        revision: 1,
-                        state: json!({"version": 1, "winner": "a"}),
-                        state_hash: "hash-a".to_string(),
-                        head_event_id: Some(event.id.clone()),
-                        recall_documents: Vec::new(),
-                    },
+                    &plan,
+                    &next,
+                    &context_state_commitment(&next).unwrap(),
+                    &[],
                 )
                 .await
         })
@@ -7019,9 +7035,26 @@ where
     let second = {
         let store = Arc::clone(&store);
         let event = second_event.clone();
+        let base_hash = context_state_hash(&initial_state).unwrap();
         tokio::spawn(async move {
+            let mut next = MindState {
+                version: 1,
+                ..MindState::default()
+            };
+            next.retired.insert("winner-b".to_string());
+            let plan = ContextMutationPlan {
+                context_id: context_id.to_string(),
+                expected_revision: 0,
+                next_revision: 1,
+                expected_state_hash: base_hash,
+                next_state_hash: context_state_hash(&next).unwrap(),
+                mutations: vec![ContextStateMutation::Upsert {
+                    value: ContextNodeValue::Retired("winner-b".to_string()),
+                    order: None,
+                }],
+            };
             store
-                .commit_mind_projection_transaction(
+                .commit_context_mutation_transaction(
                     &event,
                     &[SessionAttentionUpdate {
                         session_id: session_id.to_string(),
@@ -7033,16 +7066,10 @@ where
                         event_id: event.id.clone(),
                     }],
                     &SessionProjectionMutation::default(),
-                    None,
-                    0,
-                    NewMindProjection {
-                        context_id: context_id.to_string(),
-                        revision: 1,
-                        state: json!({"version": 1, "winner": "b"}),
-                        state_hash: "hash-b".to_string(),
-                        head_event_id: Some(event.id.clone()),
-                        recall_documents: Vec::new(),
-                    },
+                    &plan,
+                    &next,
+                    &context_state_commitment(&next).unwrap(),
+                    &[],
                 )
                 .await
         })
@@ -7052,7 +7079,7 @@ where
     assert_eq!(
         [first.clone(), second.clone()]
             .into_iter()
-            .filter(|result| matches!(result, MindProjectionCommit::Committed { .. }))
+            .filter(|result| matches!(result, ContextStateCommit::Committed { .. }))
             .count(),
         1,
         "exactly one same-revision writer must commit"
@@ -7060,17 +7087,13 @@ where
     assert_eq!(
         [first, second]
             .into_iter()
-            .filter(|result| matches!(result, MindProjectionCommit::Conflict { .. }))
+            .filter(|result| matches!(result, ContextStateCommit::Conflict { .. }))
             .count(),
         1,
         "the competing writer must observe a typed conflict"
     );
 
-    let projection = store
-        .get_mind_projection(context_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let projection = store.get_context_state(context_id).await.unwrap().unwrap();
     assert_eq!(projection.revision, 1);
     let committed_events = store
         .query(QueryFilter {
@@ -7125,7 +7148,7 @@ where
 /// already persisted Event is idempotent and must not accidentally restore it.
 async fn assert_session_projection_conformance<S>(store: Arc<S>)
 where
-    S: EventStore + MindProjectionStore + SessionProjectionStore + Send + Sync + 'static,
+    S: EventStore + ContextStore + SessionProjectionStore + Send + Sync + 'static,
 {
     let context_id = "conformance-context";
     let session_id = "conformance-session";
@@ -7156,11 +7179,7 @@ where
         1
     );
 
-    let current = store
-        .get_mind_projection(context_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let current = store.get_context_state(context_id).await.unwrap().unwrap();
     let mut retired_state = MindState {
         version: current.revision + 1,
         ..MindState::default()
@@ -7169,28 +7188,32 @@ where
         .protected
         .insert("projection:retired".to_string());
     let retire_event = context_event("conformance-projection-retire", context_id);
+    let retire_plan = ContextMutationPlan {
+        context_id: context_id.to_string(),
+        expected_revision: current.revision,
+        next_revision: retired_state.version,
+        expected_state_hash: current.state_hash.clone(),
+        next_state_hash: context_state_hash(&retired_state).unwrap(),
+        mutations: vec![ContextStateMutation::ReplaceMind {
+            state: retired_state.clone(),
+        }],
+    };
     let retired = store
-        .commit_mind_projection_transaction(
+        .commit_context_mutation_transaction(
             &retire_event,
             &[],
             &SessionProjectionMutation {
                 retired_event_ids: vec![observation.id.clone()],
                 restored_event_ids: Vec::new(),
             },
-            None,
-            current.revision,
-            NewMindProjection {
-                context_id: context_id.to_string(),
-                revision: current.revision + 1,
-                state: serde_json::to_value(&retired_state).unwrap(),
-                state_hash: context_state_hash(&retired_state).unwrap(),
-                head_event_id: Some(retire_event.id.clone()),
-                recall_documents: Vec::new(),
-            },
+            &retire_plan,
+            &retired_state,
+            &context_state_commitment(&retired_state).unwrap(),
+            &[],
         )
         .await
         .unwrap();
-    assert!(matches!(retired, MindProjectionCommit::Committed { .. }));
+    assert!(matches!(retired, ContextStateCommit::Committed { .. }));
     assert!(store
         .query_session_projections(context_id, &selected, true)
         .await
@@ -7245,11 +7268,7 @@ where
         .iter()
         .all(|event| event.id != observation.id));
 
-    let current = store
-        .get_mind_projection(context_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let current = store.get_context_state(context_id).await.unwrap().unwrap();
     let mut restored_state = MindState {
         version: current.revision + 1,
         ..MindState::default()
@@ -7258,28 +7277,32 @@ where
         .protected
         .insert("projection:restored".to_string());
     let restore_event = context_event("conformance-projection-restore", context_id);
+    let restore_plan = ContextMutationPlan {
+        context_id: context_id.to_string(),
+        expected_revision: current.revision,
+        next_revision: restored_state.version,
+        expected_state_hash: current.state_hash.clone(),
+        next_state_hash: context_state_hash(&restored_state).unwrap(),
+        mutations: vec![ContextStateMutation::ReplaceMind {
+            state: restored_state.clone(),
+        }],
+    };
     let restored = store
-        .commit_mind_projection_transaction(
+        .commit_context_mutation_transaction(
             &restore_event,
             &[],
             &SessionProjectionMutation {
                 retired_event_ids: Vec::new(),
                 restored_event_ids: vec![observation.id.clone()],
             },
-            None,
-            current.revision,
-            NewMindProjection {
-                context_id: context_id.to_string(),
-                revision: current.revision + 1,
-                state: serde_json::to_value(&restored_state).unwrap(),
-                state_hash: context_state_hash(&restored_state).unwrap(),
-                head_event_id: Some(restore_event.id.clone()),
-                recall_documents: Vec::new(),
-            },
+            &restore_plan,
+            &restored_state,
+            &context_state_commitment(&restored_state).unwrap(),
+            &[],
         )
         .await
         .unwrap();
-    assert!(matches!(restored, MindProjectionCommit::Committed { .. }));
+    assert!(matches!(restored, ContextStateCommit::Committed { .. }));
     assert_eq!(
         store
             .query_session_projections(context_id, &selected, true)
@@ -7319,7 +7342,7 @@ where
     let writer = tokio::spawn(async move {
         for index in 0..32_u64 {
             let current = writer_store
-                .get_mind_projection(context_id)
+                .get_context_state(context_id)
                 .await
                 .unwrap()
                 .unwrap();
@@ -7351,25 +7374,29 @@ where
                     .protected
                     .insert("snapshot_observation_active".to_string());
             }
+            let plan = ContextMutationPlan {
+                context_id: context_id.to_string(),
+                expected_revision: current.revision,
+                next_revision: next_state.version,
+                expected_state_hash: current.state_hash.clone(),
+                next_state_hash: context_state_hash(&next_state).unwrap(),
+                mutations: vec![ContextStateMutation::ReplaceMind {
+                    state: next_state.clone(),
+                }],
+            };
             let committed = writer_store
-                .commit_mind_projection_transaction(
+                .commit_context_mutation_transaction(
                     &event,
                     &[],
                     &mutation,
-                    None,
-                    current.revision,
-                    NewMindProjection {
-                        context_id: context_id.to_string(),
-                        revision: current.revision + 1,
-                        state: serde_json::to_value(&next_state).unwrap(),
-                        state_hash: context_state_hash(&next_state).unwrap(),
-                        head_event_id: Some(event.id.clone()),
-                        recall_documents: Vec::new(),
-                    },
+                    &plan,
+                    &next_state,
+                    &context_state_commitment(&next_state).unwrap(),
+                    &[],
                 )
                 .await
                 .unwrap();
-            assert!(matches!(committed, MindProjectionCommit::Committed { .. }));
+            assert!(matches!(committed, ContextStateCommit::Committed { .. }));
             tokio::task::yield_now().await;
         }
         writer_done_signal.store(true, Ordering::SeqCst);
@@ -8910,17 +8937,6 @@ where
     );
     assert_eq!(continuation_signals[0].thread_id, "conformance-thread");
     assert_eq!(continuation_signals[0].thread_generation, 1);
-    assert_eq!(
-        store
-            .list_signal_outbox(SignalOutboxStatus::Pending, 100)
-            .await
-            .unwrap()
-            .iter()
-            .filter(|entry| entry.event_id == settled.id)
-            .count(),
-        0,
-        "same-database ActionGroup completion must not detour through Signal Outbox"
-    );
 
     let recovery_call = Event::new(
         "call-conformance-action-group-recovery".to_string(),
@@ -11271,58 +11287,80 @@ async fn assert_independent_postgres_instances_share_fenced_authority(
         .unwrap();
     assert!(second.get_session(&session_id).await.unwrap().is_some());
 
+    let initial = MindState::default();
     first
-        .initialize_mind_projection(NewMindProjection {
-            context_id: context_id.clone(),
-            revision: 0,
-            state: json!({"version": 0}),
-            state_hash: format!("multi-worker-hash-0-{suffix}"),
-            head_event_id: None,
-            recall_documents: Vec::new(),
-        })
+        .initialize_context_state(
+            &context_id,
+            &initial,
+            &context_state_commitment(&initial).unwrap(),
+            None,
+            &[],
+        )
         .await
         .unwrap();
     let event_a = context_event(&format!("multi-worker-tx-a-{suffix}"), &context_id);
     let event_b = context_event(&format!("multi-worker-tx-b-{suffix}"), &context_id);
     let projection_mutation_a = SessionProjectionMutation::default();
     let projection_mutation_b = SessionProjectionMutation::default();
+    let mut state_a = MindState {
+        version: 1,
+        ..MindState::default()
+    };
+    state_a.retired.insert("worker-a".to_string());
+    let plan_a = ContextMutationPlan {
+        context_id: context_id.clone(),
+        expected_revision: 0,
+        next_revision: 1,
+        expected_state_hash: context_state_hash(&initial).unwrap(),
+        next_state_hash: context_state_hash(&state_a).unwrap(),
+        mutations: vec![ContextStateMutation::Upsert {
+            value: ContextNodeValue::Retired("worker-a".to_string()),
+            order: None,
+        }],
+    };
+    let mut state_b = MindState {
+        version: 1,
+        ..MindState::default()
+    };
+    state_b.retired.insert("worker-b".to_string());
+    let plan_b = ContextMutationPlan {
+        context_id: context_id.clone(),
+        expected_revision: 0,
+        next_revision: 1,
+        expected_state_hash: context_state_hash(&initial).unwrap(),
+        next_state_hash: context_state_hash(&state_b).unwrap(),
+        mutations: vec![ContextStateMutation::Upsert {
+            value: ContextNodeValue::Retired("worker-b".to_string()),
+            order: None,
+        }],
+    };
+    let commitment_a = context_state_commitment(&state_a).unwrap();
+    let commitment_b = context_state_commitment(&state_b).unwrap();
     let (projection_a, projection_b) = tokio::join!(
-        first.commit_mind_projection_transaction(
+        first.commit_context_mutation_transaction(
             &event_a,
             &[],
             &projection_mutation_a,
-            None,
-            0,
-            NewMindProjection {
-                context_id: context_id.clone(),
-                revision: 1,
-                state: json!({"version": 1, "worker": "a"}),
-                state_hash: format!("multi-worker-hash-a-{suffix}"),
-                head_event_id: Some(event_a.id.clone()),
-                recall_documents: Vec::new(),
-            },
+            &plan_a,
+            &state_a,
+            &commitment_a,
+            &[],
         ),
-        second.commit_mind_projection_transaction(
+        second.commit_context_mutation_transaction(
             &event_b,
             &[],
             &projection_mutation_b,
-            None,
-            0,
-            NewMindProjection {
-                context_id: context_id.clone(),
-                revision: 1,
-                state: json!({"version": 1, "worker": "b"}),
-                state_hash: format!("multi-worker-hash-b-{suffix}"),
-                head_event_id: Some(event_b.id.clone()),
-                recall_documents: Vec::new(),
-            },
+            &plan_b,
+            &state_b,
+            &commitment_b,
+            &[],
         )
     );
     let projections = [projection_a.unwrap(), projection_b.unwrap()];
     assert_eq!(
         projections
             .iter()
-            .filter(|mutation| matches!(mutation, MindProjectionCommit::Committed { .. }))
+            .filter(|mutation| matches!(mutation, ContextStateCommit::Committed { .. }))
             .count(),
         1,
         "independent Runtime instances must admit one Context CAS writer"
@@ -11330,13 +11368,13 @@ async fn assert_independent_postgres_instances_share_fenced_authority(
     assert_eq!(
         projections
             .iter()
-            .filter(|mutation| matches!(mutation, MindProjectionCommit::Conflict { .. }))
+            .filter(|mutation| matches!(mutation, ContextStateCommit::Conflict { .. }))
             .count(),
         1
     );
     assert_eq!(
         second
-            .get_mind_projection(&context_id)
+            .get_context_state(&context_id)
             .await
             .unwrap()
             .unwrap()
@@ -12205,7 +12243,7 @@ where
 
 async fn assert_context_runtime_directory_snapshot_conformance<S>(store: Arc<S>)
 where
-    S: morphz::memory::RuntimeStore + MindProjectionStore + 'static,
+    S: morphz::memory::RuntimeStore + 'static,
 {
     let context_id = "conformance-context";
     let context = store
@@ -12232,17 +12270,14 @@ where
         actual.cognitive_clock,
         store.get_context_cognitive_clock(context_id).await.unwrap()
     );
-    let legacy_state = store.get_mind_projection(context_id).await.unwrap();
+    let expected_state = store.get_context_state(context_id).await.unwrap();
     assert_eq!(
         actual.context_state.as_ref().map(|record| record.revision),
-        legacy_state.as_ref().map(|record| record.revision)
+        expected_state.as_ref().map(|record| record.revision)
     );
     assert_eq!(
-        actual
-            .context_state
-            .as_ref()
-            .map(|record| serde_json::to_value(&record.state).unwrap()),
-        legacy_state.as_ref().map(|record| record.state.clone())
+        actual.context_state.as_ref().map(|record| &record.state),
+        expected_state.as_ref().map(|record| &record.state)
     );
     assert_eq!(
         actual.context_state_head.as_ref().map(|head| head.revision),
@@ -13098,7 +13133,6 @@ async fn postgres_supported_capabilities_satisfy_the_same_conformance_suite_when
         r#"SELECT conname
            FROM pg_constraint
            WHERE conrelid IN (
-             'signal_outbox'::regclass,
              'runtime_timers'::regclass,
              'objectives'::regclass,
              'threads'::regclass,
@@ -13116,7 +13150,6 @@ async fn postgres_supported_capabilities_satisfy_the_same_conformance_suite_when
     .into_iter()
     .collect::<std::collections::HashSet<_>>();
     for constraint in [
-        "signal_outbox_status_domain",
         "runtime_timers_kind_domain",
         "runtime_timers_status_domain",
         "objectives_status_domain",
@@ -13148,22 +13181,6 @@ async fn postgres_supported_capabilities_satisfy_the_same_conformance_suite_when
         )
         .bind(event_id)
         .bind(&retention_old)
-        .execute(store.pool())
-        .await
-        .unwrap();
-    }
-    for (event_id, resolved_at) in [
-        ("pg-retention-old-event", retention_old.as_str()),
-        ("pg-retention-fresh-event", retention_fresh.as_str()),
-    ] {
-        sqlx::query(
-            r#"INSERT INTO signal_outbox
-               (event_id, status, signal_id, created_at, resolved_at)
-               VALUES ($1, 'discarded', NULL, $2, $3)"#,
-        )
-        .bind(event_id)
-        .bind(&retention_old)
-        .bind(resolved_at)
         .execute(store.pool())
         .await
         .unwrap();
@@ -13210,13 +13227,11 @@ async fn postgres_supported_capabilities_satisfy_the_same_conformance_suite_when
     }
     let retention_report = store
         .prune_transient_storage(TransientStorageRetention {
-            resolved_signal_outbox_before: retention_now,
             expired_edge_credentials_before: retention_now,
             batch_limit: 10,
         })
         .await
         .unwrap();
-    assert_eq!(retention_report.resolved_signal_outbox_deleted, 1);
     assert_eq!(retention_report.expired_pairing_codes_deleted, 1);
     assert_eq!(retention_report.expired_challenges_deleted, 1);
     assert_eq!(

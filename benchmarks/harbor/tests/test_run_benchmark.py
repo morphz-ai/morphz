@@ -11,6 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from benchmarks.harbor.run_benchmark import (
+    CONTEXTDB_CONTRACT,
+    LOCK_PATH,
     expected_trial_count_error,
     expected_job_shape,
     formal_run_intent_error,
@@ -21,10 +23,41 @@ from benchmarks.harbor.run_benchmark import (
     provider_model_preflight,
     provider_prompt_cache_strategy,
     require_docker_network_capacity,
+    require_contextdb_toolchain,
     runtime_provider_config,
     runtime_provider_model,
     runtime_version,
+    verify_contextdb_binary,
 )
+
+
+class ContextDBToolchainTest(unittest.TestCase):
+    def test_historical_lock_cannot_launch_current_adapter(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "historical"):
+            require_contextdb_toolchain(json.loads(LOCK_PATH.read_text(encoding="utf-8")))
+
+    def test_lock_requires_the_same_full_source_and_binary_commit(self) -> None:
+        runtime = {
+            "git_commit": "a" * 40, "build_git_commit": "b" * 40,
+            "binary_sha256": "c" * 64, "watcher_sha256": "d" * 64,
+            "cognitive_store_contract": CONTEXTDB_CONTRACT,
+        }
+        with self.assertRaisesRegex(RuntimeError, "embedded build SHA"):
+            require_contextdb_toolchain({"runtime": runtime})
+        runtime["build_git_commit"] = runtime["git_commit"]
+        self.assertIs(require_contextdb_toolchain({"runtime": runtime}), runtime)
+
+    @patch("benchmarks.harbor.run_benchmark.subprocess.run")
+    def test_probe_rejects_a_relabelled_binary(self, run) -> None:
+        binary = Path("morphz")
+        run.return_value = subprocess.CompletedProcess([], 0, "morphz 0.1.5", "")
+        with self.assertRaisesRegex(RuntimeError, "canonical ContextDB contract"):
+            verify_contextdb_binary(binary, "a" * 40)
+        witness = {"cognitive_store_contract": CONTEXTDB_CONTRACT, "git_commit": "b" * 40}
+        run.return_value = subprocess.CompletedProcess([], 0, json.dumps(witness), "")
+        with self.assertRaisesRegex(RuntimeError, "embedded Git SHA"):
+            verify_contextdb_binary(binary, "a" * 40)
+        verify_contextdb_binary(binary, "b" * 40)
 
 
 class HarborCommandTest(unittest.TestCase):
@@ -95,8 +128,15 @@ class HarborCommandTest(unittest.TestCase):
     def test_full_parser_defaults_to_single_diagnostic_attempt(self) -> None:
         args = parse_args()
         self.assertEqual(args.attempts, 1)
+        self.assertEqual(args.context_store, "contextdb")
         self.assertFalse(args.confirm_89x5_formal)
         self.assertIsNone(args.expect_trials)
+
+    @patch("sys.argv", ["run_benchmark.py", "full", "--context-store", "legacy"])
+    def test_parser_rejects_retired_legacy_context_store(self) -> None:
+        with self.assertRaises(SystemExit) as context:
+            parse_args()
+        self.assertEqual(context.exception.code, 2)
 
     @patch(
         "sys.argv",
@@ -406,7 +446,7 @@ class HarborCommandTest(unittest.TestCase):
         args = argparse.Namespace(
             attempts=1,
             concurrency=1,
-            context_store="legacy",
+            context_store="contextdb",
             harness_mode="none",
             task=["raman-fitting"],
         )

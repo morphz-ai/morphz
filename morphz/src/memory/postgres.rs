@@ -8,21 +8,16 @@
 //! changes the active backend.
 
 mod stage_catalog;
-
-use crate::config::CognitiveStoreBackend;
 use crate::context_store::{ContextStateCommit, ContextStateHead, ContextStateRecord};
 use crate::event::Event;
 use crate::memory::{
-    causal_payload_string, cognitive_projections_equivalent, cognitive_store_migration_required,
-    decode_legacy_context_state, select_initial_cognitive_projection,
-    AttentionAcknowledgementRecord, CognitiveClockStore, ContextActivationCausalitySnapshot,
-    ContextCapabilityBindingMutation, ContextCapabilityBindingRecord,
-    ContextCapabilityBindingStore, ContextCognitiveClock, ContextEncodingStateSnapshot,
-    ContextExecutionResourcesSnapshot, ContextRuntimeDirectoryRequest,
-    ContextRuntimeDirectorySnapshot, ContextRuntimeSchedulerSnapshot,
-    ContextRuntimeSessionExclusions, ContextRuntimeSnapshotStore, ContextStateSummary,
-    ContextStore, EventAppend, EventStore, MindProjectionCommit, MindProjectionHead,
-    MindProjectionRecord, MindProjectionStore, MindSnapshotRecord, NewMindProjection, NewObjective,
+    causal_payload_string, AttentionAcknowledgementRecord, CognitiveClockStore,
+    ContextActivationCausalitySnapshot, ContextCapabilityBindingMutation,
+    ContextCapabilityBindingRecord, ContextCapabilityBindingStore, ContextCognitiveClock,
+    ContextEncodingStateSnapshot, ContextExecutionResourcesSnapshot,
+    ContextRuntimeDirectoryRequest, ContextRuntimeDirectorySnapshot,
+    ContextRuntimeSchedulerSnapshot, ContextRuntimeSessionExclusions, ContextRuntimeSnapshotStore,
+    ContextStateSummary, ContextStore, EventAppend, EventStore, MindSnapshotRecord, NewObjective,
     NewRuntimeTimer, NewThread, NewWorkAssignment, ObjectiveCompletionIntent, ObjectiveMutation,
     ObjectiveReadinessCounts, ObjectiveRecord, ObjectiveRecoveryCursor, ObjectiveStatus,
     ObjectiveStore, ObjectiveWaitCondition, ObjectiveWaitProvenance, ProviderAccountAffinityRecord,
@@ -47,12 +42,10 @@ use serde_json::Value as JsonValue;
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgListener, PgPoolOptions, PgRow};
 use sqlx::{ConnectOptions, Connection, PgPool, Postgres, QueryBuilder, Row};
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::Notify;
-
-type StoreError = Box<dyn std::error::Error + Send + Sync>;
+pub(crate) type StoreError = Box<dyn std::error::Error + Send + Sync>;
 super::lanes::lane_migration!(sqlx::Postgres, false);
 super::lanes::lane_projection!(sqlx::Postgres);
 super::lanes::lane_reads!(sqlx::Postgres);
@@ -61,7 +54,6 @@ super::lanes::lane_reads!(sqlx::Postgres);
 // dedicated connection so a Store configured with a one-connection pool can
 // still migrate without deadlocking itself.
 pub(crate) const SCHEMA_MIGRATION_LOCK: i64 = 0x4D4F_5250_485A_0001_i64;
-const COGNITIVE_STORE_SWITCH_LOCK: i64 = 0x4D4F_5250_485A_0002_i64;
 const THREAD_SIGNAL_NOTIFY_CHANNEL: &str = "morphz_thread_signal_change";
 const EDGE_COMMAND_NOTIFY_CHANNEL: &str = "morphz_edge_command_change";
 const EVENT_NOTIFY_CHANNEL: &str = "morphz_durable_event_change";
@@ -94,144 +86,7 @@ pub struct PostgresStore {
     edge_command_notify: Arc<Notify>,
     thread_signal_notify: Arc<Notify>,
     event_change_notify: Arc<tokio::sync::watch::Sender<u64>>,
-    #[cfg(feature = "context-db")]
-    context_db: Option<crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter>,
-}
-
-#[cfg(feature = "context-db")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PostgresContextDbLegacyMigrationReport {
-    pub discovered: usize,
-    pub imported: usize,
-    pub already_authoritative: usize,
-}
-
-#[cfg(feature = "context-db")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PostgresCognitiveStoreTransitionReport {
-    pub previous: Option<CognitiveStoreBackend>,
-    pub selected: CognitiveStoreBackend,
-    pub synchronized: usize,
-}
-
-#[cfg(feature = "context-db")]
-async fn load_postgres_cognitive_projection(
-    transaction: &mut sqlx::Transaction<'_, Postgres>,
-    context_db: &crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter,
-    backend: CognitiveStoreBackend,
-    context_id: &str,
-) -> Result<Option<MindProjectionRecord>, StoreError> {
-    match backend {
-        CognitiveStoreBackend::ContextDb => Ok(context_db
-            .load_projection_in_transaction(transaction, context_id)
-            .await?),
-        CognitiveStoreBackend::Legacy => {
-            let Some(record) = get_projection(&mut **transaction, context_id).await? else {
-                return Ok(None);
-            };
-            let canonical =
-                crate::context_db_runtime::canonicalize_legacy_projection(&NewMindProjection {
-                    context_id: record.context_id.clone(),
-                    revision: record.revision,
-                    state: record.state.clone(),
-                    state_hash: record.state_hash.clone(),
-                    head_event_id: record.head_event_id.clone(),
-                    recall_documents: Vec::new(),
-                })?;
-            Ok(Some(MindProjectionRecord {
-                context_id: canonical.context_id,
-                revision: canonical.revision,
-                state: canonical.state,
-                state_hash: canonical.state_hash,
-                head_event_id: canonical.head_event_id,
-                updated_at: record.updated_at,
-            }))
-        }
-    }
-}
-
-#[cfg(feature = "context-db")]
-async fn write_postgres_cognitive_projection(
-    transaction: &mut sqlx::Transaction<'_, Postgres>,
-    context_db: &crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter,
-    backend: CognitiveStoreBackend,
-    projection: &MindProjectionRecord,
-) -> Result<(), StoreError> {
-    match backend {
-        CognitiveStoreBackend::ContextDb => {
-            let projection_input = NewMindProjection {
-                context_id: projection.context_id.clone(),
-                revision: projection.revision,
-                state: projection.state.clone(),
-                state_hash: projection.state_hash.clone(),
-                head_event_id: projection.head_event_id.clone(),
-                recall_documents: Vec::new(),
-            };
-            if context_db
-                .load_projection_in_transaction(transaction, &projection.context_id)
-                .await?
-                .is_some()
-            {
-                context_db
-                    .sync_projection_in_transaction(
-                        transaction,
-                        &projection_input,
-                        projection.updated_at,
-                    )
-                    .await?;
-            } else {
-                context_db
-                    .install_projection_in_transaction(
-                        transaction,
-                        &projection_input,
-                        projection.updated_at,
-                    )
-                    .await?;
-            }
-        }
-        CognitiveStoreBackend::Legacy => {
-            let revision = i64::try_from(projection.revision)
-                .map_err(|_| "Mind Projection revision exceeds PostgreSQL BIGINT")?;
-            let updated_at = projection
-                .updated_at
-                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-            sqlx::query(
-                r#"INSERT INTO context_heads
-                   (context_id, revision, projection_hash, head_event_id, updated_at)
-                   VALUES ($1, $2, $3, $4, $5)
-                   ON CONFLICT(context_id) DO UPDATE SET
-                     revision = excluded.revision,
-                     projection_hash = excluded.projection_hash,
-                     head_event_id = excluded.head_event_id,
-                     updated_at = excluded.updated_at"#,
-            )
-            .bind(&projection.context_id)
-            .bind(revision)
-            .bind(&projection.state_hash)
-            .bind(&projection.head_event_id)
-            .bind(&updated_at)
-            .execute(&mut **transaction)
-            .await?;
-            sqlx::query(
-                r#"INSERT INTO mind_projections
-                   (context_id, revision, state_json, state_hash, updated_at)
-                   VALUES ($1, $2, $3, $4, $5)
-                   ON CONFLICT(context_id) DO UPDATE SET
-                     revision = excluded.revision,
-                     state_json = excluded.state_json,
-                     state_hash = excluded.state_hash,
-                     updated_at = excluded.updated_at"#,
-            )
-            .bind(&projection.context_id)
-            .bind(revision)
-            .bind(&projection.state)
-            .bind(&projection.state_hash)
-            .bind(updated_at)
-            .execute(&mut **transaction)
-            .await?;
-        }
-    }
-    Ok(())
+    context_db: crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter,
 }
 
 impl PostgresStore {
@@ -252,42 +107,15 @@ impl PostgresStore {
         Self::connect_for_runtime(database_url, max_connections, observability, false).await
     }
 
-    /// Opens a compatible writer only when Session IO is explicitly enabled.
-    /// The operator, not this constructor, installs the database fence.
+    /// A storage cutover requires a fence-aware writer and installs the
+    /// current fence in the same transaction as the schema changes.
     pub async fn new_for_runtime(
         database_url: &str,
         max_connections: u32,
         observability: Arc<Observability>,
-        cognitive_store: CognitiveStoreBackend,
         session_io: bool,
     ) -> Result<Self, StoreError> {
-        #[cfg(not(feature = "context-db"))]
-        if cognitive_store == CognitiveStoreBackend::ContextDb {
-            return Err(
-                "storage.cognitive_store=context_db requires a ContextDB-enabled binary".into(),
-            );
-        }
-        let store =
-            Self::connect_for_runtime(database_url, max_connections, observability, session_io)
-                .await?;
-        #[cfg(feature = "context-db")]
-        {
-            let mut store = store;
-            let context_db =
-                crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter::attach(
-                    store.pool.clone(),
-                )
-                .await?;
-            store
-                .validate_cognitive_store_selection(&context_db, cognitive_store)
-                .await?;
-            if cognitive_store == CognitiveStoreBackend::ContextDb {
-                store.context_db = Some(context_db);
-            }
-            Ok(store)
-        }
-        #[cfg(not(feature = "context-db"))]
-        Ok(store)
+        Self::connect_for_runtime(database_url, max_connections, observability, session_io).await
     }
 
     async fn connect_for_runtime(
@@ -345,23 +173,32 @@ impl PostgresStore {
             if pool.is_ok() { "ok" } else { "error" },
         );
         let pool = pool?;
-        let store = Self {
-            pool,
-            observability,
-            edge_command_notify: Arc::new(Notify::new()),
-            thread_signal_notify: Arc::new(Notify::new()),
-            event_change_notify: Arc::new(tokio::sync::watch::channel(0).0),
-            #[cfg(feature = "context-db")]
-            context_db: None,
-        };
         let migrations = async {
-            store.ensure_schema_migrations().await?;
-            store
-                .run_versioned_migration(
-                    "20260718_01_supported_capabilities",
-                    store.migrate_supported_capabilities(),
-                )
+            let schema: String = sqlx::query_scalar("SELECT current_schema()::text")
+                .fetch_one(&pool)
                 .await?;
+            let has_guard = postgres_table_exists(&pool, &schema, "morphz_session_io_guard").await?;
+            let upgraded_pre_batch2 = if has_guard {
+                migrate_postgres_retire_legacy_and_rename_contextdb(&pool, session_io).await?
+            } else {
+                preflight_validate_postgres_batch2(&pool, &schema, session_io).await?;
+                false
+            };
+            ensure_schema_migrations_pool(&pool).await?;
+            run_versioned_migration_pool(
+                &pool,
+                "20260718_01_supported_capabilities",
+                migrate_supported_capabilities_pool(&pool),
+            )
+            .await?;
+            let store = Self {
+                pool: pool.clone(),
+                observability: Arc::clone(&observability),
+                edge_command_notify: Arc::new(Notify::new()),
+                thread_signal_notify: Arc::new(Notify::new()),
+                event_change_notify: Arc::new(tokio::sync::watch::channel(0).0),
+                context_db: crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter::from_pool_uninitialized(pool.clone()),
+            };
             // Session Sandbox persistence shipped after the original
             // directory migration had already been recorded by production
             // databases. Keep the upgrade in its own immutable migration:
@@ -401,12 +238,6 @@ impl PostgresStore {
                 .run_versioned_migration(
                     "20260815_03_session_projection_sequences",
                     store.migrate_session_projection_sequences(),
-                )
-                .await?;
-            store
-                .run_versioned_migration(
-                    "20260719_01_session_projections",
-                    store.migrate_session_projections(),
                 )
                 .await?;
             store
@@ -589,6 +420,12 @@ impl PostgresStore {
                 .await?;
             store
                 .run_versioned_migration(
+                    "20261207_01_retire_signal_outbox_from_fast_paths",
+                    activation::migrate_latency_fast_paths(&store.pool),
+                )
+                .await?;
+            store
+                .run_versioned_migration(
                     "20260731_01_scheduler_dependencies",
                     scheduler::migrate(&store.pool),
                 )
@@ -713,28 +550,19 @@ impl PostgresStore {
                     store.resegment_recall_documents(),
                 )
                 .await?;
-            store
-                .run_versioned_migration(
-                    "20260815_01_recall_whole_document_index",
-                    store.migrate_recall_whole_document_index(),
-                )
-                .await?;
+            if sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = '20260815_01_recall_whole_document_index'",
+            )
+            .fetch_one(&store.pool)
+            .await?
+                == 0
+            {
+                store.migrate_recall_whole_document_schema_and_chunks().await?;
+            }
             store
                 .run_versioned_migration(
                     "20260815_02_recall_whole_document_event_backfill",
                     store.enqueue_recall_whole_document_event_backfill(),
-                )
-                .await?;
-            store
-                .run_versioned_migration(
-                    "20260820_01_tool_call_history",
-                    store.migrate_tool_call_history(),
-                )
-                .await?;
-            store
-                .run_versioned_migration(
-                    "20261018_01_terminal_delivery_observations",
-                    store.migrate_terminal_delivery_observations(),
                 )
                 .await?;
             // These indexes were introduced after the component migrations
@@ -811,14 +639,52 @@ impl PostgresStore {
                 sqlx::query("DO $morphz_trigger$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='events'::regclass AND tgname='morphz_durable_event_change') THEN CREATE TRIGGER morphz_durable_event_change AFTER INSERT ON events FOR EACH ROW EXECUTE FUNCTION morphz_notify_durable_event_change(); END IF; END $morphz_trigger$").execute(&store.pool).await?;
                 Ok(())
             }).await?;
-            Ok::<(), StoreError>(())
+            if !has_guard {
+                let _ = migrate_postgres_retire_legacy_and_rename_contextdb(&pool, session_io).await?;
+            } else {
+                let _ = upgraded_pre_batch2;
+            }
+            let context_db =
+                crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter::attach(
+                    pool.clone(),
+                )
+                .await?;
+            let store = Self {
+                context_db,
+                ..store
+            };
+            store
+                .run_versioned_migration(
+                    "20260719_01_session_projections",
+                    store.migrate_session_projections(),
+                )
+                .await?;
+            store
+                .run_versioned_migration(
+                    "20260815_01_recall_whole_document_index",
+                    store.migrate_recall_whole_document_index(),
+                )
+                .await?;
+            store
+                .run_versioned_migration(
+                    "20260820_01_tool_call_history",
+                    store.migrate_tool_call_history(),
+                )
+                .await?;
+            store
+                .run_versioned_migration(
+                    "20261018_01_terminal_delivery_observations",
+                    store.migrate_terminal_delivery_observations(),
+                )
+                .await?;
+            Ok::<Self, StoreError>(store)
         }
         .await;
         let unlock = sqlx::query("SELECT pg_advisory_unlock($1)")
             .bind(SCHEMA_MIGRATION_LOCK)
             .execute(&mut migration_lock)
             .await;
-        migrations?;
+        let store = migrations?;
         unlock?;
         store.run_versioned_migration("20261101_10_commit_visible_event_tail",async {
             sqlx::query("ALTER TABLE events ADD COLUMN IF NOT EXISTS append_xid xid8 NOT NULL DEFAULT '0'::xid8").execute(&store.pool).await?;
@@ -848,483 +714,6 @@ impl PostgresStore {
             .await?;
         store.start_database_change_listener(database_url).await?;
         Ok(store)
-    }
-
-    /// Builds the PostgreSQL Runtime Store with ContextDB as the single
-    /// authoritative current-Mind representation. Startup never imports an
-    /// opaque legacy projection: an operator must run the explicit migration
-    /// first, making rollback and verification a deliberate deployment step.
-    #[cfg(feature = "context-db")]
-    pub async fn new_with_context_db(
-        database_url: &str,
-        max_connections: u32,
-        observability: Arc<Observability>,
-    ) -> Result<Self, StoreError> {
-        let mut store =
-            Self::new_with_observability(database_url, max_connections, observability).await?;
-        let context_db =
-            crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter::attach(
-                store.pool.clone(),
-            )
-            .await?;
-        store
-            .validate_cognitive_store_selection(&context_db, CognitiveStoreBackend::ContextDb)
-            .await?;
-        store.context_db = Some(context_db);
-        Ok(store)
-    }
-
-    #[cfg(feature = "context-db")]
-    pub async fn new_with_legacy(
-        database_url: &str,
-        max_connections: u32,
-        observability: Arc<Observability>,
-    ) -> Result<Self, StoreError> {
-        let store =
-            Self::new_with_observability(database_url, max_connections, observability).await?;
-        let context_db =
-            crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter::attach(
-                store.pool.clone(),
-            )
-            .await?;
-        store
-            .validate_cognitive_store_selection(&context_db, CognitiveStoreBackend::Legacy)
-            .await?;
-        Ok(store)
-    }
-
-    #[cfg(feature = "context-db")]
-    pub async fn migrate_cognitive_store(
-        database_url: &str,
-        max_connections: u32,
-        selected: CognitiveStoreBackend,
-    ) -> Result<PostgresCognitiveStoreTransitionReport, StoreError> {
-        let store = Self::new(database_url, max_connections).await?;
-        let context_db =
-            crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter::attach(
-                store.pool.clone(),
-            )
-            .await?;
-        store
-            .transition_cognitive_store(&context_db, selected)
-            .await
-    }
-
-    #[cfg(feature = "context-db")]
-    async fn validate_cognitive_store_selection(
-        &self,
-        context_db: &crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter,
-        selected: CognitiveStoreBackend,
-    ) -> Result<(), StoreError> {
-        let mut transaction = self.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(COGNITIVE_STORE_SWITCH_LOCK)
-            .execute(&mut *transaction)
-            .await?;
-        sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS cognitive_store_control (
-                   singleton SMALLINT PRIMARY KEY CHECK(singleton = 1),
-                   active_store TEXT NOT NULL CHECK(active_store IN ('context_db', 'legacy')),
-                   updated_at TEXT NOT NULL
-               )"#,
-        )
-        .execute(&mut *transaction)
-        .await?;
-        let previous = sqlx::query_scalar::<_, String>(
-            "SELECT active_store FROM cognitive_store_control WHERE singleton = 1 FOR UPDATE",
-        )
-        .fetch_optional(&mut *transaction)
-        .await?
-        .map(|value| CognitiveStoreBackend::parse(&value))
-        .transpose()?;
-        if let Some(previous) = previous {
-            if previous != selected {
-                return Err(cognitive_store_migration_required(previous, selected).into());
-            }
-            transaction.commit().await?;
-            return Ok(());
-        }
-
-        let legacy_ids = sqlx::query_scalar::<_, String>(
-            r#"SELECT context_id FROM context_heads
-               UNION
-               SELECT context_id FROM mind_projections
-               ORDER BY context_id"#,
-        )
-        .fetch_all(&mut *transaction)
-        .await?
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-        let context_db_ids = sqlx::query_scalar::<_, String>(
-            "SELECT context_id FROM experimental_contextdb_contexts ORDER BY context_id",
-        )
-        .fetch_all(&mut *transaction)
-        .await?
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-        let (selected_ids, other_ids) = match selected {
-            CognitiveStoreBackend::ContextDb => (&context_db_ids, &legacy_ids),
-            CognitiveStoreBackend::Legacy => (&legacy_ids, &context_db_ids),
-        };
-        let can_adopt_without_migration = if other_ids.is_empty() {
-            true
-        } else if selected_ids == other_ids {
-            let mut equivalent = true;
-            for context_id in selected_ids {
-                let selected_projection = load_postgres_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    selected,
-                    context_id,
-                )
-                .await?;
-                let other_projection = load_postgres_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    match selected {
-                        CognitiveStoreBackend::ContextDb => CognitiveStoreBackend::Legacy,
-                        CognitiveStoreBackend::Legacy => CognitiveStoreBackend::ContextDb,
-                    },
-                    context_id,
-                )
-                .await?;
-                if !matches!(
-                    (selected_projection.as_ref(), other_projection.as_ref()),
-                    (Some(left), Some(right)) if cognitive_projections_equivalent(left, right)
-                ) {
-                    equivalent = false;
-                    break;
-                }
-            }
-            equivalent
-        } else {
-            false
-        };
-        if !can_adopt_without_migration {
-            let source = match selected {
-                CognitiveStoreBackend::ContextDb => CognitiveStoreBackend::Legacy,
-                CognitiveStoreBackend::Legacy => CognitiveStoreBackend::ContextDb,
-            };
-            return Err(cognitive_store_migration_required(source, selected).into());
-        }
-        sqlx::query(
-            r#"INSERT INTO cognitive_store_control(singleton, active_store, updated_at)
-               VALUES (1, $1, $2)"#,
-        )
-        .bind(selected.as_str())
-        .bind(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    #[cfg(feature = "context-db")]
-    async fn transition_cognitive_store(
-        &self,
-        context_db: &crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter,
-        selected: CognitiveStoreBackend,
-    ) -> Result<PostgresCognitiveStoreTransitionReport, StoreError> {
-        let mut transaction = self.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(COGNITIVE_STORE_SWITCH_LOCK)
-            .execute(&mut *transaction)
-            .await?;
-        sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS cognitive_store_control (
-                   singleton SMALLINT PRIMARY KEY CHECK(singleton = 1),
-                   active_store TEXT NOT NULL CHECK(active_store IN ('context_db', 'legacy')),
-                   updated_at TEXT NOT NULL
-               )"#,
-        )
-        .execute(&mut *transaction)
-        .await?;
-        let previous = sqlx::query_scalar::<_, String>(
-            "SELECT active_store FROM cognitive_store_control WHERE singleton = 1 FOR UPDATE",
-        )
-        .fetch_optional(&mut *transaction)
-        .await?
-        .map(|value| CognitiveStoreBackend::parse(&value))
-        .transpose()?;
-
-        if previous == Some(selected) {
-            transaction.commit().await?;
-            return Ok(PostgresCognitiveStoreTransitionReport {
-                previous,
-                selected,
-                synchronized: 0,
-            });
-        }
-
-        let legacy_ids = sqlx::query_scalar::<_, String>(
-            r#"SELECT context_id FROM context_heads
-               UNION
-               SELECT context_id FROM mind_projections
-               ORDER BY context_id"#,
-        )
-        .fetch_all(&mut *transaction)
-        .await?
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-        let context_db_ids = sqlx::query_scalar::<_, String>(
-            "SELECT context_id FROM experimental_contextdb_contexts ORDER BY context_id",
-        )
-        .fetch_all(&mut *transaction)
-        .await?
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-
-        let mut synchronized = 0;
-        if let Some(previous) = previous {
-            let (source_ids, target_ids) = match previous {
-                CognitiveStoreBackend::ContextDb => (&context_db_ids, &legacy_ids),
-                CognitiveStoreBackend::Legacy => (&legacy_ids, &context_db_ids),
-            };
-            let target_only = target_ids
-                .difference(source_ids)
-                .cloned()
-                .collect::<Vec<_>>();
-            if !target_only.is_empty() {
-                return Err(format!(
-                    "cannot switch cognitive Store from '{}' to '{}': inactive Store contains Context(s) absent from the active authority: {}",
-                    previous.as_str(),
-                    selected.as_str(),
-                    target_only.join(", ")
-                )
-                .into());
-            }
-            for context_id in source_ids {
-                let source = load_postgres_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    previous,
-                    context_id,
-                )
-                .await?
-                .ok_or_else(|| {
-                    format!(
-                        "active cognitive Store '{}' has no complete state for Context '{context_id}'",
-                        previous.as_str()
-                    )
-                })?;
-                let target = load_postgres_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    selected,
-                    context_id,
-                )
-                .await?;
-                if let Some(target) = &target {
-                    if target.revision > source.revision {
-                        return Err(format!(
-                            "cannot switch Context '{context_id}' from '{}' revision {} to '{}' because the inactive target is unexpectedly ahead at revision {}",
-                            previous.as_str(),
-                            source.revision,
-                            selected.as_str(),
-                            target.revision
-                        )
-                        .into());
-                    }
-                    if target.revision == source.revision
-                        && !cognitive_projections_equivalent(&source, target)
-                    {
-                        return Err(format!(
-                            "cannot switch Context '{context_id}': '{}' and '{}' diverge at revision {}",
-                            previous.as_str(),
-                            selected.as_str(),
-                            source.revision
-                        )
-                        .into());
-                    }
-                    if cognitive_projections_equivalent(&source, target) {
-                        continue;
-                    }
-                }
-                write_postgres_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    selected,
-                    &source,
-                )
-                .await?;
-                let verified = load_postgres_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    selected,
-                    context_id,
-                )
-                .await?
-                .ok_or_else(|| -> StoreError {
-                    format!(
-                        "cognitive Store migration wrote no complete target state for Context '{context_id}'"
-                    )
-                    .into()
-                })?;
-                if !cognitive_projections_equivalent(&source, &verified) {
-                    return Err(format!(
-                        "cognitive Store migration verification failed for Context '{context_id}'"
-                    )
-                    .into());
-                }
-                synchronized += 1;
-            }
-        } else {
-            let context_ids = legacy_ids
-                .union(&context_db_ids)
-                .cloned()
-                .collect::<Vec<_>>();
-            for context_id in context_ids {
-                let legacy = load_postgres_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    CognitiveStoreBackend::Legacy,
-                    &context_id,
-                )
-                .await?;
-                let native = load_postgres_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    CognitiveStoreBackend::ContextDb,
-                    &context_id,
-                )
-                .await?;
-                let source = select_initial_cognitive_projection(&context_id, legacy, native)?;
-                let selected_projection = load_postgres_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    selected,
-                    &context_id,
-                )
-                .await?;
-                if selected_projection
-                    .as_ref()
-                    .is_some_and(|target| cognitive_projections_equivalent(&source, target))
-                {
-                    continue;
-                }
-                write_postgres_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    selected,
-                    &source,
-                )
-                .await?;
-                let verified = load_postgres_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    selected,
-                    &context_id,
-                )
-                .await?
-                .ok_or_else(|| -> StoreError {
-                    format!(
-                        "cognitive Store migration wrote no complete target state for Context '{context_id}'"
-                    )
-                    .into()
-                })?;
-                if !cognitive_projections_equivalent(&source, &verified) {
-                    return Err(format!(
-                        "cognitive Store migration verification failed for Context '{context_id}'"
-                    )
-                    .into());
-                }
-                synchronized += 1;
-            }
-        }
-
-        sqlx::query(
-            r#"INSERT INTO cognitive_store_control(singleton, active_store, updated_at)
-               VALUES (1, $1, $2)
-               ON CONFLICT(singleton) DO UPDATE SET
-                 active_store = excluded.active_store,
-                 updated_at = excluded.updated_at"#,
-        )
-        .bind(selected.as_str())
-        .bind(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-        Ok(PostgresCognitiveStoreTransitionReport {
-            previous,
-            selected,
-            synchronized,
-        })
-    }
-
-    /// Explicitly imports complete legacy PostgreSQL Mind Projections into the
-    /// authoritative Context AST. Each Context is locked, reproduced exactly,
-    /// verified through the shared decoder and committed independently so the
-    /// command is restart-safe and idempotent.
-    #[cfg(feature = "context-db")]
-    pub async fn migrate_legacy_mind_projections_to_context_db(
-        database_url: &str,
-        max_connections: u32,
-    ) -> Result<PostgresContextDbLegacyMigrationReport, StoreError> {
-        let store = Self::new(database_url, max_connections).await?;
-        let context_db =
-            crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter::attach(
-                store.pool.clone(),
-            )
-            .await?;
-        let context_ids = sqlx::query_scalar::<_, String>(
-            r#"SELECT context_id FROM context_heads
-               UNION
-               SELECT context_id FROM mind_projections
-               ORDER BY context_id"#,
-        )
-        .fetch_all(&store.pool)
-        .await?;
-        let mut report = PostgresContextDbLegacyMigrationReport {
-            discovered: context_ids.len(),
-            imported: 0,
-            already_authoritative: 0,
-        };
-        for context_id in context_ids {
-            let mut transaction = store.pool.begin().await?;
-            if context_db
-                .load_projection_in_transaction(&mut transaction, &context_id)
-                .await?
-                .is_some()
-            {
-                report.already_authoritative += 1;
-                transaction.commit().await?;
-                continue;
-            }
-            let legacy = get_projection(&mut *transaction, &context_id)
-                .await?
-                .ok_or_else(|| {
-                    format!(
-                        "Context '{context_id}' has an incomplete legacy PostgreSQL Mind Projection; refusing ContextDB migration"
-                    )
-                })?;
-            let canonical =
-                crate::context_db_runtime::canonicalize_legacy_projection(&NewMindProjection {
-                    context_id: legacy.context_id.clone(),
-                    revision: legacy.revision,
-                    state: legacy.state.clone(),
-                    state_hash: legacy.state_hash.clone(),
-                    head_event_id: legacy.head_event_id.clone(),
-                    recall_documents: Vec::new(),
-                })?;
-            let imported = context_db
-                .install_projection_in_transaction(&mut transaction, &canonical, legacy.updated_at)
-                .await?;
-            if imported.context_id != canonical.context_id
-                || imported.revision != canonical.revision
-                || imported.state != canonical.state
-                || imported.state_hash != canonical.state_hash
-                || imported.head_event_id != canonical.head_event_id
-                || imported.updated_at != legacy.updated_at
-            {
-                return Err(format!(
-                    "Context '{context_id}' PostgreSQL ContextDB migration did not reproduce the canonicalized legacy Mind Projection"
-                )
-                .into());
-            }
-            transaction.commit().await?;
-            report.imported += 1;
-        }
-        Ok(report)
     }
 
     pub(super) async fn acquire_observed(
@@ -1423,16 +812,15 @@ impl PostgresStore {
         &self.pool
     }
 
-    async fn ensure_schema_migrations(&self) -> Result<(), StoreError> {
-        sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS schema_migrations (
-                version TEXT PRIMARY KEY,
-                applied_at TEXT NOT NULL
-            )"#,
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+    async fn run_versioned_migration<F>(
+        &self,
+        version: &str,
+        migration: F,
+    ) -> Result<(), StoreError>
+    where
+        F: Future<Output = Result<(), StoreError>>,
+    {
+        run_versioned_migration_pool(&self.pool, version, migration).await
     }
 
     async fn migrate_session_sandbox_mode(&self) -> Result<(), StoreError> {
@@ -1577,325 +965,6 @@ impl PostgresStore {
         Ok(())
     }
 
-    async fn run_versioned_migration<F>(
-        &self,
-        version: &str,
-        migration: F,
-    ) -> Result<(), StoreError>
-    where
-        F: Future<Output = Result<(), StoreError>>,
-    {
-        if sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM schema_migrations WHERE version = $1")
-            .bind(version)
-            .fetch_one(&self.pool)
-            .await?
-            > 0
-        {
-            return Ok(());
-        }
-        migration.await?;
-        sqlx::query(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES ($1, $2) ON CONFLICT(version) DO NOTHING",
-        )
-        .bind(version)
-        .bind(now_text())
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    async fn migrate_supported_capabilities(&self) -> Result<(), StoreError> {
-        // Phase 4 introduces only tables whose complete atomic semantics are
-        // implemented below. Scheduler tables will be added together with
-        // their Store traits, not as decorative schema.
-        for statement in [
-            r#"CREATE TABLE IF NOT EXISTS agents (
-                id TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'active'
-                    CONSTRAINT agents_status_domain
-                    CHECK(status IN ('active', 'archived')),
-                root_context_id TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )"#,
-            r#"CREATE TABLE IF NOT EXISTS cognitive_contexts (
-                id TEXT PRIMARY KEY,
-                agent_id TEXT NOT NULL REFERENCES agents(id),
-                title TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'active'
-                    CONSTRAINT cognitive_contexts_status_domain
-                    CHECK(status IN ('active', 'archived')),
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                seed_context_id TEXT,
-                seed_context_version BIGINT,
-                seed_snapshot_hash TEXT,
-                seed_projection TEXT,
-                requested_hard_token_limit BIGINT,
-                token_budget_revision BIGINT NOT NULL DEFAULT 0
-                    CONSTRAINT cognitive_contexts_token_budget_revision_nonnegative
-                    CHECK(token_budget_revision >= 0)
-            )"#,
-            r#"CREATE TABLE IF NOT EXISTS context_capability_bindings (
-                context_id TEXT NOT NULL REFERENCES cognitive_contexts(id) ON DELETE CASCADE,
-                capability_id TEXT NOT NULL,
-                enabled BOOLEAN NOT NULL,
-                revision BIGINT NOT NULL CHECK(revision >= 1),
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY(context_id, capability_id)
-            )"#,
-            r#"CREATE TABLE IF NOT EXISTS sessions (
-                id TEXT PRIMARY KEY,
-                agent_id TEXT NOT NULL REFERENCES agents(id),
-                context_id TEXT NOT NULL REFERENCES cognitive_contexts(id),
-                parent_session_id TEXT,
-                title TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'active'
-                    CONSTRAINT sessions_status_domain
-                    CHECK(status IN ('active', 'archived')),
-                model_alias TEXT,
-                reasoning_effort TEXT,
-                permission_mode TEXT
-                    CONSTRAINT sessions_permission_mode_domain
-                    CHECK(permission_mode IN ('request_approval', 'auto_review', 'full_access')),
-                sandbox_mode TEXT
-                    CONSTRAINT sessions_sandbox_mode_domain
-                    CHECK(sandbox_mode IN ('workspace-write', 'danger-full-access')),
-                default_target_id TEXT,
-                context_sharing TEXT NOT NULL DEFAULT 'shared'
-                    CONSTRAINT sessions_context_sharing_domain
-                    CHECK(context_sharing IN ('shared', 'isolated')),
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                last_activity_at TEXT NOT NULL,
-                attention_state TEXT NOT NULL DEFAULT 'active'
-                    CONSTRAINT sessions_attention_state_domain
-                    CHECK(attention_state IN ('active', 'retired')),
-                attention_revision BIGINT NOT NULL DEFAULT 0
-                    CONSTRAINT sessions_attention_revision_nonnegative
-                    CHECK(attention_revision >= 0),
-                attention_reason TEXT,
-                attention_changed_at TEXT,
-                attention_event_id TEXT,
-                mount_kind TEXT NOT NULL
-                    CONSTRAINT sessions_mount_kind_domain CHECK(mount_kind IN (
-                    'existing_context', 'new_blank_context',
-                    'new_context_from_mind', 'delegation_projection'
-                    ))
-            )"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_sessions_context_activity
-               ON sessions(context_id, last_activity_at DESC, id)"#,
-            r#"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model_alias TEXT"#,
-            r#"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS reasoning_effort TEXT"#,
-            r#"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS permission_mode TEXT"#,
-            r#"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS sandbox_mode TEXT"#,
-            r#"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS default_target_id TEXT"#,
-            r#"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS context_sharing TEXT NOT NULL DEFAULT 'shared'"#,
-            r#"CREATE TABLE IF NOT EXISTS work_assignments (
-                id TEXT PRIMARY KEY,
-                kind TEXT NOT NULL,
-                external_id TEXT NOT NULL,
-                agent_id TEXT NOT NULL REFERENCES agents(id),
-                context_id TEXT NOT NULL REFERENCES cognitive_contexts(id) ON DELETE CASCADE,
-                session_id TEXT NOT NULL REFERENCES sessions(id),
-                role TEXT NOT NULL,
-                request_id TEXT,
-                objective_id TEXT,
-                counterparty_id TEXT,
-                summary TEXT NOT NULL,
-                input_json TEXT NOT NULL,
-                output_json TEXT,
-                status TEXT NOT NULL CHECK(status IN (
-                    'queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted'
-                )),
-                status_reason TEXT,
-                lease_expires_at TEXT NOT NULL,
-                revision BIGINT NOT NULL CHECK(revision >= 1),
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                UNIQUE(kind, external_id, role, context_id)
-            )"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_work_assignments_context_status_updated
-               ON work_assignments(context_id, status, updated_at DESC, id)"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_work_assignments_agent_kind_updated
-               ON work_assignments(agent_id, kind, updated_at DESC, id)"#,
-            r#"CREATE TABLE IF NOT EXISTS principals (
-                id TEXT PRIMARY KEY,
-                provider_id TEXT NOT NULL,
-                assurance TEXT NOT NULL,
-                display_name TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_principals_id_lower
-               ON principals(lower(id) text_pattern_ops)"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_principals_display_name_lower
-               ON principals(lower(display_name) text_pattern_ops)"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_principals_provider_id_lower
-               ON principals(lower(provider_id) text_pattern_ops)"#,
-            r#"CREATE TABLE IF NOT EXISTS session_principal_bindings (
-                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-                principal_id TEXT NOT NULL REFERENCES principals(id) ON DELETE CASCADE,
-                bound_at TEXT NOT NULL,
-                unbound_at TEXT,
-                PRIMARY KEY(session_id, principal_id)
-            )"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_session_principal_bindings_principal
-               ON session_principal_bindings(principal_id, unbound_at, session_id)"#,
-            r#"CREATE TABLE IF NOT EXISTS principal_context_encounters (
-                context_id TEXT NOT NULL REFERENCES cognitive_contexts(id) ON DELETE CASCADE,
-                principal_id TEXT NOT NULL REFERENCES principals(id) ON DELETE CASCADE,
-                encounter_id TEXT NOT NULL UNIQUE,
-                first_event_id TEXT NOT NULL,
-                first_session_id TEXT NOT NULL,
-                first_seen_at TEXT NOT NULL,
-                PRIMARY KEY(context_id, principal_id)
-            )"#,
-            r#"CREATE TABLE IF NOT EXISTS events (
-                sequence BIGSERIAL PRIMARY KEY,
-                id TEXT NOT NULL UNIQUE,
-                timestamp TEXT NOT NULL,
-                actor TEXT NOT NULL,
-                type TEXT NOT NULL,
-                topic TEXT NOT NULL,
-                context_id TEXT,
-                session_id TEXT,
-                thread_id TEXT,
-                activation_id TEXT,
-                root_turn_id TEXT,
-                objective_id TEXT,
-                payload JSONB NOT NULL
-            )"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_events_context_sequence
-               ON events(context_id, sequence)"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_events_session_sequence
-               ON events(session_id, sequence)"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_events_session_topic_sequence
-               ON events(session_id, topic, sequence DESC)"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_events_topic_sequence
-               ON events(topic, sequence)"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_events_context_topic_time
-               ON events(context_id, topic, timestamp, sequence)"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_events_context_session_topic_thread_time
-               ON events(context_id, session_id, topic, thread_id, timestamp, sequence)"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_events_activation_topic_sequence
-               ON events(activation_id, topic, sequence)"#,
-            r#"CREATE TABLE IF NOT EXISTS event_causal_projection_backfills (
-                context_id TEXT NOT NULL,
-                session_id TEXT NOT NULL,
-                thread_id TEXT NOT NULL,
-                topic TEXT NOT NULL,
-                completed_at TEXT NOT NULL,
-                PRIMARY KEY(context_id, session_id, thread_id, topic)
-            )"#,
-            r#"CREATE TABLE IF NOT EXISTS session_projections (
-                event_id TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
-                context_id TEXT NOT NULL,
-                session_id TEXT,
-                event_sequence BIGINT NOT NULL
-            )"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_session_projections_context_session
-               ON session_projections(context_id, session_id, event_id)"#,
-            r#"CREATE TABLE IF NOT EXISTS schema_migrations (
-                version TEXT PRIMARY KEY,
-                applied_at TEXT NOT NULL
-            )"#,
-            r#"CREATE TABLE IF NOT EXISTS signal_outbox (
-                event_id TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
-                status TEXT NOT NULL DEFAULT 'pending',
-                created_at TEXT NOT NULL
-            )"#,
-            r#"CREATE TABLE IF NOT EXISTS context_heads (
-                context_id TEXT PRIMARY KEY REFERENCES cognitive_contexts(id) ON DELETE CASCADE,
-                revision BIGINT NOT NULL,
-                projection_hash TEXT NOT NULL,
-                head_event_id TEXT,
-                updated_at TEXT NOT NULL
-            )"#,
-            r#"CREATE TABLE IF NOT EXISTS mind_projections (
-                context_id TEXT PRIMARY KEY REFERENCES cognitive_contexts(id) ON DELETE CASCADE,
-                revision BIGINT NOT NULL,
-                state_json JSONB NOT NULL,
-                state_hash TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )"#,
-            r#"CREATE TABLE IF NOT EXISTS mind_snapshots (
-                id TEXT PRIMARY KEY,
-                context_id TEXT NOT NULL REFERENCES cognitive_contexts(id) ON DELETE CASCADE,
-                revision BIGINT NOT NULL,
-                state_json JSONB NOT NULL,
-                state_hash TEXT NOT NULL,
-                head_event_id TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                UNIQUE(context_id, revision)
-            )"#,
-            r#"CREATE TABLE IF NOT EXISTS runtime_timers (
-                id TEXT PRIMARY KEY,
-                generation BIGINT NOT NULL,
-                kind TEXT NOT NULL,
-                owner_id TEXT NOT NULL,
-                due_at TEXT NOT NULL,
-                status TEXT NOT NULL,
-                payload_json JSONB NOT NULL,
-                claimed_by TEXT,
-                claim_expires_at TEXT,
-                last_error TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                fired_at TEXT
-            )"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_runtime_timers_due
-               ON runtime_timers(status, due_at, claim_expires_at, id)"#,
-            r#"CREATE TABLE IF NOT EXISTS objectives (
-                id TEXT PRIMARY KEY,
-                agent_id TEXT NOT NULL REFERENCES agents(id),
-                context_id TEXT NOT NULL REFERENCES cognitive_contexts(id),
-                coordinator_session_id TEXT NOT NULL REFERENCES sessions(id),
-                delivery_session_id TEXT NOT NULL REFERENCES sessions(id),
-                parent_objective_id TEXT REFERENCES objectives(id),
-                source_event_id TEXT NOT NULL,
-                initiating_principal_id TEXT,
-                stated_objective TEXT NOT NULL,
-                revision BIGINT NOT NULL,
-                generation BIGINT NOT NULL DEFAULT 1 CHECK(generation >= 1),
-                status TEXT NOT NULL,
-                status_reason TEXT,
-                wait_condition_json JSONB,
-                completion_intent_json JSONB,
-                active_evaluation_id TEXT,
-                evaluation_lease_expires_at TEXT,
-                continuation_sequence BIGINT NOT NULL DEFAULT 0,
-                token_budget BIGINT,
-                tokens_used BIGINT NOT NULL DEFAULT 0,
-                time_used_seconds BIGINT NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_objectives_context_status_updated
-               ON objectives(context_id, status, updated_at DESC)"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_objectives_coordinator_status
-               ON objectives(coordinator_session_id, status)"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_objectives_delivery_status
-               ON objectives(delivery_session_id, status)"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_objectives_recovery
-               ON objectives(status, evaluation_lease_expires_at, updated_at)"#,
-            r#"CREATE INDEX IF NOT EXISTS idx_pg_objectives_recoverable_created
-               ON objectives(created_at, id)
-               WHERE status IN ('active', 'paused', 'blocked')
-                  OR active_evaluation_id IS NOT NULL"#,
-            r#"ALTER TABLE objectives
-               ADD COLUMN IF NOT EXISTS initiating_principal_id TEXT"#,
-            r#"ALTER TABLE objectives
-               ADD COLUMN IF NOT EXISTS generation BIGINT NOT NULL DEFAULT 1"#,
-            r#"ALTER TABLE objectives
-               ADD COLUMN IF NOT EXISTS completion_intent_json JSONB"#,
-        ] {
-            sqlx::query(statement).execute(&self.pool).await?;
-        }
-        Ok(())
-    }
-
     async fn migrate_work_assignments(&self) -> Result<(), StoreError> {
         for statement in [
             r#"CREATE TABLE IF NOT EXISTS work_assignments (
@@ -1981,9 +1050,10 @@ impl PostgresStore {
     }
 
     /// Removes the temporary physical chunk layer while preserving every
-    /// bounded previews remain a query concern rather than a storage limit.
-    async fn migrate_recall_whole_document_index(&self) -> Result<(), StoreError> {
+    /// term under bounded row and byte budgets before retiring the chunk table.
+    async fn migrate_recall_whole_document_schema_and_chunks(&self) -> Result<(), StoreError> {
         const PAGE: i64 = 250;
+        const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
         let mut tx = self.pool.begin().await?;
         let chunks_exist = sqlx::query_scalar::<_, bool>(
             "SELECT to_regclass('recall_document_chunks') IS NOT NULL",
@@ -1992,77 +1062,100 @@ impl PostgresStore {
         .await?;
         let mut cursor: Option<(String, String, String)> = None;
         loop {
+            let size_rows: Vec<(String, String, String, i64)> = match &cursor {
+                Some((context_id, document_kind, document_id)) => {
+                    sqlx::query_as(
+                        r#"SELECT d.context_id, d.document_kind, d.document_id,
+                                  COALESCE(octet_length(d.searchable_text), 0)::BIGINT
+                           FROM recall_documents d
+                           WHERE (d.context_id, d.document_kind, d.document_id) > ($1, $2, $3)
+                           ORDER BY d.context_id, d.document_kind, d.document_id
+                           LIMIT $4"#,
+                    )
+                    .bind(context_id)
+                    .bind(document_kind)
+                    .bind(document_id)
+                    .bind(PAGE)
+                    .fetch_all(&mut *tx)
+                    .await?
+                }
+                None => {
+                    sqlx::query_as(
+                        r#"SELECT d.context_id, d.document_kind, d.document_id,
+                                  COALESCE(octet_length(d.searchable_text), 0)::BIGINT
+                           FROM recall_documents d
+                           ORDER BY d.context_id, d.document_kind, d.document_id
+                           LIMIT $1"#,
+                    )
+                    .bind(PAGE)
+                    .fetch_all(&mut *tx)
+                    .await?
+                }
+            };
+            if size_rows.is_empty() {
+                break;
+            }
+            let mut total_bytes: usize = 0;
+            let mut cutoff: Option<(String, String, String)> = None;
+            for (ctx, kind, doc_id, row_bytes) in size_rows {
+                let entry_bytes = usize::try_from(row_bytes.max(0)).unwrap_or(usize::MAX);
+                if entry_bytes > super::recall_migration::DOCUMENT_BYTES {
+                    return Err(format!("Recall migration: '{ctx}/{kind}/{doc_id}' exceeds the single-document budget; no text was dropped").into());
+                }
+                if cutoff.is_some() && total_bytes.saturating_add(entry_bytes) > MAX_PAGE_BYTES {
+                    break;
+                }
+                total_bytes = total_bytes.saturating_add(entry_bytes);
+                cutoff = Some((ctx, kind, doc_id));
+            }
+            let (cut_ctx, cut_kind, cut_id) = cutoff.expect("non-empty size_rows yields cutoff");
             let page = match &cursor {
                 Some((context_id, document_kind, document_id)) => sqlx::query(
                     r#"SELECT context_id, document_kind, document_id, searchable_text, retired
                        FROM recall_documents
                        WHERE (context_id, document_kind, document_id) > ($1, $2, $3)
-                       ORDER BY context_id, document_kind, document_id
-                       LIMIT $4"#,
+                         AND (context_id, document_kind, document_id) <= ($4, $5, $6)
+                       ORDER BY context_id, document_kind, document_id"#,
                 )
                 .bind(context_id)
                 .bind(document_kind)
                 .bind(document_id)
-                .bind(PAGE),
+                .bind(&cut_ctx)
+                .bind(&cut_kind)
+                .bind(&cut_id),
                 None => sqlx::query(
                     r#"SELECT context_id, document_kind, document_id, searchable_text, retired
                        FROM recall_documents
-                       ORDER BY context_id, document_kind, document_id
-                       LIMIT $1"#,
+                       WHERE (context_id, document_kind, document_id) <= ($1, $2, $3)
+                       ORDER BY context_id, document_kind, document_id"#,
                 )
-                .bind(PAGE),
+                .bind(&cut_ctx)
+                .bind(&cut_kind)
+                .bind(&cut_id),
             }
             .fetch_all(&mut *tx)
             .await?;
             if page.is_empty() {
                 break;
             }
-            let first = &page[0];
             let last = &page[page.len() - 1];
-            let mut legacy_by_document =
-                std::collections::HashMap::<(String, String, String), Vec<String>>::new();
-            if chunks_exist {
-                let chunk_rows = sqlx::query(
-                    r#"SELECT context_id, document_kind, document_id, searchable_text
-                       FROM recall_document_chunks
-                       WHERE (context_id, document_kind, document_id) >= ($1, $2, $3)
-                         AND (context_id, document_kind, document_id) <= ($4, $5, $6)
-                       ORDER BY context_id, document_kind, document_id, chunk_index"#,
-                )
-                .bind(first.get::<String, _>("context_id"))
-                .bind(first.get::<String, _>("document_kind"))
-                .bind(first.get::<String, _>("document_id"))
-                .bind(last.get::<String, _>("context_id"))
-                .bind(last.get::<String, _>("document_kind"))
-                .bind(last.get::<String, _>("document_id"))
-                .fetch_all(&mut *tx)
-                .await?;
-                for row in chunk_rows {
-                    legacy_by_document
-                        .entry((
-                            row.get("context_id"),
-                            row.get("document_kind"),
-                            row.get("document_id"),
-                        ))
-                        .or_default()
-                        .push(row.get("searchable_text"));
-                }
-            }
             for row in &page {
                 let context_id = row.get::<String, _>("context_id");
                 let document_kind = row.get::<String, _>("document_kind");
                 let document_id = row.get::<String, _>("document_id");
                 let stored = row.get::<String, _>("searchable_text");
-                let key = (
-                    context_id.clone(),
-                    document_kind.clone(),
-                    document_id.clone(),
-                );
-                let searchable_text = legacy_by_document
-                    .remove(&key)
-                    .filter(|chunks| !chunks.is_empty())
-                    .map(|chunks| crate::memory::lexical::merge_legacy_recall_chunks(&chunks))
-                    .unwrap_or_else(|| crate::memory::segment_recall_text(&stored));
+                let searchable_text = if chunks_exist {
+                    super::recall_migration::postgres_chunks(
+                        &mut tx,
+                        &context_id,
+                        &document_kind,
+                        &document_id,
+                    )
+                    .await?
+                } else {
+                    None
+                }
+                .unwrap_or_else(|| crate::memory::segment_recall_text(&stored));
                 let retired = row.get::<bool, _>("retired");
                 let search_term_keys =
                     crate::memory::lexical::recall_term_keys(searchable_text.split_whitespace());
@@ -2086,41 +1179,126 @@ impl PostgresStore {
                 last.get("document_id"),
             ));
         }
-        // Historical Frame projections cannot be repaired from persisted Events alone.
-        // Re-derive them from the authoritative current Mind before retiring
-        // the temporary chunk table.
-        let mind_rows = sqlx::query("SELECT context_id, state_json FROM mind_projections")
-            .fetch_all(&mut *tx)
-            .await?;
-        for row in mind_rows {
-            let context_id = row.get::<String, _>("context_id");
-            let state = match serde_json::from_value::<crate::orchestrator::context::MindState>(
-                row.get::<JsonValue, _>("state_json"),
-            ) {
-                Ok(state) => state,
-                Err(error) => {
-                    tracing::warn!(event_code = "memory.postgres.legacy_mind_projection_decode_failed", %context_id, error = %error, "Legacy Mind Projection could not be reconstructed as a cognitive frame; retaining the collapsed Recall Frame projection");
-                    continue;
-                }
-            };
-            sqlx::query(
-                "DELETE FROM recall_documents WHERE context_id = $1 AND document_kind = 'frame'",
-            )
-            .bind(&context_id)
-            .execute(&mut *tx)
-            .await?;
-            for document in
-                crate::orchestrator::context::all_frame_recall_documents(&context_id, &state)
-            {
-                upsert_recall_document_in_tx(&mut tx, &document).await?;
-            }
-        }
         sqlx::query("DROP INDEX IF EXISTS idx_pg_recall_chunks_tsv")
             .execute(&mut *tx)
             .await?;
         sqlx::query("DROP TABLE IF EXISTS recall_document_chunks")
             .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Rebuilds Frame Recall documents from ContextDB using byte-bounded pages
+    /// rather than loading an unbounded full Mind AST.
+    async fn migrate_recall_whole_document_index(&self) -> Result<(), StoreError> {
+        const CONTEXT_PAGE_LIMIT: usize = 128;
+        const FRAME_PAGE_LIMIT: usize = 128;
+        const RELATION_PAGE_LIMIT: usize = 256;
+        const MAX_NODE_BATCH_BYTES: usize = 4 * 1024 * 1024;
+        let mut tx = self.pool.begin().await?;
+        use super::recall_migration as scratch;
+        sqlx::query(scratch::CREATE_INDEX).execute(&mut *tx).await?;
+        let mut after_context_id: Option<String> = None;
+        loop {
+            let context_ids = self
+                .context_db
+                .load_context_ids_page_in_transaction(
+                    &mut tx,
+                    after_context_id.as_deref(),
+                    CONTEXT_PAGE_LIMIT,
+                )
+                .await?;
+            if context_ids.is_empty() {
+                break;
+            }
+            after_context_id = context_ids.last().cloned();
+            for context_id in context_ids {
+                sqlx::query(scratch::CLEAR_INDEX).execute(&mut *tx).await?;
+                let mut relation_cursor: Option<(i64, String)> = None;
+                loop {
+                    let page = self
+                        .context_db
+                        .load_relations_byte_bounded_page_in_transaction(
+                            &mut tx,
+                            &context_id,
+                            relation_cursor
+                                .as_ref()
+                                .map(|(order, node)| (*order, node.as_str())),
+                            RELATION_PAGE_LIMIT,
+                            MAX_NODE_BATCH_BYTES,
+                        )
+                        .await?;
+                    if page.is_empty() {
+                        break;
+                    }
+                    for (order, node, relation) in page {
+                        scratch::postgres_put(
+                            &mut tx,
+                            order,
+                            &node,
+                            &relation.subject,
+                            &relation.object,
+                        )
+                        .await?;
+                        relation_cursor = Some((order, node));
+                    }
+                }
+                sqlx::query(
+                    "DELETE FROM recall_documents WHERE context_id = $1 AND document_kind = 'frame'",
+                )
+                .bind(&context_id)
+                .execute(&mut *tx)
+                .await?;
+
+                let mut frame_cursor: Option<(i64, String)> = None;
+                loop {
+                    let frame_page = self
+                        .context_db
+                        .load_frame_nodes_byte_bounded_page_in_transaction(
+                            &mut tx,
+                            &context_id,
+                            frame_cursor
+                                .as_ref()
+                                .map(|(order_key, node_id)| (*order_key, node_id.as_str())),
+                            FRAME_PAGE_LIMIT,
+                            MAX_NODE_BATCH_BYTES,
+                        )
+                        .await?;
+                    if frame_page.is_empty() {
+                        break;
+                    }
+                    frame_cursor = frame_page
+                        .last()
+                        .map(|(order_key, node_id, _)| (*order_key, node_id.clone()));
+
+                    for (_, _, frame) in &frame_page {
+                        let retiring = self
+                            .context_db
+                            .load_retiring_entry_in_transaction(&mut tx, &context_id, &frame.id)
+                            .await?;
+                        let retired = self
+                            .context_db
+                            .is_event_retired_in_transaction(&mut tx, &context_id, &frame.id)
+                            .await?;
+                        let mut text = crate::orchestrator::context::frame_recall_text(
+                            frame,
+                            retiring.as_ref(),
+                        );
+                        scratch::postgres_append(&mut tx, &context_id, &frame.id, &mut text)
+                            .await?;
+                        let document = crate::orchestrator::context::finish_frame_recall_document(
+                            &context_id,
+                            frame,
+                            retired,
+                            &text,
+                        );
+                        upsert_recall_document_in_tx(&mut tx, &document).await?;
+                    }
+                }
+            }
+        }
+        sqlx::query(scratch::DROP_INDEX).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -2554,11 +1732,13 @@ impl PostgresStore {
     /// it yields exactly what the write path would produce.
     async fn resegment_recall_documents(&self) -> Result<(), StoreError> {
         const PAGE: i64 = 500;
+        const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
         let mut cursor: Option<(String, String, String)> = None;
         loop {
-            let page = match &cursor {
-                Some((context_id, document_kind, document_id)) => sqlx::query(
-                    r#"SELECT context_id, document_kind, document_id, searchable_text, retired
+            let size_rows: Vec<(String, String, String, i64)> = match &cursor {
+                Some((context_id, document_kind, document_id)) => sqlx::query_as(
+                    r#"SELECT context_id, document_kind, document_id,
+                              COALESCE(octet_length(searchable_text), 0)::BIGINT
                        FROM recall_documents
                        WHERE (context_id, document_kind, document_id) > ($1, $2, $3)
                        ORDER BY context_id, document_kind, document_id
@@ -2568,13 +1748,54 @@ impl PostgresStore {
                 .bind(document_kind)
                 .bind(document_id)
                 .bind(PAGE),
-                None => sqlx::query(
-                    r#"SELECT context_id, document_kind, document_id, searchable_text, retired
+                None => sqlx::query_as(
+                    r#"SELECT context_id, document_kind, document_id,
+                              COALESCE(octet_length(searchable_text), 0)::BIGINT
                        FROM recall_documents
                        ORDER BY context_id, document_kind, document_id
                        LIMIT $1"#,
                 )
                 .bind(PAGE),
+            }
+            .fetch_all(&self.pool)
+            .await?;
+            if size_rows.is_empty() {
+                break;
+            }
+            let mut total_bytes: usize = 0;
+            let mut cutoff: Option<(String, String, String)> = None;
+            for (ctx, kind, doc_id, row_bytes) in size_rows {
+                let entry_bytes = usize::try_from(row_bytes.max(0)).unwrap_or(usize::MAX);
+                if cutoff.is_some() && total_bytes.saturating_add(entry_bytes) > MAX_PAGE_BYTES {
+                    break;
+                }
+                total_bytes = total_bytes.saturating_add(entry_bytes);
+                cutoff = Some((ctx, kind, doc_id));
+            }
+            let (cut_ctx, cut_kind, cut_id) = cutoff.expect("non-empty size_rows yields cutoff");
+            let page = match &cursor {
+                Some((context_id, document_kind, document_id)) => sqlx::query(
+                    r#"SELECT context_id, document_kind, document_id, searchable_text, retired
+                       FROM recall_documents
+                       WHERE (context_id, document_kind, document_id) > ($1, $2, $3)
+                         AND (context_id, document_kind, document_id) <= ($4, $5, $6)
+                       ORDER BY context_id, document_kind, document_id"#,
+                )
+                .bind(context_id)
+                .bind(document_kind)
+                .bind(document_id)
+                .bind(&cut_ctx)
+                .bind(&cut_kind)
+                .bind(&cut_id),
+                None => sqlx::query(
+                    r#"SELECT context_id, document_kind, document_id, searchable_text, retired
+                       FROM recall_documents
+                       WHERE (context_id, document_kind, document_id) <= ($1, $2, $3)
+                       ORDER BY context_id, document_kind, document_id"#,
+                )
+                .bind(&cut_ctx)
+                .bind(&cut_kind)
+                .bind(&cut_id),
             }
             .fetch_all(&self.pool)
             .await?;
@@ -2638,17 +1859,51 @@ impl PostgresStore {
         )
         .execute(&mut *tx)
         .await?;
-        let projections = sqlx::query("SELECT state_json FROM mind_projections")
-            .fetch_all(&mut *tx)
-            .await?;
-        for row in projections {
-            let state = row.get::<JsonValue, _>("state_json");
-            if let Some(retired) = state.get("retired").and_then(JsonValue::as_array) {
-                for event_id in retired.iter().filter_map(JsonValue::as_str) {
-                    sqlx::query("DELETE FROM session_projections WHERE event_id = $1")
-                        .bind(event_id)
+        const CONTEXT_PAGE_LIMIT: usize = 128;
+        const RETIRED_PAGE_LIMIT: usize = 256;
+        let mut after_context_id: Option<String> = None;
+        loop {
+            let context_ids = self
+                .context_db
+                .load_context_ids_page_in_transaction(
+                    &mut tx,
+                    after_context_id.as_deref(),
+                    CONTEXT_PAGE_LIMIT,
+                )
+                .await?;
+            if context_ids.is_empty() {
+                break;
+            }
+            after_context_id = context_ids.last().cloned();
+            for context_id in context_ids {
+                let mut cursor: Option<(i64, String)> = None;
+                loop {
+                    let page = self
+                        .context_db
+                        .load_retired_event_ids_page_for_context_in_transaction(
+                            &mut tx,
+                            &context_id,
+                            cursor
+                                .as_ref()
+                                .map(|(order_key, node_id)| (*order_key, node_id.as_str())),
+                            RETIRED_PAGE_LIMIT,
+                        )
+                        .await?;
+                    if page.is_empty() {
+                        break;
+                    }
+                    cursor = page
+                        .last()
+                        .map(|(order_key, node_id, _)| (*order_key, node_id.clone()));
+                    for (_, _, event_id) in page {
+                        sqlx::query(
+                            "DELETE FROM session_projections WHERE context_id = $1 AND event_id = $2",
+                        )
+                        .bind(&context_id)
+                        .bind(&event_id)
                         .execute(&mut *tx)
                         .await?;
+                    }
                 }
             }
         }
@@ -2657,71 +1912,205 @@ impl PostgresStore {
     }
 
     async fn migrate_terminal_delivery_observations(&self) -> Result<(), StoreError> {
+        const PAGE_SIZE: i64 = 256;
+        const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
         let mut tx = self.pool.begin().await?;
-        let rows = sqlx::query(r#"SELECT e.id, e.timestamp, e.actor, e.type, e.topic, e.payload
-            FROM events e WHERE e.topic = 'session/io_state'
-            AND e.context_id IS NOT NULL AND e.session_id IS NOT NULL
-            AND NOT EXISTS (SELECT 1 FROM mind_projections m,
-                jsonb_array_elements_text(COALESCE(m.state_json->'retired', '[]'::jsonb)) r(event_id)
-                WHERE m.context_id = e.context_id AND r.event_id = e.id)"#)
-            .fetch_all(&mut *tx).await?;
-        for row in rows {
-            let event = Event {
-                id: row.get("id"),
-                sequence: None,
-                timestamp: parse_time(&row.get::<String, _>("timestamp"))?,
-                actor: row.get("actor"),
-                event_type: row.get("type"),
-                topic: row.get("topic"),
-                payload: serde_json::from_value(row.get("payload"))?,
+        let mut after_sequence: Option<i64> = None;
+        loop {
+            let size_rows: Vec<(i64, i64)> = if let Some(after_sequence) = after_sequence {
+                sqlx::query_as(
+                    r#"SELECT sequence, COALESCE(octet_length(payload::text), 0)::BIGINT
+                       FROM events
+                       WHERE topic = 'session/io_state'
+                         AND context_id IS NOT NULL
+                         AND session_id IS NOT NULL
+                         AND sequence > $1
+                       ORDER BY sequence ASC
+                       LIMIT $2"#,
+                )
+                .bind(after_sequence)
+                .bind(PAGE_SIZE)
+                .fetch_all(&mut *tx)
+                .await?
+            } else {
+                sqlx::query_as(
+                    r#"SELECT sequence, COALESCE(octet_length(payload::text), 0)::BIGINT
+                       FROM events
+                       WHERE topic = 'session/io_state'
+                         AND context_id IS NOT NULL
+                         AND session_id IS NOT NULL
+                       ORDER BY sequence ASC
+                       LIMIT $1"#,
+                )
+                .bind(PAGE_SIZE)
+                .fetch_all(&mut *tx)
+                .await?
             };
-            project_observation_in_tx(&mut tx, &event).await?;
+            if size_rows.is_empty() {
+                break;
+            }
+            let mut total_bytes: usize = 0;
+            let mut cutoff_sequence: Option<i64> = None;
+            for (sequence, byte_len) in size_rows {
+                let entry_bytes = usize::try_from(byte_len.max(0)).unwrap_or(usize::MAX);
+                if cutoff_sequence.is_some()
+                    && total_bytes.saturating_add(entry_bytes) > MAX_PAGE_BYTES
+                {
+                    break;
+                }
+                total_bytes = total_bytes.saturating_add(entry_bytes);
+                cutoff_sequence = Some(sequence);
+            }
+            let cutoff_sequence =
+                cutoff_sequence.expect("non-empty size_rows yields cutoff_sequence");
+            let rows = if let Some(after_sequence) = after_sequence {
+                sqlx::query(
+                    r#"SELECT sequence, id, context_id, timestamp, actor, type, topic, payload
+                       FROM events
+                       WHERE topic = 'session/io_state'
+                         AND context_id IS NOT NULL
+                         AND session_id IS NOT NULL
+                         AND sequence > $1
+                         AND sequence <= $2
+                       ORDER BY sequence ASC"#,
+                )
+                .bind(after_sequence)
+                .bind(cutoff_sequence)
+                .fetch_all(&mut *tx)
+                .await?
+            } else {
+                sqlx::query(
+                    r#"SELECT sequence, id, context_id, timestamp, actor, type, topic, payload
+                       FROM events
+                       WHERE topic = 'session/io_state'
+                         AND context_id IS NOT NULL
+                         AND session_id IS NOT NULL
+                         AND sequence <= $1
+                       ORDER BY sequence ASC"#,
+                )
+                .bind(cutoff_sequence)
+                .fetch_all(&mut *tx)
+                .await?
+            };
+            if rows.is_empty() {
+                break;
+            }
+            after_sequence = Some(cutoff_sequence);
+            for row in rows {
+                let context_id: String = row.get("context_id");
+                let event_id: String = row.get("id");
+                if self
+                    .context_db
+                    .is_event_retired_in_transaction(&mut tx, &context_id, &event_id)
+                    .await?
+                {
+                    continue;
+                }
+                let event = Event {
+                    id: event_id,
+                    sequence: None,
+                    timestamp: parse_time(&row.get::<String, _>("timestamp"))?,
+                    actor: row.get("actor"),
+                    event_type: row.get("type"),
+                    topic: row.get("topic"),
+                    payload: serde_json::from_value(row.get("payload"))?,
+                };
+                project_observation_in_tx(&mut tx, &event).await?;
+            }
         }
         tx.commit().await?;
         Ok(())
     }
 
     async fn migrate_tool_call_history(&self) -> Result<(), StoreError> {
+        const PAGE_SIZE: usize = 256;
+        let limit = PAGE_SIZE as i64;
         let mut tx = self.pool.begin().await?;
-        let active_tool_calls = r#"e.topic = 'chat/assistant_call'
-            AND jsonb_typeof(e.payload->'tool_calls') = 'array'
-            AND jsonb_array_length(e.payload->'tool_calls') > 0
-            AND NOT EXISTS (
-                SELECT 1
-                FROM mind_projections m,
-                     jsonb_array_elements_text(
-                         COALESCE(m.state_json->'retired', '[]'::jsonb)
-                     ) retired(event_id)
-                WHERE m.context_id = e.context_id AND retired.event_id = e.id
-            )"#;
-        sqlx::query(&format!(
-            r#"INSERT INTO session_projections
-               (event_id, context_id, session_id, event_sequence)
-               SELECT e.id, e.context_id, e.session_id, e.sequence
-               FROM events e
-               WHERE e.context_id IS NOT NULL AND e.session_id IS NOT NULL
-                 AND {active_tool_calls}
-               ON CONFLICT(event_id) DO NOTHING"#,
-        ))
-        .execute(&mut *tx)
-        .await?;
-
         let now = now_text();
-        sqlx::query(&format!(
-            r#"INSERT INTO recall_projection_outbox
-               (context_id, document_kind, document_id, generation, document_json,
-                status, attempts, available_at, claimed_by, claim_expires_at,
-                last_error, created_at, updated_at)
-               SELECT e.context_id, 'event', e.id, GREATEST(e.sequence, 1),
-                      jsonb_build_object('retired', FALSE),
-                      'pending', 0, $1, NULL, NULL, NULL, $1, $1
-               FROM events e
-               WHERE e.context_id IS NOT NULL AND {active_tool_calls}
-               ON CONFLICT(context_id, document_kind, document_id) DO NOTHING"#,
-        ))
-        .bind(&now)
-        .execute(&mut *tx)
-        .await?;
+        let mut after_sequence: Option<i64> = None;
+        loop {
+            let rows = if let Some(after_sequence) = after_sequence {
+                sqlx::query(
+                    r#"SELECT e.sequence, e.id, e.context_id, e.session_id
+                       FROM events e
+                       WHERE e.topic = 'chat/assistant_call'
+                         AND e.context_id IS NOT NULL
+                         AND jsonb_typeof(e.payload->'tool_calls') = 'array'
+                         AND jsonb_array_length(e.payload->'tool_calls') > 0
+                         AND e.sequence > $1
+                       ORDER BY e.sequence ASC
+                       LIMIT $2"#,
+                )
+                .bind(after_sequence)
+                .bind(limit)
+                .fetch_all(&mut *tx)
+                .await?
+            } else {
+                sqlx::query(
+                    r#"SELECT e.sequence, e.id, e.context_id, e.session_id
+                       FROM events e
+                       WHERE e.topic = 'chat/assistant_call'
+                         AND e.context_id IS NOT NULL
+                         AND jsonb_typeof(e.payload->'tool_calls') = 'array'
+                         AND jsonb_array_length(e.payload->'tool_calls') > 0
+                       ORDER BY e.sequence ASC
+                       LIMIT $1"#,
+                )
+                .bind(limit)
+                .fetch_all(&mut *tx)
+                .await?
+            };
+            if rows.is_empty() {
+                break;
+            }
+            let page_len = rows.len();
+            after_sequence = rows.last().map(|row| row.get::<i64, _>("sequence"));
+            for row in rows {
+                let event_id: String = row.get("id");
+                let context_id: String = row.get("context_id");
+                if self
+                    .context_db
+                    .is_event_retired_in_transaction(&mut tx, &context_id, &event_id)
+                    .await?
+                {
+                    continue;
+                }
+                let sequence: i64 = row.get("sequence");
+                if let Some(session_id) = row.get::<Option<String>, _>("session_id") {
+                    sqlx::query(
+                        r#"INSERT INTO session_projections
+                           (event_id, context_id, session_id, event_sequence)
+                           VALUES ($1, $2, $3, $4)
+                           ON CONFLICT(event_id) DO NOTHING"#,
+                    )
+                    .bind(&event_id)
+                    .bind(&context_id)
+                    .bind(session_id)
+                    .bind(sequence)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                sqlx::query(
+                    r#"INSERT INTO recall_projection_outbox
+                       (context_id, document_kind, document_id, generation, document_json,
+                        status, attempts, available_at, claimed_by, claim_expires_at,
+                        last_error, created_at, updated_at)
+                       VALUES ($1, 'event', $2, GREATEST($3, 1),
+                               jsonb_build_object('retired', FALSE),
+                               'pending', 0, $4, NULL, NULL, NULL, $4, $4)
+                       ON CONFLICT(context_id, document_kind, document_id) DO NOTHING"#,
+                )
+                .bind(&context_id)
+                .bind(&event_id)
+                .bind(sequence)
+                .bind(&now)
+                .execute(&mut *tx)
+                .await?;
+            }
+            if page_len < PAGE_SIZE {
+                break;
+            }
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -2897,11 +2286,6 @@ impl PostgresStore {
         }
 
         for (table, constraint, expression) in [
-            (
-                "signal_outbox",
-                "signal_outbox_status_domain",
-                "status IN ('pending', 'materialized', 'discarded')",
-            ),
             (
                 "runtime_timers",
                 "runtime_timers_generation_nonnegative",
@@ -3998,42 +3382,6 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
                    )
                  ) AS cognitive_clock_json,
 "#;
-        let legacy_mind_columns = r#"
-                 COALESCE(
-                   (SELECT CASE WHEN projection.revision = $7
-                      THEN 'null'::jsonb
-                      ELSE (to_jsonb(projection) - 'state_json')
-                             || jsonb_build_object(
-                                  'state', projection.state_json,
-                                  'head_event_id', head.head_event_id
-                                ) END
-                    FROM mind_projections projection
-                    JOIN context_heads head ON head.context_id = projection.context_id
-                    WHERE projection.context_id = c.id
-                      AND projection.revision = head.revision
-                      AND projection.state_hash = head.projection_hash),
-                   'null'::jsonb
-                 ) AS mind_json,
-                 (SELECT context_id FROM context_heads WHERE context_id = c.id)
-                   AS mind_head_context_id,
-                 (SELECT revision FROM context_heads WHERE context_id = c.id)
-                   AS mind_head_revision,
-                 (SELECT projection.updated_at
-                    FROM mind_projections projection
-                    JOIN context_heads head ON head.context_id = projection.context_id
-                   WHERE projection.context_id = c.id
-                     AND projection.revision = head.revision
-                     AND projection.state_hash = head.projection_hash)
-                   AS mind_head_updated_at,
-                 (SELECT projection_hash FROM context_heads WHERE context_id = c.id)
-                   AS mind_head_hash,
-                 (SELECT head_event_id FROM context_heads WHERE context_id = c.id)
-                   AS mind_head_event_id,
-                 (SELECT revision FROM mind_projections WHERE context_id = c.id)
-                   AS mind_projection_revision,
-                 (SELECT state_hash FROM mind_projections WHERE context_id = c.id)
-                   AS mind_projection_hash,
-"#;
         let context_db_mind_columns = r#"
                  COALESCE(
                    (SELECT CASE WHEN runtime_head.revision = $7
@@ -4056,31 +3404,31 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
                              'subtree_hash', node.subtree_hash
                            ) ORDER BY node.parent_id, node.order_key, node.node_id
                          )
-                         FROM experimental_contextdb_nodes node
+                         FROM contextdb_nodes node
                          WHERE node.context_id = context_db.context_id),
                         '[]'::jsonb
                       )
                     ) END
-                    FROM experimental_contextdb_contexts context_db
-                    JOIN experimental_contextdb_runtime_heads runtime_head
+                    FROM contextdb_contexts context_db
+                    JOIN contextdb_runtime_heads runtime_head
                       ON runtime_head.context_id = context_db.context_id
                     WHERE context_db.context_id = c.id
                       AND context_db.schema_version = 1),
                    'null'::jsonb
                  ) AS context_db_mind_json,
-                 (SELECT context_id FROM experimental_contextdb_runtime_heads
+                 (SELECT context_id FROM contextdb_runtime_heads
                    WHERE context_id = c.id)
                    AS mind_head_context_id,
-                 (SELECT revision FROM experimental_contextdb_runtime_heads
+                 (SELECT revision FROM contextdb_runtime_heads
                    WHERE context_id = c.id)
                    AS mind_head_revision,
-                 (SELECT updated_at FROM experimental_contextdb_runtime_heads
+                 (SELECT updated_at FROM contextdb_runtime_heads
                    WHERE context_id = c.id)
                    AS mind_head_updated_at,
-                 (SELECT state_hash FROM experimental_contextdb_runtime_heads
+                 (SELECT state_hash FROM contextdb_runtime_heads
                    WHERE context_id = c.id)
                    AS mind_head_hash,
-                 (SELECT head_event_id FROM experimental_contextdb_runtime_heads
+                 (SELECT head_event_id FROM contextdb_runtime_heads
                    WHERE context_id = c.id)
                    AS mind_head_event_id,
 "#;
@@ -4179,19 +3527,15 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
                ) AS principal_bindings_json
                FROM cognitive_contexts c
                WHERE c.id = $1"#;
-        #[cfg(feature = "context-db")]
-        let use_context_db = self.context_db.is_some();
-        #[cfg(not(feature = "context-db"))]
-        let use_context_db = false;
-        static LEGACY_DIRECTORY_SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         static CONTEXT_DB_DIRECTORY_SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        let (directory_sql_cache, mind_columns) = if use_context_db {
-            (&CONTEXT_DB_DIRECTORY_SQL, context_db_mind_columns)
-        } else {
-            (&LEGACY_DIRECTORY_SQL, legacy_mind_columns)
-        };
-        let directory_sql = directory_sql_cache
-            .get_or_init(|| [directory_sql_prefix, mind_columns, directory_sql_suffix].concat());
+        let directory_sql = CONTEXT_DB_DIRECTORY_SQL.get_or_init(|| {
+            [
+                directory_sql_prefix,
+                context_db_mind_columns,
+                directory_sql_suffix,
+            ]
+            .concat()
+        });
         let row = sqlx::query(directory_sql.as_str())
             .bind(context_id)
             .bind(active_session_id)
@@ -4206,10 +3550,6 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
         let Some(row) = row else {
             return Ok(None);
         };
-        #[cfg(feature = "context-db")]
-        let read_legacy_mind = !use_context_db;
-        #[cfg(not(feature = "context-db"))]
-        let read_legacy_mind = true;
         let head_revision = row.get::<Option<i64>, _>("mind_head_revision");
         let context_state_head = match head_revision {
             Some(revision) => Some(ContextStateHead {
@@ -4228,47 +3568,13 @@ impl ContextRuntimeSnapshotStore for PostgresStore {
             }),
             None => None,
         };
-        let legacy_mind = if read_legacy_mind {
-            let projection_revision = row.get::<Option<i64>, _>("mind_projection_revision");
-            match (head_revision, projection_revision) {
-                (None, None) => None,
-                (Some(head_revision), Some(projection_revision)) => {
-                    let head_hash = row
-                        .get::<Option<String>, _>("mind_head_hash")
-                        .ok_or("Context Head 缺少 projection_hash")?;
-                    let projection_hash = row
-                        .get::<Option<String>, _>("mind_projection_hash")
-                        .ok_or("Mind Projection 缺少 state_hash")?;
-                    if head_revision != projection_revision || head_hash != projection_hash {
-                        return Err(format!(
-                            "Context '{context_id}' 的 Mind Projection head/hash/revision 不一致"
-                        )
-                        .into());
-                    }
-                    let projection = postgres_snapshot_component::<Option<MindProjectionRecord>>(
-                        &row,
-                        "mind_json",
-                    )?;
-                    if projection.is_none() && Some(head_revision) != known_context_state_revision {
-                        return Err("一致的 Mind Projection 没有返回投影内容".into());
-                    }
-                    projection.map(decode_legacy_context_state).transpose()?
-                }
-                _ => return Err(format!("Context '{context_id}' 的 Mind Projection 不完整").into()),
-            }
-        } else {
-            None
-        };
-        #[cfg(feature = "context-db")]
-        let context_state = if let Some(context_db) = &self.context_db {
-            context_db.decode_context_state_snapshot_value(
-                row.get::<JsonValue, _>("context_db_mind_json"),
-            )?
-        } else {
-            legacy_mind
-        };
-        #[cfg(not(feature = "context-db"))]
-        let context_state = legacy_mind;
+        let context_state = self
+            .context_db
+            .decode_context_state_snapshot_value(row.get::<JsonValue, _>("context_db_mind_json"))?;
+        crate::context_store::ensure_context_head_matches_state(
+            context_state_head.as_ref(),
+            context_state.as_ref(),
+        )?;
         if context_state.is_none()
             && context_state_head
                 .as_ref()
@@ -4792,27 +4098,10 @@ impl StorageMaintenanceStore for PostgresStore {
             return Ok(StorageMaintenanceReport::default());
         }
         let limit = i64::try_from(policy.batch_limit)?;
-        let outbox_cutoff = policy
-            .resolved_signal_outbox_before
-            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let credentials_cutoff = policy
             .expired_edge_credentials_before
             .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let mut tx = self.pool.begin().await?;
-        let outbox = sqlx::query(
-            r#"DELETE FROM signal_outbox
-               WHERE event_id IN (
-                 SELECT event_id FROM signal_outbox
-                 WHERE status IN ('materialized', 'discarded')
-                   AND resolved_at IS NOT NULL AND resolved_at <= $1
-                 ORDER BY resolved_at, event_id LIMIT $2
-               )"#,
-        )
-        .bind(&outbox_cutoff)
-        .bind(limit)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
         let pairing_codes = sqlx::query(
             r#"DELETE FROM execution_node_pairing_codes
                WHERE code_hash IN (
@@ -4841,14 +4130,13 @@ impl StorageMaintenanceStore for PostgresStore {
         .rows_affected();
         tx.commit().await?;
         Ok(StorageMaintenanceReport {
-            resolved_signal_outbox_deleted: outbox,
             expired_pairing_codes_deleted: pairing_codes,
             expired_challenges_deleted: challenges,
         })
     }
 }
 
-fn now_text() -> String {
+pub(crate) fn now_text() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
 }
 
@@ -4862,18 +4150,6 @@ fn parse_time(value: &str) -> Result<DateTime<Utc>, StoreError> {
     let parsed = DateTime::parse_from_rfc3339(value)
         .or_else(|_| DateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f%#z"))?;
     Ok(parsed.with_timezone(&Utc))
-}
-
-fn projection_from_row(row: &PgRow) -> Result<MindProjectionRecord, StoreError> {
-    Ok(MindProjectionRecord {
-        context_id: row.get("context_id"),
-        revision: u64::try_from(row.get::<i64, _>("revision"))
-            .map_err(|_| "Mind Projection revision 不能为负数")?,
-        state: row.get("state_json"),
-        state_hash: row.get("state_hash"),
-        head_event_id: row.get("head_event_id"),
-        updated_at: parse_time(&row.get::<String, _>("updated_at"))?,
-    })
 }
 
 fn timer_from_row(row: &PgRow) -> Result<RuntimeTimerRecord, StoreError> {
@@ -4986,82 +4262,6 @@ fn validate_stated_objective(stated_objective: &str) -> Result<&str, StoreError>
         return Err("Objective 目标超过 1,000,000 字符上限".into());
     }
     Ok(stated_objective)
-}
-
-async fn get_projection<'e, E>(
-    executor: E,
-    context_id: &str,
-) -> Result<Option<MindProjectionRecord>, StoreError>
-where
-    E: sqlx::Executor<'e, Database = Postgres>,
-{
-    sqlx::query(
-        r#"SELECT projection.context_id, projection.revision,
-                  projection.state_json, projection.state_hash,
-                  head.head_event_id, projection.updated_at
-           FROM mind_projections projection
-           JOIN context_heads head ON head.context_id = projection.context_id
-           WHERE projection.context_id = $1
-             AND projection.revision = head.revision
-             AND projection.state_hash = head.projection_hash"#,
-    )
-    .bind(context_id)
-    .fetch_optional(executor)
-    .await?
-    .as_ref()
-    .map(projection_from_row)
-    .transpose()
-}
-
-/// Observe Context Head and Mind Projection in one PostgreSQL statement.
-/// Under READ COMMITTED, a JOIN followed by a separate existence query can
-/// see two different committed snapshots and falsely report corruption while
-/// another Runtime is atomically installing the pair.
-async fn get_projection_consistent(
-    pool: &PgPool,
-    context_id: &str,
-) -> Result<Option<MindProjectionRecord>, StoreError> {
-    let row = sqlx::query(
-        r#"SELECT h.context_id AS head_context_id,
-                  h.revision AS head_revision,
-                  h.projection_hash AS head_projection_hash,
-                  p.context_id AS projection_context_id,
-                  p.context_id, p.revision, p.state_json, p.state_hash,
-                  h.head_event_id, p.updated_at
-           FROM (SELECT 1) anchor
-           LEFT JOIN context_heads h ON h.context_id = $1
-           LEFT JOIN mind_projections p ON p.context_id = $1"#,
-    )
-    .bind(context_id)
-    .fetch_one(pool)
-    .await?;
-    let head_context_id = row.get::<Option<String>, _>("head_context_id");
-    let projection_context_id = row.get::<Option<String>, _>("projection_context_id");
-    match (head_context_id, projection_context_id) {
-        (None, None) => Ok(None),
-        (Some(_), Some(_)) => {
-            let head_revision = row
-                .get::<Option<i64>, _>("head_revision")
-                .ok_or("Context Head 缺少 revision")?;
-            let projection_revision = row
-                .get::<Option<i64>, _>("revision")
-                .ok_or("Mind Projection 缺少 revision")?;
-            let head_hash = row
-                .get::<Option<String>, _>("head_projection_hash")
-                .ok_or("Context Head 缺少 projection_hash")?;
-            let projection_hash = row
-                .get::<Option<String>, _>("state_hash")
-                .ok_or("Mind Projection 缺少 state_hash")?;
-            if head_revision != projection_revision || head_hash != projection_hash {
-                return Err(format!(
-                    "Context '{context_id}' 的 Mind Projection head/hash/revision 不一致"
-                )
-                .into());
-            }
-            projection_from_row(&row).map(Some)
-        }
-        _ => Err(format!("Context '{context_id}' 的 Mind Projection 不完整").into()),
-    }
 }
 
 async fn project_attention_acknowledgement_in_tx(
@@ -5658,21 +4858,15 @@ async fn append_direct_thread_signal_in_tx(
         )
         .into());
     }
-    sqlx::query(
-        r#"UPDATE signal_outbox SET status = 'discarded', signal_id = $1, resolved_at = $2
-           WHERE event_id = $3 AND status != 'discarded'"#,
-    )
-    .bind(&signal_id)
-    .bind(now_text())
-    .bind(&event.id)
-    .execute(&mut **tx)
-    .await?;
     Ok(inserted.rows_affected() == 1)
 }
 
 async fn insert_snapshot_in_tx(
     tx: &mut sqlx::Transaction<'_, Postgres>,
-    projection: &NewMindProjection,
+    context_id: &str,
+    revision: u64,
+    state_json: &JsonValue,
+    state_hash: &str,
     head_event_id: &str,
     created_at: &str,
 ) -> Result<(), StoreError> {
@@ -5687,14 +4881,11 @@ async fn insert_snapshot_in_tx(
              head_event_id = EXCLUDED.head_event_id,
              created_at = EXCLUDED.created_at"#,
     )
-    .bind(format!(
-        "mind_snapshot_{}_{}",
-        projection.context_id, projection.revision
-    ))
-    .bind(&projection.context_id)
-    .bind(i64::try_from(projection.revision)?)
-    .bind(&projection.state)
-    .bind(&projection.state_hash)
+    .bind(format!("mind_snapshot_{}_{}", context_id, revision))
+    .bind(context_id)
+    .bind(i64::try_from(revision)?)
+    .bind(state_json)
+    .bind(state_hash)
     .bind(head_event_id)
     .bind(created_at)
     .execute(&mut **tx)
@@ -8661,7 +7852,7 @@ impl SessionProjectionStore for PostgresStore {
         include_context_wide: bool,
         known_context_state_revision: Option<u64>,
     ) -> Result<ContextEncodingStateSnapshot, StoreError> {
-        let known_context_state_revision = known_context_state_revision
+        let known_revision_i64 = known_context_state_revision
             .map(i64::try_from)
             .transpose()?;
         let mut builder = QueryBuilder::<Postgres>::new(
@@ -8675,13 +7866,8 @@ impl SessionProjectionStore for PostgresStore {
                       snapshot.event_visibility_snapshot
                FROM ("#,
         );
-        #[cfg(feature = "context-db")]
-        let use_context_db = self.context_db.is_some();
-        #[cfg(not(feature = "context-db"))]
-        let use_context_db = false;
-        if use_context_db {
-            builder.push(
-                r#"SELECT 0 AS sort_key, 'mind'::TEXT AS row_kind,
+        builder.push(
+            r#"SELECT 0 AS sort_key, 'mind'::TEXT AS row_kind,
                         NULL::BIGINT AS event_sequence,
                         NULL::TEXT AS event_id, NULL::TEXT AS event_timestamp,
                         NULL::TEXT AS event_actor, NULL::TEXT AS event_type,
@@ -8689,10 +7875,10 @@ impl SessionProjectionStore for PostgresStore {
                         context_db.context_id AS mind_context_id,
                         runtime_head.revision AS mind_revision,
                         CASE WHEN runtime_head.revision = "#,
-            );
-            builder.push_bind(known_context_state_revision);
-            builder.push(
-                r#" THEN NULL::JSONB ELSE jsonb_build_object(
+        );
+        builder.push_bind(known_revision_i64);
+        builder.push(
+            r#" THEN NULL::JSONB ELSE jsonb_build_object(
                           'context_id', context_db.context_id,
                           'revision', context_db.revision,
                           'root_node_id', context_db.root_node_id,
@@ -8710,7 +7896,7 @@ impl SessionProjectionStore for PostgresStore {
                                  'subtree_hash', node.subtree_hash
                                ) ORDER BY node.parent_id, node.order_key, node.node_id
                              )
-                             FROM experimental_contextdb_nodes node
+                             FROM contextdb_nodes node
                              WHERE node.context_id = context_db.context_id),
                             '[]'::jsonb
                           )
@@ -8719,41 +7905,13 @@ impl SessionProjectionStore for PostgresStore {
                         runtime_head.head_event_id AS mind_head_event_id,
                         runtime_head.updated_at AS mind_updated_at,
                         NULL::TEXT AS event_visibility_snapshot
-                 FROM experimental_contextdb_contexts context_db
-                 JOIN experimental_contextdb_runtime_heads runtime_head
+                 FROM contextdb_contexts context_db
+                 JOIN contextdb_runtime_heads runtime_head
                    ON runtime_head.context_id = context_db.context_id
                  WHERE context_db.context_id = "#,
-            );
-            builder.push_bind(context_id);
-            builder.push(" AND context_db.schema_version = 1");
-        } else {
-            builder.push(
-                r#"SELECT 0 AS sort_key, 'mind'::TEXT AS row_kind,
-                        NULL::BIGINT AS event_sequence,
-                        NULL::TEXT AS event_id, NULL::TEXT AS event_timestamp,
-                        NULL::TEXT AS event_actor, NULL::TEXT AS event_type,
-                        NULL::TEXT AS event_topic, NULL::JSONB AS event_payload,
-                        projection.context_id AS mind_context_id,
-                        projection.revision AS mind_revision,
-                        CASE WHEN projection.revision = "#,
-            );
-            builder.push_bind(known_context_state_revision);
-            builder.push(
-                r#" THEN NULL::JSONB ELSE projection.state_json END AS mind_state_json,
-                        projection.state_hash AS mind_state_hash,
-                        head.head_event_id AS mind_head_event_id,
-                        projection.updated_at AS mind_updated_at,
-                        NULL::TEXT AS event_visibility_snapshot
-                 FROM mind_projections projection
-                 JOIN context_heads head ON head.context_id = projection.context_id
-                 WHERE projection.context_id = "#,
-            );
-            builder.push_bind(context_id);
-            builder.push(
-                r#" AND projection.revision = head.revision
-                   AND projection.state_hash = head.projection_hash"#,
-            );
-        }
+        );
+        builder.push_bind(context_id);
+        builder.push(" AND context_db.schema_version = 1");
         builder.push(
             r#"
                  UNION ALL
@@ -8841,23 +7999,9 @@ impl SessionProjectionStore for PostgresStore {
                         head_event_id: head_event_id.clone(),
                         updated_at,
                     });
-                    #[cfg(feature = "context-db")]
-                    if let Some(context_db) = &self.context_db {
-                        if let Some(value) = row.get::<Option<JsonValue>, _>("mind_state_json") {
-                            context_state =
-                                context_db.decode_context_state_snapshot_value(value)?;
-                        }
-                        continue;
-                    }
-                    if let Some(state) = row.get::<Option<JsonValue>, _>("mind_state_json") {
-                        context_state = Some(ContextStateRecord {
-                            context_id,
-                            revision,
-                            state: serde_json::from_value(state)?,
-                            state_hash,
-                            head_event_id,
-                            updated_at,
-                        });
+                    if let Some(value) = row.get::<Option<JsonValue>, _>("mind_state_json") {
+                        context_state =
+                            self.context_db.decode_context_state_snapshot_value(value)?;
                     }
                 }
                 "event" => events.push(Event {
@@ -8897,6 +8041,19 @@ impl SessionProjectionStore for PostgresStore {
                     return Err(format!("未知 Context Encoding snapshot row kind '{other}'").into())
                 }
             }
+        }
+        crate::context_store::ensure_context_head_matches_state(
+            context_state_head.as_ref(),
+            context_state.as_ref(),
+        )?;
+        if context_state.is_none()
+            && context_state_head
+                .as_ref()
+                .is_some_and(|head| Some(head.revision) != known_context_state_revision)
+        {
+            return Err(
+                "ContextStore encoding state snapshot omitted a non-matching state payload".into(),
+            );
         }
         Ok(ContextEncodingStateSnapshot {
             context_state_head,
@@ -9118,21 +8275,7 @@ impl ContextStore for PostgresStore {
         &self,
         context_id: &str,
     ) -> Result<Option<ContextStateRecord>, StoreError> {
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            return Ok(context_db.load_context_state(context_id).await?);
-        }
-        let Some(projection) = get_projection_consistent(&self.pool, context_id).await? else {
-            return Ok(None);
-        };
-        Ok(Some(ContextStateRecord {
-            context_id: projection.context_id,
-            revision: projection.revision,
-            state: serde_json::from_value(projection.state)?,
-            state_hash: projection.state_hash,
-            head_event_id: projection.head_event_id,
-            updated_at: projection.updated_at,
-        }))
+        Ok(self.context_db.load_context_state(context_id).await?)
     }
 
     async fn list_context_state_summaries(
@@ -9142,43 +8285,20 @@ impl ContextStore for PostgresStore {
         if context_ids.is_empty() {
             return Ok(Vec::new());
         }
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            let mut transaction = self.pool.begin().await?;
-            let heads = context_db
-                .load_projection_heads_in_transaction(&mut transaction, context_ids)
-                .await?;
-            transaction.commit().await?;
-            return Ok(heads
-                .into_iter()
-                .map(|head| ContextStateSummary {
-                    context_id: head.context_id,
-                    revision: head.revision,
-                    updated_at: head.updated_at,
-                })
-                .collect());
-        }
-        let rows = sqlx::query(
-            r#"SELECT p.context_id, p.revision, p.updated_at
-               FROM mind_projections p
-               JOIN context_heads h ON h.context_id = p.context_id
-                 AND h.revision = p.revision
-                 AND h.projection_hash = p.state_hash
-               WHERE p.context_id = ANY($1)
-               ORDER BY p.updated_at DESC, p.context_id"#,
-        )
-        .bind(context_ids)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(ContextStateSummary {
-                    context_id: row.get("context_id"),
-                    revision: u64::try_from(row.get::<i64, _>("revision"))?,
-                    updated_at: parse_time(&row.get::<String, _>("updated_at"))?,
-                })
+        let mut transaction = self.pool.begin().await?;
+        let heads = self
+            .context_db
+            .load_context_state_heads_in_transaction(&mut transaction, context_ids)
+            .await?;
+        transaction.commit().await?;
+        Ok(heads
+            .into_iter()
+            .map(|head| ContextStateSummary {
+                context_id: head.context_id,
+                revision: head.revision,
+                updated_at: head.updated_at,
             })
-            .collect()
+            .collect())
     }
 
     async fn get_latest_context_snapshot(
@@ -9276,71 +8396,6 @@ impl ContextStore for PostgresStore {
     }
 }
 
-#[async_trait::async_trait]
-impl MindProjectionStore for PostgresStore {
-    async fn get_mind_projection(
-        &self,
-        context_id: &str,
-    ) -> Result<Option<MindProjectionRecord>, StoreError> {
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            return Ok(context_db.load_projection(context_id).await?);
-        }
-        get_projection_consistent(&self.pool, context_id).await
-    }
-
-    async fn list_mind_projection_heads(
-        &self,
-        context_ids: &[String],
-    ) -> Result<Vec<MindProjectionHead>, StoreError> {
-        Ok(
-            ContextStore::list_context_state_summaries(self, context_ids)
-                .await?
-                .into_iter()
-                .map(|summary| MindProjectionHead {
-                    context_id: summary.context_id,
-                    revision: summary.revision,
-                    updated_at: summary.updated_at,
-                })
-                .collect(),
-        )
-    }
-
-    async fn get_latest_mind_snapshot(
-        &self,
-        context_id: &str,
-    ) -> Result<Option<MindSnapshotRecord>, StoreError> {
-        ContextStore::get_latest_context_snapshot(self, context_id).await
-    }
-
-    async fn initialize_mind_projection(
-        &self,
-        projection: NewMindProjection,
-    ) -> Result<MindProjectionRecord, StoreError> {
-        self.initialize_mind_projection_impl(projection).await
-    }
-
-    async fn commit_mind_projection_transaction(
-        &self,
-        event: &Event,
-        attention_updates: &[SessionAttentionUpdate],
-        session_projection: &SessionProjectionMutation,
-        mutation_plan: Option<&crate::context_store::ContextMutationPlan>,
-        expected_revision: u64,
-        next_projection: NewMindProjection,
-    ) -> Result<MindProjectionCommit, StoreError> {
-        self.commit_mind_projection_transaction_impl(
-            event,
-            attention_updates,
-            session_projection,
-            mutation_plan,
-            expected_revision,
-            next_projection,
-        )
-        .await
-    }
-}
-
 impl PostgresStore {
     async fn initialize_context_state_impl(
         &self,
@@ -9355,141 +8410,37 @@ impl PostgresStore {
         {
             return Err("Context initialization commitment differs from its typed state".into());
         }
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            let now = now_text();
-            let now_instant = parse_time(&now)?;
-            let mut tx = self.pool.begin().await?;
-            let context = sqlx::query("SELECT id FROM cognitive_contexts WHERE id = $1 FOR UPDATE")
-                .bind(context_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-            if context.is_none() {
-                return Err(format!("Context '{context_id}' 不存在").into());
-            }
-            let already_initialized = context_db
-                .load_context_state_in_transaction(&mut tx, context_id)
-                .await?
-                .is_some();
-            let installed = context_db
-                .install_context_state_in_transaction(
-                    &mut tx,
-                    context_id,
-                    state,
-                    commitment,
-                    head_event_id,
-                    now_instant,
-                )
-                .await?;
-            if !already_initialized {
-                for document in recall_documents {
-                    enqueue_recall_document_in_tx(&mut tx, document).await?;
-                }
-            }
-            tx.commit().await?;
-            return Ok(installed);
-        }
-        let installed = self
-            .initialize_mind_projection(NewMindProjection {
-                context_id: context_id.to_string(),
-                revision: state.version,
-                state: serde_json::to_value(state)?,
-                state_hash: commitment.state_hash().to_string(),
-                head_event_id: head_event_id.map(str::to_string),
-                recall_documents: recall_documents.to_vec(),
-            })
-            .await?;
-        Ok(ContextStateRecord {
-            context_id: installed.context_id,
-            revision: installed.revision,
-            state: serde_json::from_value(installed.state)?,
-            state_hash: installed.state_hash,
-            head_event_id: installed.head_event_id,
-            updated_at: installed.updated_at,
-        })
-    }
-}
-
-impl PostgresStore {
-    async fn initialize_mind_projection_impl(
-        &self,
-        projection: NewMindProjection,
-    ) -> Result<MindProjectionRecord, StoreError> {
-        let revision = i64::try_from(projection.revision)?;
         let now = now_text();
+        let now_instant = parse_time(&now)?;
         let mut tx = self.pool.begin().await?;
         let context = sqlx::query("SELECT id FROM cognitive_contexts WHERE id = $1 FOR UPDATE")
-            .bind(&projection.context_id)
+            .bind(context_id)
             .fetch_optional(&mut *tx)
             .await?;
         if context.is_none() {
-            return Err(format!("Context '{}' 不存在", projection.context_id).into());
+            return Err(format!("Context '{context_id}' 不存在").into());
         }
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            let already_initialized = context_db
-                .load_projection_in_transaction(&mut tx, &projection.context_id)
-                .await?
-                .is_some();
-            let installed = context_db
-                .install_projection_in_transaction(&mut tx, &projection, parse_time(&now)?)
-                .await?;
-            if !already_initialized {
-                for document in &projection.recall_documents {
-                    enqueue_recall_document_in_tx(&mut tx, document).await?;
-                }
-            }
-            tx.commit().await?;
-            return Ok(installed);
-        }
-        let counts = sqlx::query(
-            r#"SELECT (SELECT COUNT(*) FROM context_heads WHERE context_id = $1) AS heads,
-                      (SELECT COUNT(*) FROM mind_projections WHERE context_id = $1) AS projections"#,
-        )
-        .bind(&projection.context_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        let heads = counts.get::<i64, _>("heads");
-        let projections = counts.get::<i64, _>("projections");
-        if heads != projections {
-            return Err(format!(
-                "Context '{}' 的 Mind Projection 仅存在部分记录，拒绝自动修补",
-                projection.context_id
+        let already_initialized = self
+            .context_db
+            .load_context_state_in_transaction(&mut tx, context_id)
+            .await?
+            .is_some();
+        let installed = self
+            .context_db
+            .install_context_state_in_transaction(
+                &mut tx,
+                context_id,
+                state,
+                commitment,
+                head_event_id,
+                now_instant,
             )
-            .into());
-        }
-        if heads == 0 {
-            sqlx::query(
-                r#"INSERT INTO context_heads
-                   (context_id, revision, projection_hash, head_event_id, updated_at)
-                   VALUES ($1, $2, $3, $4, $5)"#,
-            )
-            .bind(&projection.context_id)
-            .bind(revision)
-            .bind(&projection.state_hash)
-            .bind(&projection.head_event_id)
-            .bind(&now)
-            .execute(&mut *tx)
             .await?;
-            sqlx::query(
-                r#"INSERT INTO mind_projections
-                   (context_id, revision, state_json, state_hash, updated_at)
-                   VALUES ($1, $2, $3, $4, $5)"#,
-            )
-            .bind(&projection.context_id)
-            .bind(revision)
-            .bind(&projection.state)
-            .bind(&projection.state_hash)
-            .bind(&now)
-            .execute(&mut *tx)
-            .await?;
-            for document in &projection.recall_documents {
+        if !already_initialized {
+            for document in recall_documents {
                 enqueue_recall_document_in_tx(&mut tx, document).await?;
             }
         }
-        let installed = get_projection(&mut *tx, &projection.context_id)
-            .await?
-            .ok_or("安装后的 PostgreSQL Mind Projection 不完整")?;
         tx.commit().await?;
         Ok(installed)
     }
@@ -9521,302 +8472,45 @@ impl PostgresStore {
             return Err("native Context Mutation revision or Event route differs".into());
         }
 
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            let now = now_text();
-            let now_instant = parse_time(&now)?;
-            let mut tx = self.pool.begin().await?;
-            let committed_head = match context_db
-                .apply_mutation_plan_in_transaction(
-                    &mut tx,
-                    mutation_plan,
-                    next_state,
-                    next_commitment,
-                    &event.id,
-                    now_instant,
-                )
-                .await
-            {
-                Ok(head) => head,
-                Err(crate::context_db::ContextDbError::Conflict { actual, .. }) => {
-                    tx.rollback().await?;
-                    return Ok(ContextStateCommit::Conflict {
-                        current_revision: Some(actual),
-                    });
-                }
-                Err(error) => return Err(error.into()),
-            };
-            for update in attention_updates {
-                let changed = sqlx::query(
-                    r#"UPDATE sessions SET attention_state = $1,
-                              attention_revision = attention_revision + 1,
-                              attention_reason = $2, attention_changed_at = $3,
-                              attention_event_id = $4, updated_at = $3
-                       WHERE id = $5 AND context_id = $6 AND attention_revision = $7"#,
-                )
-                .bind(update.state.as_str())
-                .bind(&update.reason)
-                .bind(
-                    update
-                        .changed_at
-                        .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
-                )
-                .bind(&update.event_id)
-                .bind(&update.session_id)
-                .bind(&update.context_id)
-                .bind(i64::try_from(update.expected_revision)?)
-                .execute(&mut *tx)
-                .await?;
-                if changed.rows_affected() != 1 {
-                    return Err(format!(
-                        "Session '{}' attention revision 冲突或 Context 不匹配",
-                        update.session_id
-                    )
-                    .into());
-                }
-            }
-            append_event_in_tx(&mut tx, event).await?;
-            mutate_session_projection_in_tx(&mut tx, &mutation_plan.context_id, session_projection)
-                .await?;
-            for document in recall_documents {
-                enqueue_recall_document_in_tx(&mut tx, document).await?;
-            }
-            if requires_snapshot(event, mutation_plan.next_revision) {
-                let snapshot = NewMindProjection {
-                    context_id: mutation_plan.context_id.clone(),
-                    revision: mutation_plan.next_revision,
-                    state: serde_json::to_value(next_state)?,
-                    state_hash: mutation_plan.next_state_hash.clone(),
-                    head_event_id: Some(event.id.clone()),
-                    recall_documents: Vec::new(),
-                };
-                insert_snapshot_in_tx(&mut tx, &snapshot, &event.id, &now).await?;
-            }
-            tx.commit().await?;
-            return Ok(ContextStateCommit::Committed {
-                head: committed_head,
-            });
-        }
-
-        if next_commitment.revision() != next_state.version
-            || next_commitment.state_hash() != mutation_plan.next_state_hash
-        {
-            return Err(
-                "legacy fallback state differs from its native Context Mutation fence".into(),
-            );
-        }
-        let committed = self
-            .commit_mind_projection_transaction(
-                event,
-                attention_updates,
-                session_projection,
-                Some(mutation_plan),
-                mutation_plan.expected_revision,
-                NewMindProjection {
-                    context_id: mutation_plan.context_id.clone(),
-                    revision: mutation_plan.next_revision,
-                    state: serde_json::to_value(next_state)?,
-                    state_hash: mutation_plan.next_state_hash.clone(),
-                    head_event_id: Some(event.id.clone()),
-                    recall_documents: recall_documents.to_vec(),
-                },
-            )
-            .await?;
-        Ok(match committed {
-            MindProjectionCommit::Committed { projection } => ContextStateCommit::Committed {
-                head: crate::context_store::ContextStateHead {
-                    context_id: projection.context_id,
-                    revision: projection.revision,
-                    state_hash: projection.state_hash,
-                    head_event_id: projection.head_event_id,
-                    updated_at: projection.updated_at,
-                },
-            },
-            MindProjectionCommit::Conflict { current_revision } => {
-                ContextStateCommit::Conflict { current_revision }
-            }
-        })
-    }
-}
-
-impl PostgresStore {
-    async fn commit_mind_projection_transaction_impl(
-        &self,
-        event: &Event,
-        attention_updates: &[SessionAttentionUpdate],
-        session_projection: &SessionProjectionMutation,
-        mutation_plan: Option<&crate::context_store::ContextMutationPlan>,
-        expected_revision: u64,
-        next_projection: NewMindProjection,
-    ) -> Result<MindProjectionCommit, StoreError> {
-        if let Some(plan) = mutation_plan {
-            plan.validate_shape()
-                .map_err(|error| -> StoreError { error.into() })?;
-            if plan.context_id != next_projection.context_id
-                || plan.expected_revision != expected_revision
-                || plan.next_revision != next_projection.revision
-                || plan.next_state_hash != next_projection.state_hash
-            {
-                return Err("Context Mutation plan and PostgreSQL projection fence differ".into());
-            }
-        }
-        if next_projection.head_event_id.as_deref() != Some(event.id.as_str()) {
-            return Err(
-                "Mind Projection head_event_id 必须指向本次 Context transaction Event".into(),
-            );
-        }
-        if next_projection.revision != expected_revision.saturating_add(1) {
-            return Err("Mind Projection 下一 revision 必须等于 expected_revision + 1".into());
-        }
-        if event.payload.get("context_id").and_then(JsonValue::as_str)
-            != Some(next_projection.context_id.as_str())
-        {
-            return Err("Context transaction Event 与 Mind Projection 的 context_id 不一致".into());
-        }
-        let expected = i64::try_from(expected_revision)?;
-        let next = i64::try_from(next_projection.revision)?;
         let now = now_text();
+        let now_instant = parse_time(&now)?;
         let mut tx = self.pool.begin().await?;
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            let plan = mutation_plan.ok_or(
-                "authoritative PostgreSQL ContextDB commits require a domain-emitted Context Mutation plan",
-            )?;
-            let next_state = serde_json::from_value::<crate::context_state::MindState>(
-                next_projection.state.clone(),
-            )?;
-            let next_commitment = crate::context_store::context_state_commitment(&next_state)?;
-            let committed_head = match context_db
-                .apply_mutation_plan_in_transaction(
-                    &mut tx,
-                    plan,
-                    &next_state,
-                    &next_commitment,
-                    &event.id,
-                    parse_time(&now)?,
-                )
-                .await
-            {
-                Ok(head) => head,
-                Err(crate::context_db::ContextDbError::Conflict { actual, .. }) => {
-                    tx.rollback().await?;
-                    return Ok(MindProjectionCommit::Conflict {
-                        current_revision: Some(actual),
-                    });
-                }
-                Err(error) => return Err(error.into()),
-            };
-            for update in attention_updates {
-                let changed = sqlx::query(
-                    r#"UPDATE sessions SET attention_state = $1,
-                              attention_revision = attention_revision + 1,
-                              attention_reason = $2, attention_changed_at = $3,
-                              attention_event_id = $4, updated_at = $3
-                       WHERE id = $5 AND context_id = $6 AND attention_revision = $7"#,
-                )
-                .bind(update.state.as_str())
-                .bind(&update.reason)
-                .bind(
-                    update
-                        .changed_at
-                        .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
-                )
-                .bind(&update.event_id)
-                .bind(&update.session_id)
-                .bind(&update.context_id)
-                .bind(i64::try_from(update.expected_revision)?)
-                .execute(&mut *tx)
-                .await?;
-                if changed.rows_affected() != 1 {
-                    return Err(format!(
-                        "Session '{}' attention revision 冲突或 Context 不匹配",
-                        update.session_id
-                    )
-                    .into());
-                }
-            }
-            append_event_in_tx(&mut tx, event).await?;
-            mutate_session_projection_in_tx(
+        let committed_head = match self
+            .context_db
+            .apply_mutation_plan_in_transaction(
                 &mut tx,
-                &next_projection.context_id,
-                session_projection,
+                mutation_plan,
+                next_state,
+                next_commitment,
+                &event.id,
+                now_instant,
             )
-            .await?;
-            for document in &next_projection.recall_documents {
-                enqueue_recall_document_in_tx(&mut tx, document).await?;
+            .await
+        {
+            Ok(head) => head,
+            Err(crate::context_db::ContextDbError::Conflict { actual, .. }) => {
+                tx.rollback().await?;
+                return Ok(ContextStateCommit::Conflict {
+                    current_revision: Some(actual),
+                });
             }
-            if requires_snapshot(event, next_projection.revision) {
-                insert_snapshot_in_tx(&mut tx, &next_projection, &event.id, &now).await?;
-            }
-            tx.commit().await?;
-            return Ok(MindProjectionCommit::Committed {
-                projection: MindProjectionRecord {
-                    context_id: committed_head.context_id,
-                    revision: committed_head.revision,
-                    state: next_projection.state,
-                    state_hash: committed_head.state_hash,
-                    head_event_id: committed_head.head_event_id,
-                    updated_at: committed_head.updated_at,
-                },
-            });
-        }
-        let head = sqlx::query(
-            r#"UPDATE context_heads SET revision = $1, projection_hash = $2,
-                      head_event_id = $3, updated_at = $4
-               WHERE context_id = $5 AND revision = $6"#,
-        )
-        .bind(next)
-        .bind(&next_projection.state_hash)
-        .bind(&event.id)
-        .bind(&now)
-        .bind(&next_projection.context_id)
-        .bind(expected)
-        .execute(&mut *tx)
-        .await?;
-        if head.rows_affected() != 1 {
-            tx.rollback().await?;
-            let current = sqlx::query_scalar::<_, i64>(
-                "SELECT revision FROM context_heads WHERE context_id = $1",
-            )
-            .bind(&next_projection.context_id)
-            .fetch_optional(&self.pool)
-            .await?
-            .map(u64::try_from)
-            .transpose()?;
-            return Ok(MindProjectionCommit::Conflict {
-                current_revision: current,
-            });
-        }
-        let materialized = sqlx::query(
-            r#"UPDATE mind_projections SET revision = $1, state_json = $2,
-                      state_hash = $3, updated_at = $4
-               WHERE context_id = $5 AND revision = $6"#,
-        )
-        .bind(next)
-        .bind(&next_projection.state)
-        .bind(&next_projection.state_hash)
-        .bind(&now)
-        .bind(&next_projection.context_id)
-        .bind(expected)
-        .execute(&mut *tx)
-        .await?;
-        if materialized.rows_affected() != 1 {
-            return Err(format!(
-                "Context '{}' 的 Mind Projection revision 与 head 不一致",
-                next_projection.context_id
-            )
-            .into());
-        }
+            Err(error) => return Err(error.into()),
+        };
         for update in attention_updates {
             let changed = sqlx::query(
-                r#"UPDATE sessions SET attention_state = $1, attention_revision = attention_revision + 1,
-                          attention_reason = $2, attention_changed_at = $3, attention_event_id = $4,
-                          updated_at = $3
+                r#"UPDATE sessions SET attention_state = $1,
+                          attention_revision = attention_revision + 1,
+                          attention_reason = $2, attention_changed_at = $3,
+                          attention_event_id = $4, updated_at = $3
                    WHERE id = $5 AND context_id = $6 AND attention_revision = $7"#,
             )
             .bind(update.state.as_str())
             .bind(&update.reason)
-            .bind(update.changed_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
+            .bind(
+                update
+                    .changed_at
+                    .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+            )
             .bind(&update.event_id)
             .bind(&update.session_id)
             .bind(&update.context_id)
@@ -9832,20 +8526,27 @@ impl PostgresStore {
             }
         }
         append_event_in_tx(&mut tx, event).await?;
-        mutate_session_projection_in_tx(&mut tx, &next_projection.context_id, session_projection)
+        mutate_session_projection_in_tx(&mut tx, &mutation_plan.context_id, session_projection)
             .await?;
-        for document in &next_projection.recall_documents {
+        for document in recall_documents {
             enqueue_recall_document_in_tx(&mut tx, document).await?;
         }
-        if requires_snapshot(event, next_projection.revision) {
-            insert_snapshot_in_tx(&mut tx, &next_projection, &event.id, &now).await?;
+        if requires_snapshot(event, mutation_plan.next_revision) {
+            let state_json = serde_json::to_value(next_state)?;
+            insert_snapshot_in_tx(
+                &mut tx,
+                &mutation_plan.context_id,
+                mutation_plan.next_revision,
+                &state_json,
+                &mutation_plan.next_state_hash,
+                &event.id,
+                &now,
+            )
+            .await?;
         }
-        let committed = get_projection(&mut *tx, &next_projection.context_id)
-            .await?
-            .ok_or("提交后 PostgreSQL Mind Projection 不完整")?;
         tx.commit().await?;
-        Ok(MindProjectionCommit::Committed {
-            projection: committed,
+        Ok(ContextStateCommit::Committed {
+            head: committed_head,
         })
     }
 }
@@ -9876,115 +8577,46 @@ impl PostgresStore {
         }
         let state_value = serde_json::to_value(next_state)?;
         let now = now_text();
+        let now_instant = parse_time(&now)?;
         let mut tx = self.pool.begin().await?;
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            let context = sqlx::query("SELECT id FROM cognitive_contexts WHERE id = $1 FOR UPDATE")
-                .bind(target_context_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-            if context.is_none() {
-                return Err(format!("Context '{target_context_id}' 不存在").into());
-            }
-            let current = context_db
-                .load_projection_in_transaction(&mut tx, target_context_id)
-                .await?
-                .ok_or_else(|| {
-                    format!(
-                        "Context '{}' 缺少待写入的初始 PostgreSQL ContextDB Mind",
-                        target_context_id
-                    )
-                })?;
-            if current.revision != 0 || current.head_event_id.is_some() {
-                tx.rollback().await?;
-                return Ok(ContextStateCommit::Conflict {
-                    current_revision: Some(current.revision),
-                });
-            }
-            let next_projection = NewMindProjection {
-                context_id: target_context_id.to_string(),
-                revision: 0,
-                state: state_value.clone(),
-                state_hash: next_commitment.state_hash().to_string(),
-                head_event_id: Some(event.id.clone()),
-                recall_documents: Vec::new(),
-            };
-            let committed = context_db
-                .sync_projection_in_transaction(&mut tx, &next_projection, parse_time(&now)?)
-                .await?;
-            let context = sqlx::query(
-                r#"UPDATE cognitive_contexts
-                   SET seed_context_id = $1, seed_context_version = $2,
-                       seed_snapshot_hash = $3, seed_projection = $4, updated_at = $5
-                   WHERE id = $6 AND seed_context_id IS NULL"#,
-            )
-            .bind(source_context_id)
-            .bind(i64::try_from(source_version)?)
-            .bind(source_state_hash)
-            .bind(projection_kind)
-            .bind(&now)
+        let context = sqlx::query("SELECT id FROM cognitive_contexts WHERE id = $1 FOR UPDATE")
             .bind(target_context_id)
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
-            if context.rows_affected() != 1 {
-                return Err("目标 Context 已存在 seed provenance，拒绝覆盖".into());
-            }
-            append_event_in_tx(&mut tx, event).await?;
-            for document in recall_documents {
-                enqueue_recall_document_in_tx(&mut tx, document).await?;
-            }
-            insert_snapshot_in_tx(&mut tx, &next_projection, &event.id, &now).await?;
-            tx.commit().await?;
-            return Ok(ContextStateCommit::Committed {
-                head: crate::context_store::ContextStateHead {
-                    context_id: committed.context_id,
-                    revision: committed.revision,
-                    state_hash: committed.state_hash,
-                    head_event_id: committed.head_event_id,
-                    updated_at: committed.updated_at,
-                },
-            });
+        if context.is_none() {
+            return Err(format!("Context '{target_context_id}' 不存在").into());
         }
-        let head = sqlx::query(
-            r#"UPDATE context_heads SET projection_hash = $1, head_event_id = $2, updated_at = $3
-               WHERE context_id = $4 AND revision = 0 AND head_event_id IS NULL"#,
-        )
-        .bind(next_commitment.state_hash())
-        .bind(&event.id)
-        .bind(&now)
-        .bind(target_context_id)
-        .execute(&mut *tx)
-        .await?;
-        if head.rows_affected() != 1 {
-            tx.rollback().await?;
-            let current = sqlx::query_scalar::<_, i64>(
-                "SELECT revision FROM context_heads WHERE context_id = $1",
-            )
-            .bind(target_context_id)
-            .fetch_optional(&self.pool)
+        let current = self
+            .context_db
+            .load_context_state_in_transaction(&mut tx, target_context_id)
             .await?
-            .map(u64::try_from)
-            .transpose()?;
+            .ok_or_else(|| {
+                format!(
+                    "Context '{}' 缺少待写入的初始 PostgreSQL ContextDB Mind",
+                    target_context_id
+                )
+            })?;
+        if current.revision != 0 || current.head_event_id.is_some() {
+            tx.rollback().await?;
             return Ok(ContextStateCommit::Conflict {
-                current_revision: current,
+                current_revision: Some(current.revision),
             });
         }
-        let projection = sqlx::query(
-            r#"UPDATE mind_projections SET state_json = $1, state_hash = $2, updated_at = $3
-               WHERE context_id = $4 AND revision = 0"#,
-        )
-        .bind(&state_value)
-        .bind(next_commitment.state_hash())
-        .bind(&now)
-        .bind(target_context_id)
-        .execute(&mut *tx)
-        .await?;
-        if projection.rows_affected() != 1 {
-            return Err("Seed Mind Projection 与 Context head 不一致".into());
-        }
+        let committed = self
+            .context_db
+            .sync_context_state_in_transaction(
+                &mut tx,
+                target_context_id,
+                next_state,
+                next_commitment,
+                Some(&event.id),
+                now_instant,
+            )
+            .await?;
         let context = sqlx::query(
-            r#"UPDATE cognitive_contexts SET seed_context_id = $1, seed_context_version = $2,
-                      seed_snapshot_hash = $3, seed_projection = $4, updated_at = $5
+            r#"UPDATE cognitive_contexts
+               SET seed_context_id = $1, seed_context_version = $2,
+                   seed_snapshot_hash = $3, seed_projection = $4, updated_at = $5
                WHERE id = $6 AND seed_context_id IS NULL"#,
         )
         .bind(source_context_id)
@@ -10002,18 +8634,16 @@ impl PostgresStore {
         for document in recall_documents {
             enqueue_recall_document_in_tx(&mut tx, document).await?;
         }
-        let next_projection = NewMindProjection {
-            context_id: target_context_id.to_string(),
-            revision: 0,
-            state: state_value,
-            state_hash: next_commitment.state_hash().to_string(),
-            head_event_id: Some(event.id.clone()),
-            recall_documents: Vec::new(),
-        };
-        insert_snapshot_in_tx(&mut tx, &next_projection, &event.id, &now).await?;
-        let committed = get_projection(&mut *tx, target_context_id)
-            .await?
-            .ok_or("Seed 提交后 PostgreSQL Mind Projection 不完整")?;
+        insert_snapshot_in_tx(
+            &mut tx,
+            target_context_id,
+            0,
+            &state_value,
+            next_commitment.state_hash(),
+            &event.id,
+            &now,
+        )
+        .await?;
         tx.commit().await?;
         Ok(ContextStateCommit::Committed {
             head: crate::context_store::ContextStateHead {
@@ -10025,6 +8655,1089 @@ impl PostgresStore {
             },
         })
     }
+}
+
+async fn ensure_schema_migrations_pool(pool: &PgPool) -> Result<(), StoreError> {
+    sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS schema_migrations (
+            version TEXT PRIMARY KEY,
+            applied_at TEXT NOT NULL
+        )"#,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn run_versioned_migration_pool<F>(
+    pool: &PgPool,
+    version: &str,
+    migration: F,
+) -> Result<(), StoreError>
+where
+    F: Future<Output = Result<(), StoreError>>,
+{
+    if sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM schema_migrations WHERE version = $1")
+        .bind(version)
+        .fetch_one(pool)
+        .await?
+        > 0
+    {
+        return Ok(());
+    }
+    migration.await?;
+    sqlx::query(
+        "INSERT INTO schema_migrations (version, applied_at) VALUES ($1, $2) ON CONFLICT(version) DO NOTHING",
+    )
+    .bind(version)
+    .bind(now_text())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn postgres_table_exists<'e, E>(
+    executor: E,
+    schema: &str,
+    table: &str,
+) -> Result<bool, StoreError>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p'))",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_one(executor)
+    .await?)
+}
+
+pub(crate) fn quote_pg_ident(ident: &str) -> String {
+    format!("\"{}\"", ident.replace('"', "\"\""))
+}
+
+pub(crate) async fn postgres_index_exists<'e, E>(
+    executor: E,
+    schema: &str,
+    index: &str,
+) -> Result<bool, StoreError>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_indexes WHERE schemaname = $1 AND indexname = $2)",
+    )
+    .bind(schema)
+    .bind(index)
+    .fetch_one(executor)
+    .await?)
+}
+
+pub(crate) fn postgres_batch2_equivalence_page_sql(
+    qschema: &str,
+    left_table: &str,
+    left_hash_col: &str,
+    heads_table: &str,
+    include_head_event_id: bool,
+    continuation: bool,
+) -> String {
+    let qleft = format!("{qschema}.{}", quote_pg_ident(left_table));
+    let qheads = format!("{qschema}.{}", quote_pg_ident(heads_table));
+    let head_event_select = if include_head_event_id {
+        "m.head_event_id"
+    } else {
+        "NULL::text AS head_event_id"
+    };
+    let (cursor_clause, limit_param) = if continuation {
+        ("WHERE m.context_id > $1 ", "$2")
+    } else {
+        ("", "$1")
+    };
+    format!(
+        "WITH page AS MATERIALIZED ( \
+           SELECT m.context_id, m.revision::BIGINT, m.{left_hash_col}, {head_event_select} \
+           FROM {qleft} m {cursor_clause} ORDER BY m.context_id LIMIT {limit_param} \
+         ) SELECT m.context_id, m.revision, m.{left_hash_col}, m.head_event_id, \
+                  h.revision::BIGINT, h.state_hash, h.head_event_id \
+           FROM page m LEFT JOIN LATERAL ( \
+             SELECT h.revision, h.state_hash, h.head_event_id FROM {qheads} h \
+             WHERE h.context_id = m.context_id LIMIT 1 \
+           ) h ON TRUE ORDER BY m.context_id"
+    )
+}
+
+async fn verify_postgres_contextdb_ast_for_batch2(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    schema: &str,
+    prefix: &str,
+    table_label: &str,
+    context_id: &str,
+    head_revision: i64,
+    head_state_hash: &str,
+    head_event_id: Option<&str>,
+) -> Result<crate::context_ast::ContextAstHead, StoreError> {
+    let head_rev_u64 = u64::try_from(head_revision).map_err(|_| {
+        format!(
+            "PostgreSQL ContextDB runtime head '{context_id}' has negative revision {head_revision}; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+        )
+    })?;
+    let Some(cdb) = super::batch2_ast_audit::postgres(tx, schema, prefix, context_id).await? else {
+        return Err(format!(
+            "PostgreSQL ContextDB AST missing for {table_label} context '{context_id}'; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+        )
+        .into());
+    };
+    if cdb.revision != head_rev_u64
+        || cdb.state_hash != head_state_hash
+        || cdb.head_event_id.as_deref() != head_event_id
+    {
+        return Err(format!(
+            "PostgreSQL ContextDB AST for {table_label} context '{context_id}' diverges from runtime_heads; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+        )
+        .into());
+    }
+    Ok(cdb)
+}
+
+pub(crate) async fn validate_postgres_batch2_legacy_equivalence(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    schema: &str,
+    contextdb_prefix: Option<&str>,
+    has_mind_projections: bool,
+    has_context_heads: bool,
+) -> Result<(), StoreError> {
+    const LEGACY_EQUIVALENCE_BATCH: i64 = 128;
+
+    let qschema = quote_pg_ident(schema);
+    let heads_table = match contextdb_prefix {
+        Some("contextdb_") => Some((
+            "contextdb_",
+            "contextdb_contexts",
+            "contextdb_nodes",
+            "contextdb_runtime_heads",
+        )),
+        Some("experimental_contextdb_") => Some((
+            "experimental_contextdb_",
+            "experimental_contextdb_contexts",
+            "experimental_contextdb_nodes",
+            "experimental_contextdb_runtime_heads",
+        )),
+        Some(other) => {
+            return Err(format!("unsupported ContextDB prefix '{other}'").into());
+        }
+        None => None,
+    };
+
+    if !has_mind_projections && !has_context_heads {
+        return Ok(());
+    }
+
+    if let Some((_, contexts, nodes, heads)) = heads_table {
+        if !postgres_table_exists(&mut **tx, schema, contexts).await?
+            || !postgres_table_exists(&mut **tx, schema, nodes).await?
+            || !postgres_table_exists(&mut **tx, schema, heads).await?
+        {
+            return Err(format!(
+                "PostgreSQL ContextDB table set '{contexts}' / '{nodes}' / '{heads}' is incomplete; preserve legacy tables and repair offline via morphz-migrate-legacy-contextdb"
+            )
+            .into());
+        }
+        let qcontexts = format!("{qschema}.{}", quote_pg_ident(contexts));
+        let qheads = format!("{qschema}.{}", quote_pg_ident(heads));
+        let parity_mismatch: bool = sqlx::query_scalar(&format!(
+            "SELECT EXISTS( \
+                 SELECT 1 FROM {qcontexts} c LEFT JOIN {qheads} h ON h.context_id = c.context_id WHERE h.context_id IS NULL \
+                 UNION ALL \
+                 SELECT 1 FROM {qheads} h LEFT JOIN {qcontexts} c ON c.context_id = h.context_id WHERE c.context_id IS NULL \
+             )"
+        ))
+        .fetch_one(&mut **tx)
+        .await?;
+        if parity_mismatch {
+            return Err(
+                "PostgreSQL ContextDB contexts and runtime_heads are out of sync; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                    .into(),
+            );
+        }
+    }
+
+    if has_mind_projections {
+        let qmp = format!("{qschema}.\"mind_projections\"");
+        match heads_table {
+            None => {
+                let count = sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM {qmp}"))
+                    .fetch_one(&mut **tx)
+                    .await?;
+                if count > 0 {
+                    return Err(format!(
+                        "PostgreSQL contains {count} unmigrated or divergent mind_projections context(s) relative to ContextDB; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                    )
+                    .into());
+                }
+            }
+            Some((prefix, _, _, heads)) => {
+                let qheads = format!("{qschema}.{}", quote_pg_ident(heads));
+                let unmigrated = sqlx::query_scalar::<_, i64>(&format!(
+                    "SELECT COUNT(*) FROM {qmp} m \
+                     LEFT JOIN {qheads} h ON h.context_id = m.context_id \
+                     WHERE h.context_id IS NULL OR m.revision > h.revision"
+                ))
+                .fetch_one(&mut **tx)
+                .await?;
+                if unmigrated > 0 {
+                    return Err(format!(
+                        "PostgreSQL contains {unmigrated} unmigrated or divergent mind_projections context(s) relative to ContextDB; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                    )
+                    .into());
+                }
+                let first_sql = postgres_batch2_equivalence_page_sql(
+                    &qschema,
+                    "mind_projections",
+                    "state_hash",
+                    heads,
+                    false,
+                    false,
+                );
+                let next_sql = postgres_batch2_equivalence_page_sql(
+                    &qschema,
+                    "mind_projections",
+                    "state_hash",
+                    heads,
+                    false,
+                    true,
+                );
+                let point_state_sql = super::batch2_ast_audit::legacy_state_sql(
+                    &qmp,
+                    "octet_length(state_json::text)",
+                    "state_json::text",
+                );
+                let mut last_context_id: Option<String> = None;
+                loop {
+                    let candidates: Vec<(
+                        String,
+                        i64,
+                        String,
+                        Option<String>,
+                        i64,
+                        String,
+                        Option<String>,
+                    )> = if let Some(after) = last_context_id.as_deref() {
+                        sqlx::query_as(&next_sql)
+                            .bind(after)
+                            .bind(LEGACY_EQUIVALENCE_BATCH)
+                            .fetch_all(&mut **tx)
+                            .await?
+                    } else {
+                        sqlx::query_as(&first_sql)
+                            .bind(LEGACY_EQUIVALENCE_BATCH)
+                            .fetch_all(&mut **tx)
+                            .await?
+                    };
+                    if candidates.is_empty() {
+                        break;
+                    }
+                    let reached_end = candidates.len() < LEGACY_EQUIVALENCE_BATCH as usize;
+                    for (
+                        context_id,
+                        revision,
+                        legacy_hash,
+                        _,
+                        head_revision,
+                        head_state_hash,
+                        head_event_id,
+                    ) in candidates
+                    {
+                        last_context_id = Some(context_id.clone());
+                        let rev_u64 = u64::try_from(revision).map_err(|_| {
+                            format!(
+                                "PostgreSQL mind_projections context '{context_id}' has negative revision {revision}; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                            )
+                        })?;
+                        let cdb = verify_postgres_contextdb_ast_for_batch2(
+                            tx,
+                            schema,
+                            prefix,
+                            "mind_projections",
+                            &context_id,
+                            head_revision,
+                            &head_state_hash,
+                            head_event_id.as_deref(),
+                        )
+                        .await?;
+                        if rev_u64 > cdb.revision {
+                            return Err(format!(
+                                "PostgreSQL mind_projections context '{context_id}' revision {rev_u64} exceeds ContextDB AST revision {}; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz",
+                                cdb.revision
+                            )
+                            .into());
+                        }
+                        if rev_u64 == cdb.revision {
+                            let state_json: Option<String> = sqlx::query_scalar(&point_state_sql)
+                                .bind(&context_id)
+                                .bind(super::batch2_ast_audit::MAX_LEGACY_STATE_BYTES)
+                                .fetch_one(&mut **tx)
+                                .await?;
+                            let state_json = super::batch2_ast_audit::require_legacy_body(
+                                state_json,
+                                &context_id,
+                            )?;
+                            let state: crate::orchestrator::context::MindState =
+                                serde_json::from_str(&state_json).map_err(|error| {
+                                    format!(
+                                        "PostgreSQL mind_projections context '{context_id}' has corrupt state JSON relative to ContextDB: {error}"
+                                    )
+                                })?;
+                            if state.version != rev_u64
+                                || !crate::orchestrator::context::mind_state_hash_matches(
+                                    &state,
+                                    &legacy_hash,
+                                )?
+                                || crate::context_store::context_state_hash(&state)?
+                                    != cdb.state_hash
+                            {
+                                return Err(format!(
+                                    "PostgreSQL mind_projections context '{context_id}' state diverges from ContextDB AST; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                                )
+                                .into());
+                            }
+                        }
+                    }
+                    if reached_end {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if has_context_heads {
+        let qch = format!("{qschema}.\"context_heads\"");
+        match heads_table {
+            None => {
+                let count = sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM {qch}"))
+                    .fetch_one(&mut **tx)
+                    .await?;
+                if count > 0 {
+                    return Err(format!(
+                        "PostgreSQL contains {count} unmigrated or divergent context_heads context(s) relative to ContextDB; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                    )
+                    .into());
+                }
+            }
+            Some((prefix, _, _, heads)) => {
+                let qheads = format!("{qschema}.{}", quote_pg_ident(heads));
+                let unmigrated = sqlx::query_scalar::<_, i64>(&format!(
+                    "SELECT COUNT(*) FROM {qch} m \
+                     LEFT JOIN {qheads} h ON h.context_id = m.context_id \
+                     WHERE h.context_id IS NULL OR m.revision > h.revision \
+                        OR (m.revision = h.revision AND m.head_event_id IS DISTINCT FROM h.head_event_id)"
+                ))
+                .fetch_one(&mut **tx)
+                .await?;
+                if unmigrated > 0 {
+                    return Err(format!(
+                        "PostgreSQL contains {unmigrated} unmigrated or divergent context_heads context(s) relative to ContextDB; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                    )
+                    .into());
+                }
+                let first_sql = postgres_batch2_equivalence_page_sql(
+                    &qschema,
+                    "context_heads",
+                    "projection_hash",
+                    heads,
+                    true,
+                    false,
+                );
+                let next_sql = postgres_batch2_equivalence_page_sql(
+                    &qschema,
+                    "context_heads",
+                    "projection_hash",
+                    heads,
+                    true,
+                    true,
+                );
+                let mut last_context_id: Option<String> = None;
+                loop {
+                    let candidates: Vec<(
+                        String,
+                        i64,
+                        String,
+                        Option<String>,
+                        i64,
+                        String,
+                        Option<String>,
+                    )> = if let Some(after) = last_context_id.as_deref() {
+                        sqlx::query_as(&next_sql)
+                            .bind(after)
+                            .bind(LEGACY_EQUIVALENCE_BATCH)
+                            .fetch_all(&mut **tx)
+                            .await?
+                    } else {
+                        sqlx::query_as(&first_sql)
+                            .bind(LEGACY_EQUIVALENCE_BATCH)
+                            .fetch_all(&mut **tx)
+                            .await?
+                    };
+                    if candidates.is_empty() {
+                        break;
+                    }
+                    let reached_end = candidates.len() < LEGACY_EQUIVALENCE_BATCH as usize;
+                    for (
+                        context_id,
+                        revision,
+                        legacy_hash,
+                        legacy_head_event_id,
+                        head_revision,
+                        head_state_hash,
+                        head_event_id,
+                    ) in candidates
+                    {
+                        last_context_id = Some(context_id.clone());
+                        let rev_u64 = u64::try_from(revision).map_err(|_| {
+                            format!(
+                                "PostgreSQL context_heads context '{context_id}' has negative revision {revision}; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                            )
+                        })?;
+                        let cdb = verify_postgres_contextdb_ast_for_batch2(
+                            tx,
+                            schema,
+                            prefix,
+                            "context_heads",
+                            &context_id,
+                            head_revision,
+                            &head_state_hash,
+                            head_event_id.as_deref(),
+                        )
+                        .await?;
+                        if rev_u64 > cdb.revision {
+                            return Err(format!(
+                                "PostgreSQL context_heads context '{context_id}' revision {rev_u64} exceeds ContextDB AST revision {}; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz",
+                                cdb.revision
+                            )
+                            .into());
+                        }
+                        if rev_u64 == cdb.revision
+                            && (cdb.head_event_id != legacy_head_event_id
+                                || (legacy_hash != cdb.state_hash
+                                    && !verify_postgres_batch2_historical_head(
+                                        tx,
+                                        has_mind_projections
+                                            .then_some(format!("{qschema}.\"mind_projections\""))
+                                            .as_deref(),
+                                        &context_id,
+                                        rev_u64,
+                                        &legacy_hash,
+                                        &cdb.state_hash,
+                                    )
+                                    .await?))
+                        {
+                            return Err(format!(
+                                "PostgreSQL context_heads context '{context_id}' diverges from ContextDB hash '{}'; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz",
+                                cdb.state_hash
+                            )
+                            .into());
+                        }
+                    }
+                    if reached_end {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+async fn verify_postgres_batch2_historical_head(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    legacy_table: Option<&str>,
+    context_id: &str,
+    revision: u64,
+    legacy_hash: &str,
+    native_hash: &str,
+) -> Result<bool, StoreError> {
+    let Some(table) = legacy_table else {
+        return Ok(false);
+    };
+    let point = super::batch2_ast_audit::legacy_state_sql(
+        table,
+        "octet_length(state_json::text)",
+        "state_json::text",
+    );
+    let Some(body): Option<Option<String>> = sqlx::query_scalar(&point)
+        .bind(context_id)
+        .bind(super::batch2_ast_audit::MAX_LEGACY_STATE_BYTES)
+        .fetch_optional(&mut **tx)
+        .await?
+    else {
+        return Ok(false);
+    };
+    let body = super::batch2_ast_audit::require_legacy_body(body, context_id)?;
+    let state: crate::context_state::MindState = serde_json::from_str(&body)?;
+    Ok(state.version == revision
+        && crate::context_store::context_state_hash(&state)? == native_hash
+        && crate::orchestrator::context::mind_state_hash_matches(&state, legacy_hash)?)
+}
+
+async fn validate_postgres_batch2_preconditions_in_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    schema: &str,
+) -> Result<Vec<(&'static str, &'static str, bool)>, StoreError> {
+    const CONTEXTDB_RENAMES: [(&str, &str); 4] = [
+        ("experimental_contextdb_contexts", "contextdb_contexts"),
+        (
+            "experimental_contextdb_runtime_heads",
+            "contextdb_runtime_heads",
+        ),
+        ("experimental_contextdb_nodes", "contextdb_nodes"),
+        ("experimental_contextdb_receipts", "contextdb_receipts"),
+    ];
+
+    let qschema = quote_pg_ident(schema);
+    let mut rename_flags = Vec::with_capacity(CONTEXTDB_RENAMES.len());
+    let mut any_old = false;
+    let mut any_new = false;
+    for (old, new) in CONTEXTDB_RENAMES {
+        let has_old = postgres_table_exists(&mut **tx, schema, old).await?;
+        let has_new = postgres_table_exists(&mut **tx, schema, new).await?;
+        if has_old && has_new {
+            return Err(format!(
+                "PostgreSQL simultaneously contains {old} and {new}; refusing to guess authoritative ContextDB table"
+            )
+            .into());
+        }
+        any_old |= has_old;
+        any_new |= has_new;
+        rename_flags.push((old, new, has_old));
+    }
+    if any_old && any_new {
+        return Err(
+            "PostgreSQL simultaneously contains experimental_contextdb_* and contextdb_* tables; refusing to guess authoritative ContextDB tables"
+                .into(),
+        );
+    }
+
+    if postgres_table_exists(&mut **tx, schema, "cognitive_store_control").await? {
+        let active_store = sqlx::query_scalar::<_, String>(&format!(
+            "SELECT active_store FROM {qschema}.\"cognitive_store_control\" WHERE singleton = 1"
+        ))
+        .fetch_optional(&mut **tx)
+        .await?;
+        match active_store.as_deref() {
+            None | Some("context_db") => {}
+            Some("legacy") => {
+                return Err(
+                    "PostgreSQL cognitive_store_control selects retired 'legacy' store; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                        .into(),
+                );
+            }
+            Some(other) => {
+                return Err(format!(
+                    "PostgreSQL cognitive_store_control selects unsupported store '{other}'; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                )
+                .into());
+            }
+        }
+    }
+
+    let contextdb_prefix =
+        if postgres_table_exists(&mut **tx, schema, "contextdb_runtime_heads").await? {
+            Some("contextdb_")
+        } else if postgres_table_exists(&mut **tx, schema, "experimental_contextdb_runtime_heads")
+            .await?
+        {
+            Some("experimental_contextdb_")
+        } else {
+            None
+        };
+    let has_mind_projections = postgres_table_exists(&mut **tx, schema, "mind_projections").await?;
+    let has_context_heads = postgres_table_exists(&mut **tx, schema, "context_heads").await?;
+    validate_postgres_batch2_legacy_equivalence(
+        tx,
+        schema,
+        contextdb_prefix,
+        has_mind_projections,
+        has_context_heads,
+    )
+    .await?;
+
+    if postgres_table_exists(&mut **tx, schema, "signal_outbox").await? {
+        let has_unresolved: bool = sqlx::query_scalar(&format!(
+            "SELECT EXISTS(SELECT 1 FROM {qschema}.\"signal_outbox\" WHERE status IS NULL OR status NOT IN ('materialized', 'discarded'))"
+        ))
+        .fetch_one(&mut **tx)
+        .await?;
+        if has_unresolved {
+            return Err(
+                "PostgreSQL signal_outbox still contains pending or unresolved rows; materialize or repair legacy signals before upgrading"
+                    .into(),
+            );
+        }
+    }
+
+    Ok(rename_flags)
+}
+
+async fn preflight_validate_postgres_batch2(
+    pool: &PgPool,
+    schema: &str,
+    session_io: bool,
+) -> Result<(), StoreError> {
+    let has_any_batch2_table: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1
+               FROM pg_catalog.pg_class c
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = $1
+                 AND ((c.relkind IN ('r', 'p') AND c.relname IN (
+                     'experimental_contextdb_contexts',
+                     'experimental_contextdb_runtime_heads',
+                     'experimental_contextdb_nodes',
+                     'experimental_contextdb_receipts',
+                     'signal_outbox',
+                     'mind_projections',
+                     'context_heads',
+                     'cognitive_store_control'
+                 )) OR (c.relkind IN ('i', 'I') AND c.relname = 'idx_experimental_contextdb_nodes_parent'))
+           )"#,
+    )
+    .bind(schema)
+    .fetch_one(pool)
+    .await?;
+    if !has_any_batch2_table {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    // Only the irreversible transaction holds exclusive table locks. Keep
+    // this earlier diagnostic on one snapshot even if an older writer is live.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let res = validate_postgres_batch2_preconditions_in_tx(&mut tx, schema).await;
+    tx.rollback().await?;
+    res?;
+    require_postgres_batch2_fence_writer(session_io)
+}
+
+fn require_postgres_batch2_fence_writer(session_io: bool) -> Result<(), StoreError> {
+    if !session_io {
+        return Err("PostgreSQL Batch 2 storage upgrade requires a Session IO fence-aware Runtime writer; no legacy tables were changed".into());
+    }
+    Ok(())
+}
+
+async fn migrate_postgres_retire_legacy_and_rename_contextdb(
+    pool: &PgPool,
+    session_io: bool,
+) -> Result<bool, StoreError> {
+    const RETIRED_TABLES: [&str; 4] = [
+        "signal_outbox",
+        "mind_projections",
+        "context_heads",
+        "cognitive_store_control",
+    ];
+
+    let (has_legacy_or_drift, has_guard): (bool, bool) = sqlx::query_as(
+        r#"SELECT
+             EXISTS(
+               SELECT 1
+               FROM pg_catalog.pg_class c
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = current_schema()
+                 AND (
+                   (c.relkind IN ('r', 'p') AND c.relname IN (
+                     'experimental_contextdb_contexts',
+                     'experimental_contextdb_runtime_heads',
+                     'experimental_contextdb_nodes',
+                     'experimental_contextdb_receipts',
+                     'signal_outbox',
+                     'mind_projections',
+                     'context_heads',
+                     'cognitive_store_control'
+                   ))
+                   OR (c.relkind IN ('i', 'I') AND c.relname = 'idx_experimental_contextdb_nodes_parent')
+                   OR (c.relkind = 'r' AND c.relname = 'morphz_session_io_guard'
+                       AND (SELECT COUNT(*)
+                            FROM pg_catalog.pg_class c2
+                            JOIN pg_catalog.pg_namespace n2 ON n2.oid = c2.relnamespace
+                            WHERE n2.nspname = current_schema()
+                              AND c2.relkind IN ('r', 'p')
+                              AND c2.relname IN (
+                                'contextdb_contexts',
+                                'contextdb_runtime_heads',
+                                'contextdb_nodes',
+                                'contextdb_receipts'
+                              )) < 4)
+                 )
+             ),
+             EXISTS(
+               SELECT 1
+               FROM pg_catalog.pg_class c
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = current_schema()
+                 AND c.relkind = 'r'
+                 AND c.relname = 'morphz_session_io_guard'
+             )"#,
+    )
+    .fetch_one(pool)
+    .await?;
+    let needs_work = if has_legacy_or_drift {
+        true
+    } else if has_guard {
+        let schema: String = sqlx::query_scalar("SELECT current_schema()::text")
+            .fetch_one(pool)
+            .await?;
+        let qschema = quote_pg_ident(&schema);
+        sqlx::query_scalar::<_, i64>(&format!(
+            "SELECT COALESCE((SELECT min_writer_version FROM {qschema}.\"morphz_session_io_guard\" WHERE singleton = 1), 0)"
+        ))
+        .fetch_one(pool)
+        .await?
+            < crate::session_io::fence::VERSION
+    } else {
+        false
+    };
+    if !needs_work {
+        return Ok(false);
+    }
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout='5s'")
+        .execute(&mut *tx)
+        .await?;
+    let schema: String = sqlx::query_scalar("SELECT current_schema()::text")
+        .fetch_one(&mut *tx)
+        .await?;
+    let qschema = quote_pg_ident(&schema);
+    require_postgres_batch2_fence_writer(session_io)?;
+    lock_postgres_batch2_tables(&mut tx, &schema).await?;
+    let rename_flags = validate_postgres_batch2_preconditions_in_tx(&mut tx, &schema).await?;
+
+    let mut renamed = Vec::new();
+    for (old, new, has_old) in rename_flags {
+        if has_old {
+            sqlx::query(&format!(
+                "ALTER TABLE {qschema}.{} RENAME TO {}",
+                quote_pg_ident(old),
+                quote_pg_ident(new)
+            ))
+            .execute(&mut *tx)
+            .await?;
+            renamed.push((old, new));
+        }
+    }
+    let has_old_nodes_index =
+        postgres_index_exists(&mut *tx, &schema, "idx_experimental_contextdb_nodes_parent").await?;
+    if postgres_table_exists(&mut *tx, &schema, "contextdb_nodes").await?
+        && (renamed.iter().any(|(_, new)| *new == "contextdb_nodes") || has_old_nodes_index)
+    {
+        sqlx::query(&format!(
+            "DROP INDEX IF EXISTS {qschema}.\"idx_experimental_contextdb_nodes_parent\""
+        ))
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(&format!(
+            "CREATE INDEX IF NOT EXISTS \"idx_contextdb_nodes_parent\" ON {qschema}.\"contextdb_nodes\"(context_id, parent_id, order_key, node_id)"
+        ))
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let mut dropped = Vec::new();
+    for table in RETIRED_TABLES {
+        if postgres_table_exists(&mut *tx, &schema, table).await? {
+            sqlx::query(&format!("DROP TABLE {qschema}.{}", quote_pg_ident(table)))
+                .execute(&mut *tx)
+                .await?;
+            dropped.push(table);
+        }
+    }
+
+    let tx_has_guard = postgres_table_exists(&mut *tx, &schema, "morphz_session_io_guard").await?;
+    let needs_fence_v1_upgrade = if tx_has_guard {
+        sqlx::query_scalar::<_, i64>(&format!(
+            "SELECT min_writer_version FROM {qschema}.\"morphz_session_io_guard\" WHERE singleton = 1"
+        ))
+        .fetch_one(&mut *tx)
+        .await?
+            < crate::session_io::fence::VERSION
+    } else {
+        false
+    };
+
+    let upgraded_pre_batch2 = !renamed.is_empty() || !dropped.is_empty();
+    let mut created = Vec::new();
+    if tx_has_guard || upgraded_pre_batch2 {
+        for table in [
+            "contextdb_contexts",
+            "contextdb_runtime_heads",
+            "contextdb_nodes",
+            "contextdb_receipts",
+        ] {
+            if !postgres_table_exists(&mut *tx, &schema, table).await? {
+                created.push(table);
+            }
+        }
+        if !created.is_empty() {
+            crate::context_db_postgres_runtime::PostgresContextDbRuntimeAdapter::initialize_in_transaction(&mut tx)
+                .await?;
+        }
+    }
+
+    let changed = !renamed.is_empty() || !dropped.is_empty() || !created.is_empty();
+    if tx_has_guard && (changed || needs_fence_v1_upgrade) {
+        crate::session_io::fence::reconcile_postgres_migration(
+            &mut tx, session_io, &renamed, &dropped, &created,
+        )
+        .await?;
+    } else if !tx_has_guard && (changed || has_old_nodes_index) {
+        crate::session_io::fence::ensure_postgres_v2_in_transaction(&mut tx).await?;
+    }
+    tx.commit().await?;
+    Ok(upgraded_pre_batch2)
+}
+
+pub(crate) async fn lock_postgres_batch2_tables(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    schema: &str,
+) -> Result<(), StoreError> {
+    // The schema advisory lock serializes migration clients, not an older
+    // Runtime's ordinary writes. Hold physical locks from validation to DDL.
+    let mut tables = Vec::new();
+    for table in [
+        "cognitive_store_control",
+        "context_heads",
+        "contextdb_contexts",
+        "contextdb_nodes",
+        "contextdb_receipts",
+        "contextdb_runtime_heads",
+        "experimental_contextdb_contexts",
+        "experimental_contextdb_nodes",
+        "experimental_contextdb_receipts",
+        "experimental_contextdb_runtime_heads",
+        "mind_projections",
+        "signal_outbox",
+    ] {
+        if postgres_table_exists(&mut **tx, schema, table).await? {
+            tables.push(format!(
+                "{}.{}",
+                quote_pg_ident(schema),
+                quote_pg_ident(table)
+            ));
+        }
+    }
+    if !tables.is_empty() {
+        sqlx::query(&format!(
+            "LOCK TABLE {} IN ACCESS EXCLUSIVE MODE",
+            tables.join(", ")
+        ))
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn migrate_supported_capabilities_pool(pool: &PgPool) -> Result<(), StoreError> {
+    // Phase 4 introduces only tables whose complete atomic semantics are
+    // implemented cleanly; scheduler and identity tables are installed by
+    // their own canonical migrations in `connect_for_runtime`.
+    for statement in [
+        r#"CREATE TABLE IF NOT EXISTS agents (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active'
+                CONSTRAINT agents_status_domain
+                CHECK(status IN ('active', 'archived')),
+            root_context_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )"#,
+        r#"CREATE TABLE IF NOT EXISTS cognitive_contexts (
+            id TEXT PRIMARY KEY,
+            agent_id TEXT NOT NULL REFERENCES agents(id),
+            title TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active'
+                CONSTRAINT cognitive_contexts_status_domain
+                CHECK(status IN ('active', 'archived')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            seed_context_id TEXT,
+            seed_context_version BIGINT,
+            seed_snapshot_hash TEXT,
+            seed_projection TEXT,
+            requested_hard_token_limit BIGINT,
+            token_budget_revision BIGINT NOT NULL DEFAULT 0
+                CONSTRAINT cognitive_contexts_token_budget_revision_nonnegative
+                CHECK(token_budget_revision >= 0)
+        )"#,
+        r#"CREATE TABLE IF NOT EXISTS context_capability_bindings (
+            context_id TEXT NOT NULL REFERENCES cognitive_contexts(id) ON DELETE CASCADE,
+            capability_id TEXT NOT NULL,
+            enabled BOOLEAN NOT NULL,
+            revision BIGINT NOT NULL CHECK(revision >= 1),
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(context_id, capability_id)
+        )"#,
+        r#"CREATE TABLE IF NOT EXISTS sessions (
+            id TEXT PRIMARY KEY,
+            agent_id TEXT NOT NULL REFERENCES agents(id),
+            context_id TEXT NOT NULL REFERENCES cognitive_contexts(id),
+            parent_session_id TEXT,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active'
+                CONSTRAINT sessions_status_domain
+                CHECK(status IN ('active', 'archived')),
+            model_alias TEXT,
+            reasoning_effort TEXT,
+            permission_mode TEXT
+                CONSTRAINT sessions_permission_mode_domain
+                CHECK(permission_mode IN ('request_approval', 'auto_review', 'full_access')),
+            sandbox_mode TEXT
+                CONSTRAINT sessions_sandbox_mode_domain
+                CHECK(sandbox_mode IN ('workspace-write', 'danger-full-access')),
+            default_target_id TEXT,
+            context_sharing TEXT NOT NULL DEFAULT 'shared'
+                CONSTRAINT sessions_context_sharing_domain
+                CHECK(context_sharing IN ('shared', 'isolated')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            last_activity_at TEXT NOT NULL,
+            attention_state TEXT NOT NULL DEFAULT 'active'
+                CONSTRAINT sessions_attention_state_domain
+                CHECK(attention_state IN ('active', 'retired')),
+            attention_revision BIGINT NOT NULL DEFAULT 0
+                CONSTRAINT sessions_attention_revision_nonnegative
+                CHECK(attention_revision >= 0),
+            attention_reason TEXT,
+            attention_changed_at TEXT,
+            attention_event_id TEXT,
+            mount_kind TEXT NOT NULL
+                CONSTRAINT sessions_mount_kind_domain CHECK(mount_kind IN (
+                'existing_context', 'new_blank_context',
+                'new_context_from_mind', 'delegation_projection'
+                ))
+        )"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_sessions_context_activity
+           ON sessions(context_id, last_activity_at DESC, id)"#,
+        r#"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model_alias TEXT"#,
+        r#"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS reasoning_effort TEXT"#,
+        r#"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS permission_mode TEXT"#,
+        r#"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS sandbox_mode TEXT"#,
+        r#"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS default_target_id TEXT"#,
+        r#"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS context_sharing TEXT NOT NULL DEFAULT 'shared'"#,
+        r#"CREATE TABLE IF NOT EXISTS events (
+            sequence BIGSERIAL PRIMARY KEY,
+            id TEXT NOT NULL UNIQUE,
+            timestamp TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            type TEXT NOT NULL,
+            topic TEXT NOT NULL,
+            context_id TEXT,
+            session_id TEXT,
+            thread_id TEXT,
+            activation_id TEXT,
+            root_turn_id TEXT,
+            objective_id TEXT,
+            payload JSONB NOT NULL
+        )"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_events_context_sequence
+           ON events(context_id, sequence)"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_events_session_sequence
+           ON events(session_id, sequence)"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_events_session_topic_sequence
+           ON events(session_id, topic, sequence DESC)"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_events_topic_sequence
+           ON events(topic, sequence)"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_events_context_topic_time
+           ON events(context_id, topic, timestamp, sequence)"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_events_context_session_topic_thread_time
+           ON events(context_id, session_id, topic, thread_id, timestamp, sequence)"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_events_activation_topic_sequence
+           ON events(activation_id, topic, sequence)"#,
+        r#"CREATE TABLE IF NOT EXISTS session_projections (
+            event_id TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+            context_id TEXT NOT NULL,
+            session_id TEXT,
+            event_sequence BIGINT NOT NULL
+        )"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_session_projections_context_session
+           ON session_projections(context_id, session_id, event_id)"#,
+        r#"CREATE TABLE IF NOT EXISTS mind_snapshots (
+            id TEXT PRIMARY KEY,
+            context_id TEXT NOT NULL REFERENCES cognitive_contexts(id) ON DELETE CASCADE,
+            revision BIGINT NOT NULL,
+            state_json JSONB NOT NULL,
+            state_hash TEXT NOT NULL,
+            head_event_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(context_id, revision)
+        )"#,
+        r#"CREATE TABLE IF NOT EXISTS runtime_timers (
+            id TEXT PRIMARY KEY,
+            generation BIGINT NOT NULL,
+            kind TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            due_at TEXT NOT NULL,
+            status TEXT NOT NULL,
+            payload_json JSONB NOT NULL,
+            claimed_by TEXT,
+            claim_expires_at TEXT,
+            last_error TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            fired_at TEXT
+        )"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_runtime_timers_due
+           ON runtime_timers(status, due_at, claim_expires_at, id)"#,
+        r#"CREATE TABLE IF NOT EXISTS objectives (
+            id TEXT PRIMARY KEY,
+            agent_id TEXT NOT NULL REFERENCES agents(id),
+            context_id TEXT NOT NULL REFERENCES cognitive_contexts(id),
+            coordinator_session_id TEXT NOT NULL REFERENCES sessions(id),
+            delivery_session_id TEXT NOT NULL REFERENCES sessions(id),
+            parent_objective_id TEXT REFERENCES objectives(id),
+            source_event_id TEXT NOT NULL,
+            initiating_principal_id TEXT,
+            stated_objective TEXT NOT NULL,
+            revision BIGINT NOT NULL,
+            generation BIGINT NOT NULL DEFAULT 1 CHECK(generation >= 1),
+            status TEXT NOT NULL,
+            status_reason TEXT,
+            wait_condition_json JSONB,
+            completion_intent_json JSONB,
+            active_evaluation_id TEXT,
+            evaluation_lease_expires_at TEXT,
+            continuation_sequence BIGINT NOT NULL DEFAULT 0,
+            token_budget BIGINT,
+            tokens_used BIGINT NOT NULL DEFAULT 0,
+            time_used_seconds BIGINT NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_objectives_context_status_updated
+           ON objectives(context_id, status, updated_at DESC)"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_objectives_coordinator_status
+           ON objectives(coordinator_session_id, status)"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_objectives_delivery_status
+           ON objectives(delivery_session_id, status)"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_objectives_recovery
+           ON objectives(status, evaluation_lease_expires_at, updated_at)"#,
+        r#"CREATE INDEX IF NOT EXISTS idx_pg_objectives_recoverable_created
+           ON objectives(created_at, id)
+           WHERE status IN ('active', 'paused', 'blocked')
+              OR active_evaluation_id IS NOT NULL"#,
+        r#"ALTER TABLE objectives
+           ADD COLUMN IF NOT EXISTS initiating_principal_id TEXT"#,
+        r#"ALTER TABLE objectives
+           ADD COLUMN IF NOT EXISTS generation BIGINT NOT NULL DEFAULT 1"#,
+        r#"ALTER TABLE objectives
+           ADD COLUMN IF NOT EXISTS completion_intent_json JSONB"#,
+    ] {
+        sqlx::query(statement).execute(pool).await?;
+    }
+    Ok(())
 }
 
 fn postgres_thread_source_query<'a>(
@@ -11477,5 +11190,120 @@ mod discussion_query_tests {
             .await
             .unwrap();
         admin.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_batch2_equivalence_query_plan_seeks_both_sides() {
+        use sqlx::Connection;
+        let Ok(url) = std::env::var("MORPHZ_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let suffix = chrono::Utc::now()
+            .timestamp_nanos_opt()
+            .unwrap()
+            .unsigned_abs();
+        let schema = format!("morphz_b2_eqp_{}_{}", std::process::id(), suffix);
+        let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+        let sep = if url.contains('?') { '&' } else { '?' };
+        let scoped_url = format!("{url}{sep}options=-csearch_path%3D{schema}");
+        let store = PostgresStore::new(&scoped_url, 2).await.unwrap();
+
+        sqlx::query(
+            "CREATE TABLE mind_projections (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json JSONB NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"WITH gs AS (SELECT generate_series(0, 49999) AS i),
+               ins_a AS (
+                 INSERT INTO agents (id, title, root_context_id, created_at, updated_at)
+                 SELECT 'ag-' || lpad(i::text, 5, '0'), 'a', 'ctx-' || lpad(i::text, 5, '0'), '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z' FROM gs
+               ),
+               ins_c AS (
+                 INSERT INTO cognitive_contexts (id, agent_id, title, status, created_at, updated_at)
+                 SELECT 'ctx-' || lpad(i::text, 5, '0'), 'ag-' || lpad(i::text, 5, '0'), 'c', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z' FROM gs
+               ),
+               ins_cc AS (
+                 INSERT INTO contextdb_contexts (context_id, tenant_id, agent_id, revision, root_node_id, root_hash, schema_version, created_at, updated_at)
+                 SELECT 'ctx-' || lpad(i::text, 5, '0'), 'ag-' || lpad(i::text, 5, '0'), 'ag-' || lpad(i::text, 5, '0'), 1, 'morphz/root', 'rh', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z' FROM gs
+               ),
+               ins_h AS (
+                 INSERT INTO contextdb_runtime_heads (context_id, revision, state_hash, head_event_id, updated_at)
+                 SELECT 'ctx-' || lpad(i::text, 5, '0'), 0, 'h', NULL, '2026-01-01T00:00:00Z' FROM gs
+               )
+               INSERT INTO mind_projections (context_id, revision, state_json, state_hash, updated_at)
+               SELECT 'ctx-' || lpad(i::text, 5, '0'), 0, '{}'::jsonb, 'h', '2026-01-01T00:00:00Z' FROM gs
+               WHERE i < 2 OR i >= 45000"#,
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        sqlx::query("ANALYZE mind_projections")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        sqlx::query("ANALYZE contextdb_runtime_heads")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+
+        let qschema = quote_pg_ident(&schema);
+        let next_sql = postgres_batch2_equivalence_page_sql(
+            &qschema,
+            "mind_projections",
+            "state_hash",
+            "contextdb_runtime_heads",
+            false,
+            true,
+        );
+        let mut tx = store.pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL plan_cache_mode = force_generic_plan")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let plan: serde_json::Value =
+            sqlx::query_scalar(&format!("EXPLAIN (ANALYZE, FORMAT JSON) {next_sql}"))
+                .bind("ctx-00000")
+                .bind(128_i64)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        fn assert_no_seq_scan_and_bounded(node: &serde_json::Value) {
+            if let Some(rel) = node["Relation Name"].as_str() {
+                assert!(
+                    node["Node Type"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("Index")),
+                    "{rel}: {node}"
+                );
+                assert!(node["Index Cond"].is_string(), "{rel}: {node}");
+                let loops = node["Actual Loops"].as_u64().unwrap();
+                let rows = node["Actual Rows"].as_u64().unwrap();
+                assert!(
+                    (rows + node["Rows Removed by Filter"].as_u64().unwrap_or(0)) * loops <= 128,
+                    "{rel} scanned beyond page bound: {node}"
+                );
+            }
+            if let Some(children) = node["Plans"].as_array() {
+                for child in children {
+                    assert_no_seq_scan_and_bounded(child);
+                }
+            }
+        }
+        assert_no_seq_scan_and_bounded(&plan[0]["Plan"]);
+        assert_eq!(plan[0]["Plan"]["Actual Rows"], 128);
+        tx.rollback().await.unwrap();
+
+        store.pool.close().await;
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+        admin.close().await.unwrap();
     }
 }

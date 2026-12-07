@@ -1,5 +1,11 @@
 # Morphz ContextStore 最终替换与开源门禁 v1
 
+> **Batch 2 单轨化修订（2026-12）**：ContextDB 现已成为 Morphz Runtime 唯一认知存储。
+> 观察期开关 `storage.cognitive_store = "legacy"`、`MORPHZ_COGNITIVE_STORE=legacy` 以及运行时双向命令
+> `morphz storage migrate-cognitive-store` 均已退役；表前缀已由 `experimental_contextdb_*` 转正为 `contextdb_*`
+> 并移除 `mind_projections`、`context_heads`、`signal_outbox` 与 `cognitive_store_control`。
+> 升级、已安装 Session IO v1 围栏的 `legacy` 离线转换，以及必须配对数据库备份的回滚约束见下文 **§6.1 Batch 2 升级与回滚运维说明**。
+>
 > 状态：实施约束，完成前不得切换开源发布基线
 >
 > 权威目标（已修订）：让 ContextDB 成为 Morphz 默认、完整的认知存储实现；建立
@@ -237,6 +243,35 @@ morphz storage migrate-cognitive-store --to legacy
 
 新建空数据库可以直接采用配置选择并建立活动标记；两侧已经逐 Context 完全等价的历史
 数据库也可以只建立标记，因为这不涉及数据复制。除此之外，启动过程不得改写认知数据。
+
+### 6.1 Batch 2 单轨化升级、离线转换与回滚运维说明（2026-12）
+
+Batch 2 移除 `legacy` 认知存储模式、`cognitive_store_control`、`mind_projections`、`context_heads` 与 `signal_outbox`，并将 `experimental_contextdb_*` 原地升级为 `contextdb_*`。**这是一次单向不可逆转的存储结构升级**：
+
+1. **升级前强制保留完整数据库备份（Mandatory Pre-Upgrade Backup）**
+   - SQLite：升级前务必完全停止旧版 Runtime 并做冷备份（确保已 checkpoint WAL，并连同主库与 `-wal`/`-shm` 一起归档，或使用 SQLite 在线备份 / `VACUUM INTO` 生成完整单文件备份）。
+   - PostgreSQL：升级前使用 `pg_dump` 或物理基础备份对目标数据库 / schema 完成快照，确认可恢复后再升级二进制。
+2. **清理已退役的配置项与环境变量**
+   - 删除 `morphz.toml` 中已退役的 `storage.cognitive_store = "legacy"` 与环境变量 `MORPHZ_COGNITIVE_STORE=legacy`。
+   - 新版仅接受省略该字段或显式配置为 `"context_db"`。
+   - 移除 `experimental.enabled` 或 `MORPHZ_EXPERIMENTAL_FEATURES` 中的 `session-io` 条目；它已成为内置功能。
+3. **升级前排空或明确处置未结算的 `signal_outbox`**
+   - 若升级前数据库中仍存在 `signal_outbox` 记录且其 `status IS NULL OR status NOT IN ('materialized', 'discarded')`，新版启动与离线迁移工具都会 **fail closed** 拒绝删表。
+   - 请在升级前的旧版 Runtime 上完成 Pending 信号的消费/结算或确认放弃后，再执行升级或离线迁移。
+4. **两条升级路径（视当前权威而定）**
+   - **当前权威已是 `context_db`**（含已安装 Session IO `v1` 围栏与未安装围栏的数据库）：停止旧版后直接启动新版 `MorphzRuntime`（Session IO 启用）即可在**同一物理事务**中完成等价性/AST/事件头校验、`experimental_contextdb_* -> contextdb_*` 改名、退役表清理，并原子封口到 **Session IO `v2`**。
+   - **当前权威仍停留在 `legacy`（无论是否已安装 Session IO `v1` 围栏）**：新版 Runtime 与旧版普通非 IO 迁移都不允许绕过围栏或直接运行 `legacy` 模式；请先停机运行独立一次性离线转换工具：
+     ```text
+     morphz-migrate-legacy-contextdb --sqlite /path/to/morphz.db
+     # 或针对 PostgreSQL：
+     morphz-migrate-legacy-contextdb --postgres-url-env MORPHZ_POSTGRES_URL
+     ```
+     从与目标 Runtime **同版本、经 SHA-256 校验的运行时发行压缩包**解出工具（Windows 文件名加 `.exe`）；普通安装器和更新器不安装它。
+     该工具以 `Session IO v2` 写入能力打开（兼容 `v1` 围栏与未设防库），在单一事务内验证并转换 `mind_projections` / `context_heads` 至 `contextdb_*`，完成完整 AST 与事件头一致性校验后删除退役表，并原子封口至 `Session IO v2`。转换完成后即可启动新版 `morphz`。
+     旧版 JSON 是单条不可分页的记录；超过单记录迁移预算（128 MiB）会明确报出 Context，并回滚迁移，不会截断数据。已经存为原生 AST 的 Context 按索引逐页检验，不设整棵树的字节上限。
+5. **严禁仅回滚旧版二进制：回滚必须配对恢复升级前数据库备份**
+   - 升级或离线转换成功后，数据库会被原子封口为 `Session IO v2`。旧版二进制会在执行任何建表或改表之前被 `v2` 围栏拒绝启动。
+   - 如果在升级后发现问题需要回退到旧版本，**绝不能只降级二进制或绕过围栏**：必须**停止新版服务 -> 使用升级前的数据库备份还原数据库 -> 再启动配套的旧版二进制**。
 
 ## 7. 正确性门禁
 

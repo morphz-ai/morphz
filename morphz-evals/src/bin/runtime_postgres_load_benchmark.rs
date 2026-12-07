@@ -1,11 +1,12 @@
 use async_trait::async_trait;
 use morphz::config::AppConfig;
+use morphz::context_store::context_state_commitment;
 use morphz::event::Event;
 use morphz::llm::{Client, Message, Response, ToolDefinition};
 use morphz::memory::postgres::PostgresStore;
 use morphz::memory::{
-    MessageDispatchMode, MindProjectionStore, NewAgent, NewCognitiveContext, NewMindProjection,
-    NewPrincipal, NewSession, RuntimeStore, SessionDirectoryStore, SessionMountKind,
+    ContextStore, MessageDispatchMode, NewAgent, NewCognitiveContext, NewPrincipal, NewSession,
+    RuntimeStore, SessionDirectoryStore, SessionMountKind,
 };
 use morphz::orchestrator::context::{ContextFrame, FrameIdentityProvenance, MindState};
 use morphz::permission::{PermissionMode, ReviewerKind};
@@ -28,20 +29,22 @@ const DATABASE_URL_ENV: &str = "MORPHZ_BENCH_POSTGRES_URL";
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ContextStoreKind {
-    Legacy,
     ContextDb,
 }
 
 impl ContextStoreKind {
     fn from_env() -> Result<Self, BenchError> {
         match std::env::var("MORPHZ_BENCH_CONTEXT_STORE")
-            .unwrap_or_else(|_| "legacy".to_string())
+            .unwrap_or_else(|_| "contextdb".to_string())
             .as_str()
         {
-            "legacy" => Ok(Self::Legacy),
+            "legacy" => Err(
+                "MORPHZ_BENCH_CONTEXT_STORE=legacy was retired in Batch 2; run historical legacy MindProjection baselines from a pre-Batch-2 commit rather than substituting ContextDB"
+                    .into(),
+            ),
             "contextdb" | "context_db" | "context-db" => Ok(Self::ContextDb),
             value => Err(format!(
-                "unsupported MORPHZ_BENCH_CONTEXT_STORE '{value}'; expected legacy or contextdb"
+                "unsupported MORPHZ_BENCH_CONTEXT_STORE '{value}'; expected contextdb"
             )
             .into()),
         }
@@ -242,10 +245,6 @@ fn benchmark_mind(frame_count: usize, body_bytes: usize) -> MindState {
     }
 }
 
-fn mind_hash(state: &MindState) -> Result<String, BenchError> {
-    morphz::context_store::context_state_hash(state).map_err(Into::into)
-}
-
 fn causal_string<'a>(event: &'a Event, key: &str) -> Option<&'a str> {
     event
         .payload
@@ -435,7 +434,7 @@ fn print_help() {
         "Runtime + PostgreSQL load benchmark\n\n\
 Required:\n  {DATABASE_URL_ENV}=postgresql://...\n\n\
 Optional:\n  MORPHZ_BENCH_TOPOLOGY=shared_context|isolated_contexts\n  \
-MORPHZ_BENCH_CONTEXT_STORE=legacy|contextdb\n  \
+MORPHZ_BENCH_CONTEXT_STORE=contextdb\n  \
 MORPHZ_BENCH_CONCURRENCY=16\n  MORPHZ_BENCH_MESSAGES=64\n  \
 MORPHZ_BENCH_POSTGRES_POOL_SIZE=16\n  MORPHZ_BENCH_TIMEOUT_SECS=30\n  \
   MORPHZ_BENCH_DATABASE_SAMPLES=64\n  MORPHZ_BENCH_MODEL_DELAY_MS=0\n  \
@@ -497,28 +496,14 @@ async fn main() -> Result<(), BenchError> {
         .execute(&administration_pool)
         .await?;
     let scoped_database_url = scoped_url(&database_url, &schema);
-    let store = match context_store {
-        ContextStoreKind::Legacy => {
-            Arc::new(PostgresStore::new(&scoped_database_url, pool_size).await?)
-        }
-        ContextStoreKind::ContextDb => {
-            #[cfg(feature = "context-db")]
-            {
-                Arc::new(
-                    PostgresStore::new_with_context_db(
-                        &scoped_database_url,
-                        pool_size,
-                        Arc::new(morphz::observability::Observability::default()),
-                    )
-                    .await?,
-                )
-            }
-            #[cfg(not(feature = "context-db"))]
-            {
-                return Err("contextdb benchmark arm requires --features context-db".into());
-            }
-        }
-    };
+    let store = Arc::new(
+        PostgresStore::new_with_observability(
+            &scoped_database_url,
+            pool_size,
+            Arc::new(morphz::observability::Observability::default()),
+        )
+        .await?,
+    );
     let server_version: String = sqlx::query_scalar("SHOW server_version")
         .fetch_one(store.pool())
         .await?;
@@ -557,14 +542,13 @@ async fn main() -> Result<(), BenchError> {
     let seed_mind = benchmark_mind(seed_mind_frames, seed_frame_body_bytes);
     let seed_mind_json = serde_json::to_vec(&seed_mind)?;
     store
-        .initialize_mind_projection(NewMindProjection {
-            context_id: context_id.clone(),
-            revision: seed_mind.version,
-            state: serde_json::to_value(&seed_mind)?,
-            state_hash: mind_hash(&seed_mind)?,
-            head_event_id: None,
-            recall_documents: Vec::new(),
-        })
+        .initialize_context_state(
+            &context_id,
+            &seed_mind,
+            &context_state_commitment(&seed_mind)?,
+            None,
+            &[],
+        )
         .await?;
     let principal_id = "principal-runtime-load-benchmark";
     store

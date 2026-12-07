@@ -38,7 +38,7 @@ PROMPT_CACHE_STRATEGIES = {
     "experimental-structured-deltas",
     "explicit-content-boundaries",
 }
-CONTEXT_STORES = {"legacy", "contextdb"}
+CONTEXT_STORES = {"contextdb"}
 
 
 class MorphzAgent(BaseAgent):
@@ -148,7 +148,12 @@ class MorphzAgent(BaseAgent):
                 "MORPHZ_PROMPT_CACHE_STRATEGY must be one of: "
                 + ", ".join(sorted(PROMPT_CACHE_STRATEGIES))
             )
-        context_store = self._setting("MORPHZ_CONTEXT_STORE", "legacy")
+        context_store = self._setting("MORPHZ_CONTEXT_STORE", "contextdb")
+        if context_store == "legacy":
+            raise ValueError(
+                "MORPHZ_CONTEXT_STORE='legacy' was retired in Batch 2; "
+                "use 'contextdb' or pin historical legacy comparisons to a pre-Batch-2 runtime"
+            )
         if context_store not in CONTEXT_STORES:
             raise ValueError(
                 "MORPHZ_CONTEXT_STORE must be one of: "
@@ -185,7 +190,7 @@ class MorphzAgent(BaseAgent):
                     '',
                     '[storage]',
                     'backend = "sqlite"',
-                    f'cognitive_store = {("context_db" if context_store == "contextdb" else "legacy")!r}',
+                    "cognitive_store = 'context_db'",
                     '',
                     '[permissions]',
                     'mode = "full_access"',
@@ -277,32 +282,33 @@ class MorphzAgent(BaseAgent):
         self._audit_context_store()
 
     def _audit_context_store(self) -> dict[str, object]:
-        context_store = self._setting("MORPHZ_CONTEXT_STORE", "legacy")
+        context_store = self._setting("MORPHZ_CONTEXT_STORE", "contextdb")
+        if context_store == "legacy":
+            raise ValueError(
+                "legacy Context store was retired in Batch 2; use 'contextdb'"
+            )
         if context_store not in CONTEXT_STORES:
             raise ValueError(f"unsupported Context store arm: {context_store}")
         context_id = str(self.context_id or "harbor-context")
-        authority_count = 0
-        if context_store == "contextdb":
-            db_path = self.logs_dir / "morphz.db"
-            connection = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-            try:
-                row = connection.execute(
-                    "SELECT COUNT(*) FROM experimental_contextdb_contexts "
-                    "WHERE context_id = ?",
-                    (context_id,),
-                ).fetchone()
-            except sqlite3.Error as error:
-                raise RuntimeError(
-                    "ContextDB benchmark arm did not expose its authoritative store"
-                ) from error
-            finally:
-                connection.close()
-            authority_count = int(row[0]) if row is not None else 0
-            if authority_count != 1:
-                raise RuntimeError(
-                    "ContextDB benchmark arm did not persist exactly one authoritative "
-                    f"row for Context {context_id!r}: {authority_count}"
-                )
+        db_path = self.logs_dir / "morphz.db"
+        connection = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            row = connection.execute(
+                "SELECT COUNT(*) FROM contextdb_contexts WHERE context_id = ?",
+                (context_id,),
+            ).fetchone()
+        except sqlite3.Error as error:
+            raise RuntimeError(
+                "ContextDB benchmark arm did not expose its authoritative store"
+            ) from error
+        finally:
+            connection.close()
+        authority_count = int(row[0]) if row is not None else 0
+        if authority_count != 1:
+            raise RuntimeError(
+                "ContextDB benchmark arm did not persist exactly one authoritative "
+                f"row for Context {context_id!r}: {authority_count}"
+            )
         audit = {
             "context_store": context_store,
             "context_id": context_id,

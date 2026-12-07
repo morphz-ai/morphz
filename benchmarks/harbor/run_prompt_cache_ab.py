@@ -78,6 +78,7 @@ def arm_command(
     *,
     binary: Path,
     watcher: Path,
+    toolchain_lock: Path,
     jobs_dir: Path,
     task: str,
 ) -> list[str]:
@@ -89,6 +90,8 @@ def arm_command(
         str(binary),
         "--watcher",
         str(watcher),
+        "--toolchain-lock",
+        str(toolchain_lock),
         "--jobs-dir",
         str(jobs_dir),
         "--task",
@@ -115,6 +118,7 @@ def run_arm(
     strategy: str,
     binary: Path,
     watcher: Path,
+    toolchain_lock: Path,
     jobs_dir: Path,
     task: str,
     environment: dict[str, str],
@@ -124,7 +128,7 @@ def run_arm(
     arm_environment = environment.copy()
     arm_environment["MORPHZ_PROMPT_CACHE_STRATEGY"] = strategy
     result = subprocess.run(
-        arm_command(binary=binary, watcher=watcher, jobs_dir=jobs_dir, task=task),
+        arm_command(binary=binary, watcher=watcher, toolchain_lock=toolchain_lock, jobs_dir=jobs_dir, task=task),
         cwd=REPO_ROOT,
         env=arm_environment,
         check=False,
@@ -308,6 +312,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--task", required=True)
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--watcher", required=True, type=Path)
+    parser.add_argument("--toolchain-lock", required=True, type=Path)
     parser.add_argument("--jobs-root", required=True, type=Path)
     parser.add_argument(
         "--order",
@@ -331,6 +336,7 @@ def main() -> int:
             strategy=strategy,
             binary=args.binary,
             watcher=args.watcher,
+            toolchain_lock=args.toolchain_lock,
             jobs_dir=args.jobs_root / strategy,
             task=args.task,
             environment=environment,

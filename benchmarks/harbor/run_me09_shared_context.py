@@ -27,10 +27,10 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from .run_benchmark import runtime_provider_config
+    from .run_benchmark import runtime_provider_config, verify_contextdb_binary
     from .shared_context_agent import _request_json
 else:
-    from run_benchmark import runtime_provider_config
+    from run_benchmark import runtime_provider_config, verify_contextdb_binary
     from shared_context_agent import _request_json
 
 
@@ -133,13 +133,12 @@ def _context_db_authority_count(database_path: Path, context_id: str) -> int:
     try:
         table = connection.execute(
             "SELECT 1 FROM sqlite_master "
-            "WHERE type = 'table' AND name = 'experimental_contextdb_contexts'"
+            "WHERE type = 'table' AND name = 'contextdb_contexts'"
         ).fetchone()
         if table is None:
             return 0
         row = connection.execute(
-            "SELECT COUNT(*) FROM experimental_contextdb_contexts "
-            "WHERE context_id = ?",
+            "SELECT COUNT(*) FROM contextdb_contexts WHERE context_id = ?",
             (context_id,),
         ).fetchone()
     finally:
@@ -153,9 +152,14 @@ def _write_runtime_config(
     protocol: str,
     base_url: str,
     max_sessions: int,
-    context_store: str = "legacy",
+    context_store: str = "contextdb",
 ) -> None:
-    if context_store not in {"legacy", "contextdb"}:
+    if context_store == "legacy":
+        raise ValueError(
+            "context_store='legacy' was retired in Batch 2; "
+            "pin historical legacy comparisons to a pre-Batch-2 runtime"
+        )
+    if context_store != "contextdb":
         raise ValueError(f"unsupported Context store arm: {context_store}")
     lines = [
         "[llm]",
@@ -191,7 +195,7 @@ def _write_runtime_config(
         "",
         "[storage]",
         'backend = "sqlite"',
-        f'cognitive_store = {json.dumps("context_db" if context_store == "contextdb" else "legacy")}',
+        'cognitive_store = "context_db"',
         "",
         "[edge_execution]",
         "max_in_flight_per_node = 8",
@@ -383,8 +387,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--context-store",
-        choices=("legacy", "contextdb"),
-        default="legacy",
+        choices=("contextdb",),
+        default="contextdb",
         help="cognitive Context authority used by this benchmark arm",
     )
     return parser.parse_args()
@@ -410,6 +414,7 @@ def main() -> int:
             "ME-09 Runtime binary differs from the frozen ME-08 binary: "
             f"expected {expected_binary_sha256}, got {binary_sha256}"
         )
+    verify_contextdb_binary(binary, runtime_commit)
     manifest = load_and_validate_manifest(manifest_path)
     base_url, protocol, credential = runtime_provider_config()
     if protocol != "openai-responses":

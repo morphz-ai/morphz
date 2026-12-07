@@ -191,18 +191,19 @@ jobs:
       - name: Cache Cargo registry
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build release binaries
-        run: cargo build --locked --release --target "${{ matrix.target }}" -p morphz --bin morphz --bin morphz-edge
+        run: cargo build --locked --release --target "${{ matrix.target }}" -p morphz --bin morphz --bin morphz-edge --bin morphz-migrate-legacy-contextdb
       - name: Package release bundle
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist/morphz-bundle
           cp "target/${{ matrix.target }}/release/morphz" dist/morphz-bundle/
+          cp "target/${{ matrix.target }}/release/morphz-migrate-legacy-contextdb" dist/morphz-bundle/
           sh scripts/stage-release-legal.sh dist/morphz-bundle
           python3 tools/linux-sandbox/package.py dist/morphz-bundle
           archive="${{ matrix.asset }}.tar.gz"
           tar -czf "dist/$archive" -C dist/morphz-bundle \
-            morphz LICENSE NOTICE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES_RUST.md \
+            morphz morphz-migrate-legacy-contextdb LICENSE NOTICE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES_RUST.md \
             dashboard third_party linux-sandbox
           edge_asset="${{ matrix.asset }}"
           edge_asset="morphz-edge-${edge_asset#morphz-}.tar.gz"
@@ -226,7 +227,10 @@ jobs:
           set -euo pipefail
           "dist/morphz-bundle/morphz" --version
           python3 scripts/test-session-io-release.py dist/morphz-bundle/morphz
-          required_glibc="$({ objdump -T dist/morphz-bundle/morphz || true; } \
+          migration_smoke="$(mktemp -d)"
+          tar -xzf "dist/${{ matrix.asset }}.tar.gz" -C "$migration_smoke"
+          python3 scripts/test-batch2-migration-release.py "$migration_smoke/morphz" "$migration_smoke/morphz-migrate-legacy-contextdb"
+          required_glibc="$({ objdump -T dist/morphz-bundle/morphz dist/morphz-bundle/morphz-migrate-legacy-contextdb || true; } \
             | sed -n 's/.*GLIBC_\([0-9][0-9.]*\).*/\1/p' \
             | sort -V \
             | tail -n 1)"
@@ -347,17 +351,18 @@ jobs:
       - name: Cache Cargo registry
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build release binaries
-        run: cargo build --locked --release --target "${{ matrix.target }}" -p morphz --bin morphz --bin morphz-edge
+        run: cargo build --locked --release --target "${{ matrix.target }}" -p morphz --bin morphz --bin morphz-edge --bin morphz-migrate-legacy-contextdb
       - name: Package release bundle
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist/morphz-bundle
           cp "target/${{ matrix.target }}/release/morphz" dist/morphz-bundle/
+          cp "target/${{ matrix.target }}/release/morphz-migrate-legacy-contextdb" dist/morphz-bundle/
           sh scripts/stage-release-legal.sh dist/morphz-bundle
           archive="${{ matrix.asset }}.tar.gz"
           tar -czf "dist/$archive" -C dist/morphz-bundle \
-            morphz LICENSE NOTICE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES_RUST.md \
+            morphz morphz-migrate-legacy-contextdb LICENSE NOTICE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES_RUST.md \
             dashboard third_party
           edge_asset="${{ matrix.asset }}"
           edge_asset="morphz-edge-${edge_asset#morphz-}.tar.gz"
@@ -375,6 +380,7 @@ jobs:
           set -euo pipefail
           tar -tzf "dist/${{ matrix.asset }}.tar.gz" \
             | grep -Fx morphz
+          tar -tzf "dist/${{ matrix.asset }}.tar.gz" | grep -Fx morphz-migrate-legacy-contextdb
           tar -tzf "dist/${{ matrix.asset }}.tar.gz" | grep -Fx THIRD_PARTY_NOTICES.md
           tar -tzf "dist/${{ matrix.asset }}.tar.gz" | grep -Fx THIRD_PARTY_LICENSES_RUST.md
           tar -tzf "dist/${{ matrix.asset }}.tar.gz" | grep -Fx dashboard/THIRD_PARTY_LICENSES.md
@@ -385,10 +391,15 @@ jobs:
           tar -tzf "dist/$edge_asset" | grep -Fx THIRD_PARTY_LICENSES_RUST.md
           otool -l "dist/morphz-bundle/morphz" \
             | awk '/LC_BUILD_VERSION/{build=1} build && /minos 11\.0/{compatible=1} END{exit !compatible}'
+          otool -l "dist/morphz-bundle/morphz-migrate-legacy-contextdb" \
+            | awk '/LC_BUILD_VERSION/{build=1} build && /minos 11\.0/{compatible=1} END{exit !compatible}'
           host_arch="$(uname -m)"
           if [[ "$host_arch" == '${{ matrix.file_arch }}' ]]; then
             "dist/morphz-bundle/morphz" --version
             python3 scripts/test-session-io-release.py dist/morphz-bundle/morphz
+            migration_smoke="$(mktemp -d)"
+            tar -xzf "dist/${{ matrix.asset }}.tar.gz" -C "$migration_smoke"
+            python3 scripts/test-batch2-migration-release.py "$migration_smoke/morphz" "$migration_smoke/morphz-migrate-legacy-contextdb"
             install_root="$RUNNER_TEMP/morphz-install-smoke"
             MORPHZ_RELEASE_BASE_URL="file://$PWD/dist" \
             MORPHZ_VERSION="${{ needs.validate-tag.outputs.tag }}" \
@@ -398,6 +409,7 @@ jobs:
             "$install_root/morphz" --version
           else
             file "dist/morphz-bundle/morphz" | grep -F '${{ matrix.file_arch }}'
+            file "dist/morphz-bundle/morphz-migrate-legacy-contextdb" | grep -F '${{ matrix.file_arch }}'
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -431,7 +443,7 @@ jobs:
         # exit code alone can hide a failed Runtime build behind successful helpers.
         shell: bash
         run: |
-          cargo build --locked --release -p morphz --bin morphz --bin morphz-edge --bin morphz-windows-sandbox-runner
+          cargo build --locked --release -p morphz --bin morphz --bin morphz-edge --bin morphz-migrate-legacy-contextdb --bin morphz-windows-sandbox-runner
           cargo build --locked --release -p morphz-windows-sandbox --bins
       - name: Package release bundle
         shell: pwsh
@@ -466,6 +478,7 @@ jobs:
           }
           @(
             "morphz.exe",
+            "morphz-migrate-legacy-contextdb.exe",
             "morphz-windows-sandbox-runner.exe",
             "morphz-windows-command-runner.exe",
             "morphz-windows-sandbox-setup.exe"
@@ -503,6 +516,10 @@ jobs:
           python scripts/test-session-io-release.py (Join-Path $smoke "morphz.exe")
           if ($LASTEXITCODE -ne 0) {
             throw "packaged Runtime failed stable Session IO acceptance"
+          }
+          python scripts/test-batch2-migration-release.py (Join-Path $smoke "morphz.exe") (Join-Path $smoke "morphz-migrate-legacy-contextdb.exe")
+          if ($LASTEXITCODE -ne 0) {
+            throw "packaged legacy ContextDB conversion failed acceptance"
           }
           @(
             "morphz-windows-sandbox-runner.exe",

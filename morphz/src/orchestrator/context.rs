@@ -5768,7 +5768,7 @@ impl ContextEngine {
         let projection_store = self
             .context_store
             .as_ref()
-            .ok_or("ContextEngine has no MindProjectionStore and cannot audit the Projection")?;
+            .ok_or("ContextEngine has no ContextStore and cannot audit the Projection")?;
         for attempt in 0..=MAX_STABLE_VIEW_RETRIES {
             let events = self.context_events(context_id).await?;
             // An old database may not have a materialized row yet. Audit is
@@ -12152,7 +12152,17 @@ struct MindStateHashV20<'a> {
     checkpoints: Vec<MindCheckpointHashV20<'a>>,
 }
 
+#[cfg(test)]
+pub(crate) fn mind_state_hash_v20(state: &MindState) -> Result<Option<String>, String> {
+    mind_state_hash_v20_inner(state)
+}
+
+#[cfg(not(test))]
 fn mind_state_hash_v20(state: &MindState) -> Result<Option<String>, String> {
+    mind_state_hash_v20_inner(state)
+}
+
+fn mind_state_hash_v20_inner(state: &MindState) -> Result<Option<String>, String> {
     if state.mutation_clocks != ContextMutationClocks::default()
         || !state.retiring.is_empty()
         || !has_only_legacy_frame_provenance(state)
@@ -12242,14 +12252,35 @@ fn hex_decode(value: &str) -> Result<Vec<u8>, DynError> {
         .collect()
 }
 
-fn frame_recall_document(
+pub(crate) fn frame_recall_document_from_parts(
     context_id: &str,
-    state: &MindState,
     frame: &ContextFrame,
+    retiring: Option<&FrameRetirement>,
+    retired_in_state: bool,
+    matching_relations: &[ContextRelation],
     retired_override: Option<bool>,
 ) -> RecallDocument {
+    let mut text = frame_recall_text(frame, retiring);
+    for relation in matching_relations
+        .iter()
+        .filter(|relation| relation.subject == frame.id || relation.object == frame.id)
+    {
+        append_frame_recall_relation(&mut text, relation);
+    }
+    finish_frame_recall_document(
+        context_id,
+        frame,
+        retired_override.unwrap_or(retired_in_state),
+        &text,
+    )
+}
+
+pub(crate) fn frame_recall_text(
+    frame: &ContextFrame,
+    retiring: Option<&FrameRetirement>,
+) -> String {
     let mut text = format!("{} {}", frame.id, frame.body);
-    if let Some(retirement) = state.retiring.get(&frame.id) {
+    if let Some(retirement) = retiring {
         text.push_str(" retiring ");
         text.push_str(&retirement.reason);
     }
@@ -12273,24 +12304,29 @@ fn frame_recall_document(
         text.push(' ');
         text.push_str(session_id);
     }
-    for relation in state
-        .relations
-        .iter()
-        .filter(|relation| relation.subject == frame.id || relation.object == frame.id)
-    {
-        text.push(' ');
-        text.push_str(&relation.subject);
-        text.push(' ');
-        text.push_str(&relation.relation);
-        text.push(' ');
-        text.push_str(&relation.object);
-    }
-    let searchable_text = crate::memory::segment_recall_text(&text);
-    let retired = retired_override.unwrap_or_else(|| state.retired.contains(&frame.id));
-    let state_hash = format!(
-        "{:x}",
-        Sha256::digest(format!("{}:{}:{}", frame.revision, retired, searchable_text).as_bytes())
-    );
+    text
+}
+
+pub(crate) fn append_frame_recall_relation(text: &mut String, relation: &ContextRelation) {
+    text.push(' ');
+    text.push_str(&relation.subject);
+    text.push(' ');
+    text.push_str(&relation.relation);
+    text.push(' ');
+    text.push_str(&relation.object);
+}
+
+pub(crate) fn finish_frame_recall_document(
+    context_id: &str,
+    frame: &ContextFrame,
+    retired: bool,
+    text: &str,
+) -> RecallDocument {
+    let searchable_text = crate::memory::segment_recall_text(text);
+    let mut hash = Sha256::new();
+    hash.update(format!("{}:{}:", frame.revision, retired).as_bytes());
+    hash.update(searchable_text.as_bytes());
+    let state_hash = format!("{:x}", hash.finalize());
     RecallDocument {
         context_id: context_id.to_string(),
         document_kind: RecallDocumentKind::Frame,
@@ -12310,6 +12346,28 @@ fn frame_recall_document(
         updated_sequence: frame.updated_version,
         state_hash,
     }
+}
+
+fn frame_recall_document(
+    context_id: &str,
+    state: &MindState,
+    frame: &ContextFrame,
+    retired_override: Option<bool>,
+) -> RecallDocument {
+    let matching_relations: Vec<ContextRelation> = state
+        .relations
+        .iter()
+        .filter(|relation| relation.subject == frame.id || relation.object == frame.id)
+        .cloned()
+        .collect();
+    frame_recall_document_from_parts(
+        context_id,
+        frame,
+        state.retiring.get(&frame.id),
+        state.retired.contains(&frame.id),
+        &matching_relations,
+        retired_override,
+    )
 }
 
 pub(crate) fn all_frame_recall_documents(
@@ -14147,13 +14205,12 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "context-db")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_cold_shared_builds_fetch_one_full_contextdb_payload() {
         const READERS: usize = 16;
         let tmp = TempDir::new().unwrap();
         let store = Arc::new(
-            SqliteStore::new_with_context_db(
+            SqliteStore::new_with_config(
                 tmp.path().join("context-cold-load.db").to_str().unwrap(),
                 &crate::config::SqliteStorageConfig::default(),
             )
@@ -16513,59 +16570,6 @@ mod tests {
         assert!(view.sexpr.contains(
             "(supervision (kind objective) (id objective-causal)) (objective-binding none)"
         ));
-    }
-
-    #[test]
-    fn v20_projection_hash_remains_valid_after_retiring_schema_extension() {
-        let mut state = MindState {
-            version: 7,
-            ..MindState::default()
-        };
-        state.frames.push(ContextFrame {
-            id: "durable-fact".to_string(),
-            body: "(fact stable)".to_string(),
-            sources: vec!["event-1".to_string()],
-            provenance: FrameIdentityProvenance::default(),
-            revision: 1,
-            created_version: 1,
-            updated_version: 7,
-        });
-        state.protected.insert("durable-fact".to_string());
-        state.checkpoints.push(MindCheckpoint {
-            id: "before-schema-change".to_string(),
-            frames: state.frames.clone(),
-            relations: Vec::new(),
-            retired: BTreeSet::new(),
-            retiring: BTreeMap::new(),
-            protected: state.protected.clone(),
-            created_version: 6,
-        });
-
-        let legacy_hash = mind_state_hash_v20(&state).unwrap().unwrap();
-        assert_ne!(legacy_hash, mind_state_hash(&state).unwrap());
-
-        let mut legacy_state = serde_json::to_value(&state).unwrap();
-        legacy_state.as_object_mut().unwrap().remove("retiring");
-        legacy_state
-            .as_object_mut()
-            .unwrap()
-            .remove("mutation_clocks");
-        for checkpoint in legacy_state["checkpoints"].as_array_mut().unwrap() {
-            checkpoint.as_object_mut().unwrap().remove("retiring");
-        }
-        let projection = crate::memory::MindProjectionRecord {
-            context_id: "context-v20".to_string(),
-            revision: state.version,
-            state: legacy_state,
-            state_hash: legacy_hash,
-            head_event_id: Some("tx-7".to_string()),
-            updated_at: Utc::now(),
-        };
-        let record = crate::memory::decode_legacy_context_state(projection).unwrap();
-        assert_eq!(
-            ContextEngine::validate_context_state_record("context-v20", record).unwrap(),
-            state
-        );
     }
 
     #[test]
@@ -21201,17 +21205,14 @@ mod tests {
     async fn mind_seed_inherits_cognition_without_parent_sessions_or_observations() {
         let tmp = TempDir::new().unwrap();
         let db = tmp.path().join("context-mind-seed.db");
-        #[cfg(feature = "context-db")]
         let store = Arc::new(
-            SqliteStore::new_with_context_db(
+            SqliteStore::new_with_config(
                 db.to_str().unwrap(),
                 &crate::config::SqliteStorageConfig::default(),
             )
             .await
             .unwrap(),
         );
-        #[cfg(not(feature = "context-db"))]
-        let store = Arc::new(SqliteStore::new(db.to_str().unwrap()).await.unwrap());
         for context_id in ["seed-source", "seed-target"] {
             store
                 .create_test_context(NewCognitiveContext {
@@ -21380,12 +21381,7 @@ mod tests {
             .await
             .unwrap();
         let mut maintenance = maintenance_pool.begin().await.unwrap();
-        sqlx::query("DELETE FROM mind_projections WHERE context_id = ?")
-            .bind("seed-target")
-            .execute(&mut *maintenance)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM context_heads WHERE context_id = ?")
+        sqlx::query("DELETE FROM contextdb_contexts WHERE context_id = ?")
             .bind("seed-target")
             .execute(&mut *maintenance)
             .await
@@ -22196,12 +22192,7 @@ mod tests {
             .await
             .unwrap();
         let mut maintenance = maintenance_pool.begin().await.unwrap();
-        sqlx::query("DELETE FROM mind_projections WHERE context_id = ?")
-            .bind(context_id)
-            .execute(&mut *maintenance)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM context_heads WHERE context_id = ?")
+        sqlx::query("DELETE FROM contextdb_contexts WHERE context_id = ?")
             .bind(context_id)
             .execute(&mut *maintenance)
             .await

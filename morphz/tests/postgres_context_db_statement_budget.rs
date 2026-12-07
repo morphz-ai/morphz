@@ -1,14 +1,13 @@
-#![cfg(feature = "context-db")]
-
 use morphz::context_store::{
-    ContextMutationPlan, ContextNodeValue, ContextStateCommit, ContextStateMutation,
+    context_state_commitment, ContextMutationPlan, ContextNodeValue, ContextStateCommit,
+    ContextStateMutation,
 };
 use morphz::event::Event;
 use morphz::memory::postgres::PostgresStore;
 use morphz::memory::{
     ContextRuntimeDirectoryRequest, ContextRuntimeSessionFilter, ContextRuntimeSnapshotStore,
-    ContextStore, MindProjectionStore, NewAgent, NewCognitiveContext, NewMindProjection,
-    NewSession, SessionDirectoryStore, SessionMountKind, SessionProjectionMutation,
+    ContextStore, NewAgent, NewCognitiveContext, NewSession, SessionDirectoryStore,
+    SessionMountKind, SessionProjectionMutation,
 };
 use morphz::observability::Observability;
 use morphz::orchestrator::context::MindState;
@@ -105,7 +104,7 @@ async fn run_budget(
     let scoped_url = format!("{database_url}{separator}options=-csearch_path%3D{schema}%2Cpublic");
 
     let store =
-        PostgresStore::new_with_context_db(&scoped_url, 8, Arc::new(Observability::default()))
+        PostgresStore::new_for_runtime(&scoped_url, 8, Arc::new(Observability::default()), true)
             .await?;
     let agent_id = format!("pg-contextdb-budget-agent-{suffix}");
     let context_id = format!("pg-contextdb-budget-context-{suffix}");
@@ -134,14 +133,13 @@ async fn run_budget(
         .await?;
     let initial = MindState::default();
     store
-        .initialize_mind_projection(NewMindProjection {
-            context_id: context_id.clone(),
-            revision: 0,
-            state: serde_json::to_value(&initial)?,
-            state_hash: state_hash(&initial),
-            head_event_id: None,
-            recall_documents: Vec::new(),
-        })
+        .initialize_context_state(
+            &context_id,
+            &initial,
+            &context_state_commitment(&initial)?,
+            None,
+            &[],
+        )
         .await?;
 
     statements.store(0, Ordering::Relaxed);

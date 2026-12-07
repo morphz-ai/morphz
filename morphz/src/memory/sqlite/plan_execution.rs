@@ -1101,7 +1101,7 @@ mod tests {
     use crate::memory::{
         ActivationStore, EventStore, ExecutionJobStore, ExecutionRetrySafety, NewCognitiveContext,
         NewSession, NewThread, NewThreadActivation, QueryFilter, SessionDirectoryStore,
-        SessionMountKind, SignalOutboxStatus, ThreadKind, ThreadStore,
+        SessionMountKind, ThreadKind, ThreadStore,
     };
     use crate::test_sqlite::TempSqliteDb;
     use chrono::Duration;
@@ -1498,12 +1498,6 @@ mod tests {
                 .len(),
             1
         );
-        assert!(store
-            .list_signal_outbox(SignalOutboxStatus::Pending, 8)
-            .await
-            .unwrap()
-            .iter()
-            .all(|entry| entry.event_id != event.id));
         let signals = store
             .list_context_thread_signals(&running.context_id, None)
             .await

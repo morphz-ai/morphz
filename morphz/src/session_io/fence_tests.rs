@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    config::{CognitiveStoreBackend, SqliteStorageConfig},
+    config::SqliteStorageConfig,
     event::Event,
     memory::{postgres::PostgresStore, sqlite::SqliteStore, EventStore, QueryFilter},
 };
@@ -27,14 +27,9 @@ async fn open_sqlite(path: &Path) -> sqlx::SqliteConnection {
     .unwrap()
 }
 async fn compatible_sqlite(path: &str) -> SqliteStore {
-    SqliteStore::new_for_runtime(
-        path,
-        &SqliteStorageConfig::default(),
-        CognitiveStoreBackend::Legacy,
-        true,
-    )
-    .await
-    .unwrap()
+    SqliteStore::new_for_runtime(path, &SqliteStorageConfig::default(), true)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -143,7 +138,6 @@ async fn sqlite_install_is_atomic_and_drift_is_not_silently_repaired() {
     assert!(SqliteStore::new_for_runtime(
         path.to_str().unwrap(),
         &SqliteStorageConfig::default(),
-        CognitiveStoreBackend::Legacy,
         true
     )
     .await
@@ -268,7 +262,6 @@ async fn postgres_explicit_fence_live_connections_atomicity_and_reopen() {
         &url,
         2,
         Arc::new(crate::observability::Observability::default()),
-        CognitiveStoreBackend::Legacy,
         true,
     )
     .await
@@ -309,6 +302,14 @@ async fn postgres_explicit_fence_live_connections_atomicity_and_reopen() {
     }
     assert_eq!(old.query(QueryFilter::default()).await.unwrap().len(), 1);
     assert!(PostgresStore::new(&url, 2).await.is_err());
+    assert!(simulate_legacy_v1_postgres_check(&mut raw).await.is_err());
+    postgres_writer_version_for_test(&mut raw, "1")
+        .await
+        .unwrap();
+    assert!(sqlx::query("DELETE FROM events")
+        .execute(&mut raw)
+        .await
+        .is_err());
     current.append(event("compatible-live")).await.unwrap();
     let connection = current.pool().acquire().await.unwrap();
     connection.close().await.unwrap();
@@ -320,7 +321,6 @@ async fn postgres_explicit_fence_live_connections_atomicity_and_reopen() {
         &url,
         2,
         Arc::new(crate::observability::Observability::default()),
-        CognitiveStoreBackend::Legacy,
         true,
     )
     .await
@@ -344,4 +344,329 @@ async fn postgres_explicit_fence_live_connections_atomicity_and_reopen() {
         .unwrap();
     assert!(postgres_status(&url).await.is_err());
     assert!(install_postgres(&url).await.is_err());
+}
+
+#[tokio::test]
+async fn sqlite_fence_reconciles_batch2_table_renames_and_drops_across_double_reboot() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("fenced-batch2.db");
+    let store = compatible_sqlite(path.to_str().unwrap()).await;
+    store.append(event("before-fence")).await.unwrap();
+    store
+        .create_test_context(crate::memory::NewCognitiveContext {
+            id: "ctx-fence".into(),
+            agent_id: "agent-fence".into(),
+            title: "Fenced Upgrade Context".into(),
+        })
+        .await
+        .unwrap();
+    let initial_state = crate::orchestrator::context::MindState::default();
+    let initial_hash = crate::context_store::context_state_hash(&initial_state).unwrap();
+    crate::memory::ContextStore::initialize_context_state(
+        &store,
+        "ctx-fence",
+        &initial_state,
+        &crate::context_store::context_state_commitment(&initial_state).unwrap(),
+        None,
+        &[],
+    )
+    .await
+    .unwrap();
+    drop(store);
+
+    let mut raw = open_sqlite(&path).await;
+    for (new_name, old_name) in [
+        ("contextdb_receipts", "experimental_contextdb_receipts"),
+        ("contextdb_nodes", "experimental_contextdb_nodes"),
+        (
+            "contextdb_runtime_heads",
+            "experimental_contextdb_runtime_heads",
+        ),
+        ("contextdb_contexts", "experimental_contextdb_contexts"),
+    ] {
+        sqlx::query(&format!("ALTER TABLE {new_name} RENAME TO {old_name}"))
+            .execute(&mut raw)
+            .await
+            .unwrap();
+    }
+    sqlx::query("DROP INDEX IF EXISTS idx_contextdb_nodes_parent")
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE INDEX idx_experimental_contextdb_nodes_parent ON experimental_contextdb_nodes(context_id, parent_id, order_key, node_id)",
+    )
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE cognitive_store_control (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), active_store TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    )
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO cognitive_store_control VALUES (1, 'context_db', '2026-01-01T00:00:00Z')",
+    )
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE mind_projections (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json TEXT NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    )
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    let initial_json = serde_json::to_string(&initial_state).unwrap();
+    sqlx::query(
+        "INSERT INTO mind_projections VALUES ('ctx-fence', 0, ?, ?, '2026-01-01T00:00:00Z')",
+    )
+    .bind(&initial_json)
+    .bind(&initial_hash)
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE context_heads (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, projection_hash TEXT NOT NULL, head_event_id TEXT, updated_at TEXT NOT NULL)",
+    )
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO context_heads VALUES ('ctx-fence', 0, ?, NULL, '2026-01-01T00:00:00Z')",
+    )
+    .bind(&initial_hash)
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE signal_outbox (event_id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at TEXT NOT NULL)",
+    )
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO signal_outbox VALUES ('evt-done', 'discarded', '2026-01-01T00:00:00Z')",
+    )
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    raw.close().await.unwrap();
+
+    let v1_status = install_legacy_v1_sqlite_for_test(&path).await.unwrap();
+    assert_eq!(v1_status.min_writer_version, Some(1));
+
+    // First boot upgrades v1 fenced pre-Batch-2 schema atomically to v2.
+    let first = compatible_sqlite(path.to_str().unwrap()).await;
+    first.append(event("after-upgrade")).await.unwrap();
+    let status = sqlite_status(&path).await.unwrap();
+    assert!(status.installed);
+    assert_eq!(status.min_writer_version, Some(VERSION));
+    drop(first);
+
+    // Pre-Batch-2 (`v1`) rollback is rejected before executing any DDL.
+    let mut legacy_rollback = open_sqlite(&path).await;
+    let rollback_err = simulate_legacy_v1_sqlite_check(&mut legacy_rollback)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        rollback_err.contains("Unsupported Session IO storage version"),
+        "{rollback_err}"
+    );
+    legacy_rollback.close().await.unwrap();
+
+    // Second boot verifies reconciled v2 fence manifest survives reboot.
+    let second = compatible_sqlite(path.to_str().unwrap()).await;
+    second.append(event("second-reboot")).await.unwrap();
+    assert_eq!(second.query(QueryFilter::default()).await.unwrap().len(), 3);
+    drop(second);
+
+    // Non-IO and live legacy `v1` writers remain blocked on renamed and unchanged tables.
+    assert!(SqliteStore::new(path.to_str().unwrap()).await.is_err());
+    let mut blocked_v0 = open_sqlite(&path).await;
+    sqlite_writer(&mut blocked_v0, false).await.unwrap();
+    for statement in ["DELETE FROM events", "DELETE FROM contextdb_contexts"] {
+        assert!(
+            sqlx::query(statement)
+                .execute(&mut blocked_v0)
+                .await
+                .is_err(),
+            "{statement} must fail under v2 fence for v0 writer"
+        );
+    }
+    blocked_v0.close().await.unwrap();
+
+    let mut blocked_v1 = open_sqlite(&path).await;
+    sqlite_writer_version_for_test(&mut blocked_v1, 1)
+        .await
+        .unwrap();
+    for statement in ["DELETE FROM events", "DELETE FROM contextdb_contexts"] {
+        assert!(
+            sqlx::query(statement)
+                .execute(&mut blocked_v1)
+                .await
+                .is_err(),
+            "{statement} must fail under v2 fence for live v1 writer"
+        );
+    }
+    blocked_v1.close().await.unwrap();
+
+    let mut blocked = open_sqlite(&path).await;
+    sqlite_writer(&mut blocked, false).await.unwrap();
+
+    // Unauthorized schema drift still fails closed after reconciliation.
+    sqlx::query("CREATE TABLE future_unprotected (id INTEGER)")
+        .execute(&mut blocked)
+        .await
+        .unwrap();
+    blocked.close().await.unwrap();
+    assert!(sqlite_status(&path).await.is_err());
+    assert!(SqliteStore::new_for_runtime(
+        path.to_str().unwrap(),
+        &SqliteStorageConfig::default(),
+        true
+    )
+    .await
+    .is_err());
+}
+
+#[tokio::test]
+async fn sqlite_unfenced_batch2_runtime_upgrade_installs_v2_fence_blocking_legacy_v1_rollback() {
+    let temp = TempDir::new().unwrap();
+    let fresh_path = temp.path().join("fresh.db");
+    let fresh = compatible_sqlite(fresh_path.to_str().unwrap()).await;
+    drop(fresh);
+    assert!(
+        !sqlite_status(&fresh_path).await.unwrap().installed,
+        "fresh Runtime startup must not auto-install Session IO fence"
+    );
+
+    let path = temp.path().join("unfenced-batch2.db");
+    let store = compatible_sqlite(path.to_str().unwrap()).await;
+    store.append(event("before-upgrade")).await.unwrap();
+    store
+        .create_test_context(crate::memory::NewCognitiveContext {
+            id: "ctx-auto-fence".into(),
+            agent_id: "agent-auto-fence".into(),
+            title: "Unfenced Upgrade Context".into(),
+        })
+        .await
+        .unwrap();
+    let initial_state = crate::orchestrator::context::MindState::default();
+    let initial_hash = crate::context_store::context_state_hash(&initial_state).unwrap();
+    crate::memory::ContextStore::initialize_context_state(
+        &store,
+        "ctx-auto-fence",
+        &initial_state,
+        &crate::context_store::context_state_commitment(&initial_state).unwrap(),
+        None,
+        &[],
+    )
+    .await
+    .unwrap();
+    drop(store);
+
+    let mut raw = open_sqlite(&path).await;
+    for (new_name, old_name) in [
+        ("contextdb_receipts", "experimental_contextdb_receipts"),
+        ("contextdb_nodes", "experimental_contextdb_nodes"),
+        (
+            "contextdb_runtime_heads",
+            "experimental_contextdb_runtime_heads",
+        ),
+        ("contextdb_contexts", "experimental_contextdb_contexts"),
+    ] {
+        sqlx::query(&format!("ALTER TABLE {new_name} RENAME TO {old_name}"))
+            .execute(&mut raw)
+            .await
+            .unwrap();
+    }
+    sqlx::query("DROP INDEX IF EXISTS idx_contextdb_nodes_parent")
+        .execute(&mut raw)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE INDEX idx_experimental_contextdb_nodes_parent ON experimental_contextdb_nodes(context_id, parent_id, order_key, node_id)",
+    )
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE cognitive_store_control (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), active_store TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    )
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO cognitive_store_control VALUES (1, 'context_db', '2026-01-01T00:00:00Z')",
+    )
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE mind_projections (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json TEXT NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    )
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    let initial_json = serde_json::to_string(&initial_state).unwrap();
+    sqlx::query(
+        "INSERT INTO mind_projections VALUES ('ctx-auto-fence', 0, ?, ?, '2026-01-01T00:00:00Z')",
+    )
+    .bind(&initial_json)
+    .bind(&initial_hash)
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE signal_outbox (event_id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at TEXT NOT NULL)",
+    )
+    .execute(&mut raw)
+    .await
+    .unwrap();
+    raw.close().await.unwrap();
+    assert!(!sqlite_status(&path).await.unwrap().installed);
+
+    // Upgrading an unfenced pre-Batch-2 DB with session_io=true seals it at v2.
+    let upgraded = compatible_sqlite(path.to_str().unwrap()).await;
+    upgraded.append(event("after-auto-fence")).await.unwrap();
+    drop(upgraded);
+
+    let status = sqlite_status(&path).await.unwrap();
+    assert!(status.installed);
+    assert_eq!(status.min_writer_version, Some(VERSION));
+
+    // Pre-Batch-2 (`v1`) rollback is rejected before any DDL; zero retired tables recreated.
+    let mut legacy_rollback = open_sqlite(&path).await;
+    assert!(simulate_legacy_v1_sqlite_check(&mut legacy_rollback)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Unsupported Session IO storage version"));
+    legacy_rollback.close().await.unwrap();
+
+    // Live v1 and v0 writers fail DML; non-IO open fails.
+    assert!(SqliteStore::new(path.to_str().unwrap()).await.is_err());
+    let mut blocked_v1 = open_sqlite(&path).await;
+    sqlite_writer_version_for_test(&mut blocked_v1, 1)
+        .await
+        .unwrap();
+    for statement in ["DELETE FROM events", "DELETE FROM contextdb_contexts"] {
+        assert!(
+            sqlx::query(statement)
+                .execute(&mut blocked_v1)
+                .await
+                .is_err(),
+            "{statement}"
+        );
+    }
+    blocked_v1.close().await.unwrap();
+
+    // Second boot reopens cleanly and preserves upgraded data.
+    let reopened = compatible_sqlite(path.to_str().unwrap()).await;
+    assert_eq!(
+        reopened.query(QueryFilter::default()).await.unwrap().len(),
+        2
+    );
 }

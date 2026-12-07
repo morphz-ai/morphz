@@ -7,14 +7,15 @@ ATIF-v1.7 `agent/trajectory.json`.
 
 ## Frozen toolchain
 
-Exact versions, commits, dataset archive checksum, Runtime commit and model
-binding live in [`toolchain.lock.json`](toolchain.lock.json):
+The original toolchain and results retain their frozen versions and hashes in
+[`toolchain.lock.json`](toolchain.lock.json). New runs inherit the dataset and
+model protocol but use a separately generated Runtime lock:
 
 - Harbor `0.21.0` (`v0.21.0`);
 - Terminal-Bench `2.1`, 89 tasks, pinned to the official repository commit;
 - reportable runs use the exact Harbor registry dataset digest required by the
   leaderboard CI, rather than the local Git checkout used during development;
-- Morphz Runtime identity and binary SHA-256 pinned by `toolchain.lock.json`;
+- Runtime and watcher digests pinned by the lock supplied for each run;
 - native Morphz (`harness_mode=none`) is the default for reportable runs;
   Harness binding requires an explicit package and profile;
 - `terminal-task@0.5.0` has been retired and its source removed after it was
@@ -151,20 +152,24 @@ persisted credentials. Provider errors are reported but do not by themselves
 disqualify an otherwise complete trial. The launcher writes
 `public_run_gate.json` without writing the credential.
 
-## Build the pinned Linux Runtime
+## Build and lock the current Linux Runtime
 
-Docker Desktop must be running. BuildKit exports the binary outside an image:
+The checked-in `toolchain.lock.json` describes a historical legacy build. Use
+its historical adapter/source to reproduce it; do not pair it with this
+ContextDB adapter. Build from a clean checkout and generate a new lock:
 
 ```bash
 docker build \
   --platform linux/amd64 \
   --file benchmarks/harbor/runtime.Dockerfile \
-  --build-arg MORPHZ_BUILD_GIT_COMMIT=5e4b0ffcd89245f19d84ec3569605ae27a44e02b \
-  --build-arg RUSTUP_DIST_SERVER=https://static.rust-lang.org \
-  --build-arg RUSTUP_UPDATE_ROOT=https://static.rust-lang.org/rustup \
+  --build-arg "MORPHZ_BUILD_GIT_COMMIT=$(git rev-parse HEAD)" \
   --target export \
   --output type=local,dest=.codex-work/harbor-runtime \
   .
+python3 -m benchmarks.harbor.lock_contextdb_runtime \
+  --binary .codex-work/harbor-runtime/morphz \
+  --watcher .codex-work/harbor-runtime/morphz-harbor-wait \
+  --output .codex-work/harbor-runtime/contextdb.lock.json
 ```
 
 The commit argument is mandatory because `.git` is intentionally excluded from
@@ -172,21 +177,12 @@ the Docker build context. Omitting it would make the Runtime report `git
 unknown`; allowing a warm Cargo target cache to supply stale build-script output
 would make the artifact identity non-reproducible.
 
-The superseded pre-migration artifact hash is retained in the lock file for
-audit only. It was generated before the mandatory commit argument existed and
-must not be used for new runs. The replacement artifact reports the full v4
-commit at runtime and was exported twice with identical bytes.
-
-The Dockerfile defaults `RUSTUP_DIST_SERVER` and `RUSTUP_UPDATE_ROOT` to
-RSProxy and installs the checked-in sparse-index Cargo configuration. Override
-the two build arguments only when the build node has a better path to the
-official Rust distribution servers.
-
-Confirm its checksum matches `toolchain.lock.json`:
-
-```bash
-shasum -a 256 .codex-work/harbor-runtime/morphz
-```
+The lock pins both executable digests. The launcher also queries the Runtime
+for its embedded Git SHA and canonical storage contract before provider calls.
+Supply this lock on every run (`--binary` and `--watcher` can override the
+export paths above). Service wrappers can set `MORPHZ_HARBOR_TOOLCHAIN_LOCK`
+in their environment. Frozen historical runners must use their original
+checkout; a new lock does not convert their old results to ContextDB.
 
 ## Gates and runs
 
@@ -202,8 +198,9 @@ the launcher passes the credential only through the Harbor process environment.
 Run the non-inference gates first:
 
 ```bash
-python3 benchmarks/harbor/run_benchmark.py preflight
-python3 benchmarks/harbor/run_benchmark.py install-only
+lock=.codex-work/harbor-runtime/contextdb.lock.json
+python3 -m benchmarks.harbor.run_benchmark preflight --toolchain-lock "$lock"
+python3 -m benchmarks.harbor.run_benchmark install-only --toolchain-lock "$lock"
 ```
 
 `preflight` checks Docker, Harbor, the Linux binary, provider protocol and the
@@ -218,8 +215,8 @@ Then run one real-model trial and inspect its `result.json`, SQLite event store,
 logs and ATIF trajectory before starting the full batch:
 
 ```bash
-python3 benchmarks/harbor/run_benchmark.py smoke --expect-trials 1
-python3 benchmarks/harbor/run_benchmark.py full --attempts 1 --expect-trials 89
+python3 -m benchmarks.harbor.run_benchmark smoke --toolchain-lock "$lock" --expect-trials 1
+python3 -m benchmarks.harbor.run_benchmark full --toolchain-lock "$lock" --attempts 1 --expect-trials 89
 ```
 
 On the isolated Linux benchmark node, install the checked-in systemd template
@@ -269,7 +266,7 @@ and attempts, then refuses to call Harbor unless the result is exactly `N`.
 For example, the fixed-order first-20 diagnostic pass is:
 
 ```bash
-python3 benchmarks/harbor/run_benchmark.py full \
+python3 -m benchmarks.harbor.run_benchmark full --toolchain-lock "$lock" \
   --limit 20 --attempts 1 --concurrency 5 --expect-trials 20
 ```
 

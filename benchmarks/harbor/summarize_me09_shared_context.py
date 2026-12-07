@@ -232,6 +232,121 @@ def event_root_turn_id(row: dict[str, Any]) -> str:
     return ""
 
 
+def _parse_sexpr(raw: str) -> Any:
+    """Parse canonical ContextDB S-expression matching morphz/src/sexpr.rs."""
+    length = len(raw)
+    pos = 0
+    stack: list[list[Any]] = []
+    root: Any = None
+
+    while pos < length:
+        ch = raw[pos]
+        if ch.isspace():
+            pos += 1
+            continue
+        if ch == "(":
+            stack.append([])
+            pos += 1
+            continue
+        if ch == ")":
+            require(bool(stack), "unexpected closing ')' in S-expression")
+            completed = stack.pop()
+            if stack:
+                stack[-1].append(completed)
+            else:
+                require(root is None, "unexpected trailing S-expression form")
+                root = completed
+            pos += 1
+            continue
+        if ch == '"':
+            pos += 1
+            chars: list[str] = []
+            closed = False
+            while pos < length:
+                c = raw[pos]
+                if c == '"':
+                    pos += 1
+                    closed = True
+                    break
+                if c == "\\":
+                    pos += 1
+                    if pos < length:
+                        esc = raw[pos]
+                        pos += 1
+                        escape_map = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"'}
+                        if esc in escape_map:
+                            chars.append(escape_map[esc])
+                        else:
+                            chars.append("\\" + esc)
+                    else:
+                        chars.append("\\")
+                else:
+                    chars.append(c)
+                    pos += 1
+            require(closed, "unterminated string literal in S-expression")
+            atom = "".join(chars)
+        else:
+            start = pos
+            while pos < length and not raw[pos].isspace() and raw[pos] not in "()\"":
+                pos += 1
+            atom = raw[start:pos]
+        if stack:
+            stack[-1].append(atom)
+        else:
+            require(root is None, "unexpected trailing S-expression atom")
+            root = atom
+
+    require(not stack and root is not None, "incomplete ContextDB S-expression")
+    return root
+
+
+def _sexpr_fields(node: Any, head: str) -> dict[str, list[Any]]:
+    require(isinstance(node, list) and node and node[0] == head, f"expected ({head} ...) S-expression")
+    fields: dict[str, list[Any]] = {}
+    for entry in node[1:]:
+        require(isinstance(entry, list) and entry and isinstance(entry[0], str), f"invalid {head} field: {entry!r}")
+        fields[entry[0]] = entry[1:]
+    return fields
+
+
+def _decode_optional_atom(values: list[Any], name: str) -> str | None:
+    require(len(values) == 1, f"expected single value for {name}")
+    value = values[0]
+    if value == "none":
+        return None
+    if isinstance(value, list) and len(value) == 2 and value[0] == "some" and isinstance(value[1], str):
+        return value[1]
+    raise RuntimeError(f"invalid optional atom in {name}: {value!r}")
+
+
+def _decode_contextdb_frame(body_sexpr: str) -> dict[str, Any]:
+    fields = _sexpr_fields(_parse_sexpr(body_sexpr), "frame")
+    require("id" in fields and len(fields["id"]) == 1 and isinstance(fields["id"][0], str), "frame missing id")
+    require("revision" in fields and len(fields["revision"]) == 1 and isinstance(fields["revision"][0], str), "frame missing revision")
+    require("provenance" in fields and len(fields["provenance"]) == 1, "frame missing provenance")
+    prov = _sexpr_fields(fields["provenance"][0], "frame-provenance")
+    formed_session = _decode_optional_atom(prov.get("formed-session-id", []), "formed-session-id")
+    source_sessions = [item for item in prov.get("source-session-ids", []) if isinstance(item, str)]
+    return {
+        "id": fields["id"][0],
+        "revision": int(fields["revision"][0]),
+        "provenance": {
+            "formed_session_id": formed_session,
+            "source_session_ids": source_sessions,
+        },
+    }
+
+
+def _sqlite_table_exists(connection: sqlite3.Connection, table_name: str) -> bool:
+    return (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table_name,),
+        ).fetchone()
+        is not None
+    )
+
+
 def audit_database(
     db_path: Path,
     *,
@@ -255,10 +370,54 @@ def audit_database(
             "ORDER BY rowid",
             (EXPECTED_CONTEXT,),
         )]
-        projection_row = connection.execute(
-            "SELECT revision, state_json, state_hash, updated_at FROM mind_projections WHERE context_id = ?",
-            (EXPECTED_CONTEXT,),
-        ).fetchone()
+        has_contextdb_heads = _sqlite_table_exists(connection, "contextdb_runtime_heads")
+        if has_contextdb_heads:
+            head_row = connection.execute(
+                "SELECT revision, state_hash, updated_at FROM contextdb_runtime_heads WHERE context_id = ?",
+                (EXPECTED_CONTEXT,),
+            ).fetchone()
+            require(head_row is not None, "shared Context has no ContextDB runtime head")
+            node_rows = [
+                dict(row)
+                for row in connection.execute(
+                    "SELECT parent_id, body_sexpr FROM contextdb_nodes "
+                    "WHERE context_id = ? AND parent_id IN ('morphz/frames', 'morphz/relations', 'morphz/retired') "
+                    "ORDER BY order_key, node_id",
+                    (EXPECTED_CONTEXT,),
+                )
+            ]
+            active_frames = [
+                _decode_contextdb_frame(str(row["body_sexpr"]))
+                for row in node_rows
+                if row["parent_id"] == "morphz/frames"
+            ]
+            relation_count = sum(1 for row in node_rows if row["parent_id"] == "morphz/relations")
+            retired_count = sum(1 for row in node_rows if row["parent_id"] == "morphz/retired")
+            final_revision = int(head_row["revision"])
+            projection_state_hash = head_row["state_hash"]
+            projection_updated_at = head_row["updated_at"]
+        elif _sqlite_table_exists(connection, "mind_projections"):
+            # Explicit fallback strictly for archived pre-Batch-2 ME-09 runs.
+            projection_row = connection.execute(
+                "SELECT revision, state_json, state_hash, updated_at FROM mind_projections WHERE context_id = ?",
+                (EXPECTED_CONTEXT,),
+            ).fetchone()
+            require(projection_row is not None, "shared Context has no Mind projection")
+            projection = json.loads(str(projection_row["state_json"]))
+            require(isinstance(projection, dict), "Mind projection is not an object")
+            active_frames = projection.get("frames") or []
+            relations = projection.get("relations") or []
+            retired = projection.get("retired") or []
+            require(isinstance(active_frames, list), "Mind projection frames are invalid")
+            require(isinstance(relations, list), "Mind projection relations are invalid")
+            require(isinstance(retired, list), "Mind projection retired set is invalid")
+            relation_count = len(relations)
+            retired_count = len(retired)
+            final_revision = int(projection_row["revision"])
+            projection_state_hash = projection_row["state_hash"]
+            projection_updated_at = projection_row["updated_at"]
+        else:
+            raise RuntimeError("shared Context has neither contextdb_runtime_heads nor mind_projections")
         harness_binding_count = int(
             connection.execute(
                 "SELECT count(*) FROM events "
@@ -301,10 +460,6 @@ def audit_database(
         elif row["topic"] == "chat/assistant_call":
             call_events.append(item)
 
-    require(projection_row is not None, "shared Context has no Mind projection")
-    projection = json.loads(str(projection_row["state_json"]))
-    require(isinstance(projection, dict), "Mind projection is not an object")
-    final_revision = int(projection_row["revision"])
     after_versions = sorted(int(item["payload"]["after_version"]) for item in tx_events)
     require(after_versions == list(range(1, final_revision + 1)), "Context transaction after-version chain is not contiguous")
 
@@ -388,13 +543,6 @@ def audit_database(
                 "lifecycle_only": bool(direct_changes) and set(direct_changes).issubset({"protect", "retire", "unprotect"}),
             })
 
-    active_frames = projection.get("frames") or []
-    relations = projection.get("relations") or []
-    retired = projection.get("retired") or []
-    require(isinstance(active_frames, list), "Mind projection frames are invalid")
-    require(isinstance(relations, list), "Mind projection relations are invalid")
-    require(isinstance(retired, list), "Mind projection retired set is invalid")
-
     unique_e1 = {
         (row["frame_id"], row["consumer_session_id"], row["consumer_task"])
         for row in e1_exposures
@@ -446,11 +594,11 @@ def audit_database(
         },
         "mind_projection": {
             "revision": final_revision,
-            "state_hash": projection_row["state_hash"],
-            "updated_at": projection_row["updated_at"],
+            "state_hash": projection_state_hash,
+            "updated_at": projection_updated_at,
             "active_frames": len(active_frames),
-            "active_relations": len(relations),
-            "retired_objects": len(retired),
+            "active_relations": relation_count,
+            "retired_objects": retired_count,
             "formed_frame_count_reconstructed": len(frame_history),
             "cross_session_provenance_frames": cross_session_provenance_frames,
         },

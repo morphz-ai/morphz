@@ -17,7 +17,11 @@ from benchmarks.harbor.run_me09_shared_context import (
     _write_runtime_config,
     load_and_validate_manifest,
 )
-from benchmarks.harbor.summarize_me09_shared_context import event_root_turn_id
+from benchmarks.harbor.summarize_me09_shared_context import (
+    EXPECTED_CONTEXT,
+    audit_database,
+    event_root_turn_id,
+)
 from benchmarks.harbor.shared_context_agent import (
     SharedContextMorphzAgent,
     _message_body,
@@ -110,7 +114,16 @@ class Me09SharedContextTest(unittest.TestCase):
                 '[orchestrator.session_working_set]\nactive_window = "24h"\nmax_sessions = 50',
                 config,
             )
+            self.assertIn('cognitive_store = "context_db"', config)
             self.assertNotIn("[experimental]", config)
+            with self.assertRaisesRegex(ValueError, "retired in Batch 2"):
+                _write_runtime_config(
+                    config_path,
+                    protocol="openai-responses",
+                    base_url="http://127.0.0.1:8317/v1",
+                    max_sessions=50,
+                    context_store="legacy",
+                )
 
     def test_runtime_config_explicitly_selects_context_db_arm(self) -> None:
         with tempfile.TemporaryDirectory() as raw_dir:
@@ -134,11 +147,11 @@ class Me09SharedContextTest(unittest.TestCase):
             db_path = Path(raw_dir) / "shared.db"
             connection = sqlite3.connect(db_path)
             connection.execute(
-                "CREATE TABLE experimental_contextdb_contexts "
+                "CREATE TABLE contextdb_contexts "
                 "(context_id TEXT PRIMARY KEY)"
             )
             connection.execute(
-                "INSERT INTO experimental_contextdb_contexts(context_id) VALUES (?)",
+                "INSERT INTO contextdb_contexts(context_id) VALUES (?)",
                 ("me09-shared-context",),
             )
             connection.commit()
@@ -148,6 +161,85 @@ class Me09SharedContextTest(unittest.TestCase):
             )
             self.assertEqual(
                 _context_db_authority_count(db_path, "another-context"), 0
+            )
+
+    def test_summarize_audits_canonical_contextdb_without_mind_projections(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_dir:
+            db_path = Path(raw_dir) / "me09_canonical.db"
+            connection = sqlite3.connect(db_path)
+            connection.executescript(
+                """
+                CREATE TABLE sessions (id TEXT, agent_id TEXT, context_id TEXT, status TEXT);
+                CREATE TABLE threads (session_id TEXT, root_turn_id TEXT, target_id TEXT, status TEXT, delivery_status TEXT, created_at TEXT, context_id TEXT);
+                CREATE TABLE events (id TEXT, timestamp TEXT, session_id TEXT, root_turn_id TEXT, topic TEXT, payload TEXT, context_id TEXT);
+                CREATE TABLE contextdb_runtime_heads (context_id TEXT PRIMARY KEY, revision INTEGER, state_hash TEXT, updated_at TEXT);
+                CREATE TABLE contextdb_nodes (context_id TEXT, node_id TEXT, parent_id TEXT, order_key INTEGER, body_sexpr TEXT);
+                """
+            )
+            for idx in range(8):
+                connection.execute(
+                    "INSERT INTO sessions VALUES (?, 'me09-agent', ?, 'active')",
+                    (f"me09-session-{idx:02d}", EXPECTED_CONTEXT),
+                )
+            connection.execute(
+                "INSERT INTO threads VALUES ('me09-session-00', 'turn-0', 'me09-target-00', 'completed', 'delivered', '2026-01-01T00:00:00Z', ?)",
+                (EXPECTED_CONTEXT,),
+            )
+            connection.execute(
+                "INSERT INTO events VALUES ('tx-1', '2026-01-01T00:00:00Z', 'me09-session-00', 'turn-0', 'chat/context_tx_committed', ?, ?)",
+                (
+                    json.dumps({
+                        "after_version": 1,
+                        "session_id": "me09-session-00",
+                        "root_turn_id": "turn-0",
+                        "transaction": "(derive frame-shared)",
+                        "changes": [{"operation": "derive", "target": "frame-shared"}],
+                    }),
+                    EXPECTED_CONTEXT,
+                ),
+            )
+            connection.execute(
+                "INSERT INTO contextdb_runtime_heads VALUES (?, 1, 'hash-v1', '2026-01-01T00:00:01Z')",
+                (EXPECTED_CONTEXT,),
+            )
+            frame_sexpr = (
+                "(frame (id frame-shared) (body (fact shared)) (sources evt-1) "
+                "(provenance (frame-provenance (formed-principal-id none) "
+                "(formed-session-id (some me09-session-00)) "
+                "(source-principal-ids) "
+                "(source-session-ids me09-session-00 me09-session-01) "
+                "(state attributed))) "
+                "(revision 2) (created-version 1) (updated-version 1))"
+            )
+            connection.execute(
+                "INSERT INTO contextdb_nodes VALUES (?, 'morphz/frames/frame-shared', 'morphz/frames', 0, ?)",
+                (EXPECTED_CONTEXT, frame_sexpr),
+            )
+            connection.execute(
+                "INSERT INTO contextdb_nodes VALUES (?, 'morphz/relations/rel-1', 'morphz/relations', 0, '(relation (subject frame-shared) (relation refines) (object frame-other) (created-version 1))')",
+                (EXPECTED_CONTEXT,),
+            )
+            connection.execute(
+                "INSERT INTO contextdb_nodes VALUES (?, 'morphz/retired/frame-old', 'morphz/retired', 0, '(retired-entry frame-old)')",
+                (EXPECTED_CONTEXT,),
+            )
+            connection.commit()
+            connection.close()
+
+            lane_map = {
+                idx: {"session_id": f"me09-session-{idx:02d}", "target_id": f"me09-target-{idx:02d}"}
+                for idx in range(8)
+            }
+            audit = audit_database(db_path, lane_map=lane_map, root_turn_to_task={"turn-0": "task-0"})
+            self.assertEqual(audit["mind_projection"]["revision"], 1)
+            self.assertEqual(audit["mind_projection"]["state_hash"], "hash-v1")
+            self.assertEqual(audit["mind_projection"]["active_frames"], 1)
+            self.assertEqual(audit["mind_projection"]["active_relations"], 1)
+            self.assertEqual(audit["mind_projection"]["retired_objects"], 1)
+            self.assertEqual(len(audit["mind_projection"]["cross_session_provenance_frames"]), 1)
+            self.assertEqual(
+                audit["mind_projection"]["cross_session_provenance_frames"][0]["source_session_ids"],
+                ["me09-session-00", "me09-session-01"],
             )
 
     def test_agent_rejects_task_outside_selected_lane(self) -> None:

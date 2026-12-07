@@ -1396,7 +1396,7 @@ async fn cold_start_migrates_5000_custom_versions_with_byte_bounded_sqlite_reads
     // 1. Direct SQLite read-budget check: requesting max_rows=5,000 with max_bytes=4 MiB
     //    must ONLY materialize ~256 rows (~4 MiB) in SQLite, NEVER 5,000 rows (~80 MiB)!
     let (first_batch, first_next) = builder
-        .export_table_batch("agent_custom_versions", 0, 5_000, 4 * 1024 * 1024)
+        .export_table_batch("agent_custom_versions", None, 5_000, 4 * 1024 * 1024)
         .await
         .unwrap();
     let mat_rows = builder.last_export_materialized_rows.load(Ordering::SeqCst);
@@ -1612,7 +1612,7 @@ async fn cold_start_enforces_escaped_json_read_budget_and_never_rescans_unrelate
 
     let max_budget = 4 * 1024 * 1024;
     let (esc_batch, esc_next) = builder
-        .export_table_batch("agent_custom_versions", 0, 5_000, max_budget)
+        .export_table_batch("agent_custom_versions", None, 5_000, max_budget)
         .await
         .unwrap();
     let esc_mat_rows = builder.last_export_materialized_rows.load(Ordering::SeqCst);
@@ -1982,4 +1982,624 @@ async fn park_drains_read_validation_and_can_be_cancelled_before_its_decision() 
         assert!(park.await.unwrap());
         assert!(store.ownership_lost());
     }
+}
+
+async fn setup_pre_batch2_remote_fixture() -> (
+    Replica,
+    crate::orchestrator::context::MindState,
+    String,
+    Vec<Change>,
+) {
+    use crate::context_store::{
+        context_state_commitment, context_state_hash, ContextMutationPlan, ContextNodeValue,
+        ContextStateMutation,
+    };
+    use crate::memory::{
+        ContextStore, EventStore, NewAgent, NewCognitiveContext, NewSession, SessionDirectoryStore,
+        SessionMountKind, SessionProjectionMutation,
+    };
+    use crate::orchestrator::context::{
+        mind_state_hash_v20, ContextFrame, FrameIdentityProvenance, MindState,
+    };
+
+    let builder = Replica::create().await.unwrap();
+    builder
+        .store
+        .create_agent_bundle(
+            NewAgent {
+                id: "agent-b2".into(),
+                title: "Batch2 Agent".into(),
+                root_context_id: "ctx-b2".into(),
+            },
+            NewCognitiveContext {
+                id: "ctx-b2".into(),
+                agent_id: "agent-b2".into(),
+                title: "Batch2 Context".into(),
+            },
+            NewSession {
+                id: "sess-b2".into(),
+                agent_id: "agent-b2".into(),
+                context_id: "ctx-b2".into(),
+                parent_session_id: None,
+                title: "Batch2 Session".into(),
+                mount_kind: SessionMountKind::NewBlankContext,
+            },
+        )
+        .await
+        .unwrap();
+
+    let init_evt = event("evt-b2-init");
+    builder.store.append(init_evt).await.unwrap();
+    let initial = MindState::default();
+    builder
+        .store
+        .initialize_context_state(
+            "ctx-b2",
+            &initial,
+            &context_state_commitment(&initial).unwrap(),
+            Some("evt-b2-init"),
+            &[],
+        )
+        .await
+        .unwrap();
+
+    let next = MindState {
+        version: 1,
+        frames: vec![ContextFrame {
+            id: "frame-b2".into(),
+            body: "(fact cloud-survived-batch2)".into(),
+            sources: vec!["evt-b2-commit".into()],
+            provenance: FrameIdentityProvenance::default(),
+            revision: 1,
+            created_version: 1,
+            updated_version: 1,
+        }],
+        ..Default::default()
+    };
+    let plan = ContextMutationPlan {
+        context_id: "ctx-b2".into(),
+        expected_revision: 0,
+        next_revision: 1,
+        expected_state_hash: context_state_hash(&initial).unwrap(),
+        next_state_hash: context_state_hash(&next).unwrap(),
+        mutations: vec![ContextStateMutation::Upsert {
+            value: ContextNodeValue::Frame(next.frames[0].clone()),
+            order: Some(0),
+        }],
+    };
+    let mut commit_evt = event("evt-b2-commit");
+    commit_evt
+        .payload
+        .insert("context_id".into(), serde_json::json!("ctx-b2"));
+    builder
+        .store
+        .commit_context_mutation_transaction(
+            &commit_evt,
+            &[],
+            &SessionProjectionMutation::default(),
+            &plan,
+            &next,
+            &context_state_commitment(&next).unwrap(),
+            &[],
+        )
+        .await
+        .unwrap();
+
+    let v20_hash = mind_state_hash_v20(&next).unwrap().unwrap();
+    assert_ne!(v20_hash, context_state_hash(&next).unwrap());
+
+    sqlx::query("DELETE FROM schema_migrations WHERE version = ?")
+        .bind(crate::memory::sqlite::BATCH2_CONTEXTDB_MIGRATION)
+        .execute(builder.pool())
+        .await
+        .unwrap();
+
+    let mut legacy_records = builder
+        .seed()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|mut change| {
+            change.table = match change.table.as_str() {
+                "contextdb_contexts" => "experimental_contextdb_contexts".into(),
+                "contextdb_runtime_heads" => "experimental_contextdb_runtime_heads".into(),
+                "contextdb_nodes" => "experimental_contextdb_nodes".into(),
+                "contextdb_receipts" => "experimental_contextdb_receipts".into(),
+                _ => change.table,
+            };
+            change
+        })
+        .collect::<Vec<_>>();
+
+    legacy_records.push(Change {
+        table: "cognitive_store_control".into(),
+        key: "1".into(),
+        values: Some(vec![
+            vec!["integer".into(), "1".into()],
+            vec!["text".into(), "context_db".into()],
+            vec!["text".into(), "2026-01-01T00:00:00Z".into()],
+        ]),
+    });
+    legacy_records.push(Change {
+        table: "signal_outbox".into(),
+        key: "1".into(),
+        values: Some(vec![
+            vec!["text".into(), "evt-b2-commit".into()],
+            vec!["text".into(), "materialized".into()],
+            vec!["null".into()],
+            vec!["text".into(), "2026-01-01T00:00:00Z".into()],
+            vec!["text".into(), "2026-01-01T00:00:01Z".into()],
+        ]),
+    });
+    legacy_records.push(Change {
+        table: "mind_projections".into(),
+        key: "1".into(),
+        values: Some(vec![
+            vec!["text".into(), "ctx-b2".into()],
+            vec!["integer".into(), "1".into()],
+            vec!["text".into(), serde_json::to_string(&next).unwrap()],
+            vec!["text".into(), v20_hash.clone()],
+            vec!["text".into(), "2026-01-01T00:00:00Z".into()],
+        ]),
+    });
+    legacy_records.push(Change {
+        table: "context_heads".into(),
+        key: "1".into(),
+        values: Some(vec![
+            vec!["text".into(), "ctx-b2".into()],
+            vec!["integer".into(), "1".into()],
+            vec!["text".into(), v20_hash.clone()],
+            vec!["text".into(), "evt-b2-commit".into()],
+            vec!["text".into(), "2026-01-01T00:00:00Z".into()],
+        ]),
+    });
+
+    (builder, next, v20_hash, legacy_records)
+}
+
+#[tokio::test]
+async fn cold_start_migrates_non_empty_pre_batch2_contextdb_snapshot_with_v20_legacy_hashes() {
+    use crate::memory::ContextStore;
+
+    let (builder, expected_state, _v20_hash, legacy_records) =
+        setup_pre_batch2_remote_fixture().await;
+    let legacy_schema = "e".repeat(64);
+    let authority = Authority::new();
+    {
+        let mut state = authority.state.lock().await;
+        state.head = Head {
+            protocol: PROTOCOL.into(),
+            schema: Some(legacy_schema),
+            revision: 4,
+            sequence: 0,
+        };
+        for record in legacy_records {
+            state
+                .records
+                .insert((record.table.clone(), record.key.clone()), record);
+        }
+    }
+
+    let store = Arc::new(
+        RemoteRuntimeStore::connect_owned(authority.clone())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        store
+            .get_context_state("ctx-b2")
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        expected_state
+    );
+    drop(store);
+
+    {
+        let mut state = authority.state.lock().await;
+        assert_eq!(state.head.schema.as_deref(), Some(builder.schema.as_str()));
+        for gone in [
+            "experimental_contextdb_contexts",
+            "experimental_contextdb_runtime_heads",
+            "experimental_contextdb_nodes",
+            "experimental_contextdb_receipts",
+            "cognitive_store_control",
+            "signal_outbox",
+            "mind_projections",
+            "context_heads",
+        ] {
+            assert!(
+                !state.records.keys().any(|(table, _)| table == gone),
+                "{gone} must be tombstoned in remote authority"
+            );
+        }
+        for present in [
+            "contextdb_contexts",
+            "contextdb_runtime_heads",
+            "contextdb_nodes",
+            "contextdb_receipts",
+        ] {
+            assert!(
+                state.records.keys().any(|(table, _)| table == present),
+                "{present} must exist in migrated remote authority"
+            );
+        }
+        state.owner = None;
+    }
+
+    let commits_after_migration = authority.commit_calls.load(Ordering::SeqCst);
+    // Second cold start on the migrated snapshot takes the same-schema fast path.
+    let reopened = Arc::new(
+        RemoteRuntimeStore::connect_owned(authority.clone())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        authority.commit_calls.load(Ordering::SeqCst),
+        commits_after_migration,
+        "second cold start on migrated schema must not run any migration commits"
+    );
+    assert_eq!(
+        reopened
+            .get_context_state("ctx-b2")
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        expected_state
+    );
+}
+
+#[tokio::test]
+async fn cold_start_pre_batch2_snapshot_fails_closed_and_resumes_partial_migration() {
+    use crate::memory::ContextStore;
+
+    let (builder, expected_state, _v20_hash, legacy_records) =
+        setup_pre_batch2_remote_fixture().await;
+    let legacy_schema = "f".repeat(64);
+
+    for case in [
+        "legacy_control",
+        "pending_outbox",
+        "divergent_mind_projection",
+        "conflicting_dual_contextdb",
+        "missing_contextdb_node",
+        "tampered_contextdb_meta_head",
+    ] {
+        let mut records = legacy_records.clone();
+        match case {
+            "legacy_control" => {
+                let rec = records
+                    .iter_mut()
+                    .find(|r| r.table == "cognitive_store_control")
+                    .unwrap();
+                rec.values.as_mut().unwrap()[1] = vec!["text".into(), "legacy".into()];
+            }
+            "pending_outbox" => {
+                let rec = records
+                    .iter_mut()
+                    .find(|r| r.table == "signal_outbox")
+                    .unwrap();
+                rec.values.as_mut().unwrap()[1] = vec!["text".into(), "pending".into()];
+            }
+            "divergent_mind_projection" => {
+                let mut tampered = expected_state.clone();
+                tampered.frames[0].body = "(fact tampered)".into();
+                let rec = records
+                    .iter_mut()
+                    .find(|r| r.table == "mind_projections")
+                    .unwrap();
+                rec.values.as_mut().unwrap()[2] =
+                    vec!["text".into(), serde_json::to_string(&tampered).unwrap()];
+            }
+            "conflicting_dual_contextdb" => {
+                let mut conflicting = records
+                    .iter()
+                    .find(|r| r.table == "experimental_contextdb_contexts")
+                    .unwrap()
+                    .clone();
+                conflicting.table = "contextdb_contexts".into();
+                conflicting.values.as_mut().unwrap()[3] = vec!["integer".into(), "99".into()];
+                records.push(conflicting);
+            }
+            "missing_contextdb_node" => {
+                let frame_pos = records
+                    .iter()
+                    .position(|r| {
+                        r.table == "experimental_contextdb_nodes"
+                            && r.values.as_ref().is_some_and(|v| {
+                                v[2].as_slice() == ["text".to_string(), "morphz/frames".to_string()]
+                            })
+                    })
+                    .unwrap();
+                records.remove(frame_pos);
+            }
+            "tampered_contextdb_meta_head" => {
+                let meta = records
+                    .iter_mut()
+                    .find(|r| {
+                        r.table == "experimental_contextdb_nodes"
+                            && r.values.as_ref().is_some_and(|v| {
+                                v[1].as_slice() == ["text".to_string(), "morphz/meta".to_string()]
+                            })
+                    })
+                    .unwrap();
+                let vals = meta.values.as_mut().unwrap();
+                let old_body = vals[6][1].clone();
+                vals[6][1] = old_body.replace("evt-b2-commit", "evt-b2-tampered");
+                assert_ne!(vals[6][1], old_body);
+            }
+            _ => unreachable!(),
+        }
+
+        let authority = Authority::new();
+        {
+            let mut state = authority.state.lock().await;
+            state.head = Head {
+                protocol: PROTOCOL.into(),
+                schema: Some(legacy_schema.clone()),
+                revision: 2,
+                sequence: 0,
+            };
+            for record in records {
+                state
+                    .records
+                    .insert((record.table.clone(), record.key.clone()), record);
+            }
+        }
+        assert!(
+            RemoteRuntimeStore::connect_owned(authority.clone())
+                .await
+                .is_err(),
+            "{case} must fail closed"
+        );
+        assert_eq!(
+            authority.commit_calls.load(Ordering::SeqCst),
+            0,
+            "{case} must not mutate remote authority"
+        );
+    }
+
+    // Partial Phase A1 crash recovery: exact subset of `contextdb_contexts` alongside full `experimental_contextdb_*`.
+    let partial_a1_auth = Authority::new();
+    {
+        let mut state = partial_a1_auth.state.lock().await;
+        state.head = Head {
+            protocol: PROTOCOL.into(),
+            schema: Some(legacy_schema.clone()),
+            revision: 3,
+            sequence: 0,
+        };
+        for record in &legacy_records {
+            state
+                .records
+                .insert((record.table.clone(), record.key.clone()), record.clone());
+        }
+        let mut copied_ctx = legacy_records
+            .iter()
+            .find(|r| r.table == "experimental_contextdb_contexts")
+            .unwrap()
+            .clone();
+        copied_ctx.table = "contextdb_contexts".into();
+        state.records.insert(
+            (copied_ctx.table.clone(), copied_ctx.key.clone()),
+            copied_ctx,
+        );
+    }
+    let resumed_a1 = RemoteRuntimeStore::connect_owned(partial_a1_auth.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        resumed_a1
+            .get_context_state("ctx-b2")
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        expected_state
+    );
+    assert_eq!(
+        partial_a1_auth.state.lock().await.head.schema.as_deref(),
+        Some(builder.schema.as_str())
+    );
+    drop(resumed_a1);
+
+    // Partial Phase A3 crash recovery: full `contextdb_*` alongside leftover exact `experimental_contextdb_nodes`.
+    let partial_a3_auth = Authority::new();
+    {
+        let mut state = partial_a3_auth.state.lock().await;
+        state.head = Head {
+            protocol: PROTOCOL.into(),
+            schema: Some(legacy_schema),
+            revision: 4,
+            sequence: 0,
+        };
+        for record in &legacy_records {
+            let mut copy = record.clone();
+            copy.table = match copy.table.as_str() {
+                "experimental_contextdb_contexts" => "contextdb_contexts".into(),
+                "experimental_contextdb_runtime_heads" => "contextdb_runtime_heads".into(),
+                "experimental_contextdb_nodes" => "contextdb_nodes".into(),
+                "experimental_contextdb_receipts" => "contextdb_receipts".into(),
+                _ => copy.table,
+            };
+            state
+                .records
+                .insert((copy.table.clone(), copy.key.clone()), copy);
+        }
+        for leftover in legacy_records
+            .iter()
+            .filter(|r| r.table == "experimental_contextdb_nodes")
+        {
+            state.records.insert(
+                (leftover.table.clone(), leftover.key.clone()),
+                leftover.clone(),
+            );
+        }
+    }
+    let resumed_a3 = RemoteRuntimeStore::connect_owned(partial_a3_auth.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        resumed_a3
+            .get_context_state("ctx-b2")
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        expected_state
+    );
+    let final_state = partial_a3_auth.state.lock().await;
+    assert_eq!(
+        final_state.head.schema.as_deref(),
+        Some(builder.schema.as_str())
+    );
+    assert!(
+        !final_state
+            .records
+            .keys()
+            .any(|(t, _)| t == "experimental_contextdb_nodes"),
+        "leftover experimental_contextdb_nodes must be tombstoned"
+    );
+}
+
+#[tokio::test]
+async fn cold_start_batch2_migration_preserves_zero_negative_and_min_i64_rowids() {
+    use crate::memory::ContextStore;
+
+    let (builder, expected_state, _v20_hash, legacy_records) =
+        setup_pre_batch2_remote_fixture().await;
+    let legacy_schema = "a".repeat(64);
+
+    // Remap experimental_contextdb_nodes rowids across i64::MIN, -42, 0, 1, ... and add
+    // receipts at i64::MIN, -42, 0, and 1 so zero / negative keys are exercised on both tables.
+    let target_node_keys = [i64::MIN, -42, 0, 1];
+    let mut node_idx = 0usize;
+    let mut next_pos_key = 2i64;
+    let mut expected_node_count = 0usize;
+    let mut remapped_records = Vec::new();
+    for mut record in legacy_records {
+        if record.table == "experimental_contextdb_nodes" {
+            let new_key = if node_idx < target_node_keys.len() {
+                let key = target_node_keys[node_idx];
+                node_idx += 1;
+                key
+            } else {
+                let key = next_pos_key;
+                next_pos_key += 1;
+                key
+            };
+            record.key = new_key.to_string();
+            expected_node_count += 1;
+        }
+        remapped_records.push(record);
+    }
+    assert!(
+        expected_node_count >= 4,
+        "fixture must contain at least 4 nodes to cover i64::MIN, -42, 0, and 1"
+    );
+    for (idx, rowid_key) in [i64::MIN, -42_i64, 0_i64, 1_i64].into_iter().enumerate() {
+        remapped_records.push(Change {
+            table: "experimental_contextdb_receipts".into(),
+            key: rowid_key.to_string(),
+            values: Some(vec![
+                vec!["text".into(), "ctx-b2".into()],
+                vec!["text".into(), format!("idem-neg-{idx}")],
+                vec!["text".into(), format!("req-hash-{idx}")],
+                vec![
+                    "text".into(),
+                    serde_json::json!({"context_id": "ctx-b2", "revision": 1}).to_string(),
+                ],
+                vec!["text".into(), "2026-01-01T00:00:00Z".into()],
+            ]),
+        });
+    }
+
+    let authority = Authority::new();
+    {
+        let mut state = authority.state.lock().await;
+        state.head = Head {
+            protocol: PROTOCOL.into(),
+            schema: Some(legacy_schema),
+            revision: 1,
+            sequence: 0,
+        };
+        for record in remapped_records {
+            state
+                .records
+                .insert((record.table.clone(), record.key.clone()), record);
+        }
+    }
+
+    let store = Arc::new(
+        RemoteRuntimeStore::connect_owned(authority.clone())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        store
+            .get_context_state("ctx-b2")
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        expected_state
+    );
+    drop(store);
+
+    {
+        let mut state = authority.state.lock().await;
+        assert_eq!(state.head.schema.as_deref(), Some(builder.schema.as_str()));
+        let migrated_nodes = state
+            .records
+            .keys()
+            .filter(|(table, _)| table == "contextdb_nodes")
+            .count();
+        assert_eq!(
+            migrated_nodes, expected_node_count,
+            "zero/negative/i64::MIN rowids must not be dropped during node export"
+        );
+        let migrated_receipts: Vec<Change> = state
+            .records
+            .iter()
+            .filter(|((table, _), _)| table == "contextdb_receipts")
+            .map(|(_, ch)| ch.clone())
+            .collect();
+        for idx in 0..4 {
+            assert!(
+                migrated_receipts.iter().any(|ch| {
+                    ch.values
+                        .as_ref()
+                        .is_some_and(|v| v[1] == vec!["text".into(), format!("idem-neg-{idx}")])
+                }),
+                "receipt idem-neg-{idx} must survive zero/negative/i64::MIN migration"
+            );
+        }
+        for old_table in [
+            "experimental_contextdb_nodes",
+            "experimental_contextdb_receipts",
+            "mind_projections",
+            "context_heads",
+        ] {
+            assert!(
+                !state.records.keys().any(|(t, _)| t == old_table),
+                "{old_table} must be tombstoned after complete export"
+            );
+        }
+        state.owner = None;
+    }
+
+    let reopened = RemoteRuntimeStore::connect_owned(authority.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        reopened
+            .get_context_state("ctx-b2")
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        expected_state
+    );
 }

@@ -14,8 +14,7 @@ use morphz::context_store::{
 use morphz::event::Event;
 use morphz::memory::postgres::PostgresStore;
 use morphz::memory::{
-    ContextStore, MindProjectionStore, NewAgent, NewCognitiveContext, NewMindProjection,
-    SessionDirectoryStore, SessionProjectionMutation,
+    ContextStore, NewAgent, NewCognitiveContext, SessionDirectoryStore, SessionProjectionMutation,
 };
 use morphz::observability::Observability;
 use morphz::orchestrator::context::{ContextFrame, FrameIdentityProvenance, MindState};
@@ -318,7 +317,6 @@ async fn prepare_contexts(
     initial: &MindState,
 ) -> Result<Vec<String>, BenchError> {
     let mut ids = Vec::with_capacity(contexts);
-    let state_hash = context_state_commitment(initial)?.state_hash().to_string();
     for index in 0..contexts {
         let agent_id = format!("{prefix}-agent-{index}");
         let context_id = format!("{prefix}-context-{index}");
@@ -337,14 +335,13 @@ async fn prepare_contexts(
             })
             .await?;
         store
-            .initialize_mind_projection(NewMindProjection {
-                context_id: context_id.clone(),
-                revision: initial.version,
-                state: serde_json::to_value(initial)?,
-                state_hash: state_hash.clone(),
-                head_event_id: None,
-                recall_documents: Vec::new(),
-            })
+            .initialize_context_state(
+                &context_id,
+                initial,
+                &context_state_commitment(initial)?,
+                None,
+                &[],
+            )
             .await?;
         ids.push(context_id);
     }
@@ -550,7 +547,7 @@ async fn main() -> Result<(), BenchError> {
         .execute(&administration)
         .await?;
     let store = Arc::new(
-        PostgresStore::new_with_context_db(
+        PostgresStore::new_with_observability(
             &scoped_url(&database_url, &schema),
             pool_size,
             Arc::new(Observability::default()),

@@ -11,9 +11,8 @@ homepage.workspace = true
 [features]
 default = ["context-db"]
 experimental-cognitive-coordination = ["dep:morphz-cognitive-coordination"]
-# ContextDB is the default cognitive Store. Keeping it as a named build feature
-# lets deliberately minimal binaries omit the backend without presenting it as
-# an experimental Runtime capability.
+# ContextDB is always compiled in as the sole built-in cognitive Store; keep the
+# feature name as a no-op alias for downstream build scripts.
 context-db = []
 remote-store = ["context-db", "reqwest/blocking", "dep:http-body"]
 # Keep one canonical Structured Context seed and append ordered, structured
@@ -31,15 +30,17 @@ required-features = ["remote-store"]
 name = "morphz-api-docs"
 path = "src/bin/morphz-api-docs.rs"
 
+[[bin]]
+name = "morphz-migrate-legacy-contextdb"
+path = "src/bin/morphz-migrate-legacy-contextdb.rs"
+
 [[example]]
 name = "context_db_sqlite_benchmark"
 path = "examples/context_db_sqlite_benchmark.rs"
-required-features = ["context-db"]
 
 [[example]]
 name = "context_db_runtime_benchmark"
 path = "examples/context_db_runtime_benchmark.rs"
-required-features = ["context-db"]
 
 [dependencies]
 tokio = { version = "1.35", features = ["full"] }

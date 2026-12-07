@@ -264,21 +264,38 @@ pub(crate) fn hash_context_node(
     body_sexpr: &str,
     children: &[(i64, String, String)],
 ) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"morphz-contextdb-node-v1\0");
-    hasher.update(node_id.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(owner_domain.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(body_sexpr.as_bytes());
+    let mut hasher = ContextNodeHasher::new(node_id, owner_domain, body_sexpr);
     for (order_key, child_id, child_hash) in children {
-        hasher.update(b"\0child\0");
-        hasher.update(order_key.to_be_bytes());
-        hasher.update(child_id.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(child_hash.as_bytes());
+        hasher.append_child(*order_key, child_id, child_hash);
     }
-    format!("{:x}", hasher.finalize())
+    hasher.finish()
+}
+
+pub(crate) struct ContextNodeHasher(Sha256);
+
+impl ContextNodeHasher {
+    pub(crate) fn new(node_id: &str, owner_domain: &str, body_sexpr: &str) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(b"morphz-contextdb-node-v1\0");
+        hasher.update(node_id.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(owner_domain.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(body_sexpr.as_bytes());
+        Self(hasher)
+    }
+
+    pub(crate) fn append_child(&mut self, order_key: i64, child_id: &str, child_hash: &str) {
+        self.0.update(b"\0child\0");
+        self.0.update(order_key.to_be_bytes());
+        self.0.update(child_id.as_bytes());
+        self.0.update(b"\0");
+        self.0.update(child_hash.as_bytes());
+    }
+
+    pub(crate) fn finish(self) -> String {
+        format!("{:x}", self.0.finalize())
+    }
 }
 
 fn ordered_value_descriptor(

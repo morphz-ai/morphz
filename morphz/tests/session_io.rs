@@ -1313,7 +1313,6 @@ async fn postgres_typed_ingress_delivery_reopen_and_cancellation() {
             &url,
             8,
             Arc::new(morphz::observability::Observability::default()),
-            morphz::config::CognitiveStoreBackend::Legacy,
             true,
         )
         .await
@@ -1404,7 +1403,6 @@ async fn postgres_typed_ingress_delivery_reopen_and_cancellation() {
                     &url,
                     4,
                     Arc::new(morphz::observability::Observability::default()),
-                    morphz::config::CognitiveStoreBackend::Legacy,
                     true,
                 )
                 .await

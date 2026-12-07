@@ -288,6 +288,11 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Run PostgreSQL conformance tests
         run: cargo test -p morphz --test runtime_store_conformance -- --nocapture
+      - name: Verify ContextDB cutover, offline conversion and bounded migration reads
+        run: |
+          cargo test --locked --release -p morphz --lib batch2 -- --test-threads=2
+          cargo test --locked --release -p morphz --test postgres_context_db_conformance -- --test-threads=2
+          cargo test --locked --release -p morphz --lib recall_rebuild_waits_for_writer_and_preserves_newer_outbox -- --test-threads=1
       - name: Verify typed interrupt delivery on SQLite and PostgreSQL
         run: cargo test --locked -p morphz --test typed_io_interrupt -- --include-ignored --nocapture
       - name: Verify atomic initial Session evaluation on SQLite and PostgreSQL

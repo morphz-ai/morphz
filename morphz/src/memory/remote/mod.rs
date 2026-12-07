@@ -359,6 +359,7 @@ impl RemoteRuntimeStore {
             const MIGRATION_TOMBSTONE_MAX_BYTES: usize = 256 * 1024;
             replica.clear_seed().await?;
             let mut tombstone_plan = replica::LegacyTombstonePlan::default();
+            let mut batch2_state = replica::Batch2LegacyImportState::default();
             let mut after = None;
             loop {
                 let page = self
@@ -369,7 +370,7 @@ impl RemoteRuntimeStore {
                     return Err("remote RuntimeStore snapshot changed during restore".into());
                 }
                 replica
-                    .import_legacy_records(&page.records, &mut tombstone_plan)
+                    .import_legacy_records(&page.records, &mut tombstone_plan, &mut batch2_state)
                     .await?;
                 if page.next.is_none() {
                     break;
@@ -385,11 +386,17 @@ impl RemoteRuntimeStore {
             let has_custom = replica
                 .has_migration(crate::context::custom::AGENT_CUSTOM_TABLES_MIGRATION)
                 .await?;
-            if has_lanes && has_custom {
+            let has_batch2 = replica
+                .has_migration(crate::memory::sqlite::BATCH2_CONTEXTDB_MIGRATION)
+                .await?;
+            if has_lanes && has_custom && has_batch2 {
                 return Err(
                     "remote RuntimeStore schema mismatch; explicit migration required".into(),
                 );
             }
+            replica
+                .finalize_batch2_legacy_import(has_batch2, &batch2_state)
+                .await?;
             replica.finish_import().await?;
             if self.transport.head(&self.fence).await? != head {
                 return Err("remote RuntimeStore ownership or revision changed".into());
@@ -401,6 +408,11 @@ impl RemoteRuntimeStore {
             if !has_custom {
                 replica
                     .record_migration(crate::context::custom::AGENT_CUSTOM_TABLES_MIGRATION)
+                    .await?;
+            }
+            if !has_batch2 {
+                replica
+                    .record_migration(crate::memory::sqlite::BATCH2_CONTEXTDB_MIGRATION)
                     .await?;
             }
 
@@ -448,8 +460,16 @@ impl RemoteRuntimeStore {
                     "thread_custom_bindings",
                 ]);
             }
+            if !has_batch2 {
+                migrated_tables.extend([
+                    "contextdb_contexts",
+                    "contextdb_runtime_heads",
+                    "contextdb_nodes",
+                    "contextdb_receipts",
+                ]);
+            }
             for table_name in migrated_tables {
-                let mut after_rowid: i64 = 0;
+                let mut after_rowid: Option<i64> = None;
                 loop {
                     let (batch, next_rowid) = replica
                         .export_table_batch(
@@ -474,7 +494,7 @@ impl RemoteRuntimeStore {
                     current_revision = receipt.revision;
                     current_sequence = receipt.sequence;
                     match next_rowid {
-                        Some(rowid) => after_rowid = rowid,
+                        Some(rowid) => after_rowid = Some(rowid),
                         None => break,
                     }
                 }

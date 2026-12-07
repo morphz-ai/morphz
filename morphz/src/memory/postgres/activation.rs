@@ -8,10 +8,10 @@ use crate::memory::{
     evaluate_thread_completion_contract, evaluate_thread_group_contract, ActivationContextCounts,
     ActivationOutcomeCommit, ActivationStore, DialogueTurnRetryMutation, DialogueTurnRetryRequest,
     NewThreadActivation, NewThreadSignal, ObjectiveCompletionIntent, ObjectiveStatus,
-    ObjectiveWaitCondition, SessionAttentionUpdate, SignalOutboxRecord, SignalOutboxStatus,
-    ThreadActivationMutation, ThreadActivationRecord, ThreadActivationStatus, ThreadGroupPolicy,
-    ThreadGroupStatus, ThreadKind, ThreadLifecycle, ThreadSignalBatchClaim, ThreadSignalRecord,
-    ThreadSignalStatus, ThreadSupervisorKind,
+    ObjectiveWaitCondition, SessionAttentionUpdate, ThreadActivationMutation,
+    ThreadActivationRecord, ThreadActivationStatus, ThreadGroupPolicy, ThreadGroupStatus,
+    ThreadKind, ThreadLifecycle, ThreadSignalBatchClaim, ThreadSignalRecord, ThreadSignalStatus,
+    ThreadSupervisorKind,
 };
 use crate::scheduler::{
     stable_scheduler_dependency_id, SchedulerDependencyKind, SchedulerDependencyOwnerKind,
@@ -194,8 +194,6 @@ pub(super) async fn migrate_latency_fast_paths(pool: &PgPool) -> Result<(), Stor
              candidate threads%ROWTYPE;
              stored_signal thread_signals%ROWTYPE;
              signal_preexists BOOLEAN := FALSE;
-             outbox_status TEXT;
-             outbox_signal_id TEXT;
            BEGIN
              IF p_signal_kind <> 'chat/user_message' OR p_max_signals < 1 THEN
                RETURN QUERY SELECT FALSE, NULL::JSONB, 'unsupported_signal'::TEXT,
@@ -298,15 +296,6 @@ pub(super) async fn migrate_latency_fast_paths(pool: &PgPool) -> Result<(), Stor
                RETURN;
              END IF;
 
-             SELECT status, signal_id INTO outbox_status, outbox_signal_id
-             FROM signal_outbox WHERE event_id = p_event_id FOR UPDATE;
-             IF FOUND AND outbox_status = 'materialized'
-                AND outbox_signal_id IS DISTINCT FROM p_signal_id THEN
-               RETURN QUERY SELECT FALSE, NULL::JSONB, 'outbox_conflict'::TEXT,
-                 (EXTRACT(EPOCH FROM (clock_timestamp() - started_at)) * 1000000)::BIGINT;
-               RETURN;
-             END IF;
-
              IF NOT signal_preexists THEN
                INSERT INTO thread_signals
                  (id, thread_id, thread_generation, event_id, principal_id,
@@ -316,11 +305,6 @@ pub(super) async fn migrate_latency_fast_paths(pool: &PgPool) -> Result<(), Stor
                   p_principal_id, p_signal_sequence, p_signal_kind, NULL,
                   'pending', p_now);
              END IF;
-
-             UPDATE signal_outbox
-                SET status = 'materialized', signal_id = p_signal_id,
-                    resolved_at = p_now
-              WHERE event_id = p_event_id AND status = 'pending';
 
              INSERT INTO thread_activations
                (id, revision, generation, agent_id, context_id, session_id,
@@ -704,26 +688,6 @@ pub(super) fn signal_from_row(row: &PgRow) -> Result<ThreadSignalRecord, StoreEr
     })
 }
 
-fn outbox_from_row(row: &PgRow) -> Result<SignalOutboxRecord, StoreError> {
-    let status = match row.get::<String, _>("status").as_str() {
-        "pending" => SignalOutboxStatus::Pending,
-        "materialized" => SignalOutboxStatus::Materialized,
-        "discarded" => SignalOutboxStatus::Discarded,
-        other => return Err(format!("未知 Signal Outbox 状态: {other}").into()),
-    };
-    Ok(SignalOutboxRecord {
-        event_id: row.get("event_id"),
-        status,
-        signal_id: row.get("signal_id"),
-        created_at: parse_time(&row.get::<String, _>("created_at"))?,
-        resolved_at: row
-            .get::<Option<String>, _>("resolved_at")
-            .as_deref()
-            .map(parse_time)
-            .transpose()?,
-    })
-}
-
 #[async_trait::async_trait]
 impl ActivationStore for PostgresStore {
     async fn wait_for_thread_signal_change(&self, timeout: std::time::Duration) {
@@ -991,14 +955,6 @@ impl ActivationStore for PostgresStore {
             .bind(&stored_signal.id)
             .execute(&mut *tx)
             .await?;
-            sqlx::query(
-                r#"UPDATE signal_outbox SET status = 'discarded', resolved_at = $1
-                   WHERE event_id = $2 AND status = 'pending'"#,
-            )
-            .bind(&now)
-            .bind(&stored_signal.event_id)
-            .execute(&mut *tx)
-            .await?;
             tx.commit().await?;
             tracing::warn!(
                 signal_id = %stored_signal.id,
@@ -1042,32 +998,6 @@ impl ActivationStore for PostgresStore {
                 signal.event_id
             )
             .into());
-        }
-        if let Some(outbox) =
-            sqlx::query("SELECT * FROM signal_outbox WHERE event_id = $1 FOR UPDATE")
-                .bind(&stored_signal.event_id)
-                .fetch_optional(&mut *tx)
-                .await?
-        {
-            let outbox = outbox_from_row(&outbox)?;
-            if outbox.status == SignalOutboxStatus::Materialized
-                && outbox.signal_id.as_deref() != Some(stored_signal.id.as_str())
-            {
-                return Err(format!(
-                    "Signal Outbox Event '{}' was materialized as a different Signal",
-                    stored_signal.event_id
-                )
-                .into());
-            }
-            sqlx::query(
-                r#"UPDATE signal_outbox SET status = 'materialized', signal_id = $1,
-                   resolved_at = $2 WHERE event_id = $3 AND status = 'pending'"#,
-            )
-            .bind(&stored_signal.id)
-            .bind(&now)
-            .bind(&stored_signal.event_id)
-            .execute(&mut *tx)
-            .await?;
         }
         if let Some(row) = sqlx::query(
             r#"SELECT activations.* FROM activation_signals links
@@ -1509,83 +1439,6 @@ impl ActivationStore for PostgresStore {
             execution_path,
             fresh_activation: false,
         })
-    }
-
-    async fn list_signal_outbox(
-        &self,
-        status: SignalOutboxStatus,
-        limit: usize,
-    ) -> Result<Vec<SignalOutboxRecord>, StoreError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        sqlx::query(
-            r#"SELECT outbox.* FROM signal_outbox outbox
-               JOIN events ON events.id = outbox.event_id
-               WHERE outbox.status = $1 ORDER BY events.sequence, outbox.event_id LIMIT $2"#,
-        )
-        .bind(status.as_str())
-        .bind(i64::try_from(limit)?)
-        .fetch_all(&self.pool)
-        .await?
-        .iter()
-        .map(outbox_from_row)
-        .collect()
-    }
-
-    async fn list_signal_outbox_page(
-        &self,
-        status: SignalOutboxStatus,
-        after_created_at: Option<DateTime<Utc>>,
-        after_event_id: Option<String>,
-        limit: usize,
-    ) -> Result<Vec<SignalOutboxRecord>, StoreError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let rows = if let (Some(after_created_at), Some(after_event_id)) =
-            (after_created_at, after_event_id)
-        {
-            let after_created_at =
-                after_created_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-            sqlx::query(
-                r#"SELECT * FROM signal_outbox
-                   WHERE status = $1
-                     AND (created_at > $2 OR (created_at = $2 AND event_id > $3))
-                   ORDER BY created_at, event_id
-                   LIMIT $4"#,
-            )
-            .bind(status.as_str())
-            .bind(after_created_at)
-            .bind(after_event_id)
-            .bind(i64::try_from(limit)?)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query(
-                r#"SELECT * FROM signal_outbox
-                   WHERE status = $1
-                   ORDER BY created_at, event_id
-                   LIMIT $2"#,
-            )
-            .bind(status.as_str())
-            .bind(i64::try_from(limit)?)
-            .fetch_all(&self.pool)
-            .await?
-        };
-        rows.iter().map(outbox_from_row).collect()
-    }
-
-    async fn discard_signal_outbox(&self, event_id: &str) -> Result<bool, StoreError> {
-        let result = sqlx::query(
-            r#"UPDATE signal_outbox SET status = 'discarded', resolved_at = $1
-               WHERE event_id = $2 AND status = 'pending'"#,
-        )
-        .bind(now_text())
-        .bind(event_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(result.rows_affected() == 1)
     }
 
     async fn list_context_thread_signals(

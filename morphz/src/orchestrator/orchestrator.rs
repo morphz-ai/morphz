@@ -47,9 +47,9 @@ use crate::memory::{
     PlanExecutionMutation, PlanExecutionRecord, PlanExecutionStatus, PlanExecutionWaitKind,
     QueryFilter, RuntimeTimerKind, RuntimeTimerRecord, ScheduleStatus, SessionAttentionState,
     SessionAttentionUpdate, SessionMountKind, SessionRecord, SessionStatus, SessionStore,
-    SessionUpdate, SignalOutboxStatus, ThreadActivationMutation, ThreadActivationRecord,
-    ThreadActivationStatus, ThreadControlAction, ThreadGroupFilter, ThreadKind, ThreadLifecycle,
-    ThreadMutation, ThreadRecord, ThreadSupervision, ThreadSupervisorKind,
+    SessionUpdate, ThreadActivationMutation, ThreadActivationRecord, ThreadActivationStatus,
+    ThreadControlAction, ThreadGroupFilter, ThreadKind, ThreadLifecycle, ThreadMutation,
+    ThreadRecord, ThreadSupervision, ThreadSupervisorKind,
 };
 use crate::objective::{ObjectiveEvaluationRegistry, ObjectiveSupervisor};
 use crate::orchestrator::context::{
@@ -509,7 +509,6 @@ impl DurableEventWriter {
         }
     }
 }
-const SIGNAL_OUTBOX_DISPATCH_BATCH: usize = 128;
 const PLAN_RECONCILE_FALLBACK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 const PLAN_RECONCILE_BATCH: usize = 128;
 const PENDING_SIGNAL_RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
@@ -5875,7 +5874,6 @@ impl Orchestrator {
         self.reconcile_orphaned_threads().await?;
         self.reconcile_orphaned_execution_jobs().await?;
         self.recover_pending_delivery_flushes().await?;
-        self.migrate_legacy_signal_outbox_once().await?;
         self.recover_action_groups().await?;
         self.recover_pending_thread_signals().await?;
         // Activation redispatch is deliberately last: after this point model
@@ -6431,190 +6429,6 @@ impl Orchestrator {
             );
         }
         Ok(())
-    }
-
-    /// One-shot compatibility migration for rows produced by Runtime builds
-    /// predating direct ThreadSignal commits.  No steady-state producer or
-    /// poller is allowed to depend on this table.
-    async fn migrate_legacy_signal_outbox_once(&self) -> Result<usize, DynError> {
-        let session_store = self
-            .context_engine
-            .session_store()
-            .ok_or("Signal Outbox dispatcher requires a persistent SessionStore")?;
-        // EventBus business handlers are asynchronous. This count records
-        // only accepted redispatch notifications; it must never be presented
-        // as proof that an Activation has already materialized.
-        let mut redispatched = 0usize;
-        let mut cursor: Option<(chrono::DateTime<Utc>, String)> = None;
-        loop {
-            let pending = session_store
-                .list_signal_outbox_page(
-                    SignalOutboxStatus::Pending,
-                    cursor.as_ref().map(|(created_at, _)| *created_at),
-                    cursor.as_ref().map(|(_, event_id)| event_id.clone()),
-                    SIGNAL_OUTBOX_DISPATCH_BATCH,
-                )
-                .await?;
-            if pending.is_empty() {
-                break;
-            }
-            cursor = pending
-                .last()
-                .map(|entry| (entry.created_at, entry.event_id.clone()));
-            for entry in pending {
-                let Some(event) = self
-                    .store
-                    .query(QueryFilter {
-                        event_id: Some(entry.event_id.clone()),
-                        ..Default::default()
-                    })
-                    .await?
-                    .into_iter()
-                    .find(|event| event.id == entry.event_id)
-                else {
-                    return Err(format!(
-                        "Signal Outbox Event '{}' was not persisted",
-                        entry.event_id
-                    )
-                    .into());
-                };
-                let routable = event
-                    .payload
-                    .get("context_id")
-                    .and_then(|value| value.as_str())
-                    .is_some()
-                    && event
-                        .payload
-                        .get("session_id")
-                        .and_then(|value| value.as_str())
-                        .is_some();
-                if !routable || self.is_legacy_internal_plan_output(&event).await? {
-                    // Older Runtime builds could enqueue Plan-internal tool
-                    // outputs as ordinary chat wakeups. They remain observable
-                    // persisted Event facts, but routing them back through the parent
-                    // Thread gate can deadlock the Plan that owns them. Discard
-                    // only the invalid Outbox entry; real Plan infer requests
-                    // remain routable child-evaluation inputs.
-                    tracing::warn!(
-                        event_id = %event.id,
-                        event_type = %event.event_type,
-                        topic = %event.topic,
-                        event_code = "orchestrator.signal_outbox.unroutable_legacy_entry_dropped",
-                        "One-time migration dropped an unroutable legacy Signal Outbox entry while preserving the Event"
-                    );
-                    session_store.discard_signal_outbox(&event.id).await?;
-                    continue;
-                }
-                match event
-                    .payload
-                    .get("wake_policy")
-                    .and_then(|value| value.as_str())
-                {
-                    Some("none") => {
-                        // The Event is an immutable result fact only. Older
-                        // writers could still enqueue it in the generic
-                        // bridge, but replaying it as a wake violates its
-                        // explicit routing contract.
-                        session_store.discard_signal_outbox(&event.id).await?;
-                        continue;
-                    }
-                    Some("direct_signal") => {
-                        // Modern terminal handoffs atomically persist their
-                        // direct Thread Signal or supervisor readiness. Replay
-                        // the process-local notification, then retire the
-                        // obsolete legacy bridge row; no handler is expected
-                        // to materialize that row.
-                        self.bus.dispatch_persisted(event.clone()).await?;
-                        session_store.discard_signal_outbox(&event.id).await?;
-                        redispatched = redispatched.saturating_add(1);
-                        continue;
-                    }
-                    _ => {}
-                }
-                self.bus.dispatch_persisted(event).await?;
-                redispatched = redispatched.saturating_add(1);
-            }
-            // EventBus business handlers intentionally run asynchronously.
-            // Keyset pagination, rather than immediate status observation,
-            // guarantees this one-shot migration reaches every legacy row
-            // without re-dispatching a slow first page or requiring handler
-            // completion during Runtime startup.
-            tokio::task::yield_now().await;
-        }
-        Ok(redispatched)
-    }
-
-    /// Recognizes internal Plan tool outputs written by builds predating the
-    /// explicit `plan_execution_id`/`wake_policy:none` contract. Those builds
-    /// could leave the output in Signal Outbox while the owning Plan was still
-    /// waiting on that exact deterministic call, creating a circular wait at
-    /// the parent Thread gate after restart.
-    async fn is_legacy_internal_plan_output(&self, event: &Event) -> Result<bool, DynError> {
-        if event.event_type != TYPE_TOOL_OUTPUT || self.plan_store.is_none() {
-            return Ok(false);
-        }
-        if event
-            .payload
-            .get("plan_execution_id")
-            .and_then(|value| value.as_str())
-            .is_some()
-        {
-            return Ok(true);
-        }
-        let Some(tool_call_id) = event
-            .payload
-            .get("tool_call_id")
-            .and_then(|value| value.as_str())
-        else {
-            return Ok(false);
-        };
-        let Some(activation_id) = event
-            .payload
-            .get("activation_id")
-            .or_else(|| event.payload.get("attempt_id"))
-            .and_then(|value| value.as_str())
-        else {
-            return Ok(false);
-        };
-        let plans = self
-            .plan_store
-            .as_ref()
-            .expect("checked above")
-            .list_plan_executions(PlanExecutionFilter {
-                activation_id: Some(activation_id.to_string()),
-                // A Plan may already be terminal while one of its old
-                // internal outputs is still stranded in Signal Outbox.
-                // Stable effect IDs make including terminal history safe.
-                include_terminal: true,
-                limit: Some(PLAN_RECONCILE_BATCH),
-                ..Default::default()
-            })
-            .await?;
-        for plan in plans {
-            let Ok(machine) =
-                serde_json::from_value::<crate::sexpr_eval::PlanMachine>(plan.state_json.clone())
-            else {
-                continue;
-            };
-            let Some(sequence) = legacy_plan_effect_sequence(
-                tool_call_id,
-                &plan.id,
-                machine.effect_sequence_recovery_ceiling(),
-            )?
-            else {
-                continue;
-            };
-            tracing::warn!(
-                event_id = %event.id,
-                plan_execution_id = %plan.id,
-                plan_effect_sequence = sequence,
-                tool_call_id,
-                event_code = "orchestrator.signal_outbox.legacy_plan_output_dropped",
-                "Detected and dropped legacy Plan-internal tool output that entered the Signal Outbox"
-            );
-            return Ok(true);
-        }
-        Ok(false)
     }
 
     async fn recover_pending_thread_signals(&self) -> Result<(), DynError> {
@@ -8609,9 +8423,6 @@ impl Orchestrator {
                 // it on their own.
                 self.cancelled_at.remove(&session_id);
             } else {
-                if let Some(store) = self.context_engine.session_store() {
-                    store.discard_signal_outbox(&event.id).await?;
-                }
                 tracing::info!(
                     session_id,
                     event_id = %event.id,
@@ -9418,7 +9229,6 @@ impl Orchestrator {
                             evaluation_id,
                         ))
                         .await?;
-                    session_store.discard_signal_outbox(&event.id).await?;
                     tracing::warn!(event_id = %event.id, objective_id, evaluation_id,
                         event_code = "orchestrator.objective_event.rejected",
                         "Rejected a stale Objective Event before materializing a new Thread");
@@ -26328,6 +26138,7 @@ fn merge_artifact_transfer_requirements(
     Some(merged)
 }
 
+#[cfg(test)]
 fn legacy_plan_effect_sequence(
     tool_call_id: &str,
     plan_execution_id: &str,
@@ -30122,9 +29933,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejected_objective_event_audit_and_outbox_are_replay_safe() {
-        use crate::memory::SignalOutboxStatus;
-
+    async fn rejected_objective_event_audit_is_replay_safe() {
         let tmp = TempDir::new().unwrap();
         let store = SqliteStore::new(tmp.path().join("rejected-event.db").to_str().unwrap())
             .await
@@ -30175,34 +29984,7 @@ mod tests {
             .clone(),
         );
         store.append(source.clone()).await.unwrap();
-        // New internal Events no longer create outbox rows. Seed the persisted
-        // handoff explicitly to exercise recovery of an older pending input.
-        let pool = sqlx::SqlitePool::connect_with(
-            sqlx::sqlite::SqliteConnectOptions::new()
-                .filename(tmp.path().join("rejected-event.db")),
-        )
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO signal_outbox (event_id, status, created_at) VALUES (?, 'pending', ?)",
-        )
-        .bind(&source.id)
-        .bind(source.timestamp.to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-        pool.close().await;
-        assert_eq!(
-            store
-                .list_signal_outbox(SignalOutboxStatus::Pending, 10)
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-        // Retry once after the audit commit but before outbox resolution, and
-        // once after resolution. Neither crash boundary duplicates the audit.
-        for resolve in [false, true, true] {
+        for _ in 0..3 {
             store
                 .append(super::objective_event_rejection(
                     &source,
@@ -30212,9 +29994,6 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            if resolve {
-                store.discard_signal_outbox(&source.id).await.unwrap();
-            }
         }
         let audits = store
             .query(QueryFilter {
@@ -30225,18 +30004,6 @@ mod tests {
             .unwrap();
         assert_eq!(audits.len(), 1);
         assert_eq!(audits[0].timestamp, source.timestamp);
-        assert!(store
-            .list_signal_outbox(SignalOutboxStatus::Pending, 10)
-            .await
-            .unwrap()
-            .is_empty());
-        let discarded = store
-            .list_signal_outbox(SignalOutboxStatus::Discarded, 10)
-            .await
-            .unwrap();
-        assert_eq!(discarded.len(), 1);
-        assert_eq!(discarded[0].event_id, source.id);
-        assert!(discarded[0].signal_id.is_none());
     }
 
     #[test]

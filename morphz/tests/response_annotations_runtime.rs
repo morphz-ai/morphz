@@ -2868,8 +2868,8 @@ async fn restart_settles_legacy_enabled_wait_receipt_without_reasking_or_rearmin
 async fn assert_restart_settles_seeded_enabled_wait_receipt(legacy: bool) {
     use morphz::memory::{
         stable_thread_signal_id, DeliveryIngressStore, MessageClaim, MessageDispatchMode,
-        NewRuntimeTimer, NewThreadSignal, RuntimeTimerKind, RuntimeTimerStatus, SignalOutboxStatus,
-        ThreadSignalStatus, TimerStore, DEFAULT_THREAD_SIGNAL_BATCH_LIMIT,
+        NewRuntimeTimer, NewThreadSignal, RuntimeTimerKind, RuntimeTimerStatus, ThreadSignalStatus,
+        TimerStore, DEFAULT_THREAD_SIGNAL_BATCH_LIMIT,
     };
     use morphz::response_annotations::{project_execution, ExecutionFact};
     use sha2::Digest;
@@ -2972,16 +2972,6 @@ async fn assert_restart_settles_seeded_enabled_wait_receipt(legacy: bool) {
     assert_eq!(signals[0].event_id, root.id);
     assert_eq!(signals[0].thread_id, thread.id);
     assert_eq!(signals[0].status, ThreadSignalStatus::Claimed);
-    assert!(
-        !fixture
-            .store
-            .list_signal_outbox(SignalOutboxStatus::Pending, 64)
-            .await
-            .unwrap()
-            .iter()
-            .any(|item| item.event_id == root.id),
-        "the original ingress has already been materialized"
-    );
     let activation = match fixture
         .store
         .update_thread_activation(

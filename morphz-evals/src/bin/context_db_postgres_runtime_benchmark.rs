@@ -1,18 +1,19 @@
-//! Side-by-side PostgreSQL Runtime Mind benchmark for the legacy projection
-//! path and the ContextDB-authoritative path.
+//! PostgreSQL Runtime Mind benchmark for the native ContextDB path.
 //!
-//! The benchmark alternates arm order on every sample so database cache and
-//! short-lived host load do not consistently favor the second arm.
+//! The legacy MindProjection store was retired in Batch 2. Any historical
+//! legacy vs ContextDB baseline comparison must run the legacy arm on a
+//! pre-Batch-2 commit rather than substituting ContextDB for both arms.
 
 use morphz::config::OrchestratorConfig;
 use morphz::context_store::{
-    ContextMutationPlan, ContextNodeValue, ContextStateCommit, ContextStateMutation,
+    context_state_commitment, ContextMutationPlan, ContextNodeValue, ContextStateCommit,
+    ContextStateMutation,
 };
 use morphz::event::Event;
 use morphz::memory::postgres::PostgresStore;
 use morphz::memory::{
-    ContextStore, EventStore, MindProjectionStore, NewAgent, NewCognitiveContext,
-    NewMindProjection, SessionDirectoryStore, SessionProjectionMutation,
+    ContextStore, EventStore, NewAgent, NewCognitiveContext, SessionDirectoryStore,
+    SessionProjectionMutation,
 };
 use morphz::observability::Observability;
 use morphz::orchestrator::context::{
@@ -66,9 +67,6 @@ struct ArmReport {
     /// Runtime-facing read after the first validated load has populated the
     /// exclusive-process Context working set.
     runtime_cached_context_read: LatencySummary,
-    /// Legacy compatibility surface which serializes typed Context state
-    /// through opaque JSON. It is retained temporarily for migration/audit.
-    authoritative_mind_read: LatencySummary,
 }
 
 #[derive(Debug, Serialize)]
@@ -82,7 +80,6 @@ struct BenchmarkReport {
     measured_commits: usize,
     measured_reads: usize,
     pool_size: u32,
-    legacy: ArmReport,
     context_db: ArmReport,
     exact_final_state_match: bool,
     schemas_cleaned: bool,
@@ -156,14 +153,13 @@ async fn prepare_store(
         })
         .await?;
     store
-        .initialize_mind_projection(NewMindProjection {
-            context_id,
-            revision: state.version,
-            state: serde_json::to_value(state)?,
-            state_hash: state_hash(state),
-            head_event_id: None,
-            recall_documents: Vec::new(),
-        })
+        .initialize_context_state(
+            &context_id,
+            state,
+            &context_state_commitment(state)?,
+            None,
+            &[],
+        )
         .await?;
     Ok(())
 }
@@ -230,27 +226,6 @@ async fn commit_once(
     Ok(elapsed)
 }
 
-async fn read_once(
-    store: &PostgresStore,
-    context_id: &str,
-    expected_revision: u64,
-) -> Result<Duration, BenchError> {
-    let started = Instant::now();
-    let projection = store
-        .get_mind_projection(context_id)
-        .await?
-        .ok_or_else(|| format!("benchmark Mind {context_id} is missing"))?;
-    let elapsed = started.elapsed();
-    if projection.revision != expected_revision {
-        return Err(format!(
-            "benchmark Mind {context_id} revision {} != {expected_revision}",
-            projection.revision
-        )
-        .into());
-    }
-    Ok(elapsed)
-}
-
 async fn read_context_state_once(
     store: &PostgresStore,
     context_id: &str,
@@ -304,23 +279,17 @@ async fn main() -> Result<(), BenchError> {
         std::process::id(),
         chrono::Utc::now().timestamp_micros().unsigned_abs()
     );
-    let legacy_schema = format!("morphz_context_bench_legacy_{suffix}");
     let context_db_schema = format!("morphz_context_bench_contextdb_{suffix}");
     let administration = PgPoolOptions::new()
         .max_connections(2)
         .connect(&database_url)
         .await?;
-    sqlx::query(&format!("CREATE SCHEMA {legacy_schema}"))
-        .execute(&administration)
-        .await?;
     sqlx::query(&format!("CREATE SCHEMA {context_db_schema}"))
         .execute(&administration)
         .await?;
 
-    let legacy =
-        Arc::new(PostgresStore::new(&scoped_url(&database_url, &legacy_schema), pool_size).await?);
     let context_db = Arc::new(
-        PostgresStore::new_with_context_db(
+        PostgresStore::new_with_observability(
             &scoped_url(&database_url, &context_db_schema),
             pool_size,
             Arc::new(Observability::default()),
@@ -328,109 +297,39 @@ async fn main() -> Result<(), BenchError> {
         .await?,
     );
     let server_version: String = sqlx::query_scalar("SHOW server_version")
-        .fetch_one(legacy.pool())
+        .fetch_one(context_db.pool())
         .await?;
     let initial = initial_state(frame_count, body_bytes);
     let mind_json_bytes = serde_json::to_vec(&initial)?.len();
-    prepare_store(&legacy, "legacy", &initial).await?;
     prepare_store(&context_db, "context-db", &initial).await?;
 
-    let mut legacy_state = initial.clone();
     let mut context_db_state = initial;
     for iteration in 0..warmups {
-        if iteration % 2 == 0 {
-            commit_once(&legacy, "legacy", &mut legacy_state, body_bytes, iteration).await?;
-            commit_once(
-                &context_db,
-                "context-db",
-                &mut context_db_state,
-                body_bytes,
-                iteration,
-            )
-            .await?;
-        } else {
-            commit_once(
-                &context_db,
-                "context-db",
-                &mut context_db_state,
-                body_bytes,
-                iteration,
-            )
-            .await?;
-            commit_once(&legacy, "legacy", &mut legacy_state, body_bytes, iteration).await?;
-        }
+        commit_once(
+            &context_db,
+            "context-db",
+            &mut context_db_state,
+            body_bytes,
+            iteration,
+        )
+        .await?;
     }
 
-    let mut legacy_commits = Vec::with_capacity(iterations);
     let mut context_db_commits = Vec::with_capacity(iterations);
     for offset in 0..iterations {
         let iteration = warmups + offset;
-        if iteration % 2 == 0 {
-            legacy_commits.push(
-                commit_once(&legacy, "legacy", &mut legacy_state, body_bytes, iteration).await?,
-            );
-            context_db_commits.push(
-                commit_once(
-                    &context_db,
-                    "context-db",
-                    &mut context_db_state,
-                    body_bytes,
-                    iteration,
-                )
-                .await?,
-            );
-        } else {
-            context_db_commits.push(
-                commit_once(
-                    &context_db,
-                    "context-db",
-                    &mut context_db_state,
-                    body_bytes,
-                    iteration,
-                )
-                .await?,
-            );
-            legacy_commits.push(
-                commit_once(&legacy, "legacy", &mut legacy_state, body_bytes, iteration).await?,
-            );
-        }
+        context_db_commits.push(
+            commit_once(
+                &context_db,
+                "context-db",
+                &mut context_db_state,
+                body_bytes,
+                iteration,
+            )
+            .await?,
+        );
     }
 
-    let mut legacy_reads = Vec::with_capacity(reads);
-    let mut context_db_reads = Vec::with_capacity(reads);
-    let mut legacy_native_reads = Vec::with_capacity(reads);
-    let mut context_db_native_reads = Vec::with_capacity(reads);
-    for iteration in 0..reads {
-        if iteration % 2 == 0 {
-            legacy_reads
-                .push(read_once(&legacy, "benchmark-context-legacy", legacy_state.version).await?);
-            context_db_reads.push(
-                read_once(
-                    &context_db,
-                    "benchmark-context-context-db",
-                    context_db_state.version,
-                )
-                .await?,
-            );
-        } else {
-            context_db_reads.push(
-                read_once(
-                    &context_db,
-                    "benchmark-context-context-db",
-                    context_db_state.version,
-                )
-                .await?,
-            );
-            legacy_reads
-                .push(read_once(&legacy, "benchmark-context-legacy", legacy_state.version).await?);
-        }
-    }
-
-    let legacy_engine = ContextEngine::new(
-        Arc::clone(&legacy) as Arc<dyn EventStore>,
-        OrchestratorConfig::default(),
-    )
-    .with_context_store(Arc::clone(&legacy) as Arc<dyn morphz::memory::ContextStore>);
     let context_db_engine = ContextEngine::new(
         Arc::clone(&context_db) as Arc<dyn EventStore>,
         OrchestratorConfig::default(),
@@ -439,105 +338,44 @@ async fn main() -> Result<(), BenchError> {
     // The first call includes the authoritative Store read, integrity
     // validation, and working-set population and is deliberately excluded.
     read_runtime_context_once(
-        &legacy_engine,
-        "benchmark-context-legacy",
-        legacy_state.version,
-    )
-    .await?;
-    read_runtime_context_once(
         &context_db_engine,
         "benchmark-context-context-db",
         context_db_state.version,
     )
     .await?;
-    let mut legacy_runtime_cached_reads = Vec::with_capacity(reads);
     let mut context_db_runtime_cached_reads = Vec::with_capacity(reads);
-    for iteration in 0..reads {
-        if iteration % 2 == 0 {
-            legacy_runtime_cached_reads.push(
-                read_runtime_context_once(
-                    &legacy_engine,
-                    "benchmark-context-legacy",
-                    legacy_state.version,
-                )
-                .await?,
-            );
-            context_db_runtime_cached_reads.push(
-                read_runtime_context_once(
-                    &context_db_engine,
-                    "benchmark-context-context-db",
-                    context_db_state.version,
-                )
-                .await?,
-            );
-        } else {
-            context_db_runtime_cached_reads.push(
-                read_runtime_context_once(
-                    &context_db_engine,
-                    "benchmark-context-context-db",
-                    context_db_state.version,
-                )
-                .await?,
-            );
-            legacy_runtime_cached_reads.push(
-                read_runtime_context_once(
-                    &legacy_engine,
-                    "benchmark-context-legacy",
-                    legacy_state.version,
-                )
-                .await?,
-            );
-        }
+    let mut context_db_native_reads = Vec::with_capacity(reads);
+    for _ in 0..reads {
+        context_db_runtime_cached_reads.push(
+            read_runtime_context_once(
+                &context_db_engine,
+                "benchmark-context-context-db",
+                context_db_state.version,
+            )
+            .await?,
+        );
     }
-    for iteration in 0..reads {
-        if iteration % 2 == 0 {
-            legacy_native_reads.push(
-                read_context_state_once(&legacy, "benchmark-context-legacy", legacy_state.version)
-                    .await?,
-            );
-            context_db_native_reads.push(
-                read_context_state_once(
-                    &context_db,
-                    "benchmark-context-context-db",
-                    context_db_state.version,
-                )
-                .await?,
-            );
-        } else {
-            context_db_native_reads.push(
-                read_context_state_once(
-                    &context_db,
-                    "benchmark-context-context-db",
-                    context_db_state.version,
-                )
-                .await?,
-            );
-            legacy_native_reads.push(
-                read_context_state_once(&legacy, "benchmark-context-legacy", legacy_state.version)
-                    .await?,
-            );
-        }
+    for _ in 0..reads {
+        context_db_native_reads.push(
+            read_context_state_once(
+                &context_db,
+                "benchmark-context-context-db",
+                context_db_state.version,
+            )
+            .await?,
+        );
     }
 
-    let legacy_projection = legacy
-        .get_mind_projection("benchmark-context-legacy")
-        .await?
-        .expect("legacy Mind exists");
-    let context_db_projection = context_db
-        .get_mind_projection("benchmark-context-context-db")
+    let persisted = context_db
+        .get_context_state("benchmark-context-context-db")
         .await?
         .expect("ContextDB Mind exists");
-    let exact_final_state_match = legacy_projection.state == context_db_projection.state
-        && legacy_projection.state_hash == context_db_projection.state_hash
-        && legacy_projection.revision == context_db_projection.revision;
+    let exact_final_state_match = persisted.state == context_db_state
+        && persisted.state_hash == state_hash(&context_db_state)
+        && persisted.revision == context_db_state.version;
 
-    drop(legacy_engine);
     drop(context_db_engine);
-    drop(legacy);
     drop(context_db);
-    sqlx::query(&format!("DROP SCHEMA {legacy_schema} CASCADE"))
-        .execute(&administration)
-        .await?;
     sqlx::query(&format!("DROP SCHEMA {context_db_schema} CASCADE"))
         .execute(&administration)
         .await?;
@@ -552,28 +390,19 @@ async fn main() -> Result<(), BenchError> {
         measured_commits: iterations,
         measured_reads: reads,
         pool_size,
-        legacy: ArmReport {
-            commit: LatencySummary::from_durations(&legacy_commits),
-            native_context_state_read: LatencySummary::from_durations(&legacy_native_reads),
-            runtime_cached_context_read: LatencySummary::from_durations(
-                &legacy_runtime_cached_reads,
-            ),
-            authoritative_mind_read: LatencySummary::from_durations(&legacy_reads),
-        },
         context_db: ArmReport {
             commit: LatencySummary::from_durations(&context_db_commits),
             native_context_state_read: LatencySummary::from_durations(&context_db_native_reads),
             runtime_cached_context_read: LatencySummary::from_durations(
                 &context_db_runtime_cached_reads,
             ),
-            authoritative_mind_read: LatencySummary::from_durations(&context_db_reads),
         },
         exact_final_state_match,
         schemas_cleaned: true,
     };
     println!("{}", serde_json::to_string_pretty(&report)?);
     if !report.exact_final_state_match {
-        return Err("legacy and ContextDB final Mind states differ".into());
+        return Err("ContextDB final Mind state differs from expected state".into());
     }
     Ok(())
 }

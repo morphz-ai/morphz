@@ -2479,26 +2479,9 @@ fn storage_command(locale: Locale) -> Command {
                 .arg(Arg::new("acknowledge-write-block").long("acknowledge-write-block").action(ArgAction::SetTrue).requires("install").help("Acknowledge blocking incompatible writers and backup-only downgrade"))
                 .after_help("Read-only inspection is the default. Installation blocks all incompatible writers, including already connected processes. Back up first. There is no in-place removal; downgrade by restoring the pre-IO backup."),
         )
-        .subcommands([output_examples(
-            locale,
-            Command::new("migrate-cognitive-store")
-                .about(locale.text(
-                    "Explicitly synchronize cognitive state into the selected Store",
-                    "将认知状态显式同步到选定存储引擎",
-                ))
-                .arg(
-                    Arg::new("to")
-                        .long("to")
-                        .required(true)
-                        .value_name("STORE")
-                        .value_parser(["context_db", "legacy"])
-                        .help(locale.text("Target cognitive Store authority", "目标认知存储权威")),
-                ),
-            "Example:\n  morphz storage migrate-cognitive-store --to context_db --format=json",
-        )])
         .after_help(locale.text(
-            "Runtime startup never migrates cognitive state implicitly.",
-            "运行时启动不会隐式迁移认知状态。",
+            "Runtime startup never migrates legacy cognitive stores implicitly.",
+            "运行时启动不会隐式迁移遗留认知存储。",
         ))
 }
 
@@ -2864,27 +2847,16 @@ mod tests {
     }
 
     #[test]
-    fn cognitive_store_migration_is_a_stable_explicit_command() {
-        let invocation = parse(&[
-            "storage",
-            "migrate-cognitive-store",
-            "--to",
-            "legacy",
-            "--format=json",
-        ]);
-        assert_eq!(
-            invocation.command_path(),
-            ["storage", "migrate-cognitive-store"]
-        );
-        assert_eq!(
-            invocation.option("to").unwrap().last_value(),
-            Some("legacy")
-        );
-        assert_eq!(
-            invocation.option("format").unwrap().last_value(),
-            Some("json")
-        );
-        assert!(invocation.option("enable-experimental").is_none());
+    fn retired_cognitive_store_migration_command_is_rejected() {
+        assert!(morphz_command()
+            .try_get_matches_from([
+                "morphz",
+                "storage",
+                "migrate-cognitive-store",
+                "--to",
+                "context_db",
+            ])
+            .is_err());
     }
 
     #[test]

@@ -33,8 +33,11 @@ pub use objective_approval_wait::{
     ApprovalOwnershipContended, ObjectiveActivationAdmission, ObjectiveApprovalWait,
 };
 pub use session_timeline::{SessionTimelineCursor, SessionTimelineItem};
+mod batch2_ast_audit;
+pub mod batch2_offline_migration;
 pub mod lexical;
 pub mod postgres;
+mod recall_migration;
 #[cfg(feature = "remote-store")]
 pub mod remote;
 pub mod sqlite;
@@ -777,115 +780,6 @@ pub enum WorkAssignmentMutationResult {
     NotFound,
 }
 
-/// Durable online representation of one Cognitive Context's current Mind.
-///
-/// Legacy stores materialize it as opaque canonical JSON; a ContextDB-backed
-/// store reconstructs the same compatibility record from authoritative AST
-/// Nodes. Frame semantics belong to the Agent/Context engine, while the Store
-/// owns revision fencing, hashes and atomic durability.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct MindProjectionRecord {
-    pub context_id: String,
-    pub revision: u64,
-    pub state: serde_json::Value,
-    pub state_hash: String,
-    pub head_event_id: Option<String>,
-    pub updated_at: DateTime<Utc>,
-}
-
-/// Explicit migration boundary from the retired opaque JSON projection to
-/// the native ContextStore read model. Only legacy import/fallback paths may
-/// call this helper; Runtime hot paths consume `ContextStateRecord` directly.
-pub(crate) fn decode_legacy_context_state(
-    projection: MindProjectionRecord,
-) -> Result<ContextStateRecord, serde_json::Error> {
-    Ok(ContextStateRecord {
-        context_id: projection.context_id,
-        revision: projection.revision,
-        state: serde_json::from_value(projection.state)?,
-        state_hash: projection.state_hash,
-        head_event_id: projection.head_event_id,
-        updated_at: projection.updated_at,
-    })
-}
-
-/// Small, bounded operator read model for a Mind Projection.  Global Runtime
-/// surfaces must not load the opaque (and potentially very large) Mind state
-/// merely to display its revision.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct MindProjectionHead {
-    pub context_id: String,
-    pub revision: u64,
-    pub updated_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone)]
-pub struct NewMindProjection {
-    pub context_id: String,
-    pub revision: u64,
-    pub state: serde_json::Value,
-    pub state_hash: String,
-    pub head_event_id: Option<String>,
-    /// Changed Frame lexical documents prepared by the Context domain. Event
-    /// documents are projected automatically when their Event row is added.
-    pub recall_documents: Vec<RecallDocument>,
-}
-
-pub(crate) fn cognitive_projections_equivalent(
-    left: &MindProjectionRecord,
-    right: &MindProjectionRecord,
-) -> bool {
-    left.context_id == right.context_id
-        && left.revision == right.revision
-        && left.state == right.state
-        && left.state_hash == right.state_hash
-        && left.head_event_id == right.head_event_id
-}
-
-/// Establishes authority for databases created before the explicit Store mode
-/// marker existed. The highest complete revision wins; equal revisions must
-/// describe exactly the same canonical state or startup fails closed.
-pub(crate) fn select_initial_cognitive_projection(
-    context_id: &str,
-    legacy: Option<MindProjectionRecord>,
-    context_db: Option<MindProjectionRecord>,
-) -> Result<MindProjectionRecord, String> {
-    match (legacy, context_db) {
-        (Some(legacy), Some(context_db)) => {
-            if legacy.revision == context_db.revision {
-                if !cognitive_projections_equivalent(&legacy, &context_db) {
-                    return Err(format!(
-                        "cannot establish cognitive Store authority for Context '{context_id}': legacy and ContextDB diverge at revision {}",
-                        legacy.revision
-                    ));
-                }
-                Ok(context_db)
-            } else if legacy.revision > context_db.revision {
-                Ok(legacy)
-            } else {
-                Ok(context_db)
-            }
-        }
-        (Some(legacy), None) => Ok(legacy),
-        (None, Some(context_db)) => Ok(context_db),
-        (None, None) => Err(format!(
-            "cannot establish cognitive Store authority for Context '{context_id}': neither representation has a complete state"
-        )),
-    }
-}
-
-pub(crate) fn cognitive_store_migration_required(
-    source: crate::config::CognitiveStoreBackend,
-    target: crate::config::CognitiveStoreBackend,
-) -> String {
-    format!(
-        "cognitive Store selection '{}' is not synchronized with active Store '{}'; run `morphz storage migrate-cognitive-store --to {}` before starting the Runtime",
-        target.as_str(),
-        source.as_str(),
-        target.as_str()
-    )
-}
-
 /// Observation membership changes caused by one Context transaction.
 /// IDs which name Frames are harmless: Store implementations only mutate a
 /// Session Projection when the target resolves to an Observation Event.
@@ -1335,63 +1229,6 @@ pub trait ContextStore: Send + Sync {
         next_commitment: &crate::context_store::ContextStateCommitment,
         recall_documents: &[RecallDocument],
     ) -> Result<crate::context_store::ContextStateCommit, Box<dyn std::error::Error + Send + Sync>>;
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum MindProjectionCommit {
-    Committed { projection: MindProjectionRecord },
-    Conflict { current_revision: Option<u64> },
-}
-
-/// Durable online Mind projection with database-enforced revision fencing.
-///
-/// Storage contract for the authoritative current Mind and its atomic Runtime
-/// commit boundary. Legacy implementations can recover Mind from immutable
-/// Agent Trajectory facts; ContextDB implementations make the current AST
-/// authoritative and retain those facts for trajectory, provenance, Recall
-/// and diagnosis. A successful Context mutation must persist all enabled
-/// representations, Session Projection changes and attention rows in one
-/// database transaction.
-#[async_trait::async_trait]
-pub trait MindProjectionStore: Send + Sync {
-    async fn get_mind_projection(
-        &self,
-        context_id: &str,
-    ) -> Result<Option<MindProjectionRecord>, Box<dyn std::error::Error + Send + Sync>>;
-
-    /// Bounded global projection metadata for operator overview surfaces.
-    async fn list_mind_projection_heads(
-        &self,
-        context_ids: &[String],
-    ) -> Result<Vec<MindProjectionHead>, Box<dyn std::error::Error + Send + Sync>>;
-
-    async fn get_latest_mind_snapshot(
-        &self,
-        context_id: &str,
-    ) -> Result<Option<MindSnapshotRecord>, Box<dyn std::error::Error + Send + Sync>>;
-
-    /// Lazily installs a projection reconstructed by replaying persisted Events. Concurrent
-    /// initializers converge on the already committed row. This JSON boundary
-    /// remains only for explicit legacy migration and compatibility tests;
-    /// Runtime code must use `initialize_context_state`.
-    async fn initialize_mind_projection(
-        &self,
-        projection: NewMindProjection,
-    ) -> Result<MindProjectionRecord, Box<dyn std::error::Error + Send + Sync>>;
-
-    /// Atomically CASes the Context head, replaces the current Mind projection,
-    /// mutates active Session observations, updates Session attention and
-    /// appends the immutable transaction Event.
-    async fn commit_mind_projection_transaction(
-        &self,
-        event: &crate::event::Event,
-        attention_updates: &[SessionAttentionUpdate],
-        session_projection: &SessionProjectionMutation,
-        mutation_plan: Option<&crate::context_store::ContextMutationPlan>,
-        expected_revision: u64,
-        next_projection: NewMindProjection,
-    ) -> Result<MindProjectionCommit, Box<dyn std::error::Error + Send + Sync>>;
 }
 
 impl SessionStatus {
@@ -2236,36 +2073,6 @@ pub fn objective_primary_execution_root_id(
 /// model Activation.  This is a scheduler contract shared by ingress and
 /// activation claiming, not an Orchestrator-local tuning knob.
 pub const DEFAULT_THREAD_SIGNAL_BATCH_LIMIT: usize = 32;
-
-/// Durable handoff between immutable Events and the Scheduler mailbox.
-/// `pending` means the Event is committed but has not yet been materialized as
-/// a Thread Signal. `materialized` means `signal_id` is the durable successor.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum SignalOutboxStatus {
-    Pending,
-    Materialized,
-    Discarded,
-}
-
-impl SignalOutboxStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Materialized => "materialized",
-            Self::Discarded => "discarded",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SignalOutboxRecord {
-    pub event_id: String,
-    pub status: SignalOutboxStatus,
-    pub signal_id: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub resolved_at: Option<DateTime<Utc>>,
-}
 
 /// Physical timer classes understood by the Runtime scheduler. The timer only
 /// owns when an owner should be revisited; semantic completion remains owned by
@@ -7173,28 +6980,6 @@ pub trait ActivationStore: Send + Sync {
             fresh_activation: false,
         })
     }
-    async fn list_signal_outbox(
-        &self,
-        status: SignalOutboxStatus,
-        limit: usize,
-    ) -> Result<Vec<SignalOutboxRecord>, Box<dyn std::error::Error + Send + Sync>>;
-    /// Reads one stable keyset page of legacy Event-to-Signal handoffs.
-    ///
-    /// Startup migration must be able to dispatch a page exactly once even
-    /// though EventBus business handlers run asynchronously and therefore may
-    /// leave that page `pending` for a while. Re-reading the first page until
-    /// its status changes both races normal handlers and starves later rows.
-    async fn list_signal_outbox_page(
-        &self,
-        status: SignalOutboxStatus,
-        after_created_at: Option<DateTime<Utc>>,
-        after_event_id: Option<String>,
-        limit: usize,
-    ) -> Result<Vec<SignalOutboxRecord>, Box<dyn std::error::Error + Send + Sync>>;
-    async fn discard_signal_outbox(
-        &self,
-        event_id: &str,
-    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>;
     async fn list_context_thread_signals(
         &self,
         context_id: &str,
@@ -9178,21 +8963,19 @@ pub enum WorkerCoordinationMode {
 /// intentionally outside this policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransientStorageRetention {
-    pub resolved_signal_outbox_before: DateTime<Utc>,
     pub expired_edge_credentials_before: DateTime<Utc>,
     pub batch_limit: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageMaintenanceReport {
-    pub resolved_signal_outbox_deleted: u64,
     pub expired_pairing_codes_deleted: u64,
     pub expired_challenges_deleted: u64,
 }
 
 /// Bounded, auditable storage hygiene. Implementations may delete only the
-/// three transient classes named by `StorageMaintenanceReport`; durable
-/// domain history is governed by separate product retention decisions.
+/// transient classes named by `StorageMaintenanceReport`; durable domain history
+/// is governed by separate product retention decisions.
 #[async_trait::async_trait]
 pub trait StorageMaintenanceStore: Send + Sync {
     async fn readiness_probe(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;

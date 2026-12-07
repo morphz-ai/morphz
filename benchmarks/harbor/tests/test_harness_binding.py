@@ -298,11 +298,11 @@ class HarnessBindingSetupTest(unittest.TestCase):
             logs.mkdir()
             connection = sqlite3.connect(logs / "morphz.db")
             connection.execute(
-                "CREATE TABLE experimental_contextdb_contexts "
+                "CREATE TABLE contextdb_contexts "
                 "(context_id TEXT PRIMARY KEY)"
             )
             connection.execute(
-                "INSERT INTO experimental_contextdb_contexts(context_id) VALUES (?)",
+                "INSERT INTO contextdb_contexts(context_id) VALUES (?)",
                 ("harbor-context",),
             )
             connection.commit()
@@ -316,6 +316,43 @@ class HarnessBindingSetupTest(unittest.TestCase):
 
             self.assertEqual(audit["context_db_authority_count"], 1)
             self.assertEqual(audit["context_store"], "contextdb")
+
+    def test_default_arm_uses_contextdb_and_rejects_retired_legacy(self) -> None:
+        async def scenario(root: Path) -> None:
+            (root / "logs").mkdir()
+            binary = root / "morphz"
+            watcher = root / "morphz-harbor-wait"
+            binary.write_text("binary", encoding="utf-8")
+            watcher.write_text("watcher", encoding="utf-8")
+            environment = _SetupEnvironment()
+            default_agent = MorphzAgent(
+                logs_dir=root / "logs",
+                model_name="custom/gpt-5.6-sol",
+                extra_env={
+                    "MORPHZ_HARBOR_BINARY": str(binary),
+                    "MORPHZ_HARBOR_WATCHER": str(watcher),
+                    "MORPHZ_PROVIDER_BASE_URL": "http://127.0.0.1:8317/v1",
+                },
+            )
+            await default_agent.setup(environment)
+            config = (root / "logs" / "morphz-harbor.toml").read_text(encoding="utf-8")
+            self.assertIn("cognitive_store = 'context_db'", config)
+
+            retired_agent = MorphzAgent(
+                logs_dir=root / "logs",
+                model_name="custom/gpt-5.6-sol",
+                extra_env={
+                    "MORPHZ_HARBOR_BINARY": str(binary),
+                    "MORPHZ_HARBOR_WATCHER": str(watcher),
+                    "MORPHZ_PROVIDER_BASE_URL": "http://127.0.0.1:8317/v1",
+                    "MORPHZ_CONTEXT_STORE": "legacy",
+                },
+            )
+            with self.assertRaisesRegex(ValueError, "retired in Batch 2"):
+                await retired_agent.setup(_SetupEnvironment())
+
+        with tempfile.TemporaryDirectory() as raw_dir:
+            asyncio.run(scenario(Path(raw_dir)))
 
 
 if __name__ == "__main__":

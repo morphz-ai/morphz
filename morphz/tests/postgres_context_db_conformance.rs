@@ -1,5 +1,3 @@
-#![cfg(feature = "context-db")]
-
 use morphz::context_store::{
     context_state_commitment, relation_logical_id, ContextCollection, ContextMutationPlan,
     ContextNodeValue, ContextStateCommit, ContextStateMutation,
@@ -8,17 +6,19 @@ use morphz::event::Event;
 use morphz::memory::postgres::PostgresStore;
 use morphz::memory::{
     ContextRuntimeDirectoryRequest, ContextRuntimeSessionFilter, ContextRuntimeSnapshotStore,
-    ContextStore, EventStore, MindProjectionStore, NewAgent, NewCognitiveContext,
-    NewMindProjection, NewSession, QueryFilter, RecallDocumentSearchRequest, RecallProjectionStore,
-    SessionAttentionState, SessionAttentionUpdate, SessionDirectoryStore, SessionMountKind,
-    SessionProjectionMutation, SessionProjectionStore,
+    ContextStore, EventStore, NewAgent, NewCognitiveContext, NewSession, QueryFilter,
+    RecallDocumentSearchRequest, RecallProjectionStore, SessionAttentionState,
+    SessionAttentionUpdate, SessionDirectoryStore, SessionMountKind, SessionProjectionMutation,
+    SessionProjectionStore,
 };
 use morphz::observability::Observability;
 use morphz::orchestrator::context::{
     ContextFrame, ContextMutationClocks, ContextRelation, FrameIdentityProvenance, FrameRetirement,
     MindCheckpoint, MindState,
 };
+use morphz::session_io::fence;
 use serde_json::json;
+use sqlx::Connection;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -26,17 +26,6 @@ type TestError = Box<dyn std::error::Error + Send + Sync>;
 
 fn state_hash(state: &MindState) -> String {
     morphz::context_store::context_state_hash(state).unwrap()
-}
-
-fn projection(context_id: &str, state: &MindState, event_id: Option<&str>) -> NewMindProjection {
-    NewMindProjection {
-        context_id: context_id.to_string(),
-        revision: state.version,
-        state: serde_json::to_value(state).unwrap(),
-        state_hash: state_hash(state),
-        head_event_id: event_id.map(str::to_string),
-        recall_documents: Vec::new(),
-    }
 }
 
 fn mutation_plan(context_id: &str, current: &MindState, next: &MindState) -> ContextMutationPlan {
@@ -136,7 +125,7 @@ async fn postgres_context_db_is_atomic_fenced_restartable_and_directory_consiste
     let (administration, schema, scoped_url) =
         isolated_database_url(&database_url, "authority").await?;
     let store = Arc::new(
-        PostgresStore::new_with_context_db(&scoped_url, 8, Arc::new(Observability::default()))
+        PostgresStore::new_for_runtime(&scoped_url, 8, Arc::new(Observability::default()), true)
             .await?,
     );
     let agent_id = "contextdb-pg-agent";
@@ -145,10 +134,16 @@ async fn postgres_context_db_is_atomic_fenced_restartable_and_directory_consiste
     create_bundle(&store, agent_id, context_id, session_id).await;
 
     let initial = MindState::default();
-    let initial_projection = store
-        .initialize_mind_projection(projection(context_id, &initial, None))
+    let initial_state = store
+        .initialize_context_state(
+            context_id,
+            &initial,
+            &context_state_commitment(&initial)?,
+            None,
+            &[],
+        )
         .await?;
-    assert_eq!(initial_projection.state, serde_json::to_value(&initial)?);
+    assert_eq!(initial_state.state, initial);
 
     // Reject a validly fenced but incomplete local plan atomically. This
     // catches emitter regressions before a later full read discovers that the
@@ -181,8 +176,8 @@ async fn postgres_context_db_is_atomic_fenced_restartable_and_directory_consiste
         .unwrap_err();
     assert!(omission.to_string().contains("commits native state"));
     assert_eq!(
-        store.get_mind_projection(context_id).await?.unwrap().state,
-        serde_json::to_value(&initial)?
+        store.get_context_state(context_id).await?.unwrap().state,
+        initial
     );
     assert!(store
         .query(QueryFilter {
@@ -237,8 +232,8 @@ async fn postgres_context_db_is_atomic_fenced_restartable_and_directory_consiste
         .await
         .is_err());
     assert_eq!(
-        store.get_mind_projection(context_id).await?.unwrap().state,
-        serde_json::to_value(&next)?
+        store.get_context_state(context_id).await?.unwrap().state,
+        next
     );
     assert!(store
         .query(QueryFilter {
@@ -591,7 +586,13 @@ async fn postgres_context_db_is_atomic_fenced_restartable_and_directory_consiste
     .await;
     let empty_seed = MindState::default();
     store
-        .initialize_mind_projection(projection(seed_context_id, &empty_seed, None))
+        .initialize_context_state(
+            seed_context_id,
+            &empty_seed,
+            &context_state_commitment(&empty_seed)?,
+            None,
+            &[],
+        )
         .await?;
     let seeded = MindState {
         frames: vec![ContextFrame {
@@ -624,14 +625,14 @@ async fn postgres_context_db_is_atomic_fenced_restartable_and_directory_consiste
     ));
     assert_eq!(
         store
-            .get_mind_projection(seed_context_id)
+            .get_context_state(seed_context_id)
             .await?
             .unwrap()
             .state,
-        serde_json::to_value(&seeded)?
+        seeded
     );
     let seed_snapshot = store
-        .get_latest_mind_snapshot(seed_context_id)
+        .get_latest_context_snapshot(seed_context_id)
         .await?
         .expect("a seed transaction must establish its revision-zero recovery boundary");
     assert_eq!(seed_snapshot.revision, 0);
@@ -678,51 +679,31 @@ async fn postgres_context_db_is_atomic_fenced_restartable_and_directory_consiste
         }
     ));
 
-    // A ContextDB-backed Runtime must not maintain the legacy current-Mind
-    // tables as a hidden second authority. Prove both the absence of dual
-    // writes and that deliberately conflicting legacy rows cannot influence
-    // either the direct projection read or the one-statement directory read.
     let audit_pool = sqlx::PgPool::connect(&scoped_url).await?;
-    let legacy_counts = sqlx::query_as::<_, (i64, i64)>(
-        r#"SELECT
-             (SELECT COUNT(*) FROM context_heads
-              WHERE context_id = ANY($1)),
-             (SELECT COUNT(*) FROM mind_projections
-              WHERE context_id = ANY($1))"#,
+    let retired_or_legacy_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM pg_tables
+           WHERE schemaname = current_schema()
+             AND tablename = ANY($1)"#,
     )
-    .bind(vec![context_id, seed_context_id])
+    .bind(vec![
+        "context_heads",
+        "mind_projections",
+        "cognitive_store_control",
+        "signal_outbox",
+        "experimental_contextdb_contexts",
+        "experimental_contextdb_runtime_heads",
+        "experimental_contextdb_nodes",
+        "experimental_contextdb_receipts",
+    ])
     .fetch_one(&audit_pool)
     .await?;
-    assert_eq!(legacy_counts, (0, 0));
-    let legacy_decoy_hash = "legacy-decoy-hash";
-    let legacy_decoy_time = chrono::Utc::now().to_rfc3339();
-    sqlx::query(
-        r#"INSERT INTO context_heads
-           (context_id, revision, projection_hash, head_event_id, updated_at)
-           VALUES ($1, 999, $2, 'legacy-decoy-event', $3)"#,
-    )
-    .bind(context_id)
-    .bind(legacy_decoy_hash)
-    .bind(&legacy_decoy_time)
-    .execute(&audit_pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO mind_projections
-           (context_id, revision, state_json, state_hash, updated_at)
-           VALUES ($1, 999, $2, $3, $4)"#,
-    )
-    .bind(context_id)
-    .bind(json!({"legacy_decoy": true}))
-    .bind(legacy_decoy_hash)
-    .bind(&legacy_decoy_time)
-    .execute(&audit_pool)
-    .await?;
+    assert_eq!(retired_or_legacy_count, 0);
     assert_eq!(
-        store.get_mind_projection(context_id).await?.unwrap().state,
-        serde_json::to_value(&replaced)?
+        store.get_context_state(context_id).await?.unwrap().state,
+        replaced
     );
     let heads = store
-        .list_mind_projection_heads(&[context_id.to_string()])
+        .list_context_state_summaries(&[context_id.to_string()])
         .await?;
     assert_eq!(heads.len(), 1);
     assert_eq!(heads[0].revision, replaced.version);
@@ -910,15 +891,15 @@ async fn postgres_context_db_is_atomic_fenced_restartable_and_directory_consiste
 
     drop(store);
     let restarted =
-        PostgresStore::new_with_context_db(&scoped_url, 4, Arc::new(Observability::default()))
+        PostgresStore::new_for_runtime(&scoped_url, 4, Arc::new(Observability::default()), true)
             .await?;
     assert_eq!(
         restarted
-            .get_mind_projection(context_id)
+            .get_context_state(context_id)
             .await?
             .unwrap()
             .state,
-        serde_json::to_value(&replaced)?
+        replaced
     );
     assert_eq!(
         restarted
@@ -930,7 +911,7 @@ async fn postgres_context_db_is_atomic_fenced_restartable_and_directory_consiste
     );
     assert_eq!(
         restarted
-            .get_latest_mind_snapshot(seed_context_id)
+            .get_latest_context_snapshot(seed_context_id)
             .await?
             .expect("seed recovery boundary must survive PostgreSQL Runtime restart"),
         seed_snapshot,
@@ -951,7 +932,7 @@ async fn postgres_context_db_periodic_snapshot_boundary_is_atomic_sparse_and_res
     let (administration, schema, scoped_url) =
         isolated_database_url(&database_url, "snapshot_boundary").await?;
     let store =
-        PostgresStore::new_with_context_db(&scoped_url, 8, Arc::new(Observability::default()))
+        PostgresStore::new_for_runtime(&scoped_url, 8, Arc::new(Observability::default()), true)
             .await?;
     let context_id = "contextdb-pg-snapshot-boundary";
     create_bundle(
@@ -971,7 +952,13 @@ async fn postgres_context_db_periodic_snapshot_boundary_is_atomic_sparse_and_res
         ..MindState::default()
     };
     store
-        .initialize_mind_projection(projection(context_id, &at_63, Some("import-at-63")))
+        .initialize_context_state(
+            context_id,
+            &at_63,
+            &context_state_commitment(&at_63)?,
+            Some("import-at-63"),
+            &[],
+        )
         .await?;
 
     let at_64 = MindState {
@@ -1013,7 +1000,10 @@ async fn postgres_context_db_periodic_snapshot_boundary_is_atomic_sparse_and_res
         at_63,
         "a later Event failure must roll the native revision-64 AST mutation back",
     );
-    assert!(store.get_latest_mind_snapshot(context_id).await?.is_none());
+    assert!(store
+        .get_latest_context_snapshot(context_id)
+        .await?
+        .is_none());
 
     let event_64 = context_event("contextdb-pg-snapshot-event-64", context_id);
     assert!(matches!(
@@ -1031,7 +1021,7 @@ async fn postgres_context_db_periodic_snapshot_boundary_is_atomic_sparse_and_res
         ContextStateCommit::Committed { .. }
     ));
     let snapshot_64 = store
-        .get_latest_mind_snapshot(context_id)
+        .get_latest_context_snapshot(context_id)
         .await?
         .expect("revision 64 must create the periodic full-state snapshot");
     assert_eq!(snapshot_64.revision, 64);
@@ -1074,7 +1064,7 @@ async fn postgres_context_db_periodic_snapshot_boundary_is_atomic_sparse_and_res
     store.pool().close().await;
     drop(store);
     let restarted =
-        PostgresStore::new_with_context_db(&scoped_url, 4, Arc::new(Observability::default()))
+        PostgresStore::new_for_runtime(&scoped_url, 4, Arc::new(Observability::default()), true)
             .await?;
     assert_eq!(
         restarted
@@ -1086,7 +1076,7 @@ async fn postgres_context_db_periodic_snapshot_boundary_is_atomic_sparse_and_res
     );
     assert_eq!(
         restarted
-            .get_latest_mind_snapshot(context_id)
+            .get_latest_context_snapshot(context_id)
             .await?
             .expect("periodic snapshot must survive PostgreSQL Runtime restart"),
         snapshot_64,
@@ -1100,360 +1090,739 @@ async fn postgres_context_db_periodic_snapshot_boundary_is_atomic_sparse_and_res
 }
 
 #[tokio::test]
-async fn postgres_context_db_default_switch_performs_exact_migration_when_configured(
+async fn postgres_batch2_startup_renames_experimental_contextdb_and_retires_legacy_tables_idempotently(
 ) -> Result<(), TestError> {
     let Ok(database_url) = std::env::var("MORPHZ_TEST_POSTGRES_URL") else {
         return Ok(());
     };
     let (administration, schema, scoped_url) =
-        isolated_database_url(&database_url, "migration").await?;
-    let legacy = PostgresStore::new(&scoped_url, 4).await?;
-    create_bundle(
-        &legacy,
-        "migration-agent",
-        "migration-context",
-        "migration-session",
-    )
-    .await;
-    let state = MindState::default();
-    let expected = legacy
-        .initialize_mind_projection(projection("migration-context", &state, None))
-        .await?;
-    drop(legacy);
-
-    let rejected =
-        PostgresStore::new_with_context_db(&scoped_url, 4, Arc::new(Observability::default()))
-            .await
-            .err()
-            .ok_or("ContextDB startup unexpectedly migrated PostgreSQL state")?;
-    assert!(rejected
-        .to_string()
-        .contains("storage migrate-cognitive-store --to context_db"));
-    let transition = PostgresStore::migrate_cognitive_store(
-        &scoped_url,
-        4,
-        morphz::config::CognitiveStoreBackend::ContextDb,
-    )
+        isolated_database_url(&database_url, "batch2_upgrade").await?;
+    let (_, peer_schema, _) = isolated_database_url(&database_url, "batch2_peer").await?;
+    sqlx::query(&format!(
+        "CREATE TABLE {peer_schema}.experimental_contextdb_nodes (context_id TEXT NOT NULL, parent_id TEXT, order_key BIGINT NOT NULL, node_id TEXT NOT NULL)"
+    ))
+    .execute(&administration)
     .await?;
-    assert_eq!(transition.previous, None);
-    assert_eq!(
-        transition.selected,
-        morphz::config::CognitiveStoreBackend::ContextDb
+    sqlx::query(&format!(
+        "CREATE INDEX idx_experimental_contextdb_nodes_parent ON {peer_schema}.experimental_contextdb_nodes(context_id, parent_id, order_key, node_id)"
+    ))
+    .execute(&administration)
+    .await?;
+    let separator = if database_url.contains('?') { '&' } else { '?' };
+    let search_url = format!(
+        "{database_url}{separator}options=-csearch_path%3D{schema}%2C{peer_schema}%2Cpublic"
     );
-    assert_eq!(transition.synchronized, 1);
-    let authoritative =
-        PostgresStore::new_with_context_db(&scoped_url, 4, Arc::new(Observability::default()))
-            .await?;
-    assert_eq!(
-        authoritative
-            .get_mind_projection("migration-context")
-            .await?
-            .unwrap(),
-        expected
-    );
-    drop(authoritative);
-    let report =
-        PostgresStore::migrate_legacy_mind_projections_to_context_db(&scoped_url, 4).await?;
-    assert_eq!(report.discovered, 1);
-    assert_eq!(report.imported, 0);
-    assert_eq!(report.already_authoritative, 1);
-    let second =
-        PostgresStore::migrate_legacy_mind_projections_to_context_db(&scoped_url, 4).await?;
-    assert_eq!(second.discovered, 1);
-    assert_eq!(second.imported, 0);
-    assert_eq!(second.already_authoritative, 1);
 
-    let authoritative =
-        PostgresStore::new_with_context_db(&scoped_url, 4, Arc::new(Observability::default()))
-            .await?;
-    assert_eq!(
-        authoritative
-            .get_mind_projection("migration-context")
-            .await?
-            .unwrap(),
-        expected
-    );
-    drop(authoritative);
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&administration)
-        .await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn postgres_cognitive_store_switch_round_trips_without_hidden_dual_write(
-) -> Result<(), TestError> {
-    let Ok(database_url) = std::env::var("MORPHZ_TEST_POSTGRES_URL") else {
-        return Ok(());
+    let store = PostgresStore::new(&scoped_url, 4).await?;
+    create_bundle(&store, "agent-upgrade", "ctx-upgrade", "sess-upgrade").await;
+    let state = MindState {
+        version: 1,
+        frames: vec![ContextFrame {
+            id: "frame-upgrade".to_string(),
+            body: "(fact pg-survived-rename)".to_string(),
+            sources: vec!["evt-1".to_string()],
+            provenance: FrameIdentityProvenance::default(),
+            revision: 1,
+            created_version: 1,
+            updated_version: 1,
+        }],
+        ..MindState::default()
     };
-    let (administration, schema, scoped_url) =
-        isolated_database_url(&database_url, "store_switch").await?;
-    let context_id = "postgres-cognitive-store-switch-context";
-    let legacy =
-        PostgresStore::new_with_legacy(&scoped_url, 4, Arc::new(Observability::default())).await?;
-    create_bundle(
-        &legacy,
-        "postgres-cognitive-store-switch-agent",
-        context_id,
-        "postgres-cognitive-store-switch-session",
-    )
-    .await;
-    let initial = MindState::default();
-    legacy
+    let expected_hash = state_hash(&state);
+    store
         .initialize_context_state(
-            context_id,
-            &initial,
-            &context_state_commitment(&initial)?,
+            "ctx-upgrade",
+            &state,
+            &context_state_commitment(&state)?,
             None,
             &[],
         )
         .await?;
-    legacy.pool().close().await;
-    drop(legacy);
+    store.pool().close().await;
+    drop(store);
 
-    let rejected =
-        PostgresStore::new_with_context_db(&scoped_url, 4, Arc::new(Observability::default()))
-            .await
-            .err()
-            .ok_or("ContextDB startup unexpectedly migrated PostgreSQL state")?;
-    assert!(rejected
-        .to_string()
-        .contains("storage migrate-cognitive-store --to context_db"));
-    PostgresStore::migrate_cognitive_store(
-        &scoped_url,
-        4,
-        morphz::config::CognitiveStoreBackend::ContextDb,
-    )
-    .await?;
-    let context_db =
-        PostgresStore::new_with_context_db(&scoped_url, 4, Arc::new(Observability::default()))
-            .await?;
-    assert_eq!(
-        context_db
-            .get_context_state(context_id)
-            .await?
-            .unwrap()
-            .state,
-        initial
-    );
-    let mut context_db_state = initial.clone();
-    context_db_state.version = 1;
-    context_db_state
-        .protected
-        .insert("postgres-context-db-only".to_string());
-    let context_db_plan = mutation_plan_with(
-        context_id,
-        &initial,
-        &context_db_state,
-        vec![ContextStateMutation::ReplaceMind {
-            state: context_db_state.clone(),
-        }],
-    );
-    assert!(matches!(
-        context_db
-            .commit_context_mutation_transaction(
-                &context_event("postgres-cognitive-store-context-db-event", context_id),
-                &[],
-                &SessionProjectionMutation::default(),
-                &context_db_plan,
-                &context_db_state,
-                &context_state_commitment(&context_db_state)?,
-                &[],
-            )
-            .await?,
-        ContextStateCommit::Committed { .. }
-    ));
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT revision FROM context_heads WHERE context_id = $1")
-            .bind(context_id)
-            .fetch_one(context_db.pool())
-            .await?,
-        0,
-        "normal ContextDB commits must not dual-write legacy"
-    );
-    context_db.pool().close().await;
-    drop(context_db);
-
-    let rejected =
-        PostgresStore::new_with_legacy(&scoped_url, 4, Arc::new(Observability::default()))
-            .await
-            .err()
-            .ok_or("legacy startup unexpectedly migrated PostgreSQL state")?;
-    assert!(rejected
-        .to_string()
-        .contains("storage migrate-cognitive-store --to legacy"));
-    PostgresStore::migrate_cognitive_store(
-        &scoped_url,
-        4,
-        morphz::config::CognitiveStoreBackend::Legacy,
-    )
-    .await?;
-    let legacy =
-        PostgresStore::new_with_legacy(&scoped_url, 4, Arc::new(Observability::default())).await?;
-    assert_eq!(
-        legacy.get_context_state(context_id).await?.unwrap().state,
-        context_db_state
-    );
-    let mut legacy_state = context_db_state.clone();
-    legacy_state.version = 2;
-    legacy_state
-        .protected
-        .insert("postgres-legacy-only".to_string());
-    let legacy_plan = mutation_plan_with(
-        context_id,
-        &context_db_state,
-        &legacy_state,
-        vec![ContextStateMutation::ReplaceMind {
-            state: legacy_state.clone(),
-        }],
-    );
-    assert!(matches!(
-        legacy
-            .commit_context_mutation_transaction(
-                &context_event("postgres-cognitive-store-legacy-event", context_id),
-                &[],
-                &SessionProjectionMutation::default(),
-                &legacy_plan,
-                &legacy_state,
-                &context_state_commitment(&legacy_state)?,
-                &[],
-            )
-            .await?,
-        ContextStateCommit::Committed { .. }
-    ));
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT revision FROM experimental_contextdb_runtime_heads WHERE context_id = $1"
-        )
-        .bind(context_id)
-        .fetch_one(legacy.pool())
-        .await?,
-        1,
-        "normal legacy commits must not dual-write ContextDB"
-    );
-    legacy.pool().close().await;
-    drop(legacy);
-
-    let rejected =
-        PostgresStore::new_with_context_db(&scoped_url, 4, Arc::new(Observability::default()))
-            .await
-            .err()
-            .ok_or("ContextDB startup unexpectedly migrated PostgreSQL state")?;
-    assert!(rejected
-        .to_string()
-        .contains("storage migrate-cognitive-store --to context_db"));
-    PostgresStore::migrate_cognitive_store(
-        &scoped_url,
-        4,
-        morphz::config::CognitiveStoreBackend::ContextDb,
-    )
-    .await?;
-    let context_db =
-        PostgresStore::new_with_context_db(&scoped_url, 4, Arc::new(Observability::default()))
-            .await?;
-    let final_state = context_db.get_context_state(context_id).await?.unwrap();
-    assert_eq!(final_state.revision, 2);
-    assert_eq!(final_state.state, legacy_state);
-    assert_eq!(
-        sqlx::query_scalar::<_, String>(
-            "SELECT active_store FROM cognitive_store_control WHERE singleton = 1"
-        )
-        .fetch_one(context_db.pool())
-        .await?,
-        "context_db"
-    );
-    context_db.pool().close().await;
-    drop(context_db);
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&administration)
-        .await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn postgres_cognitive_store_migration_rejects_equal_revision_divergence(
-) -> Result<(), TestError> {
-    let Ok(database_url) = std::env::var("MORPHZ_TEST_POSTGRES_URL") else {
-        return Ok(());
-    };
-    let (administration, schema, scoped_url) =
-        isolated_database_url(&database_url, "store_divergence").await?;
-    let context_id = "postgres-cognitive-store-divergence-context";
-    let legacy =
-        PostgresStore::new_with_legacy(&scoped_url, 4, Arc::new(Observability::default())).await?;
-    create_bundle(
-        &legacy,
-        "postgres-cognitive-store-divergence-agent",
-        context_id,
-        "postgres-cognitive-store-divergence-session",
-    )
-    .await;
-    let initial = MindState::default();
-    legacy
-        .initialize_context_state(
-            context_id,
-            &initial,
-            &context_state_commitment(&initial)?,
-            None,
-            &[],
-        )
-        .await?;
-    legacy.pool().close().await;
-    drop(legacy);
-
-    PostgresStore::migrate_cognitive_store(
-        &scoped_url,
-        4,
-        morphz::config::CognitiveStoreBackend::ContextDb,
-    )
-    .await?;
-    let context_db =
-        PostgresStore::new_with_context_db(&scoped_url, 4, Arc::new(Observability::default()))
-            .await?;
-    let mut divergent = initial;
-    divergent
-        .protected
-        .insert("inactive-store-divergence".to_string());
-    let divergent_hash = state_hash(&divergent);
+    let mut conn = sqlx::PgConnection::connect(&scoped_url).await?;
+    for sql in [
+        "DROP INDEX IF EXISTS idx_contextdb_nodes_parent",
+        "ALTER TABLE contextdb_receipts RENAME TO experimental_contextdb_receipts",
+        "ALTER TABLE contextdb_nodes RENAME TO experimental_contextdb_nodes",
+        "ALTER TABLE contextdb_runtime_heads RENAME TO experimental_contextdb_runtime_heads",
+        "ALTER TABLE contextdb_contexts RENAME TO experimental_contextdb_contexts",
+        "CREATE INDEX idx_experimental_contextdb_nodes_parent ON experimental_contextdb_nodes(context_id, parent_id, order_key, node_id)",
+        "CREATE TABLE cognitive_store_control (singleton BIGINT PRIMARY KEY CHECK(singleton = 1), active_store TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "INSERT INTO cognitive_store_control VALUES (1, 'context_db', '2026-01-01T00:00:00Z')",
+        "CREATE TABLE mind_projections (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json JSONB NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "CREATE TABLE context_heads (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, projection_hash TEXT NOT NULL, head_event_id TEXT, updated_at TEXT NOT NULL)",
+        "CREATE TABLE signal_outbox (event_id TEXT PRIMARY KEY, status TEXT NOT NULL, signal_id TEXT, created_at TEXT NOT NULL, resolved_at TEXT)",
+        "INSERT INTO signal_outbox VALUES ('evt-resolved', 'discarded', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z')",
+    ] {
+        sqlx::query(sql).execute(&mut conn).await?;
+    }
+    let state_json = serde_json::to_string(&state)?;
     sqlx::query(
-        "UPDATE mind_projections SET state_json = $1, state_hash = $2 WHERE context_id = $3",
+        "INSERT INTO mind_projections VALUES ('ctx-upgrade', 1, $1::jsonb, $2, '2026-01-01T00:00:00Z')",
     )
-    .bind(serde_json::to_value(&divergent)?)
-    .bind(&divergent_hash)
-    .bind(context_id)
-    .execute(context_db.pool())
+    .bind(&state_json)
+    .bind(&expected_hash)
+    .execute(&mut conn)
     .await?;
-    sqlx::query("UPDATE context_heads SET projection_hash = $1 WHERE context_id = $2")
-        .bind(divergent_hash)
-        .bind(context_id)
-        .execute(context_db.pool())
-        .await?;
-    context_db.pool().close().await;
-    drop(context_db);
+    sqlx::query(
+        "INSERT INTO context_heads VALUES ('ctx-upgrade', 1, $1, NULL, '2026-01-01T00:00:00Z')",
+    )
+    .bind(&expected_hash)
+    .execute(&mut conn)
+    .await?;
+    conn.close().await?;
 
-    let error = PostgresStore::migrate_cognitive_store(
+    let refusal = PostgresStore::new(&search_url, 4)
+        .await
+        .err()
+        .expect("unfenced writer must not migrate");
+    assert!(
+        refusal.to_string().contains("fence-aware Runtime writer"),
+        "{refusal}"
+    );
+    let mut check = sqlx::PgConnection::connect(&search_url).await?;
+    let tables: (bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT to_regclass('mind_projections') IS NOT NULL, to_regclass('experimental_contextdb_nodes') IS NOT NULL, to_regclass('contextdb_nodes') IS NOT NULL, to_regclass('morphz_session_io_guard') IS NOT NULL",
+    ).fetch_one(&mut check).await?;
+    assert_eq!(tables, (true, true, false, false));
+    check.close().await?;
+
+    for _ in 0..2 {
+        let reopened = PostgresStore::new_for_runtime(
+            &search_url,
+            4,
+            Arc::new(Observability::default()),
+            true,
+        )
+        .await?;
+        for table in [
+            "contextdb_contexts",
+            "contextdb_runtime_heads",
+            "contextdb_nodes",
+            "contextdb_receipts",
+        ] {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_tables WHERE schemaname = $1 AND tablename = $2)",
+            )
+            .bind(&schema)
+            .bind(table)
+            .fetch_one(reopened.pool())
+            .await?;
+            assert!(
+                exists,
+                "{table} must exist after PostgreSQL Batch 2 startup"
+            );
+        }
+        let idx_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname = $1 AND indexname = 'idx_contextdb_nodes_parent')",
+        )
+        .bind(&schema)
+        .fetch_one(reopened.pool())
+        .await?;
+        assert!(idx_exists);
+        let peer_idx_preserved: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname = $1 AND indexname = 'idx_experimental_contextdb_nodes_parent')",
+        )
+        .bind(&peer_schema)
+        .fetch_one(&administration)
+        .await?;
+        assert!(
+            peer_idx_preserved,
+            "upgrading one schema must never drop idx_experimental_contextdb_nodes_parent from peer schema"
+        );
+        for gone in [
+            "experimental_contextdb_contexts",
+            "experimental_contextdb_runtime_heads",
+            "experimental_contextdb_nodes",
+            "experimental_contextdb_receipts",
+            "signal_outbox",
+            "mind_projections",
+            "context_heads",
+            "cognitive_store_control",
+        ] {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_tables WHERE schemaname = $1 AND tablename = $2)",
+            )
+            .bind(&schema)
+            .bind(gone)
+            .fetch_one(reopened.pool())
+            .await?;
+            assert!(!exists, "{gone} must be retired/dropped in PostgreSQL");
+        }
+        assert_eq!(
+            reopened
+                .get_context_state("ctx-upgrade")
+                .await?
+                .unwrap()
+                .state,
+            state
+        );
+        reopened.pool().close().await;
+    }
+
+    sqlx::query(&format!("DROP SCHEMA {peer_schema} CASCADE"))
+        .execute(&administration)
+        .await?;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&administration)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn postgres_batch2_startup_migration_fails_closed_on_unmigrated_pending_or_dual_tables(
+) -> Result<(), TestError> {
+    let Ok(database_url) = std::env::var("MORPHZ_TEST_POSTGRES_URL") else {
+        return Ok(());
+    };
+    for case in [
+        "legacy_control",
+        "unsupported_control",
+        "unmigrated_mind_projections",
+        "stale_contextdb_behind_mind_projections",
+        "divergent_equal_revision_mind_projections",
+        "unmigrated_context_heads",
+        "divergent_equal_revision_context_heads_head_event_id",
+        "pending_signal_outbox",
+        "unknown_signal_outbox_status",
+        "dual_contextdb_tables",
+        "mixed_contextdb_family",
+    ] {
+        let (administration, schema, scoped_url) =
+            isolated_database_url(&database_url, &format!("batch2_fail_{case}")).await?;
+        let store = PostgresStore::new(&scoped_url, 2).await?;
+        let mut base_hash = String::new();
+        if matches!(
+            case,
+            "stale_contextdb_behind_mind_projections"
+                | "divergent_equal_revision_mind_projections"
+                | "divergent_equal_revision_context_heads_head_event_id"
+        ) {
+            create_bundle(&store, "agent-existing", "ctx-existing", "sess-existing").await;
+            let state = MindState {
+                version: 1,
+                ..MindState::default()
+            };
+            base_hash = state_hash(&state);
+            store
+                .initialize_context_state(
+                    "ctx-existing",
+                    &state,
+                    &context_state_commitment(&state)?,
+                    None,
+                    &[],
+                )
+                .await?;
+        }
+        store.pool().close().await;
+        drop(store);
+
+        let mut conn = sqlx::PgConnection::connect(&scoped_url).await?;
+        match case {
+            "legacy_control" | "unsupported_control" => {
+                let value = if case == "legacy_control" {
+                    "legacy"
+                } else {
+                    "unknown_engine"
+                };
+                sqlx::query(
+                    "CREATE TABLE cognitive_store_control (singleton BIGINT PRIMARY KEY CHECK(singleton = 1), active_store TEXT NOT NULL, updated_at TEXT NOT NULL)",
+                )
+                .execute(&mut conn)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO cognitive_store_control VALUES (1, $1, '2026-01-01T00:00:00Z')",
+                )
+                .bind(value)
+                .execute(&mut conn)
+                .await?;
+            }
+            "unmigrated_mind_projections"
+            | "stale_contextdb_behind_mind_projections"
+            | "divergent_equal_revision_mind_projections" => {
+                sqlx::query(
+                    "CREATE TABLE mind_projections (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json JSONB NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+                )
+                .execute(&mut conn)
+                .await?;
+                let (ctx_id, rev, hash) = match case {
+                    "unmigrated_mind_projections" => ("ctx-missing", 0_i64, "h".to_string()),
+                    "stale_contextdb_behind_mind_projections" => ("ctx-existing", 2_i64, base_hash),
+                    "divergent_equal_revision_mind_projections" => {
+                        ("ctx-existing", 1_i64, "different-hash".to_string())
+                    }
+                    _ => unreachable!(),
+                };
+                sqlx::query(
+                    "INSERT INTO mind_projections VALUES ($1, $2, '{}'::jsonb, $3, '2026-01-01T00:00:00Z')",
+                )
+                .bind(ctx_id)
+                .bind(rev)
+                .bind(hash)
+                .execute(&mut conn)
+                .await?;
+            }
+            "unmigrated_context_heads" | "divergent_equal_revision_context_heads_head_event_id" => {
+                sqlx::query(
+                    "CREATE TABLE context_heads (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, projection_hash TEXT NOT NULL, head_event_id TEXT, updated_at TEXT NOT NULL)",
+                )
+                .execute(&mut conn)
+                .await?;
+                if case == "unmigrated_context_heads" {
+                    sqlx::query(
+                        "INSERT INTO context_heads VALUES ('ctx-missing', 0, 'h', NULL, '2026-01-01T00:00:00Z')",
+                    )
+                    .execute(&mut conn)
+                    .await?;
+                } else {
+                    sqlx::query(
+                        "INSERT INTO context_heads VALUES ('ctx-existing', 1, $1, 'evt-seed', '2026-01-01T00:00:00Z')",
+                    )
+                    .bind(&base_hash)
+                    .execute(&mut conn)
+                    .await?;
+                }
+            }
+            "pending_signal_outbox" | "unknown_signal_outbox_status" => {
+                let status = if case == "pending_signal_outbox" {
+                    "pending"
+                } else {
+                    "unknown"
+                };
+                sqlx::query(
+                    "CREATE TABLE signal_outbox (event_id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at TEXT NOT NULL)",
+                )
+                .execute(&mut conn)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO signal_outbox VALUES ('evt-unresolved', $1, '2026-01-01T00:00:00Z')",
+                )
+                .bind(status)
+                .execute(&mut conn)
+                .await?;
+            }
+            "dual_contextdb_tables" => {
+                sqlx::query(
+                    "CREATE TABLE experimental_contextdb_contexts (context_id TEXT PRIMARY KEY)",
+                )
+                .execute(&mut conn)
+                .await?;
+            }
+            "mixed_contextdb_family" => {
+                sqlx::query("DROP TABLE contextdb_receipts")
+                    .execute(&mut conn)
+                    .await?;
+                sqlx::query(
+                    "CREATE TABLE experimental_contextdb_receipts (context_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, request_hash TEXT NOT NULL, receipt_json JSONB NOT NULL, committed_at TEXT NOT NULL, PRIMARY KEY(context_id, idempotency_key))",
+                )
+                .execute(&mut conn)
+                .await?;
+            }
+            _ => unreachable!(),
+        }
+        conn.close().await?;
+
+        let err = PostgresStore::new(&scoped_url, 2)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{case} must fail closed"));
+        let msg = err.to_string();
+        match case {
+            "legacy_control" => assert!(msg.contains("retired 'legacy'"), "{msg}"),
+            "unsupported_control" => assert!(msg.contains("unsupported store"), "{msg}"),
+            "unmigrated_mind_projections"
+            | "stale_contextdb_behind_mind_projections"
+            | "unmigrated_context_heads"
+            | "divergent_equal_revision_context_heads_head_event_id" => {
+                assert!(msg.contains("unmigrated"), "{msg}")
+            }
+            "divergent_equal_revision_mind_projections" => {
+                assert!(msg.contains("corrupt") || msg.contains("diverges"), "{msg}")
+            }
+            "pending_signal_outbox" | "unknown_signal_outbox_status" => {
+                assert!(msg.contains("still contains pending"), "{msg}")
+            }
+            "dual_contextdb_tables" | "mixed_contextdb_family" => {
+                assert!(msg.contains("simultaneously contains"), "{msg}")
+            }
+            _ => unreachable!(),
+        }
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&administration)
+            .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn postgres_batch2_fenced_upgrade_reconciles_session_io_guard_across_double_reboot(
+) -> Result<(), TestError> {
+    let Ok(database_url) = std::env::var("MORPHZ_TEST_POSTGRES_URL") else {
+        return Ok(());
+    };
+    let (administration, schema, scoped_url) =
+        isolated_database_url(&database_url, "batch2_fence").await?;
+    let store =
+        PostgresStore::new_for_runtime(&scoped_url, 4, Arc::new(Observability::default()), true)
+            .await?;
+    create_bundle(&store, "agent-fence", "ctx-fence", "sess-fence").await;
+    let initial = MindState::default();
+    let initial_hash = state_hash(&initial);
+    store
+        .initialize_context_state(
+            "ctx-fence",
+            &initial,
+            &context_state_commitment(&initial)?,
+            None,
+            &[],
+        )
+        .await?;
+    store.pool().close().await;
+    drop(store);
+
+    let mut conn = sqlx::PgConnection::connect(&scoped_url).await?;
+    for sql in [
+        "DROP INDEX IF EXISTS idx_contextdb_nodes_parent",
+        "ALTER TABLE contextdb_receipts RENAME TO experimental_contextdb_receipts",
+        "ALTER TABLE contextdb_nodes RENAME TO experimental_contextdb_nodes",
+        "ALTER TABLE contextdb_runtime_heads RENAME TO experimental_contextdb_runtime_heads",
+        "ALTER TABLE contextdb_contexts RENAME TO experimental_contextdb_contexts",
+        "CREATE INDEX idx_experimental_contextdb_nodes_parent ON experimental_contextdb_nodes(context_id, parent_id, order_key, node_id)",
+        "CREATE TABLE cognitive_store_control (singleton BIGINT PRIMARY KEY CHECK(singleton = 1), active_store TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "INSERT INTO cognitive_store_control VALUES (1, 'context_db', '2026-01-01T00:00:00Z')",
+        "CREATE TABLE mind_projections (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json JSONB NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "CREATE TABLE context_heads (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, projection_hash TEXT NOT NULL, head_event_id TEXT, updated_at TEXT NOT NULL)",
+        "CREATE TABLE signal_outbox (event_id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at TEXT NOT NULL)",
+        "INSERT INTO signal_outbox VALUES ('evt-done', 'discarded', '2026-01-01T00:00:00Z')",
+    ] {
+        sqlx::query(sql).execute(&mut conn).await?;
+    }
+    let initial_json = serde_json::to_string(&initial)?;
+    sqlx::query(
+        "INSERT INTO mind_projections VALUES ('ctx-fence', 0, $1::jsonb, $2, '2026-01-01T00:00:00Z')",
+    )
+    .bind(&initial_json)
+    .bind(&initial_hash)
+    .execute(&mut conn)
+    .await?;
+    sqlx::query(
+        "INSERT INTO context_heads VALUES ('ctx-fence', 0, $1, NULL, '2026-01-01T00:00:00Z')",
+    )
+    .bind(&initial_hash)
+    .execute(&mut conn)
+    .await?;
+    conn.close().await?;
+
+    fence::install_postgres(&scoped_url).await?;
+    assert!(fence::postgres_status(&scoped_url).await?.installed);
+
+    // Non-IO writer must stay fenced before and after reconciliation.
+    assert!(PostgresStore::new_for_runtime(
         &scoped_url,
-        4,
-        morphz::config::CognitiveStoreBackend::Legacy,
+        2,
+        Arc::new(Observability::default()),
+        false
     )
     .await
-    .err()
-    .ok_or("equal-revision PostgreSQL divergence unexpectedly migrated")?;
-    assert!(error.to_string().contains("diverge at revision 0"));
+    .is_err());
+
+    // Double reboot with session_io = true reconciles the guard and allows writes.
+    for boot in 1..=2 {
+        let reopened = PostgresStore::new_for_runtime(
+            &scoped_url,
+            4,
+            Arc::new(Observability::default()),
+            true,
+        )
+        .await?;
+        assert!(fence::postgres_status(&scoped_url).await?.installed);
+        let current = reopened.get_context_state("ctx-fence").await?.unwrap();
+        let mut next = current.state.clone();
+        next.version = current.revision + 1;
+        next.retired.insert(format!("boot-{boot}"));
+        let plan = ContextMutationPlan {
+            context_id: "ctx-fence".to_string(),
+            expected_revision: current.revision,
+            next_revision: next.version,
+            expected_state_hash: current.state_hash.clone(),
+            next_state_hash: state_hash(&next),
+            mutations: vec![ContextStateMutation::Upsert {
+                value: ContextNodeValue::Retired(format!("boot-{boot}")),
+                order: None,
+            }],
+        };
+        let committed = reopened
+            .commit_context_mutation_transaction(
+                &context_event(&format!("ctx-fence-boot-{boot}"), "ctx-fence"),
+                &[],
+                &SessionProjectionMutation::default(),
+                &plan,
+                &next,
+                &context_state_commitment(&next)?,
+                &[],
+            )
+            .await?;
+        assert!(matches!(committed, ContextStateCommit::Committed { .. }));
+        reopened.pool().close().await;
+    }
+
+    assert!(PostgresStore::new_for_runtime(
+        &scoped_url,
+        2,
+        Arc::new(Observability::default()),
+        false
+    )
+    .await
+    .is_err());
+
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&administration)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn postgres_batch2_incomplete_ast_and_unfenced_atomic_v2_seal() -> Result<(), TestError> {
+    let Ok(database_url) = std::env::var("MORPHZ_TEST_POSTGRES_URL") else {
+        return Ok(());
+    };
+    for corrupt_kind in ["missing_node", "tampered_meta_head"] {
+        let (administration, schema, scoped_url) =
+            isolated_database_url(&database_url, &format!("ast_{corrupt_kind}")).await?;
+        let store = PostgresStore::new(&scoped_url, 2).await?;
+        create_bundle(&store, "agent-ast", "ctx-ast", "sess-ast").await;
+        let state = MindState {
+            version: 1,
+            frames: vec![ContextFrame {
+                id: "frame-ast".into(),
+                body: "(fact pg-keep-me)".into(),
+                sources: vec!["evt-ast-1".into()],
+                provenance: FrameIdentityProvenance::default(),
+                revision: 1,
+                created_version: 1,
+                updated_version: 1,
+            }],
+            ..MindState::default()
+        };
+        let expected_hash = state_hash(&state);
+        store
+            .initialize_context_state(
+                "ctx-ast",
+                &state,
+                &context_state_commitment(&state)?,
+                Some("evt-ast-1"),
+                &[],
+            )
+            .await?;
+        store.pool().close().await;
+        drop(store);
+
+        let mut conn = sqlx::PgConnection::connect(&scoped_url).await?;
+        for sql in [
+            "DROP INDEX IF EXISTS idx_contextdb_nodes_parent",
+            "ALTER TABLE contextdb_receipts RENAME TO experimental_contextdb_receipts",
+            "ALTER TABLE contextdb_nodes RENAME TO experimental_contextdb_nodes",
+            "ALTER TABLE contextdb_runtime_heads RENAME TO experimental_contextdb_runtime_heads",
+            "ALTER TABLE contextdb_contexts RENAME TO experimental_contextdb_contexts",
+            "CREATE INDEX idx_experimental_contextdb_nodes_parent ON experimental_contextdb_nodes(context_id, parent_id, order_key, node_id)",
+            "CREATE TABLE mind_projections (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json JSONB NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+            "CREATE TABLE context_heads (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, projection_hash TEXT NOT NULL, head_event_id TEXT, updated_at TEXT NOT NULL)",
+        ] {
+            sqlx::query(sql).execute(&mut conn).await?;
+        }
+        sqlx::query(
+            "INSERT INTO mind_projections VALUES ('ctx-ast', 1, $1::jsonb, $2, '2026-01-01T00:00:00Z')",
+        )
+        .bind(serde_json::to_string(&state)?)
+        .bind(&expected_hash)
+        .execute(&mut conn)
+        .await?;
+        sqlx::query(
+            "INSERT INTO context_heads VALUES ('ctx-ast', 1, $1, 'evt-ast-1', '2026-01-01T00:00:00Z')",
+        )
+        .bind(&expected_hash)
+        .execute(&mut conn)
+        .await?;
+        if corrupt_kind == "missing_node" {
+            let deleted = sqlx::query(
+                "DELETE FROM experimental_contextdb_nodes WHERE context_id = 'ctx-ast' AND parent_id = 'morphz/frames'",
+            )
+            .execute(&mut conn)
+            .await?;
+            assert_eq!(deleted.rows_affected(), 1);
+        } else {
+            let meta_body: String = sqlx::query_scalar(
+                "SELECT body_sexpr FROM experimental_contextdb_nodes WHERE context_id = 'ctx-ast' AND node_id = 'morphz/meta'",
+            )
+            .fetch_one(&mut conn)
+            .await?;
+            let tampered = meta_body.replace("evt-ast-1", "evt-tampered");
+            assert_ne!(tampered, meta_body);
+            let updated = sqlx::query(
+                "UPDATE experimental_contextdb_nodes SET body_sexpr = $1 WHERE context_id = 'ctx-ast' AND node_id = 'morphz/meta'",
+            )
+            .bind(tampered)
+            .execute(&mut conn)
+            .await?;
+            assert_eq!(updated.rows_affected(), 1);
+        }
+        conn.close().await?;
+
+        let err = PostgresStore::new_for_runtime(
+            &scoped_url,
+            2,
+            Arc::new(Observability::default()),
+            true,
+        )
+        .await
+        .err()
+        .expect("corrupt PG ContextDB AST must fail closed");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("ContextDB AST")
+                || msg.contains("ContextDB integrity")
+                || msg.contains("diverges")
+                || msg.contains("corrupt"),
+            "{corrupt_kind}: {msg}"
+        );
+
+        let mut verify_conn = sqlx::PgConnection::connect(&scoped_url).await?;
+        for kept in [
+            "mind_projections",
+            "context_heads",
+            "experimental_contextdb_nodes",
+        ] {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_tables WHERE schemaname = current_schema() AND tablename = $1)",
+            )
+            .bind(kept)
+            .fetch_one(&mut verify_conn)
+            .await?;
+            assert!(exists, "{kept} must be preserved when validation fails");
+        }
+        verify_conn.close().await?;
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&administration)
+            .await?;
+    }
+
+    // Unfenced pre-Batch-2 PostgreSQL upgrade atomically seals Session IO v2 fence.
+    let (administration, schema, scoped_url) =
+        isolated_database_url(&database_url, "b2_unfenced_atomic").await?;
+    let store = PostgresStore::new(&scoped_url, 2).await?;
+    create_bundle(&store, "agent-u", "ctx-u", "sess-u").await;
+    let state = MindState {
+        version: 1,
+        frames: vec![ContextFrame {
+            id: "frame-u".into(),
+            body: "(fact pg-atomic-upgrade)".into(),
+            sources: vec![],
+            provenance: FrameIdentityProvenance::default(),
+            revision: 1,
+            created_version: 1,
+            updated_version: 1,
+        }],
+        ..MindState::default()
+    };
+    let hash = state_hash(&state);
+    store
+        .initialize_context_state(
+            "ctx-u",
+            &state,
+            &context_state_commitment(&state)?,
+            None,
+            &[],
+        )
+        .await?;
+    store.pool().close().await;
+    drop(store);
+
+    let mut conn = sqlx::PgConnection::connect(&scoped_url).await?;
+    for sql in [
+        "DROP INDEX IF EXISTS idx_contextdb_nodes_parent",
+        "ALTER TABLE contextdb_receipts RENAME TO experimental_contextdb_receipts",
+        "ALTER TABLE contextdb_nodes RENAME TO experimental_contextdb_nodes",
+        "ALTER TABLE contextdb_runtime_heads RENAME TO experimental_contextdb_runtime_heads",
+        "ALTER TABLE contextdb_contexts RENAME TO experimental_contextdb_contexts",
+        "CREATE INDEX idx_experimental_contextdb_nodes_parent ON experimental_contextdb_nodes(context_id, parent_id, order_key, node_id)",
+        "CREATE TABLE cognitive_store_control (singleton BIGINT PRIMARY KEY CHECK(singleton = 1), active_store TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "INSERT INTO cognitive_store_control VALUES (1, 'context_db', '2026-01-01T00:00:00Z')",
+        "CREATE TABLE mind_projections (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json JSONB NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    ] {
+        sqlx::query(sql).execute(&mut conn).await?;
+    }
+    sqlx::query(
+        "INSERT INTO mind_projections VALUES ('ctx-u', 1, $1::jsonb, $2, '2026-01-01T00:00:00Z')",
+    )
+    .bind(serde_json::to_string(&state)?)
+    .bind(&hash)
+    .execute(&mut conn)
+    .await?;
+    conn.close().await?;
+
+    let upgraded =
+        PostgresStore::new_for_runtime(&scoped_url, 2, Arc::new(Observability::default()), true)
+            .await?;
+    let status = fence::postgres_status(&scoped_url).await?;
+    assert!(status.installed);
+    assert_eq!(status.min_writer_version, Some(2));
+    assert_eq!(
+        upgraded
+            .get_context_state("ctx-u")
+            .await?
+            .expect("ctx-u must remain readable")
+            .state,
+        state
+    );
+    upgraded.pool().close().await;
+
+    assert!(PostgresStore::new_for_runtime(
+        &scoped_url,
+        2,
+        Arc::new(Observability::default()),
+        false
+    )
+    .await
+    .is_err());
+
+    let mut legacy_conn = sqlx::PgConnection::connect(&scoped_url).await?;
+    let writer_err = sqlx::query("SELECT set_config('morphz.session_io_writer', '1', false)")
+        .execute(&mut legacy_conn)
+        .await;
+    assert!(writer_err.is_ok());
+    let write_rejected = sqlx::query(
+        "INSERT INTO cognitive_contexts (id, agent_id, title, status, created_at, updated_at) VALUES ('v1-ctx', 'agent-u', 'V1', 'active', 'now', 'now')",
+    )
+    .execute(&mut legacy_conn)
+    .await;
+    assert!(
+        write_rejected.is_err(),
+        "v1 writer must be rejected after unfenced PG Batch 2 atomic v2 seal"
+    );
+    let retired_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_tables WHERE schemaname = $1 AND tablename IN ('signal_outbox', 'mind_projections', 'context_heads', 'cognitive_store_control', 'experimental_contextdb_contexts'))",
+    )
+    .bind(&schema)
+    .fetch_one(&mut legacy_conn)
+    .await?;
+    assert!(!retired_exists, "retired tables must stay absent");
+    legacy_conn.close().await?;
 
     let reopened =
-        PostgresStore::new_with_context_db(&scoped_url, 4, Arc::new(Observability::default()))
+        PostgresStore::new_for_runtime(&scoped_url, 2, Arc::new(Observability::default()), true)
             .await?;
     assert_eq!(
-        sqlx::query_scalar::<_, String>(
-            "SELECT active_store FROM cognitive_store_control WHERE singleton = 1"
-        )
-        .fetch_one(reopened.pool())
-        .await?,
-        "context_db"
+        reopened
+            .get_context_state("ctx-u")
+            .await?
+            .expect("ctx-u must survive legacy rollback rejection")
+            .state,
+        state
     );
     reopened.pool().close().await;
-    drop(reopened);
+
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&administration)
         .await?;
@@ -1487,7 +1856,7 @@ async fn postgres_schema_bootstrap_never_removes_a_peer_runtime_fast_path() -> R
         "{database_url}{separator}options=-csearch_path%3D{transient_schema}%2C{peer_schema}"
     );
     let transient =
-        PostgresStore::new_with_context_db(&transient_url, 2, Arc::new(Observability::default()))
+        PostgresStore::new_for_runtime(&transient_url, 2, Arc::new(Observability::default()), true)
             .await?;
     drop(transient);
     sqlx::query(&format!("DROP SCHEMA {transient_schema} CASCADE"))
@@ -1521,5 +1890,469 @@ async fn postgres_schema_bootstrap_never_removes_a_peer_runtime_fast_path() -> R
     sqlx::query(&format!("DROP SCHEMA {peer_schema} CASCADE"))
         .execute(&administration)
         .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn postgres_batch2_retired_event_migrations_preserve_context_scope() -> Result<(), TestError>
+{
+    let Ok(database_url) = std::env::var("MORPHZ_TEST_POSTGRES_URL") else {
+        return Ok(());
+    };
+    let (administration, schema, scoped_url) =
+        isolated_database_url(&database_url, "batch2_retired_scope").await?;
+    let store = PostgresStore::new(&scoped_url, 4).await?;
+    create_bundle(&store, "agent-a", "ctx-a", "sess-a").await;
+    create_bundle(&store, "agent-b", "ctx-b", "sess-b").await;
+    let initial = MindState::default();
+    for ctx_id in ["ctx-a", "ctx-b"] {
+        store
+            .initialize_context_state(
+                ctx_id,
+                &initial,
+                &context_state_commitment(&initial)?,
+                None,
+                &[],
+            )
+            .await?;
+    }
+
+    let msg_active = Event::new(
+        "evt-b-msg-active".to_string(),
+        "User".to_string(),
+        "user_message".to_string(),
+        "chat/user_message".to_string(),
+        json!({
+            "context_id": "ctx-b",
+            "session_id": "sess-b",
+            "text": "hello"
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    let make_call = |id: &str| {
+        Event::new(
+            id.to_string(),
+            "Agent-Morphz".to_string(),
+            "agent_call".to_string(),
+            "chat/assistant_call".to_string(),
+            json!({
+                "context_id": "ctx-b",
+                "session_id": "sess-b",
+                "attempt_id": format!("attempt-{id}"),
+                "text": "",
+                "tool_calls": [{
+                    "id": format!("tool-{id}"),
+                    "function": {"name": "search", "arguments": "{}"}
+                }]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+    };
+    let call_active = make_call("evt-b-call-active");
+    let call_retired = make_call("evt-b-call-retired");
+    store.append(msg_active.clone()).await?;
+    store.append(call_active.clone()).await?;
+    store.append(call_retired.clone()).await?;
+
+    let mut next_a = initial.clone();
+    next_a.version = 1;
+    next_a.retired.insert(msg_active.id.clone());
+    next_a.retired.insert(call_active.id.clone());
+    let plan_a = mutation_plan_with(
+        "ctx-a",
+        &initial,
+        &next_a,
+        vec![
+            ContextStateMutation::Upsert {
+                value: ContextNodeValue::Retired(msg_active.id.clone()),
+                order: None,
+            },
+            ContextStateMutation::Upsert {
+                value: ContextNodeValue::Retired(call_active.id.clone()),
+                order: None,
+            },
+        ],
+    );
+    assert!(matches!(
+        store
+            .commit_context_mutation_transaction(
+                &context_event("ctx-a-retire", "ctx-a"),
+                &[],
+                &SessionProjectionMutation::default(),
+                &plan_a,
+                &next_a,
+                &context_state_commitment(&next_a)?,
+                &[],
+            )
+            .await?,
+        ContextStateCommit::Committed { .. }
+    ));
+
+    let mut next_b = initial.clone();
+    next_b.version = 1;
+    next_b.retired.insert(call_retired.id.clone());
+    let plan_b = mutation_plan_with(
+        "ctx-b",
+        &initial,
+        &next_b,
+        vec![ContextStateMutation::Upsert {
+            value: ContextNodeValue::Retired(call_retired.id.clone()),
+            order: None,
+        }],
+    );
+    assert!(matches!(
+        store
+            .commit_context_mutation_transaction(
+                &context_event("ctx-b-retire", "ctx-b"),
+                &[],
+                &SessionProjectionMutation::default(),
+                &plan_b,
+                &next_b,
+                &context_state_commitment(&next_b)?,
+                &[],
+            )
+            .await?,
+        ContextStateCommit::Committed { .. }
+    ));
+
+    sqlx::query("DELETE FROM session_projections")
+        .execute(store.pool())
+        .await?;
+    sqlx::query("DELETE FROM recall_projection_outbox")
+        .execute(store.pool())
+        .await?;
+    sqlx::query(
+        "DELETE FROM schema_migrations WHERE version IN ('20260719_01_session_projections', '20260820_01_tool_call_history')",
+    )
+    .execute(store.pool())
+    .await?;
+    store.pool().close().await;
+    drop(store);
+
+    let reopened = PostgresStore::new(&scoped_url, 4).await?;
+    let projected_ids: BTreeSet<String> =
+        sqlx::query_scalar("SELECT event_id FROM session_projections WHERE context_id = 'ctx-b'")
+            .fetch_all(reopened.pool())
+            .await?
+            .into_iter()
+            .collect();
+    assert!(
+        projected_ids.contains(&msg_active.id),
+        "ctx-a retirement must not delete ctx-b message projection: {projected_ids:?}"
+    );
+    assert!(
+        projected_ids.contains(&call_active.id),
+        "ctx-a retirement must not suppress ctx-b tool_call projection: {projected_ids:?}"
+    );
+    assert!(
+        !projected_ids.contains(&call_retired.id),
+        "ctx-b's own retirement must still suppress evt-b-call-retired: {projected_ids:?}"
+    );
+    let outbox_call_ids: BTreeSet<String> = sqlx::query_scalar(
+        "SELECT document_id FROM recall_projection_outbox WHERE context_id = 'ctx-b' AND document_kind = 'event'",
+    )
+    .fetch_all(reopened.pool())
+    .await?
+    .into_iter()
+    .collect();
+    assert!(
+        outbox_call_ids.contains(&call_active.id),
+        "ctx-a retirement must not suppress ctx-b tool_call recall backfill: {outbox_call_ids:?}"
+    );
+    assert!(
+        !outbox_call_ids.contains(&call_retired.id),
+        "ctx-b's own retirement must suppress evt-b-call-retired recall backfill: {outbox_call_ids:?}"
+    );
+    reopened.pool().close().await;
+
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&administration)
+        .await?;
+    Ok(())
+}
+
+fn pg_mind_v20_hash(state: &MindState) -> String {
+    use sha2::{Digest, Sha256};
+
+    #[derive(serde::Serialize)]
+    struct V20State<'a> {
+        version: u64,
+        frames: Vec<()>,
+        relations: &'a [ContextRelation],
+        retired: &'a BTreeSet<String>,
+        protected: &'a BTreeSet<String>,
+        checkpoints: Vec<()>,
+    }
+
+    assert!(
+        state.frames.is_empty() && state.checkpoints.is_empty(),
+        "helper computes v20 hash for frameless/checkpointless state"
+    );
+    let bytes = serde_json::to_vec(&V20State {
+        version: state.version,
+        frames: Vec::new(),
+        relations: &state.relations,
+        retired: &state.retired,
+        protected: &state.protected,
+        checkpoints: Vec::new(),
+    })
+    .unwrap();
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+async fn setup_pre_batch2_pg_v20_schema(
+    database_url: &str,
+    label: &str,
+    state: &MindState,
+    head_event: &str,
+    mp_state: &MindState,
+    mp_hash: &str,
+    ch_hash: &str,
+    ch_head_event: &str,
+) -> Result<(sqlx::PgPool, String, String), TestError> {
+    let (administration, schema, scoped_url) = isolated_database_url(database_url, label).await?;
+    let store = PostgresStore::new(&scoped_url, 2).await?;
+    morphz::memory::EventStore::append(&store, context_event(head_event, "ctx-pg-v20")).await?;
+    create_bundle(&store, "agent-pg-v20", "ctx-pg-v20", "sess-pg-v20").await;
+    store
+        .initialize_context_state(
+            "ctx-pg-v20",
+            state,
+            &context_state_commitment(state)?,
+            Some(head_event),
+            &[],
+        )
+        .await?;
+    store.pool().close().await;
+    drop(store);
+
+    let mut conn = sqlx::PgConnection::connect(&scoped_url).await?;
+    for sql in [
+        "DROP INDEX IF EXISTS idx_contextdb_nodes_parent",
+        "ALTER TABLE contextdb_receipts RENAME TO experimental_contextdb_receipts",
+        "ALTER TABLE contextdb_nodes RENAME TO experimental_contextdb_nodes",
+        "ALTER TABLE contextdb_runtime_heads RENAME TO experimental_contextdb_runtime_heads",
+        "ALTER TABLE contextdb_contexts RENAME TO experimental_contextdb_contexts",
+        "CREATE INDEX idx_experimental_contextdb_nodes_parent ON experimental_contextdb_nodes(context_id, parent_id, order_key, node_id)",
+        "CREATE TABLE cognitive_store_control (singleton BIGINT PRIMARY KEY CHECK(singleton = 1), active_store TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "INSERT INTO cognitive_store_control VALUES (1, 'context_db', '2026-01-01T00:00:00Z')",
+        "CREATE TABLE mind_projections (context_id TEXT PRIMARY KEY, revision BIGINT NOT NULL, state_json JSONB NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        "CREATE TABLE context_heads (context_id TEXT PRIMARY KEY, revision BIGINT NOT NULL, projection_hash TEXT NOT NULL, head_event_id TEXT, updated_at TEXT NOT NULL)",
+    ] {
+        sqlx::query(sql).execute(&mut conn).await?;
+    }
+    sqlx::query(
+        "INSERT INTO mind_projections VALUES ('ctx-pg-v20', $1, $2, $3, '2026-01-01T00:00:00Z')",
+    )
+    .bind(i64::try_from(mp_state.version)?)
+    .bind(serde_json::to_value(mp_state)?)
+    .bind(mp_hash)
+    .execute(&mut conn)
+    .await?;
+    sqlx::query(
+        "INSERT INTO context_heads VALUES ('ctx-pg-v20', $1, $2, $3, '2026-01-01T00:00:00Z')",
+    )
+    .bind(i64::try_from(state.version)?)
+    .bind(ch_hash)
+    .bind(ch_head_event)
+    .execute(&mut conn)
+    .await?;
+    conn.close().await?;
+    Ok((administration, schema, scoped_url))
+}
+
+#[tokio::test]
+async fn postgres_batch2_v1_fenced_and_unfenced_upgrades_seal_to_v2_and_accept_v20_hashes(
+) -> Result<(), TestError> {
+    let Ok(database_url) = std::env::var("MORPHZ_TEST_POSTGRES_URL") else {
+        return Ok(());
+    };
+
+    // Fresh schema opened with session_io=true remains unfenced.
+    let (administration, fresh_schema, fresh_url) =
+        isolated_database_url(&database_url, "batch2_fresh_io").await?;
+    let fresh =
+        PostgresStore::new_for_runtime(&fresh_url, 2, Arc::new(Observability::default()), true)
+            .await?;
+    fresh.pool().close().await;
+    drop(fresh);
+    assert!(!fence::postgres_status(&fresh_url).await?.installed);
+    sqlx::query(&format!("DROP SCHEMA {fresh_schema} CASCADE"))
+        .execute(&administration)
+        .await?;
+
+    let mut state = MindState {
+        version: 1,
+        ..MindState::default()
+    };
+    state.retired.insert("ret-v20".to_string());
+    let canonical_hash = state_hash(&state);
+    let v20_hash = pg_mind_v20_hash(&state);
+    assert_ne!(v20_hash, canonical_hash);
+
+    // 1. Unfenced pre-Batch-2 PG schema with v20 legacy hashes upgraded with session_io=true
+    //    must accept v20 hashes AND auto-install v2 fence blocking pre-Batch-2 v1 rollback.
+    let (_, unfenced_schema, unfenced_url) = setup_pre_batch2_pg_v20_schema(
+        &database_url,
+        "batch2_unfenced_v20",
+        &state,
+        "evt-pg-v20",
+        &state,
+        &v20_hash,
+        &v20_hash,
+        "evt-pg-v20",
+    )
+    .await?;
+    assert!(!fence::postgres_status(&unfenced_url).await?.installed);
+    let upgraded =
+        PostgresStore::new_for_runtime(&unfenced_url, 4, Arc::new(Observability::default()), true)
+            .await?;
+    assert_eq!(
+        upgraded
+            .get_context_state("ctx-pg-v20")
+            .await?
+            .unwrap()
+            .state,
+        state
+    );
+    upgraded.pool().close().await;
+    drop(upgraded);
+
+    let status = fence::postgres_status(&unfenced_url).await?;
+    assert!(status.installed);
+    assert_eq!(status.min_writer_version, Some(2));
+
+    // Verify simulated pre-Batch-2 v1 writer fails pre-DDL and on DML.
+    assert!(PostgresStore::new(&unfenced_url, 2).await.is_err());
+    let mut v1_conn = sqlx::PgConnection::connect(&unfenced_url).await?;
+    let version: i64 = sqlx::query_scalar(
+        "SELECT min_writer_version FROM morphz_session_io_guard WHERE singleton = 1",
+    )
+    .fetch_one(&mut v1_conn)
+    .await?;
+    assert_ne!(
+        version, 1,
+        "HEAD pre-DDL check (version != 1) must reject rollback before creating retired tables"
+    );
+    sqlx::query("SELECT set_config('morphz.session_io_writer', '1', false)")
+        .execute(&mut v1_conn)
+        .await?;
+    for stmt in ["DELETE FROM events", "DELETE FROM contextdb_contexts"] {
+        assert!(
+            sqlx::query(stmt).execute(&mut v1_conn).await.is_err(),
+            "{stmt} must fail for live v1 writer"
+        );
+    }
+    v1_conn.close().await?;
+    sqlx::query(&format!("DROP SCHEMA {unfenced_schema} CASCADE"))
+        .execute(&administration)
+        .await?;
+
+    // 2. Genuine v1-fenced pre-Batch-2 PG schema upgrades to v2 and blocks live v1 writers.
+    let (_, v1_schema, v1_url) = setup_pre_batch2_pg_v20_schema(
+        &database_url,
+        "batch2_v1_to_v2",
+        &state,
+        "evt-pg-v20",
+        &state,
+        &v20_hash,
+        &v20_hash,
+        "evt-pg-v20",
+    )
+    .await?;
+    fence::install_postgres(&v1_url).await?;
+    // Downgrade the freshly installed guard back to legacy v1 schema + function in-place.
+    let mut conn = sqlx::PgConnection::connect(&v1_url).await?;
+    sqlx::query("SELECT set_config('morphz.session_io_writer', '2', false)")
+        .execute(&mut conn)
+        .await?;
+    let guard_trigger: String = sqlx::query_scalar(
+        "SELECT tgname::text FROM pg_trigger WHERE tgrelid = 'morphz_session_io_guard'::regclass AND NOT tgisinternal",
+    )
+    .fetch_one(&mut conn)
+    .await?;
+    sqlx::query(&format!(
+        "DROP TRIGGER \"{guard_trigger}\" ON morphz_session_io_guard"
+    ))
+    .execute(&mut conn)
+    .await?;
+    sqlx::query("UPDATE morphz_session_io_guard SET min_writer_version = 1 WHERE singleton = 1")
+        .execute(&mut conn)
+        .await?;
+    let v1_body = format!(
+        "BEGIN\nIF TG_TABLE_NAME = 'morphz_session_io_guard' THEN RAISE EXCEPTION 'Immutable Session IO guard'; END IF;\nIF COALESCE(pg_catalog.current_setting('morphz.session_io_writer', true), '') <> '1' OR COALESCE((SELECT min_writer_version FROM \"{}\".morphz_session_io_guard WHERE singleton=1), -1) <> 1 THEN RAISE EXCEPTION 'Incompatible Session IO writer'; END IF;\nRETURN NULL;\nEND;",
+        v1_schema.replace('"', "\"\"")
+    );
+    sqlx::query(&format!(
+        "CREATE OR REPLACE FUNCTION \"{}\".morphz_session_io_check_writer() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $f${v1_body}$f$",
+        v1_schema.replace('"', "\"\"")
+    ))
+    .execute(&mut conn)
+    .await?;
+    sqlx::query(&format!(
+        "CREATE TRIGGER \"{guard_trigger}\" BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON morphz_session_io_guard FOR EACH STATEMENT EXECUTE FUNCTION \"{}\".morphz_session_io_check_writer()",
+        v1_schema.replace('"', "\"\"")
+    ))
+    .execute(&mut conn)
+    .await?;
+    sqlx::query(&format!(
+        "ALTER TABLE morphz_session_io_guard ENABLE ALWAYS TRIGGER \"{guard_trigger}\""
+    ))
+    .execute(&mut conn)
+    .await?;
+    conn.close().await?;
+    assert_eq!(
+        fence::postgres_status(&v1_url).await?.min_writer_version,
+        Some(1)
+    );
+
+    let upgraded_v1 =
+        PostgresStore::new_for_runtime(&v1_url, 4, Arc::new(Observability::default()), true)
+            .await?;
+    upgraded_v1.pool().close().await;
+    drop(upgraded_v1);
+    assert_eq!(
+        fence::postgres_status(&v1_url).await?.min_writer_version,
+        Some(2)
+    );
+    let mut blocked_v1 = sqlx::PgConnection::connect(&v1_url).await?;
+    sqlx::query("SELECT set_config('morphz.session_io_writer', '1', false)")
+        .execute(&mut blocked_v1)
+        .await?;
+    for stmt in ["DELETE FROM events", "DELETE FROM contextdb_contexts"] {
+        assert!(
+            sqlx::query(stmt).execute(&mut blocked_v1).await.is_err(),
+            "{stmt} must fail on v1 writer after upgrade to v2"
+        );
+    }
+    blocked_v1.close().await?;
+    sqlx::query(&format!("DROP SCHEMA {v1_schema} CASCADE"))
+        .execute(&administration)
+        .await?;
+
+    // 3. True divergence with valid self-consistent v20 hash MUST still fail closed.
+    let mut tampered = state.clone();
+    tampered.retired.insert("tampered".to_string());
+    let tampered_v20 = pg_mind_v20_hash(&tampered);
+    let (_, bad_schema, bad_url) = setup_pre_batch2_pg_v20_schema(
+        &database_url,
+        "batch2_bad_v20",
+        &state,
+        "evt-pg-v20",
+        &tampered,
+        &tampered_v20,
+        &v20_hash,
+        "evt-pg-v20",
+    )
+    .await?;
+    assert!(PostgresStore::new(&bad_url, 2).await.is_err());
+    sqlx::query(&format!("DROP SCHEMA {bad_schema} CASCADE"))
+        .execute(&administration)
+        .await?;
+
     Ok(())
 }

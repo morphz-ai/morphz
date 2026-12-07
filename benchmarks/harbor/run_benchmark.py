@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -37,6 +38,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 LOCK_PATH = Path(__file__).with_name("toolchain.lock.json")
 DEFAULT_BINARY = REPO_ROOT / ".codex-work" / "harbor-runtime" / "morphz"
 DEFAULT_WATCHER = REPO_ROOT / ".codex-work" / "harbor-runtime" / "morphz-harbor-wait"
+CONTEXTDB_CONTRACT = "contextdb-canonical-v1"
+RUNTIME_PROBE_IMAGE = (
+    "rust:1.97.1-bullseye@sha256:02d78ca3f928195c2a907543de778adfd728ad7e2a24fdc6aef582b7c77842e0"
+)
 DOCKER_NETWORK_CAPACITY_PROBE = 8
 PROMPT_CACHE_STRATEGIES = {
     "auto",
@@ -173,6 +178,41 @@ def runtime_provider_model(lock: dict[str, object] | None = None) -> str:
 def runtime_version(lock: dict[str, object]) -> str:
     runtime = lock["runtime"]
     return f'{runtime["git_tag"]}@{runtime["git_commit"]}'
+
+
+def require_contextdb_toolchain(lock: dict[str, object]) -> dict:
+    runtime = lock.get("runtime")
+    if not isinstance(runtime, dict) or runtime.get("cognitive_store_contract") != CONTEXTDB_CONTRACT:
+        raise RuntimeError(
+            "The frozen legacy lock is historical and does not match this ContextDB adapter. "
+            "Use an explicit --toolchain-lock made by lock_contextdb_runtime, with its binary and watcher."
+        )
+    commit = runtime.get("git_commit", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", str(commit)) or runtime.get("build_git_commit") != commit:
+        raise RuntimeError("ContextDB requires a matching, full source and embedded build SHA")
+    for field in ("binary_sha256", "watcher_sha256"):
+        if not re.fullmatch(r"[0-9a-f]{64}", str(runtime.get(field, ""))):
+            raise RuntimeError(f"ContextDB Runtime lock requires a valid {field}")
+    return runtime
+
+
+def verify_contextdb_binary(binary: Path, commit: str, *, linux_amd64: bool = False) -> None:
+    command = [str(binary.resolve()), "version", "--format=json"]
+    if linux_amd64 and (sys.platform != "linux" or platform.machine() not in ("AMD64", "x86_64")):
+        command = [
+            "docker", "run", "--rm", "--network=none", "--platform", "linux/amd64",
+            "--mount", f"type=bind,src={binary.resolve()},dst=/morphz,readonly",
+            RUNTIME_PROBE_IMAGE, "/morphz", "version", "--format=json",
+        ]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=90, check=False)
+    try:
+        witness = json.loads(result.stdout) if result.returncode == 0 else None
+    except json.JSONDecodeError:
+        witness = None
+    if not isinstance(witness, dict) or witness.get("cognitive_store_contract") != CONTEXTDB_CONTRACT:
+        raise RuntimeError("Runtime executable did not report the canonical ContextDB contract; no trials started")
+    if witness.get("git_commit") != commit:
+        raise RuntimeError("Runtime executable's embedded Git SHA differs from the frozen build SHA")
 
 
 def selected_harness(lock: dict[str, object], profile: str) -> dict[str, object]:
@@ -463,6 +503,7 @@ def preflight(
             "Pinned Harbor watcher SHA-256 mismatch: "
             f"expected {watcher_expected}, got {watcher_actual}"
         )
+    verify_contextdb_binary(binary, lock["runtime"]["build_git_commit"], linux_amd64=True)
 
     model_preflight = provider_model_preflight(base_url, credential, provider_model)
     print("preflight=passed")
@@ -618,7 +659,7 @@ def frozen_run_identity(
             "concurrency": args.concurrency,
             "max_retries": 0,
             "task_filters": sorted(args.task or []),
-            "context_store": getattr(args, "context_store", "legacy"),
+            "context_store": getattr(args, "context_store", "contextdb"),
         }
     )
     return identity
@@ -635,8 +676,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--toolchain-lock",
         type=Path,
-        default=LOCK_PATH,
-        help="immutable toolchain identity for this Runtime build",
+        default=os.environ.get("MORPHZ_HARBOR_TOOLCHAIN_LOCK"),
+        help="immutable ContextDB toolchain identity (or MORPHZ_HARBOR_TOOLCHAIN_LOCK)",
     )
     parser.add_argument(
         "--dataset-path",
@@ -657,8 +698,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument(
         "--context-store",
-        choices=("legacy", "contextdb"),
-        default="legacy",
+        choices=("contextdb",),
+        default="contextdb",
         help="cognitive Context authority selected for every isolated trial",
     )
     parser.add_argument(
@@ -759,10 +800,16 @@ def expected_trial_count_error(
 
 def main() -> int:
     args = parse_args()
+    if args.toolchain_lock is None:
+        raise RuntimeError(
+            "Specify --toolchain-lock for this ContextDB build; the historical lock "
+            "must be used with its historical adapter."
+        )
     toolchain_lock = args.toolchain_lock.expanduser().resolve()
     if not toolchain_lock.is_file():
         raise RuntimeError(f"Toolchain lock does not exist: {toolchain_lock}")
     lock = json.loads(toolchain_lock.read_text(encoding="utf-8"))
+    require_contextdb_toolchain(lock)
     base_url, protocol, credential = runtime_provider_config(lock)
     provider_model = runtime_provider_model(lock)
     if protocol != "openai-responses":

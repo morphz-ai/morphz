@@ -683,32 +683,39 @@ pub enum StorageBackend {
 
 /// Authoritative representation used for the Agent's current cognitive state.
 ///
-/// ContextDB is the product default. `Legacy` is an explicit, temporary
-/// rollback mode kept only for the pre-release stabilization window; selecting
-/// the physical database backend never changes this choice implicitly.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+/// ContextDB is the sole built-in cognitive Store.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CognitiveStoreBackend {
     #[default]
     ContextDb,
-    Legacy,
+}
+
+impl<'de> Deserialize<'de> for CognitiveStoreBackend {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
 }
 
 impl CognitiveStoreBackend {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ContextDb => "context_db",
-            Self::Legacy => "legacy",
         }
     }
 
     pub fn parse(value: &str) -> Result<Self, String> {
         match value.trim().to_ascii_lowercase().as_str() {
             "context_db" | "context-db" | "contextdb" => Ok(Self::ContextDb),
-            "legacy" => Ok(Self::Legacy),
-            _ => Err(format!(
-                "cognitive_store supports only context_db or legacy: {value}"
-            )),
+            "legacy" => Err(
+                "storage.cognitive_store=legacy has been retired; ContextDB is the only cognitive store. Migrate legacy databases offline before starting Morphz"
+                    .to_string(),
+            ),
+            _ => Err(format!("cognitive_store supports only context_db: {value}")),
         }
     }
 }
@@ -748,7 +755,8 @@ pub struct PostgresStorageConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct StorageRetentionConfig {
     pub enabled: bool,
-    pub resolved_signal_outbox_age: HumanDuration,
+    #[serde(default, rename = "resolved_signal_outbox_age", skip_serializing)]
+    _retired_resolved_signal_outbox_age: Option<HumanDuration>,
     pub expired_edge_credential_age: HumanDuration,
     pub startup_batch_limit: usize,
 }
@@ -757,7 +765,7 @@ impl Default for StorageRetentionConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            resolved_signal_outbox_age: HumanDuration::from_secs(7 * 24 * 60 * 60),
+            _retired_resolved_signal_outbox_age: None,
             expired_edge_credential_age: HumanDuration::from_secs(24 * 60 * 60),
             startup_batch_limit: 1_000,
         }
@@ -3943,8 +3951,11 @@ fn parse_storage_backend_env(value: &str) -> Result<StorageBackend, String> {
 }
 
 fn parse_cognitive_store_backend_env(value: &str) -> Result<CognitiveStoreBackend, String> {
+    if value.trim().eq_ignore_ascii_case("legacy") {
+        return CognitiveStoreBackend::parse(value);
+    }
     CognitiveStoreBackend::parse(value)
-        .map_err(|_| format!("MORPHZ_COGNITIVE_STORE supports only context_db or legacy: {value}"))
+        .map_err(|_| format!("MORPHZ_COGNITIVE_STORE supports only context_db: {value}"))
 }
 
 fn parse_server_identity_mode_env(value: &str) -> Result<ServerIdentityMode, String> {
@@ -4724,10 +4735,6 @@ mod tests {
         assert_eq!(cfg.storage.postgres.url_env, "MORPHZ_POSTGRES_URL");
         assert!(cfg.storage.retention.enabled);
         assert_eq!(
-            cfg.storage.retention.resolved_signal_outbox_age.as_secs(),
-            7 * 24 * 60 * 60
-        );
-        assert_eq!(
             cfg.storage.retention.expired_edge_credential_age.as_secs(),
             24 * 60 * 60
         );
@@ -4781,11 +4788,22 @@ mod tests {
             parse_cognitive_store_backend_env("CONTEXT-DB").unwrap(),
             CognitiveStoreBackend::ContextDb
         );
-        assert_eq!(
-            parse_cognitive_store_backend_env("legacy").unwrap(),
-            CognitiveStoreBackend::Legacy
-        );
+        let legacy_env_err = parse_cognitive_store_backend_env("legacy").unwrap_err();
+        assert!(legacy_env_err.contains("retired"), "{legacy_env_err}");
         assert!(parse_cognitive_store_backend_env("projection").is_err());
+
+        let old_toml = toml::from_str::<AppConfig>(
+            "[storage]\ncognitive_store = 'context_db'\n[storage.retention]\nresolved_signal_outbox_age = '7d'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            old_toml.storage.cognitive_store,
+            CognitiveStoreBackend::ContextDb
+        );
+        let serialized_retention = toml::to_string(&old_toml.storage.retention).unwrap();
+        assert!(!serialized_retention.contains("resolved_signal_outbox_age"));
+        assert!(toml::from_str::<AppConfig>("[storage]\ncognitive_store = 'legacy'\n").is_err());
+        assert!(toml::from_str::<AppConfig>("[storage.retention]\nunknown_key = '1d'\n").is_err());
 
         assert_eq!(
             parse_server_identity_mode_env("trusted_gateway").unwrap(),

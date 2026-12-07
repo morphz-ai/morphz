@@ -38,11 +38,11 @@ class ContextDbMe08HistoricalTest(unittest.TestCase):
         database = agent / "morphz.db"
         with sqlite3.connect(database) as connection:
             connection.execute(
-                "CREATE TABLE experimental_contextdb_contexts "
+                "CREATE TABLE contextdb_contexts "
                 "(context_id TEXT PRIMARY KEY)"
             )
             connection.execute(
-                "INSERT INTO experimental_contextdb_contexts(context_id) "
+                "INSERT INTO contextdb_contexts(context_id) "
                 "VALUES ('context-a')"
             )
         if write_receipt:

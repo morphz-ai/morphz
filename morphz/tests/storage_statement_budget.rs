@@ -6,15 +6,13 @@ use morphz::memory::sqlite::SqliteStore;
 use morphz::memory::{
     ActivationStore, CognitiveClockStore, ContextCapabilityBindingStore,
     ContextRuntimeDirectoryRequest, ContextRuntimeSessionFilter, ContextRuntimeSnapshotStore,
-    DeliveryIngressStore, EventStore, ExecutionJobStore, ExecutionTargetAuthorizationStore,
-    ExecutionTargetStore, MessageClaim, MessageDispatchMode, NewAgent, NewCognitiveContext,
-    NewPrincipal, NewSession, NewThreadActivation, ObjectiveStore, RecallProjectionStore,
-    SessionAttentionState, SessionAttentionUpdate, SessionContextSharing, SessionDirectoryStore,
-    SessionMountKind, SessionProjectionStore, SessionStatus, SessionStore, SessionUpdate,
-    ThreadActivationStatus, WorkAssignmentStore, WorkerCoordinationMode,
+    ContextStore, DeliveryIngressStore, EventStore, ExecutionJobStore,
+    ExecutionTargetAuthorizationStore, ExecutionTargetStore, MessageClaim, MessageDispatchMode,
+    NewAgent, NewCognitiveContext, NewPrincipal, NewSession, NewThreadActivation, ObjectiveStore,
+    RecallProjectionStore, SessionAttentionState, SessionAttentionUpdate, SessionContextSharing,
+    SessionDirectoryStore, SessionMountKind, SessionProjectionStore, SessionStatus, SessionStore,
+    SessionUpdate, ThreadActivationStatus, WorkAssignmentStore, WorkerCoordinationMode,
 };
-#[cfg(feature = "context-db")]
-use morphz::memory::{MindProjectionStore, NewMindProjection};
 use morphz::orchestrator::context::ContextEngine;
 use serde_json::json;
 use std::collections::HashSet;
@@ -314,15 +312,12 @@ fn sqlite_hot_path_statement_budgets_are_enforced() {
         );
         assert_eq!(pool_acquires.load(Ordering::Relaxed), 1);
 
-        // Compiling the stable ContextDB backend must not silently weaken the
-        // original one-statement Runtime-directory contract. Exercise the
-        // authoritative AST path itself, including its complete structural
-        // validation and Mind decoding, rather than merely counting an empty
-        // experimental schema lookup.
-        #[cfg(feature = "context-db")]
+        // Exercise the authoritative ContextDB AST path itself, including its
+        // complete structural validation and Mind decoding, within the single
+        // physical Runtime-directory statement.
         {
             let context_db_file = TempSqliteDb::new().unwrap();
-            let context_db_store = SqliteStore::new_with_context_db(
+            let context_db_store = SqliteStore::new_with_config(
                 context_db_file.path().to_str().unwrap(),
                 &morphz::config::SqliteStorageConfig::default(),
             )
@@ -352,17 +347,14 @@ fn sqlite_hot_path_statement_budgets_are_enforced() {
                 .await
                 .unwrap();
             let initial_mind = morphz::orchestrator::context::MindState::default();
-            let initial_state = serde_json::to_value(&initial_mind).unwrap();
-            let initial_hash = morphz::context_store::context_state_hash(&initial_mind).unwrap();
             context_db_store
-                .initialize_mind_projection(NewMindProjection {
-                    context_id: "context-db-statement-budget-context".to_string(),
-                    revision: initial_mind.version,
-                    state: initial_state.clone(),
-                    state_hash: initial_hash,
-                    head_event_id: None,
-                    recall_documents: Vec::new(),
-                })
+                .initialize_context_state(
+                    "context-db-statement-budget-context",
+                    &initial_mind,
+                    &morphz::context_store::context_state_commitment(&initial_mind).unwrap(),
+                    None,
+                    &[],
+                )
                 .await
                 .unwrap();
 

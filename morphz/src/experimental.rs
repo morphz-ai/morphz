@@ -10,7 +10,6 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 pub const COGNITIVE_COORDINATION: &str = "cognitive-coordination";
-const RETIRED_STABLE_FEATURE_ALIASES: &[&str] = &["context-db"];
 pub const COGNITIVE_COORDINATION_TOOL_NAME: &str = "coordinate";
 pub const COGNITIVE_COORDINATION_PARTICIPANT_ACTOR: &str = "Cognitive-Coordination-Experiment";
 
@@ -121,9 +120,6 @@ pub fn feature(name: &str) -> Result<&'static ExperimentalFeature, FeatureGateEr
 
 pub fn validate_enabled(enabled: &BTreeSet<String>) -> Result<(), FeatureGateError> {
     for name in enabled {
-        if RETIRED_STABLE_FEATURE_ALIASES.contains(&name.as_str()) {
-            continue;
-        }
         feature(name)?;
     }
     Ok(())
@@ -131,9 +127,6 @@ pub fn validate_enabled(enabled: &BTreeSet<String>) -> Result<(), FeatureGateErr
 
 pub fn require_all_enabled_compiled(enabled: &BTreeSet<String>) -> Result<(), FeatureGateError> {
     for name in enabled {
-        if RETIRED_STABLE_FEATURE_ALIASES.contains(&name.as_str()) {
-            continue;
-        }
         require_enabled(enabled, name)?;
     }
     Ok(())
@@ -190,14 +183,14 @@ mod tests {
     }
 
     #[test]
-    fn retired_context_db_experiment_alias_is_accepted_but_not_listed() {
+    fn retired_context_db_feature_alias_is_no_longer_accepted_as_experimental() {
         let enabled = BTreeSet::from(["context-db".to_string()]);
-        validate_enabled(&enabled).unwrap();
-        require_all_enabled_compiled(&enabled).unwrap();
-        assert!(statuses(&enabled)
-            .unwrap()
-            .iter()
-            .all(|status| !RETIRED_STABLE_FEATURE_ALIASES.contains(&status.name)));
+        assert!(matches!(
+            validate_enabled(&enabled),
+            Err(FeatureGateError::Unknown { name }) if name == "context-db"
+        ));
+        assert!(require_all_enabled_compiled(&enabled).is_err());
+        assert!(!known_feature_names().contains(&"context-db"));
     }
 
     #[test]

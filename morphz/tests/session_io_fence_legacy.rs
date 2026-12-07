@@ -1,9 +1,5 @@
 //! Opt-in real old-binary downgrade probes. Only fresh, dedicated fixtures.
-use morphz::{
-    config::{CognitiveStoreBackend, SqliteStorageConfig},
-    memory::sqlite::SqliteStore,
-    session_io::fence,
-};
+use morphz::{config::SqliteStorageConfig, memory::sqlite::SqliteStore, session_io::fence};
 use sqlx::{Connection, Row};
 use std::{path::Path, process::Output};
 
@@ -88,13 +84,13 @@ async fn real_old_binary_sqlite_write_rejection_preserves_every_table_and_backup
     std::fs::write(
         &config,
         format!(
-            "[storage]\nbackend='sqlite'\ncognitive_store='legacy'\n[storage.sqlite]\npath={}\n",
+            "[storage]\nbackend='sqlite'\ncognitive_store='context_db'\n[storage.sqlite]\npath={}\n",
             serde_json::to_string(path.to_str().unwrap()).unwrap()
         ),
     )
     .unwrap();
     // Prove this exact old executable and command can initialize/write the fixture.
-    let before = legacy(temp.path(), &config, None, "legacy").await;
+    let before = legacy(temp.path(), &config, None, "context_db").await;
     assert!(
         before.status.success(),
         "{}",
@@ -129,17 +125,9 @@ async fn real_old_binary_sqlite_write_rejection_preserves_every_table_and_backup
     );
     assert!(!current_cli(&path, true, false).await.status.success());
     assert!(!fence::sqlite_status(&path).await.unwrap().installed);
-    // Complete the current schema before taking the pre-IO backup.
-    drop(
-        SqliteStore::new_for_runtime(
-            path.to_str().unwrap(),
-            &SqliteStorageConfig::default(),
-            CognitiveStoreBackend::Legacy,
-            true,
-        )
-        .await
-        .unwrap(),
-    );
+    // Take the pre-IO, pre-upgrade backup before installing the fence or
+    // running destructive table retirements so downgrade restoration can still
+    // run the older executable cleanly.
     let mut connection = sqlx::SqliteConnection::connect_with(
         &sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
     )
@@ -162,7 +150,8 @@ async fn real_old_binary_sqlite_write_rejection_preserves_every_table_and_backup
     assert!(!old.status.success());
     let error = String::from_utf8_lossy(&old.stderr);
     assert!(
-        error.contains("morphz_session_io_writer_version"),
+        error.contains("morphz_session_io_writer_version")
+            || error.contains("Unsupported Session IO storage version"),
         "{error}"
     );
     assert_eq!(snapshot, sqlite_snapshot(&mut connection).await);
@@ -171,7 +160,7 @@ async fn real_old_binary_sqlite_write_rejection_preserves_every_table_and_backup
     std::fs::write(
         &restore_config,
         format!(
-            "[storage]\nbackend='sqlite'\ncognitive_store='legacy'\n[storage.sqlite]\npath={}\n",
+            "[storage]\nbackend='sqlite'\ncognitive_store='context_db'\n[storage.sqlite]\npath={}\n",
             serde_json::to_string(backup.to_str().unwrap()).unwrap()
         ),
     )
@@ -219,9 +208,9 @@ async fn live_old_servers_lose_write_authority_at_explicit_cutover_on_both_backe
         let path = temp.path().join("live.db");
         let config = temp.path().join("live.toml");
         let storage = if postgres {
-            "[storage]\nbackend='postgres'\ncognitive_store='legacy'\n[storage.postgres]\nurl_env='FENCE_FIXTURE_DATABASE_URL'\n".to_string()
+            "[storage]\nbackend='postgres'\ncognitive_store='context_db'\n[storage.postgres]\nurl_env='FENCE_FIXTURE_DATABASE_URL'\n".to_string()
         } else {
-            format!("[storage]\nbackend='sqlite'\ncognitive_store='legacy'\n[storage.sqlite]\npath={}\n", serde_json::to_string(path.to_str().unwrap()).unwrap())
+            format!("[storage]\nbackend='sqlite'\ncognitive_store='context_db'\n[storage.sqlite]\npath={}\n", serde_json::to_string(path.to_str().unwrap()).unwrap())
         };
         std::fs::write(&config, storage).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -282,7 +271,6 @@ async fn live_old_servers_lose_write_authority_at_explicit_cutover_on_both_backe
                 &pg_url,
                 2,
                 std::sync::Arc::new(morphz::observability::Observability::default()),
-                CognitiveStoreBackend::Legacy,
                 true,
             )
             .await
@@ -293,7 +281,6 @@ async fn live_old_servers_lose_write_authority_at_explicit_cutover_on_both_backe
             let store = SqliteStore::new_for_runtime(
                 path.to_str().unwrap(),
                 &SqliteStorageConfig::default(),
-                CognitiveStoreBackend::Legacy,
                 true,
             )
             .await
@@ -372,23 +359,12 @@ async fn real_old_binary_postgres_write_rejection_preserves_every_table_and_back
     );
     let temp = tempfile::TempDir::new().unwrap();
     let config = temp.path().join("runtime.toml");
-    std::fs::write(&config, "[storage]\nbackend='postgres'\ncognitive_store='legacy'\n[storage.postgres]\nurl_env='FENCE_FIXTURE_DATABASE_URL'\n").unwrap();
-    let before = legacy(temp.path(), &config, Some(&url), "legacy").await;
+    std::fs::write(&config, "[storage]\nbackend='postgres'\ncognitive_store='context_db'\n[storage.postgres]\nurl_env='FENCE_FIXTURE_DATABASE_URL'\n").unwrap();
+    let before = legacy(temp.path(), &config, Some(&url), "context_db").await;
     assert!(
         before.status.success(),
         "{}",
         String::from_utf8_lossy(&before.stderr)
-    );
-    drop(
-        morphz::memory::postgres::PostgresStore::new_for_runtime(
-            &url,
-            2,
-            std::sync::Arc::new(morphz::observability::Observability::default()),
-            CognitiveStoreBackend::Legacy,
-            true,
-        )
-        .await
-        .unwrap(),
     );
     let tools = std::env::var("MORPHZ_SESSION_IO_POSTGRES_BIN_DIR").unwrap();
     let dump = tokio::process::Command::new(Path::new(&tools).join("pg_dump"))
@@ -408,7 +384,11 @@ async fn real_old_binary_postgres_write_rejection_preserves_every_table_and_back
     let old = legacy(temp.path(), &config, Some(&url), "context_db").await;
     assert!(!old.status.success());
     let error = String::from_utf8_lossy(&old.stderr);
-    assert!(error.contains("Incompatible Session IO writer"), "{error}");
+    assert!(
+        error.contains("Incompatible Session IO writer")
+            || error.contains("Unsupported Session IO storage version"),
+        "{error}"
+    );
     assert_eq!(snapshot, pg_snapshot(&mut connection).await);
     assert!(fence::postgres_status(&url).await.unwrap().installed);
     let restore_name = format!("{}_restore", parsed.path().trim_start_matches('/'));

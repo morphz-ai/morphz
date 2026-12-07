@@ -122,6 +122,19 @@ morphz update rollback
 
 回滚只恢复主程序二进制，不回滚数据库中的业务状态或外部副作用。如果新二进制已经完全无法执行，应直接运行安装器保留的上一个二进制或重新执行安装脚本，而不能依赖它自行回滚。独立的 `morphz-edge` 不随主程序更新。
 
+### 升级旧版认知存储
+
+启动新版前，先停止所有写入进程，做一份可恢复的数据库备份。SQLite 可使用备份 API 或 `VACUUM INTO`，PostgreSQL 可使用 `pg_dump`。回到旧版结算尚未处理的 Signal Outbox，再移除 `storage.cognitive_store = "legacy"`、`MORPHZ_COGNITIVE_STORE=legacy`，以及 `experimental.enabled` 或 `MORPHZ_EXPERIMENTAL_FEATURES` 中已退役的 `session-io` 条目；Session IO 已内置。
+
+如果旧库已经以 ContextDB 为准，直接启动新版。如果还在使用 `legacy`，从**与目标 Runtime 同版本、已校验 SHA-256 的发行压缩包**解出 `morphz-migrate-legacy-contextdb`（Windows 为 `.exe`）。常规安装器和更新器不会安装这个一次性工具。按数据库类型执行其中一条：
+
+```bash
+./morphz-migrate-legacy-contextdb --sqlite /path/to/morphz.db
+./morphz-migrate-legacy-contextdb --postgres-url-env MORPHZ_POSTGRES_URL
+```
+
+如果工具报旧记录缺失或不一致，保留备份并先修复旧库。迁移成功后会启用 v2 写入围栏。**要回退，必须停止新版，同时恢复升级前的数据库和与之配套的旧二进制。** 只回滚二进制打不开已迁移的库。
+
 ## 时间与问题报告
 
 提交问题时保留版本、完整错误、相关稳定标识和带时区的 RFC 3339 时间。物理事件序列表示持久化先后，不等于业务因果；不要只凭“哪个日志更晚”判断谁触发了谁。

@@ -122,6 +122,19 @@ morphz update rollback
 
 Rollback restores only the main binary. It does not roll back database state or external effects. If the new executable cannot run at all, invoke the retained previous binary directly or rerun the installer instead of relying on that executable to roll itself back. The standalone `morphz-edge` binary is not updated with the main program.
 
+### Upgrade a pre-ContextDB Runtime database
+
+Before starting the new Runtime, stop all writers and make a restorable SQLite backup (use the SQLite backup API or `VACUUM INTO`) or a PostgreSQL backup. Settle any remaining legacy Signal Outbox entries on the old version. Remove `storage.cognitive_store = "legacy"`, `MORPHZ_COGNITIVE_STORE=legacy`, and the retired `session-io` entry from `experimental.enabled` or `MORPHZ_EXPERIMENTAL_FEATURES`. Session IO is now built in.
+
+If ContextDB is already authoritative, start the new Runtime. If the legacy store is still authoritative, extract `morphz-migrate-legacy-contextdb` (`.exe` on Windows) from the **checksum-verified archive of the exact Runtime release** you are upgrading to. The normal installer and updater do not install this one-time tool. Run one of:
+
+```bash
+./morphz-migrate-legacy-contextdb --sqlite /path/to/morphz.db
+./morphz-migrate-legacy-contextdb --postgres-url-env MORPHZ_POSTGRES_URL
+```
+
+If conversion reports missing or mismatched legacy data, keep the backup and repair the old database before retrying. A successful cutover installs the v2 storage fence. **To go back afterwards, stop the new Runtime and restore the pre-upgrade database together with its matching old binary.** Binary-only rollback cannot reopen the migrated database.
+
 ## Time and issue reports
 
 Include the version, complete error, relevant stable identities, and RFC 3339 timestamps with explicit offsets in a report. Physical Event sequence records persistence order, not business causality. Do not infer causal origin solely from which log line appeared later.

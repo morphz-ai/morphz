@@ -159,6 +159,54 @@ fn legacy_table_mapping(source_table: &str) -> (&str, Option<&'static [&'static 
             "thread_custom_bindings",
             Some(&["thread_id", "entry_id", "revision", "ordinal"]),
         ),
+        "experimental_contextdb_contexts" => (
+            "contextdb_contexts",
+            Some(&[
+                "context_id",
+                "tenant_id",
+                "agent_id",
+                "revision",
+                "root_node_id",
+                "root_hash",
+                "schema_version",
+                "created_at",
+                "updated_at",
+            ]),
+        ),
+        "experimental_contextdb_runtime_heads" => (
+            "contextdb_runtime_heads",
+            Some(&[
+                "context_id",
+                "revision",
+                "state_hash",
+                "head_event_id",
+                "updated_at",
+            ]),
+        ),
+        "experimental_contextdb_nodes" => (
+            "contextdb_nodes",
+            Some(&[
+                "context_id",
+                "node_id",
+                "parent_id",
+                "order_key",
+                "owner_domain",
+                "node_revision",
+                "body_sexpr",
+                "content_hash",
+                "subtree_hash",
+            ]),
+        ),
+        "experimental_contextdb_receipts" => (
+            "contextdb_receipts",
+            Some(&[
+                "context_id",
+                "idempotency_key",
+                "request_hash",
+                "receipt_json",
+                "committed_at",
+            ]),
+        ),
         other => (other, None),
     }
 }
@@ -194,10 +242,18 @@ pub(super) enum LegacyMigratedTable {
     AgentRomCommandReceipts = 0,
     AgentRomHeads = 1,
     AgentRomVersions = 2,
-    SessionDiscussionRoots = 3,
-    SessionDiscussions = 4,
-    ThreadRomBindings = 5,
-    ThreadRomMounts = 6,
+    CognitiveStoreControl = 3,
+    ContextHeads = 4,
+    ExperimentalContextdbContexts = 5,
+    ExperimentalContextdbNodes = 6,
+    ExperimentalContextdbReceipts = 7,
+    ExperimentalContextdbRuntimeHeads = 8,
+    MindProjections = 9,
+    SessionDiscussionRoots = 10,
+    SessionDiscussions = 11,
+    SignalOutbox = 12,
+    ThreadRomBindings = 13,
+    ThreadRomMounts = 14,
 }
 
 impl LegacyMigratedTable {
@@ -206,8 +262,16 @@ impl LegacyMigratedTable {
             "agent_rom_command_receipts" => Some(Self::AgentRomCommandReceipts),
             "agent_rom_heads" => Some(Self::AgentRomHeads),
             "agent_rom_versions" => Some(Self::AgentRomVersions),
+            "cognitive_store_control" => Some(Self::CognitiveStoreControl),
+            "context_heads" => Some(Self::ContextHeads),
+            "experimental_contextdb_contexts" => Some(Self::ExperimentalContextdbContexts),
+            "experimental_contextdb_nodes" => Some(Self::ExperimentalContextdbNodes),
+            "experimental_contextdb_receipts" => Some(Self::ExperimentalContextdbReceipts),
+            "experimental_contextdb_runtime_heads" => Some(Self::ExperimentalContextdbRuntimeHeads),
+            "mind_projections" => Some(Self::MindProjections),
             "session_discussion_roots" => Some(Self::SessionDiscussionRoots),
             "session_discussions" => Some(Self::SessionDiscussions),
+            "signal_outbox" => Some(Self::SignalOutbox),
             "thread_rom_bindings" => Some(Self::ThreadRomBindings),
             "thread_rom_mounts" => Some(Self::ThreadRomMounts),
             _ => None,
@@ -219,11 +283,90 @@ impl LegacyMigratedTable {
             Self::AgentRomCommandReceipts => "agent_rom_command_receipts",
             Self::AgentRomHeads => "agent_rom_heads",
             Self::AgentRomVersions => "agent_rom_versions",
+            Self::CognitiveStoreControl => "cognitive_store_control",
+            Self::ContextHeads => "context_heads",
+            Self::ExperimentalContextdbContexts => "experimental_contextdb_contexts",
+            Self::ExperimentalContextdbNodes => "experimental_contextdb_nodes",
+            Self::ExperimentalContextdbReceipts => "experimental_contextdb_receipts",
+            Self::ExperimentalContextdbRuntimeHeads => "experimental_contextdb_runtime_heads",
+            Self::MindProjections => "mind_projections",
             Self::SessionDiscussionRoots => "session_discussion_roots",
             Self::SessionDiscussions => "session_discussions",
+            Self::SignalOutbox => "signal_outbox",
             Self::ThreadRomBindings => "thread_rom_bindings",
             Self::ThreadRomMounts => "thread_rom_mounts",
         }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Batch2LegacyImportState {
+    pub staging_created: bool,
+    pub saw_retired_tables: bool,
+    pub canonical_rows: [usize; 4],
+    pub experimental_rows: [usize; 4],
+    pub exact_overlap_rows: [usize; 4],
+}
+
+impl Batch2LegacyImportState {
+    fn saw_experimental_contextdb(&self) -> bool {
+        self.experimental_rows.iter().any(|&count| count > 0)
+    }
+}
+
+fn contextdb_table_index(table_name: &str) -> Option<(usize, bool)> {
+    match table_name {
+        "contextdb_contexts" => Some((0, false)),
+        "contextdb_runtime_heads" => Some((1, false)),
+        "contextdb_nodes" => Some((2, false)),
+        "contextdb_receipts" => Some((3, false)),
+        "experimental_contextdb_contexts" => Some((0, true)),
+        "experimental_contextdb_runtime_heads" => Some((1, true)),
+        "experimental_contextdb_nodes" => Some((2, true)),
+        "experimental_contextdb_receipts" => Some((3, true)),
+        _ => None,
+    }
+}
+
+fn batch2_retired_staging_spec(
+    table_name: &str,
+) -> Option<(&'static str, &'static [&'static str])> {
+    match table_name {
+        "cognitive_store_control" => Some((
+            "batch2_legacy_cognitive_store_control",
+            &["singleton", "active_store", "updated_at"],
+        )),
+        "signal_outbox" => Some((
+            "batch2_legacy_signal_outbox",
+            &[
+                "event_id",
+                "status",
+                "signal_id",
+                "created_at",
+                "resolved_at",
+            ],
+        )),
+        "mind_projections" => Some((
+            "batch2_legacy_mind_projections",
+            &[
+                "context_id",
+                "revision",
+                "state_json",
+                "state_hash",
+                "updated_at",
+            ],
+        )),
+        "context_heads" => Some((
+            "batch2_legacy_context_heads",
+            &[
+                "context_id",
+                "revision",
+                "projection_hash",
+                "head_event_id",
+                "updated_at",
+            ],
+        )),
+        _ => None,
     }
 }
 
@@ -308,7 +451,7 @@ impl Replica {
             max_connections: 1,
             ..Default::default()
         };
-        let store = Arc::new(SqliteStore::new_with_context_db(":memory:", &config).await?);
+        let store = Arc::new(SqliteStore::new_with_config(":memory:", &config).await?);
         let pool = store.computation_pool();
         let mut tables = Vec::new();
         for row in sqlx::query("PRAGMA main.table_list")
@@ -522,18 +665,63 @@ impl Replica {
         Ok(())
     }
 
-    /// Explicit cross-version snapshot import for legacy pre-Session-Lane and
-    /// pre-Custom-table-rename snapshots (`session_discussions*`, `agent_rom_*`,
-    /// `thread_rom_*`). Columns are mapped explicitly by legacy column name into
-    /// the current Replica column order so column reordering can never shift
-    /// fields. Any unrecognized table or column-count mismatch fails cleanly with
-    /// a schema mismatch error without mutating the remote authority.
+    /// Explicit cross-version snapshot import for legacy pre-Session-Lane,
+    /// pre-Custom-table-rename, and pre-Batch-2 ContextDB snapshots
+    /// (`session_discussions*`, `agent_rom_*`, `thread_rom_*`,
+    /// `experimental_contextdb_*`, and retired `signal_outbox` /
+    /// `mind_projections` / `context_heads` / `cognitive_store_control`).
+    /// Columns are mapped explicitly by legacy column name into the current
+    /// Replica column order so column reordering can never shift fields.
+    /// Any unrecognized table or column-count mismatch fails cleanly with a
+    /// schema mismatch error without mutating the remote authority.
     pub async fn import_legacy_records(
         &self,
         records: &[Change],
         tombstone_plan: &mut LegacyTombstonePlan,
+        batch2_state: &mut Batch2LegacyImportState,
     ) -> Result<(), StoreError> {
         for record in records {
+            if let Some((staging_table, cols)) = batch2_retired_staging_spec(record.table.as_str())
+            {
+                let values = record
+                    .values
+                    .as_ref()
+                    .ok_or("remote RuntimeStore schema mismatch; explicit migration required")?;
+                if values.len() != cols.len() {
+                    return Err(
+                        "remote RuntimeStore schema mismatch; explicit migration required".into(),
+                    );
+                }
+                if !batch2_state.staging_created {
+                    self.create_batch2_retired_staging_tables().await?;
+                    batch2_state.staging_created = true;
+                }
+                let rowid = record.key.parse::<i64>().map_err(|_| -> StoreError {
+                    "remote RuntimeStore schema mismatch; explicit migration required".into()
+                })?;
+                let col_list = cols.iter().map(|c| ident(c)).collect::<Vec<_>>().join(",");
+                let placeholders = vec!["?"; values.len() + 1].join(",");
+                let stmt = format!(
+                    "INSERT INTO temp.{} (_rowid_, {col_list}) VALUES ({placeholders})",
+                    ident(staging_table)
+                );
+                let mut query = sqlx::query(&stmt).bind(rowid);
+                for value in values {
+                    query = bind_value(query, value)?;
+                }
+                query
+                    .execute(self.pool())
+                    .await
+                    .map_err(|_| -> StoreError {
+                        "remote RuntimeStore schema mismatch; explicit migration required".into()
+                    })?;
+                batch2_state.saw_retired_tables = true;
+                let legacy_table = LegacyMigratedTable::from_name(record.table.as_str())
+                    .ok_or("remote RuntimeStore schema mismatch; explicit migration required")?;
+                tombstone_plan.record_legacy_key(legacy_table, record.key.as_str(), rowid);
+                continue;
+            }
+
             let (target_table, legacy_columns) = legacy_table_mapping(record.table.as_str());
             let values = record
                 .values
@@ -568,11 +756,57 @@ impl Replica {
             } else {
                 record.clone()
             };
-            self.import_record_into(target_table, &mapped_record, true)
-                .await
-                .map_err(|_| -> StoreError {
-                    "remote RuntimeStore schema mismatch; explicit migration required".into()
-                })?;
+
+            let mut replace_existing = true;
+            let mut skip_insert = false;
+            if let Some((idx, is_experimental)) = contextdb_table_index(record.table.as_str()) {
+                let opposite_rows = if is_experimental {
+                    batch2_state.experimental_rows[idx] += 1;
+                    batch2_state.canonical_rows[idx]
+                } else {
+                    batch2_state.canonical_rows[idx] += 1;
+                    batch2_state.experimental_rows[idx]
+                };
+                if opposite_rows > 0 {
+                    let table = self.tables.iter().find(|t| t.name == target_table).ok_or(
+                        "remote RuntimeStore schema mismatch; explicit migration required",
+                    )?;
+                    let rowid = record.key.parse::<i64>().map_err(|_| -> StoreError {
+                        "remote RuntimeStore schema mismatch; explicit migration required".into()
+                    })?;
+                    let existing_json: Option<String> = sqlx::query_scalar(&format!(
+                        "SELECT {} FROM {} WHERE _rowid_ = ?",
+                        values_expression(table, ""),
+                        ident(&table.name)
+                    ))
+                    .bind(rowid)
+                    .fetch_optional(self.pool())
+                    .await?;
+                    if let Some(json) = existing_json {
+                        let existing_values: Vec<Vec<String>> = serde_json::from_str(&json)?;
+                        if Some(&existing_values) == mapped_record.values.as_ref() {
+                            batch2_state.exact_overlap_rows[idx] += 1;
+                            skip_insert = true;
+                        } else {
+                            return Err(
+                                "remote RuntimeStore schema mismatch; conflicting experimental_contextdb_* and contextdb_* rows"
+                                    .into(),
+                            );
+                        }
+                    }
+                    replace_existing = false;
+                } else if is_experimental {
+                    replace_existing = false;
+                }
+            }
+
+            if !skip_insert {
+                self.import_record_into(target_table, &mapped_record, replace_existing)
+                    .await
+                    .map_err(|_| -> StoreError {
+                        "remote RuntimeStore schema mismatch; explicit migration required".into()
+                    })?;
+            }
             if let Some(legacy_table) = LegacyMigratedTable::from_name(record.table.as_str()) {
                 let rowid = record.key.parse::<i64>().map_err(|_| -> StoreError {
                     "remote RuntimeStore schema mismatch; explicit migration required".into()
@@ -583,12 +817,152 @@ impl Replica {
         Ok(())
     }
 
-    /// Exports rows from a single table in bounded keyset batches (`_rowid_ > after_rowid`),
-    /// enforcing both row and provable serialized JSON byte budgets before materializing bodies.
+    async fn create_batch2_retired_staging_tables(&self) -> Result<(), StoreError> {
+        for ddl in [
+            "CREATE TEMP TABLE IF NOT EXISTS batch2_legacy_cognitive_store_control (
+                singleton INTEGER PRIMARY KEY,
+                active_store TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )",
+            "CREATE TEMP TABLE IF NOT EXISTS batch2_legacy_signal_outbox (
+                event_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                signal_id TEXT,
+                created_at TEXT NOT NULL,
+                resolved_at TEXT
+            )",
+            "CREATE TEMP TABLE IF NOT EXISTS batch2_legacy_mind_projections (
+                context_id TEXT PRIMARY KEY,
+                revision INTEGER NOT NULL,
+                state_json TEXT NOT NULL,
+                state_hash TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )",
+            "CREATE TEMP TABLE IF NOT EXISTS batch2_legacy_context_heads (
+                context_id TEXT PRIMARY KEY,
+                revision INTEGER NOT NULL,
+                projection_hash TEXT NOT NULL,
+                head_event_id TEXT,
+                updated_at TEXT NOT NULL
+            )",
+        ] {
+            sqlx::query(ddl).execute(self.pool()).await?;
+        }
+        Ok(())
+    }
+
+    async fn drop_batch2_retired_staging_tables(&self) {
+        for table in [
+            "batch2_legacy_cognitive_store_control",
+            "batch2_legacy_signal_outbox",
+            "batch2_legacy_mind_projections",
+            "batch2_legacy_context_heads",
+        ] {
+            let _ = sqlx::query(&format!("DROP TABLE IF EXISTS temp.{}", ident(table)))
+                .execute(self.pool())
+                .await;
+        }
+    }
+
+    pub(super) async fn finalize_batch2_legacy_import(
+        &self,
+        has_batch2: bool,
+        batch2_state: &Batch2LegacyImportState,
+    ) -> Result<(), StoreError> {
+        let result = self
+            .validate_batch2_legacy_import_inner(has_batch2, batch2_state)
+            .await;
+        if batch2_state.staging_created {
+            self.drop_batch2_retired_staging_tables().await;
+        }
+        result
+    }
+
+    async fn validate_batch2_legacy_import_inner(
+        &self,
+        has_batch2: bool,
+        batch2_state: &Batch2LegacyImportState,
+    ) -> Result<(), StoreError> {
+        if has_batch2 {
+            if batch2_state.saw_experimental_contextdb() || batch2_state.saw_retired_tables {
+                return Err(
+                    "remote RuntimeStore schema mismatch; snapshot marks Batch 2 complete but still contains legacy ContextDB or retired rows"
+                        .into(),
+                );
+            }
+            return Ok(());
+        }
+
+        for idx in 0..4 {
+            if batch2_state.experimental_rows[idx] > 0
+                && batch2_state.canonical_rows[idx] > 0
+                && batch2_state.exact_overlap_rows[idx] != batch2_state.canonical_rows[idx]
+                && batch2_state.exact_overlap_rows[idx] != batch2_state.experimental_rows[idx]
+            {
+                return Err(
+                    "remote RuntimeStore schema mismatch; snapshot contains conflicting experimental_contextdb_* and contextdb_* rows"
+                        .into(),
+                );
+            }
+        }
+
+        if batch2_state.staging_created {
+            let mut tx = self.pool().begin().await?;
+            let active_store = sqlx::query_scalar::<_, String>(
+                "SELECT active_store FROM temp.batch2_legacy_cognitive_store_control WHERE singleton = 1",
+            )
+            .fetch_optional(&mut *tx)
+            .await?;
+            match active_store.as_deref() {
+                None | Some("context_db") => {}
+                Some("legacy") => {
+                    return Err(
+                        "remote cognitive_store_control selects retired 'legacy' store; migrate to ContextDB before restoring"
+                            .into(),
+                    );
+                }
+                Some(other) => {
+                    return Err(format!(
+                        "remote cognitive_store_control selects unsupported store '{other}'; migrate before restoring"
+                    )
+                    .into());
+                }
+            }
+
+            let has_unresolved: bool = sqlx::query_scalar::<_, i64>(
+                "SELECT EXISTS(SELECT 1 FROM temp.batch2_legacy_signal_outbox WHERE status IS NULL OR status NOT IN ('materialized', 'discarded'))",
+            )
+            .fetch_one(&mut *tx)
+            .await?
+                != 0;
+            if has_unresolved {
+                return Err(
+                    "remote signal_outbox still contains pending or unresolved rows; materialize or repair legacy signals before restoring"
+                        .into(),
+                );
+            }
+
+            crate::memory::sqlite::validate_sqlite_batch2_legacy_equivalence(
+                &mut tx,
+                Some("contextdb_"),
+                Some("temp.batch2_legacy_mind_projections"),
+                Some("temp.batch2_legacy_context_heads"),
+            )
+            .await?;
+            tx.commit().await?;
+        }
+
+        Ok(())
+    }
+
+    /// Exports rows from a single table in bounded keyset batches (`_rowid_ > after_rowid`,
+    /// or from the smallest `_rowid_` including `i64::MIN`, negative keys, and `0` when
+    /// `after_rowid` is `None`), enforcing both row and provable serialized JSON byte budgets
+    /// before materializing bodies.
     pub async fn export_table_batch(
         &self,
         table_name: &str,
-        after_rowid: i64,
+        after_rowid: Option<i64>,
         max_rows: i64,
         max_bytes: usize,
     ) -> Result<(Vec<Change>, Option<i64>), StoreError> {
@@ -597,18 +971,38 @@ impl Replica {
             .iter()
             .find(|table| table.name == table_name)
             .ok_or("unknown replica table for bounded export")?;
+        if after_rowid == Some(i64::MAX) {
+            #[cfg(test)]
+            {
+                self.last_export_materialized_rows
+                    .store(0, std::sync::atomic::Ordering::SeqCst);
+                self.last_export_materialized_bytes
+                    .store(0, std::sync::atomic::Ordering::SeqCst);
+            }
+            return Ok((Vec::new(), None));
+        }
         let mut cutoff_rowid: Option<i64> = None;
         let mut est_bytes: usize = 0;
         {
-            let size_sql = format!(
-                "SELECT _rowid_, {} FROM {} WHERE _rowid_ > ? ORDER BY _rowid_ ASC LIMIT ?",
-                serialized_row_bytes_upper_bound_expression(table),
-                ident(&table.name),
-            );
-            let mut size_stream = sqlx::query_as::<_, (i64, i64)>(&size_sql)
-                .bind(after_rowid)
-                .bind(max_rows)
-                .fetch(self.pool());
+            let expr = serialized_row_bytes_upper_bound_expression(table);
+            let tname = ident(&table.name);
+            let size_sql = if after_rowid.is_some() {
+                format!(
+                    "SELECT _rowid_, {expr} FROM {tname} WHERE _rowid_ > ? ORDER BY _rowid_ ASC LIMIT ?"
+                )
+            } else {
+                format!("SELECT _rowid_, {expr} FROM {tname} ORDER BY _rowid_ ASC LIMIT ?")
+            };
+            let mut size_stream = if let Some(after) = after_rowid {
+                sqlx::query_as::<_, (i64, i64)>(&size_sql)
+                    .bind(after)
+                    .bind(max_rows)
+                    .fetch(self.pool())
+            } else {
+                sqlx::query_as::<_, (i64, i64)>(&size_sql)
+                    .bind(max_rows)
+                    .fetch(self.pool())
+            };
             while let Some((rowid, row_est)) = size_stream.try_next().await? {
                 let row_bytes = usize::try_from(row_est.max(1)).unwrap_or(usize::MAX);
                 if cutoff_rowid.is_none()
@@ -635,15 +1029,24 @@ impl Replica {
             }
             return Ok((Vec::new(), None));
         };
-        let rows: Vec<(i64, String)> = sqlx::query_as(&format!(
-            "SELECT _rowid_, {} FROM {} WHERE _rowid_ > ? AND _rowid_ <= ? ORDER BY _rowid_ ASC",
-            values_expression(table, ""),
-            ident(&table.name),
-        ))
-        .bind(after_rowid)
-        .bind(cutoff_rowid)
-        .fetch_all(self.pool())
-        .await?;
+        let vals = values_expression(table, "");
+        let tname = ident(&table.name);
+        let rows: Vec<(i64, String)> = if let Some(after) = after_rowid {
+            sqlx::query_as(&format!(
+                "SELECT _rowid_, {vals} FROM {tname} WHERE _rowid_ > ? AND _rowid_ <= ? ORDER BY _rowid_ ASC"
+            ))
+            .bind(after)
+            .bind(cutoff_rowid)
+            .fetch_all(self.pool())
+            .await?
+        } else {
+            sqlx::query_as(&format!(
+                "SELECT _rowid_, {vals} FROM {tname} WHERE _rowid_ <= ? ORDER BY _rowid_ ASC"
+            ))
+            .bind(cutoff_rowid)
+            .fetch_all(self.pool())
+            .await?
+        };
         #[cfg(test)]
         {
             let mat_bytes: usize = rows.iter().map(|(_, json)| json.len() + 8).sum();
@@ -924,7 +1327,7 @@ mod tests {
         assert!(source
             .tables
             .iter()
-            .any(|table| table.name.starts_with("experimental_contextdb_")));
+            .any(|table| table.name.starts_with("contextdb_")));
         let destination = Replica::create().await.unwrap();
         assert_eq!(source.schema, destination.schema);
         destination.clear_seed().await.unwrap();

@@ -65,9 +65,9 @@ pub fn context_state_commitment(state: &MindState) -> Result<ContextStateCommitm
 
 /// Typed authoritative Context state returned to the Runtime.
 ///
-/// This is the native read model. Unlike the legacy `MindProjectionRecord`,
-/// it does not serialize the state through an opaque JSON value between the
-/// Store and Context engine.
+/// This is the native read model; it returns the typed Mind state directly
+/// without passing an opaque JSON projection between the Store and Context
+/// engine.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ContextStateRecord {
     pub context_id: String,
@@ -98,6 +98,21 @@ pub struct ContextStateHead {
 pub enum ContextStateCommit {
     Committed { head: ContextStateHead },
     Conflict { current_revision: Option<u64> },
+}
+
+pub(crate) fn ensure_context_head_matches_state(
+    head: Option<&ContextStateHead>,
+    state: Option<&ContextStateRecord>,
+) -> Result<(), String> {
+    if let (Some(head), Some(state)) = (head, state) {
+        if state.revision != head.revision || state.state_hash != head.state_hash {
+            return Err(format!(
+                "Context '{}' head (rev={}, hash={}) diverges from decoded AST state (rev={}, hash={})",
+                head.context_id, head.revision, head.state_hash, state.revision, state.state_hash
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Stable logical identity for a relation value.

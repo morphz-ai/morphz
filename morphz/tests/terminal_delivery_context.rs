@@ -1,12 +1,12 @@
 //! Real storage and Context Encoding coverage; no model calls or work replay.
 use morphz::config::OrchestratorConfig;
+use morphz::context_store::context_state_commitment;
 use morphz::event::{Event, TYPE_AGENT_CALL, TYPE_USER_MESSAGE};
 use morphz::memory::{postgres::PostgresStore, sqlite::SqliteStore};
 use morphz::memory::{
-    MindProjectionStore, NewAgent, NewCognitiveContext, NewMindProjection, NewSession,
-    RuntimeStore, SessionMountKind,
+    ContextStore, NewAgent, NewCognitiveContext, NewSession, RuntimeStore, SessionMountKind,
 };
-use morphz::orchestrator::context::{ContextEngine, ContextViewManifest};
+use morphz::orchestrator::context::{ContextEngine, ContextViewManifest, MindState};
 use serde_json::json;
 use std::{collections::HashSet, sync::Arc};
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -151,15 +151,20 @@ async fn sqlite_terminal_delivery_backfill_and_encoding() -> Result<(), Error> {
     )
     .execute(&pool)
     .await?;
+    let retired_state = MindState {
+        retired: HashSet::from(["retired-state".to_string()])
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    };
     store
-        .initialize_mind_projection(NewMindProjection {
-            context_id: "delivery-context".into(),
-            revision: 0,
-            state: json!({"version":0,"frames":[],"retired":["retired-state"]}),
-            state_hash: "fixture".into(),
-            head_event_id: None,
-            recall_documents: vec![],
-        })
+        .initialize_context_state(
+            "delivery-context",
+            &retired_state,
+            &context_state_commitment(&retired_state)?,
+            None,
+            &[],
+        )
         .await?;
     sqlx::query("DELETE FROM schema_migrations WHERE version=?")
         .bind(MIGRATION)
@@ -194,15 +199,20 @@ async fn postgres_terminal_delivery_backfill_and_encoding() -> Result<(), Error>
     )
     .execute(store.pool())
     .await?;
+    let retired_state = MindState {
+        retired: HashSet::from(["retired-state".to_string()])
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    };
     store
-        .initialize_mind_projection(NewMindProjection {
-            context_id: "delivery-context".into(),
-            revision: 0,
-            state: json!({"version":0,"frames":[],"retired":["retired-state"]}),
-            state_hash: "fixture".into(),
-            head_event_id: None,
-            recall_documents: vec![],
-        })
+        .initialize_context_state(
+            "delivery-context",
+            &retired_state,
+            &context_state_commitment(&retired_state)?,
+            None,
+            &[],
+        )
         .await?;
     sqlx::query("DELETE FROM schema_migrations WHERE version=$1")
         .bind(MIGRATION)

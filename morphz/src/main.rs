@@ -110,7 +110,18 @@ async fn main() -> Result<(), AppError> {
         .unwrap_or_else(|error| error.exit());
 
     if invocation.command_path() == ["version"] {
-        println!("morphz {}", morphz::build_info::VERSION);
+        if option_value(&invocation, "format") == Some("json") {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "version": morphz::build_info::VERSION,
+                    "git_commit": morphz::build_info::GIT_COMMIT,
+                    "cognitive_store_contract": morphz::build_info::COGNITIVE_STORE_CONTRACT,
+                })
+            );
+        } else {
+            println!("morphz {}", morphz::build_info::VERSION);
+        }
         return Ok(());
     }
     if invocation.command_path() == ["completion"] {
@@ -277,9 +288,6 @@ async fn main() -> Result<(), AppError> {
         .filter(|path| !path.trim().is_empty());
     if let Some(path) = explicit_sqlite_path.as_ref() {
         app_config.storage.sqlite.path.clone_from(path);
-    }
-    if dispatch_storage_command(&invocation, &app_config).await? {
-        return Ok(());
     }
     if dispatch_experiment_command(&invocation, &app_config)? {
         return Ok(());
@@ -1043,76 +1051,6 @@ fn dispatch_experiment_command(
                 status.name, status.compiled, status.enabled, status.available, status.summary
             );
         }
-    }
-    Ok(true)
-}
-
-async fn dispatch_storage_command(
-    invocation: &Invocation,
-    app_config: &config::AppConfig,
-) -> Result<bool, AppError> {
-    if invocation.command_path() != ["storage", "migrate-cognitive-store"] {
-        return Ok(false);
-    }
-    let selected = config::CognitiveStoreBackend::parse(
-        option_value(invocation, "to")
-            .ok_or("morphz storage migrate-cognitive-store requires --to")?,
-    )?;
-    #[cfg(feature = "context-db")]
-    let (previous, synchronized) = match app_config.storage.backend {
-        config::StorageBackend::Sqlite => {
-            let report = morphz::memory::sqlite::SqliteStore::migrate_cognitive_store(
-                &app_config.storage.sqlite.path,
-                &app_config.storage.sqlite,
-                selected,
-            )
-            .await?;
-            (report.previous, report.synchronized)
-        }
-        config::StorageBackend::Postgres => {
-            let url_env = app_config.storage.postgres.url_env.trim();
-            if url_env.is_empty() {
-                return Err("storage.postgres.url_env must not be empty".into());
-            }
-            let database_url = std::env::var(url_env).map_err(|_| {
-                format!(
-                    "PostgreSQL Storage was selected, but environment variable '{url_env}' does not exist or is not valid Unicode"
-                )
-            })?;
-            let report = morphz::memory::postgres::PostgresStore::migrate_cognitive_store(
-                &database_url,
-                app_config.storage.postgres.max_connections,
-                selected,
-            )
-            .await?;
-            (report.previous, report.synchronized)
-        }
-    };
-    #[cfg(not(feature = "context-db"))]
-    let (previous, synchronized): (Option<config::CognitiveStoreBackend>, usize) = {
-        return Err(
-            "cognitive Store migration is unavailable because this binary has no ContextDB support"
-                .into(),
-        );
-    };
-    if json_output(invocation) {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "previous": previous.map(config::CognitiveStoreBackend::as_str),
-                "selected": selected.as_str(),
-                "synchronized": synchronized,
-            }))?
-        );
-    } else {
-        println!(
-            "Cognitive Store migration complete: previous={}, selected={}, synchronized={}",
-            previous
-                .map(config::CognitiveStoreBackend::as_str)
-                .unwrap_or("unmarked"),
-            selected.as_str(),
-            synchronized
-        );
     }
     Ok(true)
 }
@@ -5623,9 +5561,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    #[cfg(feature = "context-db")]
-    use super::dispatch_storage_command;
-
     fn default_resolved_config() -> ResolvedConfig {
         ResolvedConfig {
             config: AppConfig::default(),
@@ -6280,34 +6215,6 @@ mod tests {
         assert_eq!(participant.agent_id, "default-agent");
         assert_eq!(participant.context_id, "context-default");
         assert!(participant.session_id.is_empty());
-    }
-
-    #[cfg(feature = "context-db")]
-    #[tokio::test]
-    async fn explicit_cognitive_store_migration_runs_without_runtime_startup() {
-        let directory = tempfile::tempdir().unwrap();
-        let database_path = directory.path().join("legacy-migration.db");
-        let invocation = morphz_command_line_parser()
-            .parse([
-                "storage",
-                "migrate-cognitive-store",
-                "--to=context_db",
-                "--format=json",
-            ])
-            .unwrap();
-        let mut config = AppConfig::default();
-        apply_cli_config(&invocation, &mut config).unwrap();
-        config.storage.sqlite.path = database_path.to_string_lossy().into_owned();
-
-        assert!(dispatch_storage_command(&invocation, &config)
-            .await
-            .unwrap());
-        assert!(
-            dispatch_storage_command(&invocation, &config)
-                .await
-                .unwrap(),
-            "an explicit migration rerun must be idempotent"
-        );
     }
 
     #[tokio::test]

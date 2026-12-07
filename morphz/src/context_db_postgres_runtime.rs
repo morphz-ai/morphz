@@ -7,17 +7,17 @@
 use super::context_db::{AuthorityDomain, ContextDbError, ContextDbResult, ContextNodeRecord};
 use super::context_db_runtime::{
     apply_runtime_operations_to_basis, compile_runtime_operations, decode_context_state,
-    decode_projection, diff_nodes, expected_runtime_root_hash_from_commitment,
-    materialize_context_state_snapshot, materialize_runtime_snapshot, runtime_collection_spec,
-    runtime_node_id, validate_new_projection, validate_runtime_snapshot, ProjectionMeta,
-    RuntimeContextSnapshot, RuntimeMutationBasis, RuntimeStoragePatch, META_NODE_ID, ROOT_NODE_ID,
+    decode_retired_event_id, diff_nodes, expected_runtime_root_hash_from_commitment,
+    materialize_context_state_snapshot, runtime_collection_spec, runtime_node_id,
+    validate_runtime_snapshot, ProjectionMeta, RuntimeContextSnapshot, RuntimeMutationBasis,
+    RuntimeStoragePatch, FRAMES_NODE_ID, META_NODE_ID, RELATIONS_NODE_ID, RETIRED_NODE_ID,
+    RETIRING_NODE_ID, ROOT_NODE_ID,
 };
-use crate::context_ast::decode_context_head;
+use crate::context_ast::{decode_context_head, decode_context_value};
 use crate::context_store::{
-    ContextMutationPlan, ContextStateCommitment, ContextStateHead, ContextStateMutation,
-    ContextStateRecord,
+    ContextCollection, ContextMutationPlan, ContextNodeValue, ContextStateCommitment,
+    ContextStateHead, ContextStateMutation, ContextStateRecord,
 };
-use crate::memory::{MindProjectionHead, MindProjectionRecord, NewMindProjection};
 use chrono::{DateTime, SecondsFormat, Utc};
 use sqlx::postgres::PgRow;
 use sqlx::{Executor, PgPool, Postgres, QueryBuilder, Row};
@@ -47,14 +47,26 @@ impl PostgresContextDbRuntimeAdapter {
         Ok(adapter)
     }
 
+    pub(crate) fn from_pool_uninitialized(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
     async fn initialize(&self) -> ContextDbResult<()> {
         let mut transaction = self.pool.begin().await?;
+        Self::initialize_in_transaction(&mut transaction).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn initialize_in_transaction(
+        transaction: &mut sqlx::Transaction<'_, Postgres>,
+    ) -> ContextDbResult<()> {
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(POSTGRES_CONTEXTDB_SCHEMA_LOCK)
-            .execute(&mut *transaction)
+            .execute(&mut **transaction)
             .await?;
         sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS experimental_contextdb_contexts (
+            r#"CREATE TABLE IF NOT EXISTS contextdb_contexts (
                    context_id TEXT PRIMARY KEY
                      REFERENCES cognitive_contexts(id) ON DELETE CASCADE,
                    tenant_id TEXT NOT NULL,
@@ -67,16 +79,16 @@ impl PostgresContextDbRuntimeAdapter {
                    updated_at TEXT NOT NULL
                )"#,
         )
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
         // The Context row revision fences physical AST transactions. Agent
         // Mind revision is a distinct domain clock (and may start at any value
         // after migration), so keep its small authoritative head explicitly
         // instead of relying on an accidental numeric offset.
         sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS experimental_contextdb_runtime_heads (
+            r#"CREATE TABLE IF NOT EXISTS contextdb_runtime_heads (
                    context_id TEXT PRIMARY KEY
-                     REFERENCES experimental_contextdb_contexts(context_id)
+                     REFERENCES contextdb_contexts(context_id)
                      ON DELETE CASCADE,
                    revision BIGINT NOT NULL CHECK(revision >= 0),
                    state_hash TEXT NOT NULL,
@@ -84,12 +96,12 @@ impl PostgresContextDbRuntimeAdapter {
                    updated_at TEXT NOT NULL
                )"#,
         )
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
         sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS experimental_contextdb_nodes (
+            r#"CREATE TABLE IF NOT EXISTS contextdb_nodes (
                    context_id TEXT NOT NULL
-                     REFERENCES experimental_contextdb_contexts(context_id)
+                     REFERENCES contextdb_contexts(context_id)
                      ON DELETE CASCADE,
                    node_id TEXT NOT NULL,
                    parent_id TEXT,
@@ -102,32 +114,32 @@ impl PostgresContextDbRuntimeAdapter {
                    PRIMARY KEY(context_id, node_id)
                )"#,
         )
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
         sqlx::query(
-            r#"CREATE INDEX IF NOT EXISTS idx_experimental_contextdb_nodes_parent
-               ON experimental_contextdb_nodes(context_id, parent_id, order_key, node_id)"#,
+            r#"CREATE INDEX IF NOT EXISTS idx_contextdb_nodes_parent
+               ON contextdb_nodes(context_id, parent_id, order_key, node_id)"#,
         )
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
         let missing_heads = sqlx::query(
             r#"SELECT context_db.context_id, meta.body_sexpr
-               FROM experimental_contextdb_contexts context_db
-               JOIN experimental_contextdb_nodes meta
+               FROM contextdb_contexts context_db
+               JOIN contextdb_nodes meta
                  ON meta.context_id = context_db.context_id
                 AND meta.node_id = $1
-               LEFT JOIN experimental_contextdb_runtime_heads head
+               LEFT JOIN contextdb_runtime_heads head
                  ON head.context_id = context_db.context_id
                WHERE head.context_id IS NULL"#,
         )
         .bind(META_NODE_ID)
-        .fetch_all(&mut *transaction)
+        .fetch_all(&mut **transaction)
         .await?;
         for row in missing_heads {
             let context_id = row.get::<String, _>("context_id");
             let meta = decode_projection_meta(&row.get::<String, _>("body_sexpr"))?;
             persist_runtime_head(
-                &mut transaction,
+                transaction,
                 &context_id,
                 meta.revision,
                 &meta.state_hash,
@@ -139,9 +151,9 @@ impl PostgresContextDbRuntimeAdapter {
         // Bounded idempotency receipts contain transaction identity and a
         // digest only. They are neither Agent Trajectory nor replay history.
         sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS experimental_contextdb_receipts (
+            r#"CREATE TABLE IF NOT EXISTS contextdb_receipts (
                    context_id TEXT NOT NULL
-                     REFERENCES experimental_contextdb_contexts(context_id)
+                     REFERENCES contextdb_contexts(context_id)
                      ON DELETE CASCADE,
                    idempotency_key TEXT NOT NULL,
                    request_hash TEXT NOT NULL,
@@ -150,9 +162,8 @@ impl PostgresContextDbRuntimeAdapter {
                    PRIMARY KEY(context_id, idempotency_key)
                )"#,
         )
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
-        transaction.commit().await?;
         Ok(())
     }
 
@@ -166,7 +177,7 @@ impl PostgresContextDbRuntimeAdapter {
         updated_at: DateTime<Utc>,
     ) -> ContextDbResult<ContextStateRecord> {
         let existing = sqlx::query_scalar::<_, i64>(
-            r#"SELECT revision FROM experimental_contextdb_contexts
+            r#"SELECT revision FROM contextdb_contexts
                WHERE context_id = $1 FOR UPDATE"#,
         )
         .bind(context_id)
@@ -201,7 +212,7 @@ impl PostgresContextDbRuntimeAdapter {
         )?;
         let now = updated_at.to_rfc3339_opts(SecondsFormat::Nanos, true);
         sqlx::query(
-            r#"INSERT INTO experimental_contextdb_contexts
+            r#"INSERT INTO contextdb_contexts
                (context_id, tenant_id, agent_id, revision, root_node_id,
                 root_hash, schema_version, created_at, updated_at)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)"#,
@@ -235,110 +246,6 @@ impl PostgresContextDbRuntimeAdapter {
             state_hash: commitment.state_hash().to_string(),
             head_event_id: head_event_id.map(str::to_string),
             updated_at,
-        })
-    }
-
-    pub(crate) async fn install_projection_in_transaction(
-        &self,
-        transaction: &mut sqlx::Transaction<'_, Postgres>,
-        projection: &NewMindProjection,
-        updated_at: DateTime<Utc>,
-    ) -> ContextDbResult<MindProjectionRecord> {
-        let existing = sqlx::query_scalar::<_, i64>(
-            r#"SELECT revision FROM experimental_contextdb_contexts
-               WHERE context_id = $1 FOR UPDATE"#,
-        )
-        .bind(&projection.context_id)
-        .fetch_optional(&mut **transaction)
-        .await?;
-        if existing.is_some() {
-            return self
-                .load_projection_in_transaction(transaction, &projection.context_id)
-                .await?
-                .ok_or_else(|| {
-                    ContextDbError::Corrupt(format!(
-                        "Runtime Context '{}' exists without an authoritative Mind",
-                        projection.context_id
-                    ))
-                });
-        }
-
-        let ownership =
-            sqlx::query("SELECT agent_id FROM cognitive_contexts WHERE id = $1 FOR UPDATE")
-                .bind(&projection.context_id)
-                .fetch_optional(&mut **transaction)
-                .await?
-                .ok_or_else(|| {
-                    ContextDbError::NotFound(format!("Runtime Context '{}'", projection.context_id))
-                })?;
-        let agent_id = ownership.get::<String, _>("agent_id");
-        let snapshot =
-            materialize_runtime_snapshot(&projection.context_id, projection, updated_at)?;
-        let now = updated_at.to_rfc3339_opts(SecondsFormat::Nanos, true);
-        sqlx::query(
-            r#"INSERT INTO experimental_contextdb_contexts
-               (context_id, tenant_id, agent_id, revision, root_node_id,
-                root_hash, schema_version, created_at, updated_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)"#,
-        )
-        .bind(&projection.context_id)
-        .bind(&agent_id)
-        .bind(&agent_id)
-        .bind(i64::try_from(snapshot.revision).map_err(|_| {
-            ContextDbError::Invalid("Context revision exceeds PostgreSQL BIGINT".to_string())
-        })?)
-        .bind(&snapshot.root_node_id)
-        .bind(&snapshot.root_hash)
-        .bind(SCHEMA_VERSION)
-        .bind(&now)
-        .execute(&mut **transaction)
-        .await?;
-        insert_nodes(transaction, &projection.context_id, &snapshot.nodes).await?;
-        persist_runtime_head(
-            transaction,
-            &projection.context_id,
-            projection.revision,
-            &projection.state_hash,
-            projection.head_event_id.as_deref(),
-            updated_at,
-        )
-        .await?;
-        Ok(MindProjectionRecord {
-            context_id: projection.context_id.clone(),
-            revision: projection.revision,
-            state: projection.state.clone(),
-            state_hash: projection.state_hash.clone(),
-            head_event_id: projection.head_event_id.clone(),
-            updated_at,
-        })
-    }
-
-    pub(crate) async fn sync_projection_in_transaction(
-        &self,
-        transaction: &mut sqlx::Transaction<'_, Postgres>,
-        projection: &NewMindProjection,
-        updated_at: DateTime<Utc>,
-    ) -> ContextDbResult<MindProjectionRecord> {
-        let state = validate_new_projection(projection)?;
-        let commitment = crate::context_store::context_state_commitment(&state)
-            .map_err(ContextDbError::Invalid)?;
-        let committed = self
-            .sync_context_state_in_transaction(
-                transaction,
-                &projection.context_id,
-                &state,
-                &commitment,
-                projection.head_event_id.as_deref(),
-                updated_at,
-            )
-            .await?;
-        Ok(MindProjectionRecord {
-            context_id: committed.context_id,
-            revision: committed.revision,
-            state: serde_json::to_value(committed.state)?,
-            state_hash: committed.state_hash,
-            head_event_id: committed.head_event_id,
-            updated_at: committed.updated_at,
         })
     }
 
@@ -533,17 +440,6 @@ impl PostgresContextDbRuntimeAdapter {
         })
     }
 
-    pub(crate) async fn load_projection_in_transaction(
-        &self,
-        transaction: &mut sqlx::Transaction<'_, Postgres>,
-        context_id: &str,
-    ) -> ContextDbResult<Option<MindProjectionRecord>> {
-        self.load_runtime_snapshot_in_transaction(transaction, context_id)
-            .await?
-            .map(|snapshot| decode_projection(&snapshot))
-            .transpose()
-    }
-
     pub(crate) async fn load_context_state_in_transaction(
         &self,
         transaction: &mut sqlx::Transaction<'_, Postgres>,
@@ -559,16 +455,6 @@ impl PostgresContextDbRuntimeAdapter {
     /// The query observes Context metadata and every Node from the same MVCC
     /// statement snapshot, so a surrounding read-only transaction would add
     /// two network round trips without strengthening consistency.
-    pub(crate) async fn load_projection(
-        &self,
-        context_id: &str,
-    ) -> ContextDbResult<Option<MindProjectionRecord>> {
-        load_runtime_snapshot_consistent(&self.pool, context_id)
-            .await?
-            .map(|snapshot| decode_projection(&snapshot))
-            .transpose()
-    }
-
     pub(crate) async fn load_context_state(
         &self,
         context_id: &str,
@@ -579,17 +465,17 @@ impl PostgresContextDbRuntimeAdapter {
             .transpose()
     }
 
-    pub(crate) async fn load_projection_heads_in_transaction(
+    pub(crate) async fn load_context_state_heads_in_transaction(
         &self,
         transaction: &mut sqlx::Transaction<'_, Postgres>,
         context_ids: &[String],
-    ) -> ContextDbResult<Vec<MindProjectionHead>> {
+    ) -> ContextDbResult<Vec<ContextStateHead>> {
         if context_ids.is_empty() {
             return Ok(Vec::new());
         }
         let rows = sqlx::query(
-            r#"SELECT context_id, revision, updated_at
-               FROM experimental_contextdb_runtime_heads
+            r#"SELECT context_id, revision, state_hash, head_event_id, updated_at
+               FROM contextdb_runtime_heads
                WHERE context_id = ANY($1)"#,
         )
         .bind(context_ids)
@@ -598,12 +484,13 @@ impl PostgresContextDbRuntimeAdapter {
         let mut heads = rows
             .into_iter()
             .map(|row| {
-                let context_id = row.get::<String, _>("context_id");
-                Ok(MindProjectionHead {
-                    context_id,
+                Ok(ContextStateHead {
+                    context_id: row.get("context_id"),
                     revision: u64::try_from(row.get::<i64, _>("revision")).map_err(|_| {
-                        ContextDbError::Corrupt("invalid Runtime Mind revision".to_string())
+                        ContextDbError::Corrupt("invalid Runtime Context revision".to_string())
                     })?,
+                    state_hash: row.get("state_hash"),
+                    head_event_id: row.get("head_event_id"),
                     updated_at: DateTime::parse_from_rfc3339(&row.get::<String, _>("updated_at"))
                         .map_err(|error| ContextDbError::Corrupt(error.to_string()))?
                         .with_timezone(&Utc),
@@ -617,6 +504,300 @@ impl PostgresContextDbRuntimeAdapter {
                 .then_with(|| left.context_id.cmp(&right.context_id))
         });
         Ok(heads)
+    }
+
+    pub(crate) async fn load_context_ids_page_in_transaction(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Postgres>,
+        after_context_id: Option<&str>,
+        limit: usize,
+    ) -> ContextDbResult<Vec<String>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = i64::try_from(limit).map_err(|_| {
+            ContextDbError::Invalid("Context page limit exceeds PostgreSQL BIGINT".to_string())
+        })?;
+        let rows = if let Some(after_context_id) = after_context_id {
+            sqlx::query_scalar::<_, String>(
+                "SELECT context_id FROM contextdb_contexts WHERE context_id > $1 ORDER BY context_id ASC LIMIT $2",
+            )
+            .bind(after_context_id)
+            .bind(limit)
+            .fetch_all(&mut **transaction)
+            .await?
+        } else {
+            sqlx::query_scalar::<_, String>(
+                "SELECT context_id FROM contextdb_contexts ORDER BY context_id ASC LIMIT $1",
+            )
+            .bind(limit)
+            .fetch_all(&mut **transaction)
+            .await?
+        };
+        Ok(rows)
+    }
+
+    pub(crate) async fn load_retired_event_ids_page_for_context_in_transaction(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Postgres>,
+        context_id: &str,
+        after_cursor: Option<(i64, &str)>,
+        limit: usize,
+    ) -> ContextDbResult<Vec<(i64, String, String)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = i64::try_from(limit).map_err(|_| {
+            ContextDbError::Invalid(
+                "Retired event page limit exceeds PostgreSQL BIGINT".to_string(),
+            )
+        })?;
+        let rows = if let Some((after_order_key, after_node_id)) = after_cursor {
+            sqlx::query_as::<_, (i64, String, String)>(
+                r#"SELECT order_key, node_id, body_sexpr
+                   FROM contextdb_nodes
+                   WHERE context_id = $1 AND parent_id = $2
+                     AND (order_key, node_id) > ($3, $4)
+                   ORDER BY order_key ASC, node_id ASC
+                   LIMIT $5"#,
+            )
+            .bind(context_id)
+            .bind(RETIRED_NODE_ID)
+            .bind(after_order_key)
+            .bind(after_node_id)
+            .bind(limit)
+            .fetch_all(&mut **transaction)
+            .await?
+        } else {
+            sqlx::query_as::<_, (i64, String, String)>(
+                r#"SELECT order_key, node_id, body_sexpr
+                   FROM contextdb_nodes
+                   WHERE context_id = $1 AND parent_id = $2
+                   ORDER BY order_key ASC, node_id ASC
+                   LIMIT $3"#,
+            )
+            .bind(context_id)
+            .bind(RETIRED_NODE_ID)
+            .bind(limit)
+            .fetch_all(&mut **transaction)
+            .await?
+        };
+        rows.into_iter()
+            .map(|(order_key, node_id, body_sexpr)| {
+                Ok((order_key, node_id, decode_retired_event_id(&body_sexpr)?))
+            })
+            .collect()
+    }
+
+    pub(crate) async fn is_event_retired_in_transaction(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Postgres>,
+        context_id: &str,
+        event_id: &str,
+    ) -> ContextDbResult<bool> {
+        let node_id = runtime_node_id(ContextCollection::Retired, event_id)?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM contextdb_nodes WHERE context_id = $1 AND node_id = $2 AND parent_id = $3)",
+        )
+        .bind(context_id)
+        .bind(&node_id)
+        .bind(RETIRED_NODE_ID)
+        .fetch_one(&mut **transaction)
+        .await?;
+        Ok(exists)
+    }
+
+    pub(crate) async fn load_retiring_entry_in_transaction(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Postgres>,
+        context_id: &str,
+        frame_id: &str,
+    ) -> ContextDbResult<Option<crate::context_state::FrameRetirement>> {
+        let node_id = runtime_node_id(ContextCollection::Retiring, frame_id)?;
+        let body_sexpr: Option<String> = sqlx::query_scalar(
+            "SELECT body_sexpr FROM contextdb_nodes WHERE context_id = $1 AND node_id = $2 AND parent_id = $3",
+        )
+        .bind(context_id)
+        .bind(&node_id)
+        .bind(RETIRING_NODE_ID)
+        .fetch_optional(&mut **transaction)
+        .await?;
+        body_sexpr
+            .map(
+                |body| match decode_context_value(&body, ContextCollection::Retiring) {
+                    Ok(ContextNodeValue::Retiring(entry)) => Ok(entry),
+                    Ok(_) => Err(ContextDbError::Corrupt(
+                        "Retiring collection decoded another value".to_string(),
+                    )),
+                    Err(err) => Err(ContextDbError::Corrupt(err)),
+                },
+            )
+            .transpose()
+    }
+
+    async fn load_collection_nodes_byte_bounded_page_in_transaction(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Postgres>,
+        context_id: &str,
+        parent_id: &str,
+        after_cursor: Option<(i64, &str)>,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> ContextDbResult<Vec<(i64, String, String)>> {
+        if max_rows == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = i64::try_from(max_rows).map_err(|_| {
+            ContextDbError::Invalid("Collection page limit exceeds PostgreSQL BIGINT".to_string())
+        })?;
+        let sizes = if let Some((after_order_key, after_node_id)) = after_cursor {
+            sqlx::query_as::<_, (i64, String, i64)>(
+                r#"SELECT order_key, node_id, COALESCE(octet_length(body_sexpr), 0)::BIGINT
+                   FROM contextdb_nodes
+                   WHERE context_id = $1 AND parent_id = $2
+                     AND (order_key, node_id) > ($3, $4)
+                   ORDER BY order_key ASC, node_id ASC
+                   LIMIT $5"#,
+            )
+            .bind(context_id)
+            .bind(parent_id)
+            .bind(after_order_key)
+            .bind(after_node_id)
+            .bind(limit)
+            .fetch_all(&mut **transaction)
+            .await?
+        } else {
+            sqlx::query_as::<_, (i64, String, i64)>(
+                r#"SELECT order_key, node_id, COALESCE(octet_length(body_sexpr), 0)::BIGINT
+                   FROM contextdb_nodes
+                   WHERE context_id = $1 AND parent_id = $2
+                   ORDER BY order_key ASC, node_id ASC
+                   LIMIT $3"#,
+            )
+            .bind(context_id)
+            .bind(parent_id)
+            .bind(limit)
+            .fetch_all(&mut **transaction)
+            .await?
+        };
+        if sizes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut total_bytes: usize = 0;
+        let mut cutoff: Option<(i64, String)> = None;
+        for (order_key, node_id, byte_len) in sizes {
+            let entry_bytes = usize::try_from(byte_len.max(0)).unwrap_or(usize::MAX);
+            if entry_bytes > crate::context_db::MAX_TRANSACTION_BODY_BYTES {
+                return Err(ContextDbError::Precondition(format!(
+                    "Context '{context_id}' Node '{node_id}' exceeds the single-Node read budget"
+                )));
+            }
+            if cutoff.is_some() && total_bytes.saturating_add(entry_bytes) > max_bytes {
+                break;
+            }
+            total_bytes = total_bytes.saturating_add(entry_bytes);
+            cutoff = Some((order_key, node_id));
+        }
+        let (cut_order_key, cut_node_id) = cutoff.expect("non-empty sizes yields cutoff");
+        let rows = if let Some((after_order_key, after_node_id)) = after_cursor {
+            sqlx::query_as::<_, (i64, String, String)>(
+                r#"SELECT order_key, node_id, body_sexpr
+                   FROM contextdb_nodes
+                   WHERE context_id = $1 AND parent_id = $2
+                     AND (order_key, node_id) > ($3, $4)
+                     AND (order_key, node_id) <= ($5, $6)
+                   ORDER BY order_key ASC, node_id ASC"#,
+            )
+            .bind(context_id)
+            .bind(parent_id)
+            .bind(after_order_key)
+            .bind(after_node_id)
+            .bind(cut_order_key)
+            .bind(&cut_node_id)
+            .fetch_all(&mut **transaction)
+            .await?
+        } else {
+            sqlx::query_as::<_, (i64, String, String)>(
+                r#"SELECT order_key, node_id, body_sexpr
+                   FROM contextdb_nodes
+                   WHERE context_id = $1 AND parent_id = $2
+                     AND (order_key, node_id) <= ($3, $4)
+                   ORDER BY order_key ASC, node_id ASC"#,
+            )
+            .bind(context_id)
+            .bind(parent_id)
+            .bind(cut_order_key)
+            .bind(&cut_node_id)
+            .fetch_all(&mut **transaction)
+            .await?
+        };
+        Ok(rows)
+    }
+
+    pub(crate) async fn load_frame_nodes_byte_bounded_page_in_transaction(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Postgres>,
+        context_id: &str,
+        after_cursor: Option<(i64, &str)>,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> ContextDbResult<Vec<(i64, String, crate::orchestrator::context::ContextFrame)>> {
+        let rows = self
+            .load_collection_nodes_byte_bounded_page_in_transaction(
+                transaction,
+                context_id,
+                FRAMES_NODE_ID,
+                after_cursor,
+                max_rows,
+                max_bytes,
+            )
+            .await?;
+        rows.into_iter()
+            .map(|(order_key, node_id, body_sexpr)| {
+                let ContextNodeValue::Frame(frame) =
+                    decode_context_value(&body_sexpr, ContextCollection::Frame)
+                        .map_err(ContextDbError::Corrupt)?
+                else {
+                    return Err(ContextDbError::Corrupt(
+                        "Frame collection decoded another value".to_string(),
+                    ));
+                };
+                Ok((order_key, node_id, frame))
+            })
+            .collect()
+    }
+
+    pub(crate) async fn load_relations_byte_bounded_page_in_transaction(
+        &self,
+        transaction: &mut sqlx::Transaction<'_, Postgres>,
+        context_id: &str,
+        after_cursor: Option<(i64, &str)>,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> ContextDbResult<Vec<(i64, String, crate::orchestrator::context::ContextRelation)>> {
+        let rows = self
+            .load_collection_nodes_byte_bounded_page_in_transaction(
+                transaction,
+                context_id,
+                RELATIONS_NODE_ID,
+                after_cursor,
+                max_rows,
+                max_bytes,
+            )
+            .await?;
+        rows.into_iter()
+            .map(|(order_key, node_id, body_sexpr)| {
+                let ContextNodeValue::Relation(relation) =
+                    decode_context_value(&body_sexpr, ContextCollection::Relation)
+                        .map_err(ContextDbError::Corrupt)?
+                else {
+                    return Err(ContextDbError::Corrupt(
+                        "Relation collection decoded another value".to_string(),
+                    ));
+                };
+                Ok((order_key, node_id, relation))
+            })
+            .collect()
     }
 
     /// Decodes one statement-consistent ContextDB AST directly into the
@@ -657,7 +838,7 @@ impl PostgresContextDbRuntimeAdapter {
     ) -> ContextDbResult<LockedRuntimeBasis> {
         let context = sqlx::query(
             r#"SELECT revision, root_node_id, root_hash, schema_version
-               FROM experimental_contextdb_contexts
+               FROM contextdb_contexts
                WHERE context_id = $1 FOR UPDATE"#,
         )
         .bind(&plan.context_id)
@@ -730,7 +911,7 @@ impl PostgresContextDbRuntimeAdapter {
                       CASE WHEN node_id = ANY($5) OR parent_id = ANY($6)
                            THEN content_hash ELSE NULL END AS content_hash,
                       subtree_hash
-               FROM experimental_contextdb_nodes
+               FROM contextdb_nodes
                WHERE context_id = $1
                  AND (node_id = ANY($2)
                       OR parent_id = $3
@@ -829,7 +1010,7 @@ async fn load_runtime_snapshot(
     }
     let Some(context) = sqlx::query(
         r#"SELECT revision, root_node_id, root_hash, schema_version
-           FROM experimental_contextdb_contexts
+           FROM contextdb_contexts
            WHERE context_id = $1 FOR UPDATE"#,
     )
     .bind(context_id)
@@ -842,7 +1023,7 @@ async fn load_runtime_snapshot(
     let rows = sqlx::query(
         r#"SELECT node_id, parent_id, order_key, owner_domain, node_revision,
                   body_sexpr, content_hash, subtree_hash
-           FROM experimental_contextdb_nodes
+           FROM contextdb_nodes
            WHERE context_id = $1
            ORDER BY parent_id, order_key, node_id"#,
     )
@@ -879,19 +1060,49 @@ async fn load_runtime_snapshot_consistent<'e, E>(
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let rows = sqlx::query(
+    load_runtime_snapshot_consistent_from_tables(executor, None, "contextdb_", context_id).await
+}
+
+async fn load_runtime_snapshot_consistent_from_tables<'e, E>(
+    executor: E,
+    schema: Option<&str>,
+    table_prefix: &str,
+    context_id: &str,
+) -> ContextDbResult<Option<RuntimeContextSnapshot>>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let (contexts_table, nodes_table) = match table_prefix {
+        "contextdb_" => ("contextdb_contexts", "contextdb_nodes"),
+        "experimental_contextdb_" => (
+            "experimental_contextdb_contexts",
+            "experimental_contextdb_nodes",
+        ),
+        other => {
+            return Err(ContextDbError::Invalid(format!(
+                "unsupported ContextDB table prefix '{other}'"
+            )));
+        }
+    };
+    let qualify = |table: &str| match schema {
+        Some(schema) => format!("\"{}\".\"{}\"", schema.replace('"', "\"\""), table),
+        None => table.to_string(),
+    };
+    let rows = sqlx::query(&format!(
         r#"SELECT context.revision AS context_revision,
                   context.root_node_id, context.root_hash,
                   context.schema_version,
                   node.node_id, node.parent_id, node.order_key,
                   node.owner_domain, node.node_revision, node.body_sexpr,
                   node.content_hash, node.subtree_hash
-           FROM experimental_contextdb_contexts context
-           LEFT JOIN experimental_contextdb_nodes node
+           FROM {} context
+           LEFT JOIN {} node
              ON node.context_id = context.context_id
            WHERE context.context_id = $1
            ORDER BY node.parent_id, node.order_key, node.node_id"#,
-    )
+        qualify(contexts_table),
+        qualify(nodes_table),
+    ))
     .bind(context_id)
     .fetch_all(executor)
     .await?;
@@ -986,7 +1197,7 @@ async fn persist_runtime_head(
     updated_at: DateTime<Utc>,
 ) -> ContextDbResult<()> {
     sqlx::query(
-        r#"INSERT INTO experimental_contextdb_runtime_heads
+        r#"INSERT INTO contextdb_runtime_heads
            (context_id, revision, state_hash, head_event_id, updated_at)
            VALUES ($1, $2, $3, $4, $5)
            ON CONFLICT(context_id) DO UPDATE SET
@@ -1015,7 +1226,7 @@ async fn persist_patch(
 ) -> ContextDbResult<()> {
     if !patch.deleted_node_ids.is_empty() {
         let deleted = sqlx::query(
-            r#"DELETE FROM experimental_contextdb_nodes
+            r#"DELETE FROM contextdb_nodes
                WHERE context_id = $1 AND node_id = ANY($2)"#,
         )
         .bind(context_id)
@@ -1032,12 +1243,12 @@ async fn persist_patch(
     update_nodes(transaction, context_id, &patch.updated_nodes).await?;
     let changed = sqlx::query(
         r#"WITH changed_context AS (
-             UPDATE experimental_contextdb_contexts
+             UPDATE contextdb_contexts
                 SET revision = $1, root_hash = $2, updated_at = $3
               WHERE context_id = $4 AND revision = $5
               RETURNING context_id
            )
-           INSERT INTO experimental_contextdb_runtime_heads
+           INSERT INTO contextdb_runtime_heads
              (context_id, revision, state_hash, head_event_id, updated_at)
            SELECT context_id, $6, $7, $8, $3 FROM changed_context
            ON CONFLICT(context_id) DO UPDATE SET
@@ -1091,7 +1302,7 @@ async fn insert_nodes(
         .collect::<ContextDbResult<Vec<_>>>()?;
     for chunk in encoded.chunks(MAX_BULK_NODES) {
         let mut query = QueryBuilder::<Postgres>::new(
-            r#"INSERT INTO experimental_contextdb_nodes
+            r#"INSERT INTO contextdb_nodes
                (context_id, node_id, parent_id, order_key, owner_domain,
                 node_revision, body_sexpr, content_hash, subtree_hash) "#,
         );
@@ -1137,7 +1348,7 @@ async fn update_nodes(
         .collect::<ContextDbResult<Vec<_>>>()?;
     for chunk in encoded.chunks(MAX_BULK_NODES) {
         let mut query = QueryBuilder::<Postgres>::new(
-            r#"UPDATE experimental_contextdb_nodes AS target
+            r#"UPDATE contextdb_nodes AS target
                SET parent_id = patch.parent_id,
                    order_key = patch.order_key,
                    owner_domain = patch.owner_domain,

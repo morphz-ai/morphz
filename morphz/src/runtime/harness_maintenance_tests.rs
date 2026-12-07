@@ -134,7 +134,6 @@ async fn critical_maintenance_resumes_the_exact_finite_harness_entry_once() {
         SqliteStore::new_for_runtime(
             database.path().to_str().unwrap(),
             &config.storage.sqlite,
-            config.storage.cognitive_store,
             true,
         )
         .await

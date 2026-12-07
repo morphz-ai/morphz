@@ -89,24 +89,45 @@ pub(crate) fn recall_term_keys<'a>(terms: impl IntoIterator<Item = &'a str>) -> 
 /// removes the largest exact suffix/prefix overlap rather than indexing the
 /// repeated terms twice. New writes never call this function.
 pub(crate) fn merge_legacy_recall_chunks(chunks: &[String]) -> String {
-    let mut merged = Vec::<String>::new();
+    let mut merged = LegacyRecallText::default();
     for chunk in chunks {
-        let terms = chunk
-            .split_whitespace()
-            .filter(|term| !term.is_empty())
-            .collect::<Vec<_>>();
-        let overlap = (0..=merged.len().min(terms.len()).min(32))
+        merged.push(chunk);
+    }
+    merged.finish()
+}
+
+#[derive(Default)]
+pub(super) struct LegacyRecallText(String);
+
+impl LegacyRecallText {
+    pub(super) fn push(&mut self, chunk: &str) {
+        let tail = self.0.split_whitespace().rev().take(32).collect::<Vec<_>>();
+        let head = chunk.split_whitespace().take(32).collect::<Vec<_>>();
+        let overlap = (0..=tail.len().min(head.len()))
             .rev()
             .find(|count| {
-                merged[merged.len().saturating_sub(*count)..]
+                tail[..*count]
                     .iter()
-                    .map(String::as_str)
-                    .eq(terms[..*count].iter().copied())
+                    .rev()
+                    .copied()
+                    .eq(head[..*count].iter().copied())
             })
             .unwrap_or(0);
-        merged.extend(terms[overlap..].iter().map(|term| (*term).to_string()));
+        for term in chunk.split_whitespace().skip(overlap) {
+            if !self.0.is_empty() {
+                self.0.push(' ');
+            }
+            self.0.push_str(term);
+        }
     }
-    merged.join(" ")
+
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(super) fn finish(self) -> String {
+        self.0
+    }
 }
 
 #[cfg(test)]

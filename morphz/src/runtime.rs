@@ -1182,7 +1182,6 @@ impl MorphzRuntimeBuilder {
                     let sqlite_store = SqliteStore::new_for_runtime(
                         &database_path,
                         &self.config.storage.sqlite,
-                        self.config.storage.cognitive_store,
                         true,
                     )
                     .await?;
@@ -1209,7 +1208,6 @@ impl MorphzRuntimeBuilder {
                         &database_url,
                         self.config.storage.postgres.max_connections,
                         Arc::clone(&observability),
-                        self.config.storage.cognitive_store,
                         true,
                     )
                     .await?;
@@ -1226,13 +1224,6 @@ impl MorphzRuntimeBuilder {
         };
         if self.config.storage.retention.enabled {
             let now = chrono::Utc::now();
-            let outbox_age = i64::try_from(
-                self.config
-                    .storage
-                    .retention
-                    .resolved_signal_outbox_age
-                    .as_secs(),
-            )?;
             let edge_credential_age = i64::try_from(
                 self.config
                     .storage
@@ -1241,14 +1232,12 @@ impl MorphzRuntimeBuilder {
                     .as_secs(),
             )?;
             let policy = TransientStorageRetention {
-                resolved_signal_outbox_before: now - chrono::Duration::seconds(outbox_age),
                 expired_edge_credentials_before: now
                     - chrono::Duration::seconds(edge_credential_age),
                 batch_limit: self.config.storage.retention.startup_batch_limit,
             };
             match store.prune_transient_storage(policy).await {
                 Ok(report) => tracing::debug!(
-                    resolved_signal_outbox_deleted = report.resolved_signal_outbox_deleted,
                     expired_pairing_codes_deleted = report.expired_pairing_codes_deleted,
                     expired_challenges_deleted = report.expired_challenges_deleted,
                     event_code = "runtime.storage.transient_retention_completed",
@@ -3133,15 +3122,20 @@ impl MorphzRuntime {
                 }
             }
         });
-        let recall_store = Arc::clone(&self.inner.store);
+        let recall_runtime = Arc::downgrade(&self.inner);
         let recall_worker_id = format!("recall-projector:{}", self.inner.runtime_instance_id);
         tokio::spawn(async move {
             const BATCH_SIZE: usize = 4;
             loop {
-                match recall_store
-                    .project_recall_outbox_batch(&recall_worker_id, BATCH_SIZE)
-                    .await
-                {
+                let projected = if let Some(runtime) = recall_runtime.upgrade() {
+                    runtime
+                        .store
+                        .project_recall_outbox_batch(&recall_worker_id, BATCH_SIZE)
+                        .await
+                } else {
+                    break;
+                };
+                match projected {
                     Ok(batch) if batch.claimed == BATCH_SIZE => {
                         // A full batch proves that a backlog exists. A mere
                         // `yield_now` can schedule this worker again
@@ -14349,7 +14343,6 @@ mod tests {
 
     struct ReplyClient;
 
-    #[cfg(feature = "context-db")]
     struct ContextDbLearningClient {
         calls: AtomicU64,
         observed_committed_context: Arc<AtomicBool>,
@@ -16154,7 +16147,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "context-db")]
     #[async_trait::async_trait]
     impl Client for ContextDbLearningClient {
         async fn create_completion(
@@ -17283,7 +17275,6 @@ mod tests {
         assert_dialogue_interrupt_replays_inputs(store, false).await;
     }
 
-    #[cfg(feature = "context-db")]
     #[tokio::test]
     async fn new_message_interrupts_context_maintenance_continuation_and_replays_inputs() {
         let database = TempSqliteDb::new().unwrap();
@@ -18397,15 +18388,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runtime_builder_selects_explicit_legacy_postgres_without_changing_default() {
-        isolated_storage_builder_case(
-            "runtime::tests::runtime_builder_selects_explicit_legacy_postgres_without_changing_default",
-            "postgres-legacy",
-        )
-        .await;
-    }
-
-    #[tokio::test]
     async fn runtime_builder_keeps_sqlite_when_only_postgres_url_is_present() {
         isolated_storage_builder_case(
             "runtime::tests::runtime_builder_keeps_sqlite_when_only_postgres_url_is_present",
@@ -18435,10 +18417,6 @@ mod tests {
             assert!(std::env::var("MORPHZ_TEST_POSTGRES_URL").is_ok());
             match scenario {
                 "postgres-context-db" => config.storage.backend = StorageBackend::Postgres,
-                "postgres-legacy" => {
-                    config.storage.backend = StorageBackend::Postgres;
-                    config.storage.cognitive_store = crate::config::CognitiveStoreBackend::Legacy;
-                }
                 "sqlite" => assert_eq!(config.storage.backend, StorageBackend::Sqlite),
                 _ => panic!("unknown isolated storage scenario"),
             }
@@ -18461,14 +18439,6 @@ mod tests {
                     assert_eq!(
                         runtime.storage_label(),
                         "postgres:env:MORPHZ_TEST_POSTGRES_URL:context_db"
-                    );
-                    assert_eq!(runtime.sqlite_database_path(), None);
-                    assert!(!database.exists(), "PostgreSQL must not open a SQLite file");
-                }
-                "postgres-legacy" => {
-                    assert_eq!(
-                        runtime.storage_label(),
-                        "postgres:env:MORPHZ_TEST_POSTGRES_URL:legacy"
                     );
                     assert_eq!(runtime.sqlite_database_path(), None);
                     assert!(!database.exists(), "PostgreSQL must not open a SQLite file");
@@ -20344,7 +20314,6 @@ mod tests {
         assert!(session.inspect_context().await.is_ok());
     }
 
-    #[cfg(feature = "context-db")]
     #[tokio::test]
     async fn context_db_runtime_completes_a_real_dialogue_turn() {
         let database = TempSqliteDb::new().unwrap();
@@ -20412,7 +20381,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM experimental_contextdb_contexts WHERE context_id = ?",
+                "SELECT COUNT(*) FROM contextdb_contexts WHERE context_id = ?",
             )
             .bind(&runtime.identity().context_id)
             .fetch_one(&verifier)
@@ -20422,7 +20391,7 @@ mod tests {
         );
         assert!(
             sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM experimental_contextdb_nodes WHERE context_id = ?",
+                "SELECT COUNT(*) FROM contextdb_nodes WHERE context_id = ?",
             )
             .bind(&runtime.identity().context_id)
             .fetch_one(&verifier)
@@ -20432,7 +20401,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "context-db")]
     #[tokio::test]
     async fn context_db_model_learning_survives_restart_and_remains_recallable() {
         let database = TempSqliteDb::new().unwrap();
@@ -25989,16 +25957,6 @@ mod tests {
             crashed_runtime
                 .inner
                 .store
-                .list_signal_outbox(crate::memory::SignalOutboxStatus::Pending, 10)
-                .await
-                .unwrap()
-                .len(),
-            0
-        );
-        assert_eq!(
-            crashed_runtime
-                .inner
-                .store
                 .list_context_thread_signals(&crashed_runtime.identity().context_id, None)
                 .await
                 .unwrap()
@@ -26030,15 +25988,6 @@ mod tests {
             reply.payload.get("text").and_then(|value| value.as_str()),
             Some("runtime-ok")
         );
-        let outbox = recovered_runtime
-            .inner
-            .store
-            .list_signal_outbox(crate::memory::SignalOutboxStatus::Materialized, 10)
-            .await
-            .unwrap();
-        assert!(outbox
-            .iter()
-            .all(|entry| entry.event_id != "event-runtime-outbox-recovery"));
     }
 
     #[tokio::test]
@@ -27139,15 +27088,7 @@ mod tests {
                     })
                     .await
                     .unwrap();
-                let still_pending = runtime
-                    .inner
-                    .store
-                    .list_signal_outbox(crate::memory::SignalOutboxStatus::Pending, 100)
-                    .await
-                    .unwrap()
-                    .iter()
-                    .any(|entry| entry.event_id == "objective-scoped-b-stale-continuation");
-                if let Some(current) = current.into_iter().next().filter(|_| !still_pending) {
+                if let Some(current) = current.into_iter().next() {
                     observed = Some(current);
                     break;
                 }

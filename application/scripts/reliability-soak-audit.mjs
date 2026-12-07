@@ -1047,7 +1047,7 @@ export async function readEvidence(directory) {
         "SELECT type,COUNT(*) rows,SUM(length(CAST(payload AS BLOB))) bytes,MAX(length(CAST(payload AS BLOB))) maximumBytes FROM events GROUP BY type",
       ),
       contextDomains: all(
-        "SELECT owner_domain,COUNT(*) rows,SUM(length(CAST(body_sexpr AS BLOB))) bytes FROM experimental_contextdb_nodes GROUP BY owner_domain",
+        "SELECT owner_domain,COUNT(*) rows,SUM(length(CAST(body_sexpr AS BLOB))) bytes FROM contextdb_nodes GROUP BY owner_domain",
       ),
     }),
     (all) => ({

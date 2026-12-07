@@ -1,5 +1,4 @@
-//! Side-by-side Runtime commit benchmark for the legacy SQLite Mind path and
-//! the ContextDB-authoritative path.
+//! ContextDB Runtime commit and read latency benchmark.
 //!
 //! Run with:
 //! `cargo run -p morphz --release --example context_db_runtime_benchmark`
@@ -17,8 +16,7 @@ use morphz::context_store::{
 use morphz::event::Event;
 use morphz::memory::sqlite::SqliteStore;
 use morphz::memory::{
-    ContextStore, MindProjectionStore, NewAgent, NewCognitiveContext, NewMindProjection,
-    SessionDirectoryStore, SessionProjectionMutation,
+    ContextStore, NewAgent, NewCognitiveContext, SessionDirectoryStore, SessionProjectionMutation,
 };
 use morphz::orchestrator::context::{ContextFrame, FrameIdentityProvenance, MindState};
 use std::env;
@@ -92,14 +90,14 @@ async fn prepare_store(store: &SqliteStore, label: &str, state: &MindState) {
         .await
         .expect("create benchmark Context");
     store
-        .initialize_mind_projection(NewMindProjection {
-            context_id,
-            revision: state.version,
-            state: serde_json::to_value(state).expect("serialize initial Mind"),
-            state_hash: state_hash(state),
-            head_event_id: None,
-            recall_documents: Vec::new(),
-        })
+        .initialize_context_state(
+            &context_id,
+            state,
+            &morphz::context_store::context_state_commitment(state)
+                .expect("benchmark Context commitment"),
+            None,
+            &[],
+        )
         .await
         .expect("initialize benchmark Mind");
 }
@@ -173,12 +171,12 @@ async fn run_workload(
     let mut read_samples = Vec::with_capacity(reads);
     for _ in 0..reads {
         let started = Instant::now();
-        let projection = store
-            .get_mind_projection(&context_id)
+        let record = store
+            .get_context_state(&context_id)
             .await
             .expect("read benchmark Mind")
             .expect("benchmark Mind exists");
-        assert_eq!(projection.revision, state.version);
+        assert_eq!(record.revision, state.version);
         read_samples.push(started.elapsed());
     }
     print_latency(&format!("{label} authoritative Mind read"), &read_samples);
@@ -202,24 +200,15 @@ async fn main() {
     );
 
     let directory = tempfile::tempdir().expect("temporary benchmark directory");
-    let legacy_path = directory.path().join("legacy.db");
     let context_db_path = directory.path().join("context-db.db");
-    let legacy = SqliteStore::new_with_config(
-        legacy_path.to_str().expect("legacy path"),
-        &SqliteStorageConfig::default(),
-    )
-    .await
-    .expect("open legacy Runtime store");
-    let context_db = SqliteStore::new_with_context_db(
+    let context_db = SqliteStore::new_with_config(
         context_db_path.to_str().expect("ContextDB path"),
         &SqliteStorageConfig::default(),
     )
     .await
     .expect("open ContextDB Runtime store");
 
-    prepare_store(&legacy, "legacy", &state).await;
     prepare_store(&context_db, "context-db", &state).await;
-    run_workload(&legacy, "legacy", &state, body_bytes, iterations, reads).await;
     run_workload(
         &context_db,
         "context-db",

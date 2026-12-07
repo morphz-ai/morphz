@@ -2,20 +2,18 @@ mod stage_catalog;
 use crate::approval_authority::{
     approval_decision_event, approval_escalation_event, stable_approval_identity, stable_grant_id,
 };
-use crate::config::{CognitiveStoreBackend, SqliteStorageConfig};
+use crate::config::SqliteStorageConfig;
 use crate::context_store::{ContextStateCommit, ContextStateHead, ContextStateRecord};
 use crate::event::{Event, TYPE_SESSION_SIGNAL, TYPE_TOOL_OUTPUT};
 use crate::memory::{
-    causal_payload_string, cognitive_projections_equivalent, cognitive_store_migration_required,
-    decode_legacy_context_state, evaluate_thread_completion_contract,
-    evaluate_thread_group_contract, is_transient_storage_contention, message_request_fingerprint,
-    select_initial_cognitive_projection, stable_thread_id, stable_thread_signal_id,
-    thread_cancellation_event, thread_group_barrier_event, thread_terminal_barrier_event,
-    validate_thread_supersede_event, ActionGroupFilter, ActionGroupMemberCommit,
-    ActionGroupMemberRecord, ActionGroupMemberStatus, ActionGroupRecord, ActionGroupStatus,
-    ActionGroupStore, ActivationContextCounts, ActivationOutcomeCommit, ActivationStore,
-    AgentBootstrapRecord, AgentRecord, ApprovalAuditCommit, ApprovalFilter, ApprovalMutation,
-    ApprovalRecord, ApprovalResolution, ApprovalStatus, ApprovalStore,
+    causal_payload_string, evaluate_thread_completion_contract, evaluate_thread_group_contract,
+    is_transient_storage_contention, message_request_fingerprint, stable_thread_id,
+    stable_thread_signal_id, thread_cancellation_event, thread_group_barrier_event,
+    thread_terminal_barrier_event, validate_thread_supersede_event, ActionGroupFilter,
+    ActionGroupMemberCommit, ActionGroupMemberRecord, ActionGroupMemberStatus, ActionGroupRecord,
+    ActionGroupStatus, ActionGroupStore, ActivationContextCounts, ActivationOutcomeCommit,
+    ActivationStore, AgentBootstrapRecord, AgentRecord, ApprovalAuditCommit, ApprovalFilter,
+    ApprovalMutation, ApprovalRecord, ApprovalResolution, ApprovalStatus, ApprovalStore,
     ArtifactTransferExecutionRecord, AttentionAcknowledgementRecord, CapabilityLeaseFilter,
     CapabilityLeaseMutation, CapabilityLeaseRecord, CapabilityLeaseRestriction,
     CapabilityLeaseScope, CapabilityLeaseStatus, CapabilityLeaseStore, CognitiveClockStore,
@@ -38,15 +36,13 @@ use crate::memory::{
     ExecutionTargetAuthorizationStatus, ExecutionTargetAuthorizationStore, ExecutionTargetFilter,
     ExecutionTargetKind, ExecutionTargetMutation, ExecutionTargetRecord,
     ExecutionTargetRegistration, ExecutionTargetStatus, ExecutionTargetStore,
-    InterruptedDialogueTurn, MessageClaim, MessageDispatchMode, MindProjectionCommit,
-    MindProjectionHead, MindProjectionRecord, MindProjectionStore, MindSnapshotRecord,
-    NewActionGroup, NewActionGroupMember, NewAgent, NewApprovalRequest,
-    NewArtifactTransferExecution, NewCapabilityLease, NewCognitiveContext, NewDelegation,
-    NewEdgeCommand, NewExecutionJob, NewExecutionNodeChallenge, NewExecutionTargetAuthorization,
-    NewMindProjection, NewNodePairingCode, NewObjective, NewPrincipal, NewRuntimeTimer,
-    NewSchedule, NewScheduledObjective, NewSession, NewThread, NewThreadActivation,
-    NewThreadGroupPlan, NewThreadSignal, NewWorkAssignment, NodePairingCodeError,
-    NodePairingCodeErrorKind, ObjectiveCompletionIntent, ObjectiveMutation,
+    InterruptedDialogueTurn, MessageClaim, MessageDispatchMode, MindSnapshotRecord, NewActionGroup,
+    NewActionGroupMember, NewAgent, NewApprovalRequest, NewArtifactTransferExecution,
+    NewCapabilityLease, NewCognitiveContext, NewDelegation, NewEdgeCommand, NewExecutionJob,
+    NewExecutionNodeChallenge, NewExecutionTargetAuthorization, NewNodePairingCode, NewObjective,
+    NewPrincipal, NewRuntimeTimer, NewSchedule, NewScheduledObjective, NewSession, NewThread,
+    NewThreadActivation, NewThreadGroupPlan, NewThreadSignal, NewWorkAssignment,
+    NodePairingCodeError, NodePairingCodeErrorKind, ObjectiveCompletionIntent, ObjectiveMutation,
     ObjectiveReadinessCounts, ObjectiveRecord, ObjectiveRecoveryCursor, ObjectiveStatus,
     ObjectiveStore, ObjectiveWaitCondition, ObjectiveWaitProvenance, PairExecutionNode,
     PrincipalDirectoryEntry, PrincipalDirectoryPage, PrincipalRecord,
@@ -59,16 +55,16 @@ use crate::memory::{
     ScheduleStatus, ScheduleStore, ScheduledObjectiveWaitBinding, SessionAttentionState,
     SessionAttentionUpdate, SessionContextSharing, SessionDirectoryStore, SessionMountKind,
     SessionPrincipalBinding, SessionProjectionMutation, SessionProjectionStore, SessionRecord,
-    SessionSignalClaim, SessionStatus, SessionUpdate, SignalOutboxRecord, SignalOutboxStatus,
-    StorageMaintenanceReport, StorageMaintenanceStore, ThreadActivationMutation,
-    ThreadActivationRecord, ThreadActivationStatus, ThreadControlAction, ThreadControlState,
-    ThreadGroupFilter, ThreadGroupMemberRecord, ThreadGroupMemberStatus, ThreadGroupPolicy,
-    ThreadGroupRecord, ThreadGroupStatus, ThreadGroupStore, ThreadKind, ThreadLifecycle,
-    ThreadLifetime, ThreadMutation, ThreadOutcomeRecord, ThreadPromotionMutation,
-    ThreadPromotionRecord, ThreadPromotionRequest, ThreadRecord, ThreadSignalRecord,
-    ThreadSignalStatus, ThreadStore, ThreadSupervision, ThreadSupervisorKind, TimerStore,
-    TransientStorageRetention, WorkAssignmentCreateResult, WorkAssignmentMutation,
-    WorkAssignmentMutationResult, WorkAssignmentRecord, WorkAssignmentStatus, WorkAssignmentStore,
+    SessionSignalClaim, SessionStatus, SessionUpdate, StorageMaintenanceReport,
+    StorageMaintenanceStore, ThreadActivationMutation, ThreadActivationRecord,
+    ThreadActivationStatus, ThreadControlAction, ThreadControlState, ThreadGroupFilter,
+    ThreadGroupMemberRecord, ThreadGroupMemberStatus, ThreadGroupPolicy, ThreadGroupRecord,
+    ThreadGroupStatus, ThreadGroupStore, ThreadKind, ThreadLifecycle, ThreadLifetime,
+    ThreadMutation, ThreadOutcomeRecord, ThreadPromotionMutation, ThreadPromotionRecord,
+    ThreadPromotionRequest, ThreadRecord, ThreadSignalRecord, ThreadSignalStatus, ThreadStore,
+    ThreadSupervision, ThreadSupervisorKind, TimerStore, TransientStorageRetention,
+    WorkAssignmentCreateResult, WorkAssignmentMutation, WorkAssignmentMutationResult,
+    WorkAssignmentRecord, WorkAssignmentStatus, WorkAssignmentStore,
     DEFAULT_THREAD_SIGNAL_BATCH_LIMIT,
 };
 use crate::memory::{ObjectiveActivationAdmission, ObjectiveApprovalWait};
@@ -82,7 +78,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value as JsonValue;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow};
 use sqlx::{Acquire, ConnectOptions, Connection, QueryBuilder, Row, Sqlite, SqlitePool};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Notify;
 
@@ -100,24 +96,7 @@ pub struct SqliteStore {
     event_database_path: Option<std::path::PathBuf>,
     event_changes: std::sync::Mutex<Option<super::event_changes::SqliteEventChanges>>,
     edge_command_notify: Arc<Notify>,
-    #[cfg(feature = "context-db")]
-    context_db: Option<crate::context_db_runtime::ContextDbRuntimeAdapter>,
-}
-
-#[cfg(feature = "context-db")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ContextDbLegacyMigrationReport {
-    pub discovered: usize,
-    pub imported: usize,
-    pub already_authoritative: usize,
-}
-
-#[cfg(feature = "context-db")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CognitiveStoreTransitionReport {
-    pub previous: Option<CognitiveStoreBackend>,
-    pub selected: CognitiveStoreBackend,
-    pub synchronized: usize,
+    context_db: crate::context_db_runtime::ContextDbRuntimeAdapter,
 }
 
 fn sqlite_version_components(version: &str) -> Option<(u64, u64, u64)> {
@@ -156,6 +135,11 @@ fn sqlite_has_wal_page_size_fix(version: &str) -> bool {
 }
 
 impl SqliteStore {
+    #[cfg(test)]
+    pub(crate) fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
     #[cfg(feature = "remote-store")]
     pub(super) fn computation_pool(&self) -> &SqlitePool {
         &self.pool
@@ -172,36 +156,14 @@ impl SqliteStore {
         Self::connect_with_config(db_path, config, false).await
     }
 
-    /// Opens an explicitly selected Runtime writer. This never installs a fence.
+    /// Opens the built-in ContextDB Runtime writer. A storage cutover requires
+    /// a fence-aware writer and installs the current fence atomically.
     pub async fn new_for_runtime(
         db_path: &str,
         config: &SqliteStorageConfig,
-        cognitive_store: CognitiveStoreBackend,
         session_io: bool,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        #[cfg(not(feature = "context-db"))]
-        if cognitive_store == CognitiveStoreBackend::ContextDb {
-            return Err(
-                "storage.cognitive_store=context_db requires a ContextDB-enabled binary".into(),
-            );
-        }
-        let store = Self::connect_with_config(db_path, config, session_io).await?;
-        #[cfg(feature = "context-db")]
-        {
-            let mut store = store;
-            let context_db =
-                crate::context_db_runtime::ContextDbRuntimeAdapter::attach(store.pool.clone())
-                    .await?;
-            store
-                .validate_cognitive_store_selection(&context_db, cognitive_store)
-                .await?;
-            if cognitive_store == CognitiveStoreBackend::ContextDb {
-                store.context_db = Some(context_db);
-            }
-            Ok(store)
-        }
-        #[cfg(not(feature = "context-db"))]
-        Ok(store)
+        Self::connect_with_config(db_path, config, session_io).await
     }
 
     async fn connect_with_config(
@@ -262,6 +224,14 @@ impl SqliteStore {
         sqlx::query("PRAGMA foreign_keys = ON;")
             .execute(&pool)
             .await?;
+
+        let has_guard = sqlite_table_exists(&pool, "morphz_session_io_guard").await?;
+        let upgraded_pre_batch2 = if has_guard {
+            migrate_sqlite_retire_legacy_and_rename_contextdb(&pool, session_io).await?
+        } else {
+            preflight_validate_sqlite_batch2(&pool, session_io).await?;
+            false
+        };
 
         // Morphz is not yet released, so the Scheduler Kernel adopts its
         // canonical domain name directly. SQLite rewrites existing foreign
@@ -535,18 +505,6 @@ impl SqliteStore {
         CREATE INDEX IF NOT EXISTS idx_provider_model_catalog_observed
             ON provider_model_catalog(provider_instance_id, observed_at DESC, physical_model);
 
-        CREATE TABLE IF NOT EXISTS signal_outbox (
-            event_id TEXT PRIMARY KEY,
-            status TEXT NOT NULL CHECK(status IN ('pending', 'materialized', 'discarded')),
-            signal_id TEXT,
-            created_at TEXT NOT NULL,
-            resolved_at TEXT,
-            FOREIGN KEY(event_id) REFERENCES events(id) ON DELETE CASCADE,
-            FOREIGN KEY(signal_id) REFERENCES thread_signals(id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_signal_outbox_status_created
-            ON signal_outbox(status, created_at, event_id);
-
         CREATE TABLE IF NOT EXISTS runtime_timers (
             id TEXT PRIMARY KEY,
             generation INTEGER NOT NULL CHECK(generation >= 0),
@@ -662,25 +620,6 @@ impl SqliteStore {
             tick INTEGER NOT NULL CHECK(tick >= 0),
             last_signal_batch_id TEXT UNIQUE,
             revision INTEGER NOT NULL CHECK(revision >= 0),
-            FOREIGN KEY(context_id) REFERENCES cognitive_contexts(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS context_heads (
-            context_id TEXT PRIMARY KEY,
-            revision INTEGER NOT NULL CHECK(revision >= 0),
-            projection_hash TEXT NOT NULL,
-            head_event_id TEXT,
-            updated_at TEXT NOT NULL,
-            FOREIGN KEY(context_id) REFERENCES cognitive_contexts(id) ON DELETE CASCADE,
-            FOREIGN KEY(head_event_id) REFERENCES events(id)
-        );
-
-        CREATE TABLE IF NOT EXISTS mind_projections (
-            context_id TEXT PRIMARY KEY,
-            revision INTEGER NOT NULL CHECK(revision >= 0),
-            state_json TEXT NOT NULL,
-            state_hash TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
             FOREIGN KEY(context_id) REFERENCES cognitive_contexts(id) ON DELETE CASCADE
         );
 
@@ -2138,15 +2077,11 @@ impl SqliteStore {
         }
 
         migrate_directory_foreign_keys(&pool).await?;
-
         migrate_session_projection_sequences(&pool).await?;
-        migrate_session_projections(&pool).await?;
         migrate_event_causal_columns(&pool).await?;
         migrate_session_timeline(&pool).await?;
         migrate_session_timeline_text_pages(&pool).await?;
-        migrate_recall_projection(&pool).await?;
-        migrate_tool_call_history(&pool).await?;
-        migrate_terminal_delivery_observations(&pool).await?;
+        migrate_recall_projection_schema_and_chunks(&pool).await?;
         migrate_principal_context_encounters(&pool).await?;
         migrate_attention_acknowledgements(&pool).await?;
         custom::migrate(&pool).await?;
@@ -2221,6 +2156,22 @@ impl SqliteStore {
         sqlx::query(crate::memory::activity_page::LIVE_GOAL_INDEX)
             .execute(&pool)
             .await?;
+
+        if !has_guard {
+            let _ = migrate_sqlite_retire_legacy_and_rename_contextdb(&pool, session_io).await?;
+        } else {
+            let _ = upgraded_pre_batch2;
+        }
+
+        let context_db =
+            crate::context_db_runtime::ContextDbRuntimeAdapter::attach(pool.clone()).await?;
+        mark_sqlite_migration(&pool, BATCH2_CONTEXTDB_MIGRATION).await?;
+
+        migrate_session_projections(&pool, &context_db).await?;
+        finalize_recall_frame_rebuild(&pool, &context_db).await?;
+        migrate_tool_call_history(&pool, &context_db).await?;
+        migrate_terminal_delivery_observations(&pool, &context_db).await?;
+
         // Let SQLite refresh only statistics it considers stale after schema
         // migrations. `PRAGMA optimize` is deliberately bounded and does not
         // rewrite/free database pages like VACUUM.
@@ -2235,588 +2186,759 @@ impl SqliteStore {
             },
             event_changes: std::sync::Mutex::new(None),
             edge_command_notify: Arc::new(Notify::new()),
-            #[cfg(feature = "context-db")]
-            context_db: None,
+            context_db,
         })
-    }
-
-    /// Builds the complete SQLite Runtime Store with ContextDB as the
-    /// authoritative current-Mind backend. Existing Runtime Control and Agent
-    /// Trajectory tables remain in the same database and transaction domain.
-    #[cfg(feature = "context-db")]
-    pub async fn new_with_context_db(
-        db_path: &str,
-        config: &SqliteStorageConfig,
-    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let mut store = Self::new_with_config(db_path, config).await?;
-        let context_db =
-            crate::context_db_runtime::ContextDbRuntimeAdapter::attach(store.pool.clone()).await?;
-        store
-            .validate_cognitive_store_selection(&context_db, CognitiveStoreBackend::ContextDb)
-            .await?;
-        store.context_db = Some(context_db);
-        Ok(store)
-    }
-
-    /// Builds the Runtime Store with the legacy projection selected as the
-    /// current authority. Startup validates the explicit Store marker and
-    /// never copies cognitive state. Operators must run the migration command
-    /// before changing this selection.
-    #[cfg(feature = "context-db")]
-    pub async fn new_with_legacy(
-        db_path: &str,
-        config: &SqliteStorageConfig,
-    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let store = Self::new_with_config(db_path, config).await?;
-        let context_db =
-            crate::context_db_runtime::ContextDbRuntimeAdapter::attach(store.pool.clone()).await?;
-        store
-            .validate_cognitive_store_selection(&context_db, CognitiveStoreBackend::Legacy)
-            .await?;
-        Ok(store)
-    }
-
-    /// Explicitly synchronizes the last active cognitive Store into `selected`
-    /// and records the new authority. Runtime startup never calls this method.
-    #[cfg(feature = "context-db")]
-    pub async fn migrate_cognitive_store(
-        db_path: &str,
-        config: &SqliteStorageConfig,
-        selected: CognitiveStoreBackend,
-    ) -> Result<CognitiveStoreTransitionReport, Box<dyn std::error::Error + Send + Sync>> {
-        if db_path.trim() == ":memory:" {
-            return Err("cognitive Store migration requires a persistent SQLite path".into());
-        }
-        let store = Self::new_with_config(db_path, config).await?;
-        let context_db =
-            crate::context_db_runtime::ContextDbRuntimeAdapter::attach(store.pool.clone()).await?;
-        store
-            .transition_cognitive_store(&context_db, selected)
-            .await
-    }
-
-    #[cfg(feature = "context-db")]
-    async fn validate_cognitive_store_selection(
-        &self,
-        context_db: &crate::context_db_runtime::ContextDbRuntimeAdapter,
-        selected: CognitiveStoreBackend,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let mut transaction = begin_immediate_sqlite_transaction(&self.pool).await?;
-        sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS cognitive_store_control (
-                   singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-                   active_store TEXT NOT NULL CHECK(active_store IN ('context_db', 'legacy')),
-                   updated_at TEXT NOT NULL
-               )"#,
-        )
-        .execute(&mut *transaction)
-        .await?;
-        let previous = sqlx::query_scalar::<_, String>(
-            "SELECT active_store FROM cognitive_store_control WHERE singleton = 1",
-        )
-        .fetch_optional(&mut *transaction)
-        .await?
-        .map(|value| CognitiveStoreBackend::parse(&value))
-        .transpose()?;
-        if let Some(previous) = previous {
-            if previous != selected {
-                return Err(cognitive_store_migration_required(previous, selected).into());
-            }
-            transaction.commit().await?;
-            return Ok(());
-        }
-
-        let legacy_ids = sqlx::query_scalar::<_, String>(
-            r#"SELECT context_id FROM context_heads
-               UNION
-               SELECT context_id FROM mind_projections
-               ORDER BY context_id"#,
-        )
-        .fetch_all(&mut *transaction)
-        .await?
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-        let context_db_ids = sqlx::query_scalar::<_, String>(
-            "SELECT context_id FROM experimental_contextdb_contexts ORDER BY context_id",
-        )
-        .fetch_all(&mut *transaction)
-        .await?
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-        let (selected_ids, other_ids) = match selected {
-            CognitiveStoreBackend::ContextDb => (&context_db_ids, &legacy_ids),
-            CognitiveStoreBackend::Legacy => (&legacy_ids, &context_db_ids),
-        };
-        let can_adopt_without_migration = if other_ids.is_empty() {
-            true
-        } else if selected_ids == other_ids {
-            let mut equivalent = true;
-            for context_id in selected_ids {
-                let selected_projection = load_sqlite_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    selected,
-                    context_id,
-                )
-                .await?;
-                let other_projection = load_sqlite_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    match selected {
-                        CognitiveStoreBackend::ContextDb => CognitiveStoreBackend::Legacy,
-                        CognitiveStoreBackend::Legacy => CognitiveStoreBackend::ContextDb,
-                    },
-                    context_id,
-                )
-                .await?;
-                if !matches!(
-                    (selected_projection.as_ref(), other_projection.as_ref()),
-                    (Some(left), Some(right)) if cognitive_projections_equivalent(left, right)
-                ) {
-                    equivalent = false;
-                    break;
-                }
-            }
-            equivalent
-        } else {
-            false
-        };
-        if !can_adopt_without_migration {
-            let source = match selected {
-                CognitiveStoreBackend::ContextDb => CognitiveStoreBackend::Legacy,
-                CognitiveStoreBackend::Legacy => CognitiveStoreBackend::ContextDb,
-            };
-            return Err(cognitive_store_migration_required(source, selected).into());
-        }
-        sqlx::query(
-            r#"INSERT INTO cognitive_store_control(singleton, active_store, updated_at)
-               VALUES (1, ?, ?)"#,
-        )
-        .bind(selected.as_str())
-        .bind(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    #[cfg(feature = "context-db")]
-    async fn transition_cognitive_store(
-        &self,
-        context_db: &crate::context_db_runtime::ContextDbRuntimeAdapter,
-        selected: CognitiveStoreBackend,
-    ) -> Result<CognitiveStoreTransitionReport, Box<dyn std::error::Error + Send + Sync>> {
-        let mut transaction = begin_immediate_sqlite_transaction(&self.pool).await?;
-        sqlx::query(
-            r#"CREATE TABLE IF NOT EXISTS cognitive_store_control (
-                   singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-                   active_store TEXT NOT NULL CHECK(active_store IN ('context_db', 'legacy')),
-                   updated_at TEXT NOT NULL
-               )"#,
-        )
-        .execute(&mut *transaction)
-        .await?;
-        let previous = sqlx::query_scalar::<_, String>(
-            "SELECT active_store FROM cognitive_store_control WHERE singleton = 1",
-        )
-        .fetch_optional(&mut *transaction)
-        .await?
-        .map(|value| CognitiveStoreBackend::parse(&value))
-        .transpose()?;
-
-        if previous == Some(selected) {
-            transaction.commit().await?;
-            return Ok(CognitiveStoreTransitionReport {
-                previous,
-                selected,
-                synchronized: 0,
-            });
-        }
-
-        let legacy_ids = sqlx::query_scalar::<_, String>(
-            r#"SELECT context_id FROM context_heads
-               UNION
-               SELECT context_id FROM mind_projections
-               ORDER BY context_id"#,
-        )
-        .fetch_all(&mut *transaction)
-        .await?
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-        let context_db_ids = sqlx::query_scalar::<_, String>(
-            "SELECT context_id FROM experimental_contextdb_contexts ORDER BY context_id",
-        )
-        .fetch_all(&mut *transaction)
-        .await?
-        .into_iter()
-        .collect::<BTreeSet<_>>();
-
-        let mut synchronized = 0;
-        if let Some(previous) = previous {
-            let (source_ids, target_ids) = match previous {
-                CognitiveStoreBackend::ContextDb => (&context_db_ids, &legacy_ids),
-                CognitiveStoreBackend::Legacy => (&legacy_ids, &context_db_ids),
-            };
-            let target_only = target_ids
-                .difference(source_ids)
-                .cloned()
-                .collect::<Vec<_>>();
-            if !target_only.is_empty() {
-                return Err(format!(
-                    "cannot switch cognitive Store from '{}' to '{}': inactive Store contains Context(s) absent from the active authority: {}",
-                    previous.as_str(),
-                    selected.as_str(),
-                    target_only.join(", ")
-                )
-                .into());
-            }
-            for context_id in source_ids {
-                let source = load_sqlite_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    previous,
-                    context_id,
-                )
-                .await?
-                .ok_or_else(|| {
-                    format!(
-                        "active cognitive Store '{}' has no complete state for Context '{context_id}'",
-                        previous.as_str()
-                    )
-                })?;
-                let target = load_sqlite_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    selected,
-                    context_id,
-                )
-                .await?;
-                if let Some(target) = &target {
-                    if target.revision > source.revision {
-                        return Err(format!(
-                            "cannot switch Context '{context_id}' from '{}' revision {} to '{}' because the inactive target is unexpectedly ahead at revision {}",
-                            previous.as_str(),
-                            source.revision,
-                            selected.as_str(),
-                            target.revision
-                        )
-                        .into());
-                    }
-                    if target.revision == source.revision
-                        && !cognitive_projections_equivalent(&source, target)
-                    {
-                        return Err(format!(
-                            "cannot switch Context '{context_id}': '{}' and '{}' diverge at revision {}",
-                            previous.as_str(),
-                            selected.as_str(),
-                            source.revision
-                        )
-                        .into());
-                    }
-                    if cognitive_projections_equivalent(&source, target) {
-                        continue;
-                    }
-                }
-                write_sqlite_cognitive_projection(&mut transaction, context_db, selected, &source)
-                    .await?;
-                let verified = load_sqlite_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    selected,
-                    context_id,
-                )
-                .await?
-                .ok_or_else(|| {
-                    format!(
-                        "cognitive Store migration wrote no complete target state for Context '{context_id}'"
-                    )
-                })?;
-                if !cognitive_projections_equivalent(&source, &verified) {
-                    return Err(format!(
-                        "cognitive Store migration verification failed for Context '{context_id}'"
-                    )
-                    .into());
-                }
-                synchronized += 1;
-            }
-        } else {
-            let context_ids = legacy_ids
-                .union(&context_db_ids)
-                .cloned()
-                .collect::<Vec<_>>();
-            for context_id in context_ids {
-                let legacy = load_sqlite_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    CognitiveStoreBackend::Legacy,
-                    &context_id,
-                )
-                .await?;
-                let native = load_sqlite_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    CognitiveStoreBackend::ContextDb,
-                    &context_id,
-                )
-                .await?;
-                let source = select_initial_cognitive_projection(&context_id, legacy, native)?;
-                let selected_projection = load_sqlite_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    selected,
-                    &context_id,
-                )
-                .await?;
-                if selected_projection
-                    .as_ref()
-                    .is_some_and(|target| cognitive_projections_equivalent(&source, target))
-                {
-                    continue;
-                }
-                write_sqlite_cognitive_projection(&mut transaction, context_db, selected, &source)
-                    .await?;
-                let verified = load_sqlite_cognitive_projection(
-                    &mut transaction,
-                    context_db,
-                    selected,
-                    &context_id,
-                )
-                .await?
-                .ok_or_else(|| {
-                    format!(
-                        "cognitive Store migration wrote no complete target state for Context '{context_id}'"
-                    )
-                })?;
-                if !cognitive_projections_equivalent(&source, &verified) {
-                    return Err(format!(
-                        "cognitive Store migration verification failed for Context '{context_id}'"
-                    )
-                    .into());
-                }
-                synchronized += 1;
-            }
-        }
-
-        sqlx::query(
-            r#"INSERT INTO cognitive_store_control(singleton, active_store, updated_at)
-               VALUES (1, ?, ?)
-               ON CONFLICT(singleton) DO UPDATE SET
-                 active_store = excluded.active_store,
-                 updated_at = excluded.updated_at"#,
-        )
-        .bind(selected.as_str())
-        .bind(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-        Ok(CognitiveStoreTransitionReport {
-            previous,
-            selected,
-            synchronized,
-        })
-    }
-
-    /// Explicitly imports legacy opaque Mind Projections into ContextDB.
-    ///
-    /// This operation is intentionally separate from Runtime startup. It is
-    /// idempotent, never overwrites an existing authoritative ContextDB tree,
-    /// and verifies the exact compatibility record produced by every new
-    /// import before committing it.
-    #[cfg(feature = "context-db")]
-    pub async fn migrate_legacy_mind_projections_to_context_db(
-        db_path: &str,
-        config: &SqliteStorageConfig,
-    ) -> Result<ContextDbLegacyMigrationReport, Box<dyn std::error::Error + Send + Sync>> {
-        let store = Self::new_with_config(db_path, config).await?;
-        let context_db =
-            crate::context_db_runtime::ContextDbRuntimeAdapter::attach(store.pool.clone()).await?;
-        let legacy_context_ids = sqlx::query_scalar::<_, String>(
-            r#"SELECT context_id FROM context_heads
-               UNION
-               SELECT context_id FROM mind_projections
-               ORDER BY context_id"#,
-        )
-        .fetch_all(&store.pool)
-        .await?;
-        let mut report = ContextDbLegacyMigrationReport {
-            discovered: legacy_context_ids.len(),
-            imported: 0,
-            already_authoritative: 0,
-        };
-        for context_id in legacy_context_ids {
-            let mut transaction = begin_immediate_sqlite_transaction(&store.pool).await?;
-            if context_db
-                .load_projection_in_transaction(&mut transaction, &context_id)
-                .await?
-                .is_some()
-            {
-                report.already_authoritative += 1;
-                transaction.commit().await?;
-                continue;
-            }
-            let legacy = get_mind_projection_consistent_from_executor(
-                &mut *transaction,
-                &context_id,
-            )
-            .await?
-            .ok_or_else(|| {
-                format!(
-                    "Context '{context_id}' has an incomplete legacy Mind Projection; refusing ContextDB migration"
-                )
-            })?;
-            let canonical =
-                crate::context_db_runtime::canonicalize_legacy_projection(&NewMindProjection {
-                    context_id: legacy.context_id.clone(),
-                    revision: legacy.revision,
-                    state: legacy.state.clone(),
-                    state_hash: legacy.state_hash.clone(),
-                    head_event_id: legacy.head_event_id.clone(),
-                    recall_documents: Vec::new(),
-                })?;
-            let imported = context_db
-                .install_projection_in_transaction(&mut transaction, &canonical, legacy.updated_at)
-                .await?;
-            if imported.context_id != canonical.context_id
-                || imported.revision != canonical.revision
-                || imported.state != canonical.state
-                || imported.state_hash != canonical.state_hash
-                || imported.head_event_id != canonical.head_event_id
-                || imported.updated_at != legacy.updated_at
-            {
-                return Err(format!(
-                    "Context '{context_id}' ContextDB migration did not reproduce the canonicalized legacy Mind Projection"
-                )
-                .into());
-            }
-            transaction.commit().await?;
-            report.imported += 1;
-        }
-        Ok(report)
     }
 }
 
-#[cfg(feature = "context-db")]
-async fn load_sqlite_cognitive_projection(
-    transaction: &mut sqlx::Transaction<'_, Sqlite>,
-    context_db: &crate::context_db_runtime::ContextDbRuntimeAdapter,
-    backend: CognitiveStoreBackend,
+pub(crate) async fn sqlite_table_exists<'e, E>(
+    executor: E,
+    table: &str,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    Ok(sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+    )
+    .bind(table)
+    .fetch_one(executor)
+    .await?
+        > 0)
+}
+
+pub(crate) async fn sqlite_index_exists<'e, E>(
+    executor: E,
+    index: &str,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    Ok(sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
+    )
+    .bind(index)
+    .fetch_one(executor)
+    .await?
+        > 0)
+}
+
+pub(crate) const BATCH2_CONTEXTDB_MIGRATION: &str = "20261207_02_contextdb_canonical_tables";
+
+pub(crate) fn sqlite_batch2_equivalence_page_sql(
+    left_table: &str,
+    left_hash_col: &str,
+    heads_table: &str,
+    include_head_event_id: bool,
+    continuation: bool,
+) -> String {
+    let head_event_select = if include_head_event_id {
+        "m.head_event_id"
+    } else {
+        "NULL AS head_event_id"
+    };
+    let cursor_clause = if continuation {
+        "WHERE m.context_id > ? AND h.context_id > ? "
+    } else {
+        ""
+    };
+    format!(
+        "SELECT m.context_id, m.revision, m.{left_hash_col}, {head_event_select}, \
+                h.revision, h.state_hash, h.head_event_id \
+         FROM {left_table} m \
+         JOIN {heads_table} h ON h.context_id = m.context_id \
+         {cursor_clause}\
+         ORDER BY m.context_id ASC LIMIT ?"
+    )
+}
+
+async fn verify_sqlite_contextdb_ast_for_batch2(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    prefix: &str,
+    table_label: &str,
     context_id: &str,
-) -> Result<Option<MindProjectionRecord>, Box<dyn std::error::Error + Send + Sync>> {
-    match backend {
-        CognitiveStoreBackend::ContextDb => Ok(context_db
-            .load_projection_in_transaction(transaction, context_id)
-            .await?),
-        CognitiveStoreBackend::Legacy => {
-            let Some(record) =
-                get_mind_projection_consistent_from_executor(&mut **transaction, context_id)
-                    .await?
-            else {
-                return Ok(None);
-            };
-            let canonical =
-                crate::context_db_runtime::canonicalize_legacy_projection(&NewMindProjection {
-                    context_id: record.context_id.clone(),
-                    revision: record.revision,
-                    state: record.state.clone(),
-                    state_hash: record.state_hash.clone(),
-                    head_event_id: record.head_event_id.clone(),
-                    recall_documents: Vec::new(),
-                })?;
-            Ok(Some(MindProjectionRecord {
-                context_id: canonical.context_id,
-                revision: canonical.revision,
-                state: canonical.state,
-                state_hash: canonical.state_hash,
-                head_event_id: canonical.head_event_id,
-                updated_at: record.updated_at,
-            }))
-        }
+    head_revision: i64,
+    head_state_hash: &str,
+    head_event_id: Option<&str>,
+) -> Result<crate::context_ast::ContextAstHead, Box<dyn std::error::Error + Send + Sync>> {
+    let head_rev_u64 = u64::try_from(head_revision).map_err(|_| {
+        format!(
+            "SQLite ContextDB runtime head '{context_id}' has negative revision {head_revision}; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+        )
+    })?;
+    let Some(cdb) = super::batch2_ast_audit::sqlite(tx, prefix, context_id).await? else {
+        return Err(format!(
+            "SQLite ContextDB AST missing for {table_label} context '{context_id}'; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+        )
+        .into());
+    };
+    if cdb.revision != head_rev_u64
+        || cdb.state_hash != head_state_hash
+        || cdb.head_event_id.as_deref() != head_event_id
+    {
+        return Err(format!(
+            "SQLite ContextDB AST for {table_label} context '{context_id}' diverges from runtime_heads; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+        )
+        .into());
     }
+    Ok(cdb)
 }
 
-#[cfg(feature = "context-db")]
-async fn write_sqlite_cognitive_projection(
-    transaction: &mut sqlx::Transaction<'_, Sqlite>,
-    context_db: &crate::context_db_runtime::ContextDbRuntimeAdapter,
-    backend: CognitiveStoreBackend,
-    projection: &MindProjectionRecord,
+pub(crate) async fn validate_sqlite_batch2_legacy_equivalence(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    contextdb_prefix: Option<&str>,
+    mind_projections_table: Option<&str>,
+    context_heads_table: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    match backend {
-        CognitiveStoreBackend::ContextDb => {
-            let projection_input = NewMindProjection {
-                context_id: projection.context_id.clone(),
-                revision: projection.revision,
-                state: projection.state.clone(),
-                state_hash: projection.state_hash.clone(),
-                head_event_id: projection.head_event_id.clone(),
-                recall_documents: Vec::new(),
-            };
-            if context_db
-                .load_projection_in_transaction(transaction, &projection.context_id)
-                .await?
-                .is_some()
-            {
-                context_db
-                    .sync_projection_in_transaction(
-                        transaction,
-                        &projection_input,
-                        projection.updated_at,
+    const LEGACY_EQUIVALENCE_BATCH: i64 = 128;
+
+    let heads_table = match contextdb_prefix {
+        Some("contextdb_") => Some((
+            "contextdb_",
+            "contextdb_contexts",
+            "contextdb_nodes",
+            "contextdb_runtime_heads",
+        )),
+        Some("experimental_contextdb_") => Some((
+            "experimental_contextdb_",
+            "experimental_contextdb_contexts",
+            "experimental_contextdb_nodes",
+            "experimental_contextdb_runtime_heads",
+        )),
+        Some(other) => {
+            return Err(format!("unsupported ContextDB prefix '{other}'").into());
+        }
+        None => None,
+    };
+
+    if mind_projections_table.is_none() && context_heads_table.is_none() {
+        return Ok(());
+    }
+
+    if let Some((_, contexts, nodes, heads)) = heads_table {
+        if !sqlite_table_exists(&mut **tx, contexts).await?
+            || !sqlite_table_exists(&mut **tx, nodes).await?
+            || !sqlite_table_exists(&mut **tx, heads).await?
+        {
+            return Err(format!(
+                "SQLite ContextDB table set '{contexts}' / '{nodes}' / '{heads}' is incomplete; preserve legacy tables and repair offline via morphz-migrate-legacy-contextdb"
+            )
+            .into());
+        }
+        let parity_mismatch: i64 = sqlx::query_scalar(&format!(
+            "SELECT EXISTS( \
+                 SELECT 1 FROM {contexts} c LEFT JOIN {heads} h ON h.context_id = c.context_id WHERE h.context_id IS NULL \
+                 UNION ALL \
+                 SELECT 1 FROM {heads} h LEFT JOIN {contexts} c ON c.context_id = h.context_id WHERE c.context_id IS NULL \
+             )"
+        ))
+        .fetch_one(&mut **tx)
+        .await?;
+        if parity_mismatch != 0 {
+            return Err(
+                "SQLite ContextDB contexts and runtime_heads are out of sync; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                    .into(),
+            );
+        }
+    }
+
+    if let Some(mp_table) = mind_projections_table {
+        if !matches!(
+            mp_table,
+            "mind_projections" | "temp.batch2_legacy_mind_projections"
+        ) {
+            return Err(format!("unsupported mind_projections source table '{mp_table}'").into());
+        }
+        match heads_table {
+            None => {
+                let count =
+                    sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM {mp_table}"))
+                        .fetch_one(&mut **tx)
+                        .await?;
+                if count > 0 {
+                    return Err(format!(
+                        "SQLite contains {count} unmigrated or divergent mind_projections context(s) relative to ContextDB; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
                     )
-                    .await?;
-            } else {
-                context_db
-                    .install_projection_in_transaction(
-                        transaction,
-                        &projection_input,
-                        projection.updated_at,
+                    .into());
+                }
+            }
+            Some((prefix, _, _, heads)) => {
+                let unmigrated = sqlx::query_scalar::<_, i64>(&format!(
+                    "SELECT COUNT(*) FROM {mp_table} m \
+                     LEFT JOIN {heads} h ON h.context_id = m.context_id \
+                     WHERE h.context_id IS NULL OR m.revision > h.revision"
+                ))
+                .fetch_one(&mut **tx)
+                .await?;
+                if unmigrated > 0 {
+                    return Err(format!(
+                        "SQLite contains {unmigrated} unmigrated or divergent mind_projections context(s) relative to ContextDB; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
                     )
-                    .await?;
+                    .into());
+                }
+                let first_sql =
+                    sqlite_batch2_equivalence_page_sql(mp_table, "state_hash", heads, false, false);
+                let next_sql =
+                    sqlite_batch2_equivalence_page_sql(mp_table, "state_hash", heads, false, true);
+                let point_state_sql = super::batch2_ast_audit::legacy_state_sql(
+                    &mp_table,
+                    "length(CAST(state_json AS BLOB))",
+                    "state_json",
+                );
+                let mut last_context_id: Option<String> = None;
+                loop {
+                    let candidates: Vec<(
+                        String,
+                        i64,
+                        String,
+                        Option<String>,
+                        i64,
+                        String,
+                        Option<String>,
+                    )> = if let Some(after) = last_context_id.as_deref() {
+                        sqlx::query_as(&next_sql)
+                            .bind(after)
+                            .bind(after)
+                            .bind(LEGACY_EQUIVALENCE_BATCH)
+                            .fetch_all(&mut **tx)
+                            .await?
+                    } else {
+                        sqlx::query_as(&first_sql)
+                            .bind(LEGACY_EQUIVALENCE_BATCH)
+                            .fetch_all(&mut **tx)
+                            .await?
+                    };
+                    if candidates.is_empty() {
+                        break;
+                    }
+                    let reached_end = candidates.len() < LEGACY_EQUIVALENCE_BATCH as usize;
+                    for (
+                        context_id,
+                        revision,
+                        legacy_hash,
+                        _,
+                        head_revision,
+                        head_state_hash,
+                        head_event_id,
+                    ) in candidates
+                    {
+                        last_context_id = Some(context_id.clone());
+                        let rev_u64 = u64::try_from(revision).map_err(|_| {
+                            format!(
+                                "SQLite mind_projections context '{context_id}' has negative revision {revision}; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                            )
+                        })?;
+                        let cdb = verify_sqlite_contextdb_ast_for_batch2(
+                            tx,
+                            prefix,
+                            "mind_projections",
+                            &context_id,
+                            head_revision,
+                            &head_state_hash,
+                            head_event_id.as_deref(),
+                        )
+                        .await?;
+                        if rev_u64 > cdb.revision {
+                            return Err(format!(
+                                "SQLite mind_projections context '{context_id}' revision {rev_u64} exceeds ContextDB AST revision {}; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz",
+                                cdb.revision
+                            )
+                            .into());
+                        }
+                        if rev_u64 == cdb.revision {
+                            let state_json: Option<String> = sqlx::query_scalar(&point_state_sql)
+                                .bind(&context_id)
+                                .bind(super::batch2_ast_audit::MAX_LEGACY_STATE_BYTES)
+                                .fetch_one(&mut **tx)
+                                .await?;
+                            let state_json = super::batch2_ast_audit::require_legacy_body(
+                                state_json,
+                                &context_id,
+                            )?;
+                            let state: crate::orchestrator::context::MindState =
+                                serde_json::from_str(&state_json).map_err(|error| {
+                                    format!(
+                                        "SQLite mind_projections context '{context_id}' has corrupt state JSON relative to ContextDB: {error}"
+                                    )
+                                })?;
+                            if state.version != rev_u64
+                                || !crate::orchestrator::context::mind_state_hash_matches(
+                                    &state,
+                                    &legacy_hash,
+                                )?
+                                || crate::context_store::context_state_hash(&state)?
+                                    != cdb.state_hash
+                            {
+                                return Err(format!(
+                                    "SQLite mind_projections context '{context_id}' state diverges from ContextDB AST; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                                )
+                                .into());
+                            }
+                        }
+                    }
+                    if reached_end {
+                        break;
+                    }
+                }
             }
         }
-        CognitiveStoreBackend::Legacy => {
-            let revision = i64::try_from(projection.revision)
-                .map_err(|_| "Mind Projection revision exceeds SQLite INTEGER")?;
-            let state_json = serde_json::to_string(&projection.state)?;
-            let updated_at = projection
-                .updated_at
-                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-            sqlx::query(
-                r#"INSERT INTO context_heads
-                   (context_id, revision, projection_hash, head_event_id, updated_at)
-                   VALUES (?, ?, ?, ?, ?)
-                   ON CONFLICT(context_id) DO UPDATE SET
-                     revision = excluded.revision,
-                     projection_hash = excluded.projection_hash,
-                     head_event_id = excluded.head_event_id,
-                     updated_at = excluded.updated_at"#,
-            )
-            .bind(&projection.context_id)
-            .bind(revision)
-            .bind(&projection.state_hash)
-            .bind(&projection.head_event_id)
-            .bind(&updated_at)
-            .execute(&mut **transaction)
-            .await?;
-            sqlx::query(
-                r#"INSERT INTO mind_projections
-                   (context_id, revision, state_json, state_hash, updated_at)
-                   VALUES (?, ?, ?, ?, ?)
-                   ON CONFLICT(context_id) DO UPDATE SET
-                     revision = excluded.revision,
-                     state_json = excluded.state_json,
-                     state_hash = excluded.state_hash,
-                     updated_at = excluded.updated_at"#,
-            )
-            .bind(&projection.context_id)
-            .bind(revision)
-            .bind(state_json)
-            .bind(&projection.state_hash)
-            .bind(updated_at)
-            .execute(&mut **transaction)
-            .await?;
+    }
+
+    if let Some(ch_table) = context_heads_table {
+        if !matches!(
+            ch_table,
+            "context_heads" | "temp.batch2_legacy_context_heads"
+        ) {
+            return Err(format!("unsupported context_heads source table '{ch_table}'").into());
         }
+        match heads_table {
+            None => {
+                let count =
+                    sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM {ch_table}"))
+                        .fetch_one(&mut **tx)
+                        .await?;
+                if count > 0 {
+                    return Err(format!(
+                        "SQLite contains {count} unmigrated or divergent context_heads context(s) relative to ContextDB; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                    )
+                    .into());
+                }
+            }
+            Some((prefix, _, _, heads)) => {
+                let unmigrated = sqlx::query_scalar::<_, i64>(&format!(
+                    "SELECT COUNT(*) FROM {ch_table} m \
+                     LEFT JOIN {heads} h ON h.context_id = m.context_id \
+                     WHERE h.context_id IS NULL OR m.revision > h.revision \
+                        OR (m.revision = h.revision AND m.head_event_id IS NOT h.head_event_id)"
+                ))
+                .fetch_one(&mut **tx)
+                .await?;
+                if unmigrated > 0 {
+                    return Err(format!(
+                        "SQLite contains {unmigrated} unmigrated or divergent context_heads context(s) relative to ContextDB; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                    )
+                    .into());
+                }
+                let first_sql = sqlite_batch2_equivalence_page_sql(
+                    ch_table,
+                    "projection_hash",
+                    heads,
+                    true,
+                    false,
+                );
+                let next_sql = sqlite_batch2_equivalence_page_sql(
+                    ch_table,
+                    "projection_hash",
+                    heads,
+                    true,
+                    true,
+                );
+                let mut last_context_id: Option<String> = None;
+                loop {
+                    let candidates: Vec<(
+                        String,
+                        i64,
+                        String,
+                        Option<String>,
+                        i64,
+                        String,
+                        Option<String>,
+                    )> = if let Some(after) = last_context_id.as_deref() {
+                        sqlx::query_as(&next_sql)
+                            .bind(after)
+                            .bind(after)
+                            .bind(LEGACY_EQUIVALENCE_BATCH)
+                            .fetch_all(&mut **tx)
+                            .await?
+                    } else {
+                        sqlx::query_as(&first_sql)
+                            .bind(LEGACY_EQUIVALENCE_BATCH)
+                            .fetch_all(&mut **tx)
+                            .await?
+                    };
+                    if candidates.is_empty() {
+                        break;
+                    }
+                    let reached_end = candidates.len() < LEGACY_EQUIVALENCE_BATCH as usize;
+                    for (
+                        context_id,
+                        revision,
+                        legacy_hash,
+                        legacy_head_event_id,
+                        head_revision,
+                        head_state_hash,
+                        head_event_id,
+                    ) in candidates
+                    {
+                        last_context_id = Some(context_id.clone());
+                        let rev_u64 = u64::try_from(revision).map_err(|_| {
+                            format!(
+                                "SQLite context_heads context '{context_id}' has negative revision {revision}; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
+                            )
+                        })?;
+                        let cdb = verify_sqlite_contextdb_ast_for_batch2(
+                            tx,
+                            prefix,
+                            "context_heads",
+                            &context_id,
+                            head_revision,
+                            &head_state_hash,
+                            head_event_id.as_deref(),
+                        )
+                        .await?;
+                        if rev_u64 > cdb.revision {
+                            return Err(format!(
+                                "SQLite context_heads context '{context_id}' revision {rev_u64} exceeds ContextDB AST revision {}; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz",
+                                cdb.revision
+                            )
+                            .into());
+                        }
+                        if rev_u64 == cdb.revision
+                            && (cdb.head_event_id != legacy_head_event_id
+                                || (legacy_hash != cdb.state_hash
+                                    && !verify_sqlite_batch2_historical_head(
+                                        tx,
+                                        mind_projections_table,
+                                        &context_id,
+                                        rev_u64,
+                                        &legacy_hash,
+                                        &cdb.state_hash,
+                                    )
+                                    .await?))
+                        {
+                            return Err(format!(
+                                "SQLite context_heads context '{context_id}' diverges from ContextDB hash '{}'; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz",
+                                cdb.state_hash
+                            )
+                            .into());
+                        }
+                    }
+                    if reached_end {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+async fn verify_sqlite_batch2_historical_head(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    legacy_table: Option<&str>,
+    context_id: &str,
+    revision: u64,
+    legacy_hash: &str,
+    native_hash: &str,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    let Some(table) = legacy_table else {
+        return Ok(false);
+    };
+    let point = super::batch2_ast_audit::legacy_state_sql(
+        table,
+        "length(CAST(state_json AS BLOB))",
+        "state_json",
+    );
+    let Some(body): Option<Option<String>> = sqlx::query_scalar(&point)
+        .bind(context_id)
+        .bind(super::batch2_ast_audit::MAX_LEGACY_STATE_BYTES)
+        .fetch_optional(&mut **tx)
+        .await?
+    else {
+        return Ok(false);
+    };
+    let body = super::batch2_ast_audit::require_legacy_body(body, context_id)?;
+    let state: crate::context_state::MindState = serde_json::from_str(&body)?;
+    Ok(state.version == revision
+        && crate::context_store::context_state_hash(&state)? == native_hash
+        && crate::orchestrator::context::mind_state_hash_matches(&state, legacy_hash)?)
+}
+
+const BATCH2_CONTEXTDB_RENAMES: [(&str, &str); 4] = [
+    ("experimental_contextdb_contexts", "contextdb_contexts"),
+    (
+        "experimental_contextdb_runtime_heads",
+        "contextdb_runtime_heads",
+    ),
+    ("experimental_contextdb_nodes", "contextdb_nodes"),
+    ("experimental_contextdb_receipts", "contextdb_receipts"),
+];
+
+async fn validate_sqlite_batch2_preconditions_in_tx(
+    tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+) -> Result<Vec<(&'static str, &'static str, bool)>, Box<dyn std::error::Error + Send + Sync>> {
+    let mut rename_flags = Vec::with_capacity(BATCH2_CONTEXTDB_RENAMES.len());
+    let mut any_old = false;
+    let mut any_new = false;
+    for (old, new) in BATCH2_CONTEXTDB_RENAMES {
+        let has_old = sqlite_table_exists(&mut **tx, old).await?;
+        let has_new = sqlite_table_exists(&mut **tx, new).await?;
+        if has_old && has_new {
+            return Err(format!(
+                "SQLite simultaneously contains {old} and {new}; refusing to guess authoritative ContextDB table"
+            )
+            .into());
+        }
+        any_old |= has_old;
+        any_new |= has_new;
+        rename_flags.push((old, new, has_old));
+    }
+    if any_old && any_new {
+        return Err(
+            "SQLite simultaneously contains experimental_contextdb_* and contextdb_* tables; refusing to guess authoritative ContextDB tables"
+                .into(),
+        );
+    }
+
+    if sqlite_table_exists(&mut **tx, "cognitive_store_control").await? {
+        let active_store = sqlx::query_scalar::<_, String>(
+            "SELECT active_store FROM cognitive_store_control WHERE singleton = 1",
+        )
+        .fetch_optional(&mut **tx)
+        .await?;
+        match active_store.as_deref() {
+            None | Some("context_db") => {}
+            Some("legacy") => {
+                return Err(
+                    "SQLite cognitive_store_control selects retired 'legacy' store; migrate offline to ContextDB before starting Morphz"
+                        .into(),
+                );
+            }
+            Some(other) => {
+                return Err(format!(
+                    "SQLite cognitive_store_control selects unsupported store '{other}'; migrate offline before starting Morphz"
+                )
+                .into());
+            }
+        }
+    }
+
+    let contextdb_prefix = if sqlite_table_exists(&mut **tx, "contextdb_runtime_heads").await? {
+        Some("contextdb_")
+    } else if sqlite_table_exists(&mut **tx, "experimental_contextdb_runtime_heads").await? {
+        Some("experimental_contextdb_")
+    } else {
+        None
+    };
+    let mp_table = if sqlite_table_exists(&mut **tx, "mind_projections").await? {
+        Some("mind_projections")
+    } else {
+        None
+    };
+    let ch_table = if sqlite_table_exists(&mut **tx, "context_heads").await? {
+        Some("context_heads")
+    } else {
+        None
+    };
+    validate_sqlite_batch2_legacy_equivalence(tx, contextdb_prefix, mp_table, ch_table).await?;
+
+    if sqlite_table_exists(&mut **tx, "signal_outbox").await? {
+        let has_unresolved: bool = sqlx::query_scalar::<_, i64>(
+            "SELECT EXISTS(SELECT 1 FROM signal_outbox WHERE status IS NULL OR status NOT IN ('materialized', 'discarded'))",
+        )
+        .fetch_one(&mut **tx)
+        .await?
+            != 0;
+        if has_unresolved {
+            return Err(
+                "SQLite signal_outbox still contains pending or unresolved rows; materialize or repair legacy signals before upgrading"
+                    .into(),
+            );
+        }
+    }
+
+    Ok(rename_flags)
+}
+
+async fn preflight_validate_sqlite_batch2(
+    pool: &SqlitePool,
+    session_io: bool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let has_any_batch2_table: bool = sqlx::query_scalar::<_, i64>(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM sqlite_master
+               WHERE (type = 'table' AND name IN (
+                 'experimental_contextdb_contexts',
+                 'experimental_contextdb_runtime_heads',
+                 'experimental_contextdb_nodes',
+                 'experimental_contextdb_receipts',
+                 'signal_outbox',
+                 'mind_projections',
+                 'context_heads',
+                 'cognitive_store_control'
+               )) OR (type = 'index' AND name = 'idx_experimental_contextdb_nodes_parent')
+           )"#,
+    )
+    .fetch_one(pool)
+    .await?
+        != 0;
+    if !has_any_batch2_table {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    let res = validate_sqlite_batch2_preconditions_in_tx(&mut tx).await;
+    tx.rollback().await?;
+    res?;
+    require_sqlite_batch2_fence_writer(session_io)
+}
+
+fn require_sqlite_batch2_fence_writer(
+    session_io: bool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if !session_io {
+        return Err("SQLite Batch 2 storage upgrade requires a Session IO fence-aware Runtime writer; no legacy tables were changed".into());
     }
     Ok(())
+}
+
+async fn migrate_sqlite_retire_legacy_and_rename_contextdb(
+    pool: &SqlitePool,
+    session_io: bool,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    const RETIRED_TABLES: [&str; 4] = [
+        "signal_outbox",
+        "mind_projections",
+        "context_heads",
+        "cognitive_store_control",
+    ];
+
+    let (has_legacy_or_drift, has_guard): (i64, i64) = sqlx::query_as(
+        r#"SELECT
+             EXISTS(
+               SELECT 1 FROM sqlite_master
+               WHERE (type = 'table' AND name IN (
+                        'experimental_contextdb_contexts',
+                        'experimental_contextdb_runtime_heads',
+                        'experimental_contextdb_nodes',
+                        'experimental_contextdb_receipts',
+                        'signal_outbox',
+                        'mind_projections',
+                        'context_heads',
+                        'cognitive_store_control'
+                      ))
+                  OR (type = 'index' AND name = 'idx_experimental_contextdb_nodes_parent')
+                  OR (type = 'table' AND name = 'morphz_session_io_guard'
+                      AND (SELECT COUNT(*) FROM sqlite_master
+                           WHERE type = 'table' AND name IN (
+                             'contextdb_contexts',
+                             'contextdb_runtime_heads',
+                             'contextdb_nodes',
+                             'contextdb_receipts'
+                           )) < 4)
+             ),
+             EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'morphz_session_io_guard')"#,
+    )
+    .fetch_one(pool)
+    .await?;
+    let needs_work = if has_legacy_or_drift != 0 {
+        true
+    } else if has_guard != 0 {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COALESCE((SELECT min_writer_version FROM morphz_session_io_guard WHERE singleton = 1), 0)",
+        )
+        .fetch_one(pool)
+        .await?
+            < crate::session_io::fence::VERSION
+    } else {
+        false
+    };
+    if !needs_work {
+        return Ok(false);
+    }
+
+    let mut tx = begin_immediate_sqlite_transaction(pool).await?;
+    let rename_flags = validate_sqlite_batch2_preconditions_in_tx(&mut tx).await?;
+    // Do not allow any rename/drop path to run without the matching writer fence.
+    require_sqlite_batch2_fence_writer(session_io)?;
+
+    let mut renamed = Vec::new();
+    for (old, new, has_old) in rename_flags {
+        if has_old {
+            sqlx::query(&format!("ALTER TABLE {old} RENAME TO {new}"))
+                .execute(&mut *tx)
+                .await?;
+            renamed.push((old, new));
+        }
+    }
+    let has_old_nodes_index =
+        sqlite_index_exists(&mut *tx, "idx_experimental_contextdb_nodes_parent").await?;
+    if sqlite_table_exists(&mut *tx, "contextdb_nodes").await?
+        && (renamed.iter().any(|(_, new)| *new == "contextdb_nodes") || has_old_nodes_index)
+    {
+        sqlx::query("DROP INDEX IF EXISTS idx_experimental_contextdb_nodes_parent")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            r#"CREATE INDEX IF NOT EXISTS idx_contextdb_nodes_parent
+               ON contextdb_nodes(context_id, parent_id, order_key, node_id)"#,
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let mut dropped = Vec::new();
+    for table in RETIRED_TABLES {
+        if sqlite_table_exists(&mut *tx, table).await? {
+            sqlx::query(&format!("DROP TABLE {table}"))
+                .execute(&mut *tx)
+                .await?;
+            dropped.push(table);
+        }
+    }
+
+    let has_guard = sqlite_table_exists(&mut *tx, "morphz_session_io_guard").await?;
+    let needs_fence_v1_upgrade = if has_guard {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT min_writer_version FROM morphz_session_io_guard WHERE singleton = 1",
+        )
+        .fetch_one(&mut *tx)
+        .await?
+            < crate::session_io::fence::VERSION
+    } else {
+        false
+    };
+
+    let upgraded_pre_batch2 = !renamed.is_empty() || !dropped.is_empty();
+    let mut created = Vec::new();
+    if has_guard || upgraded_pre_batch2 {
+        let contextdb_tables = [
+            "contextdb_contexts",
+            "contextdb_runtime_heads",
+            "contextdb_nodes",
+            "contextdb_receipts",
+        ];
+        for table in contextdb_tables {
+            if !sqlite_table_exists(&mut *tx, table).await? {
+                created.push(table);
+            }
+        }
+        if !created.is_empty() {
+            crate::context_db_runtime::ensure_schema_in_transaction(&mut tx).await?;
+        }
+    }
+
+    let changed = !renamed.is_empty() || !dropped.is_empty() || !created.is_empty();
+    if has_guard && (changed || needs_fence_v1_upgrade) {
+        crate::session_io::fence::reconcile_sqlite_migration(
+            &mut tx, session_io, &renamed, &dropped, &created,
+        )
+        .await?;
+    } else if !has_guard && (changed || has_old_nodes_index) {
+        crate::session_io::fence::ensure_sqlite_v2_in_transaction(&mut tx).await?;
+    }
+    if upgraded_pre_batch2 && sqlite_table_exists(&mut *tx, "schema_migrations").await? {
+        sqlx::query("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)")
+            .bind(BATCH2_CONTEXTDB_MIGRATION)
+            .bind(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    if changed || needs_fence_v1_upgrade {
+        reset_startup_sqlite_statement_metadata(pool).await?;
+    }
+    Ok(upgraded_pre_batch2)
 }
 
 fn runtime_sqlite_pool_options(max_connections: u32) -> SqlitePoolOptions {
@@ -2836,7 +2958,7 @@ fn runtime_sqlite_pool_options(max_connections: u32) -> SqlitePoolOptions {
         .acquire_slow_threshold(std::time::Duration::from_millis(100))
 }
 
-async fn begin_immediate_sqlite_transaction(
+pub(crate) async fn begin_immediate_sqlite_transaction(
     pool: &SqlitePool,
 ) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, sqlx::Error> {
     pool.begin_with("BEGIN IMMEDIATE").await
@@ -3358,16 +3480,25 @@ async fn migrate_schedule_dependency_index(
     }
     let mut after_id: Option<String> = None;
     loop {
-        let rows = sqlx::query(
-            r#"SELECT id, dependency_thread_ids_json FROM schedules
-               WHERE (? IS NULL OR id > ?)
-               ORDER BY id
-               LIMIT 500"#,
-        )
-        .bind(after_id.as_deref())
-        .bind(after_id.as_deref())
-        .fetch_all(pool)
-        .await?;
+        let rows = if let Some(after) = after_id.as_deref() {
+            sqlx::query(
+                r#"SELECT id, dependency_thread_ids_json FROM schedules
+                   WHERE id > ?
+                   ORDER BY id ASC
+                   LIMIT 500"#,
+            )
+            .bind(after)
+            .fetch_all(pool)
+            .await?
+        } else {
+            sqlx::query(
+                r#"SELECT id, dependency_thread_ids_json FROM schedules
+                   ORDER BY id ASC
+                   LIMIT 500"#,
+            )
+            .fetch_all(pool)
+            .await?
+        };
         if rows.is_empty() {
             break;
         }
@@ -3394,88 +3525,113 @@ async fn migrate_schedule_dependency_index(
 }
 
 /// Collapses the temporary multi-row Recall projection back into one physical
-/// document. Pages bound memory while preserving the complete suffix of long
-/// Events and Frames. Old chunks overlap by up to 32 terms, so migration must
-/// remove that overlap instead of blindly concatenating rows.
+/// document. Pages bound both row count and materialized body bytes while preserving
+/// the complete suffix of long Events and Frames. Old chunks overlap by up to 32
+/// terms, so migration must remove that overlap instead of blindly concatenating rows.
 async fn migrate_whole_recall_documents(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     has_legacy_chunks: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     const PAGE: i64 = 250;
+    const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
     let mut cursor: Option<(String, String, String)> = None;
     loop {
+        let size_rows: Vec<(String, String, String, i64)> = match &cursor {
+            Some((context_id, document_kind, document_id)) => {
+                sqlx::query_as(
+                    r#"SELECT d.context_id, d.document_kind, d.document_id,
+                              COALESCE(octet_length(d.searchable_text), 0)
+                       FROM recall_documents d
+                       WHERE (d.context_id, d.document_kind, d.document_id) > (?, ?, ?)
+                       ORDER BY d.context_id, d.document_kind, d.document_id
+                       LIMIT ?"#,
+                )
+                .bind(context_id)
+                .bind(document_kind)
+                .bind(document_id)
+                .bind(PAGE)
+                .fetch_all(&mut **tx)
+                .await?
+            }
+
+            None => {
+                sqlx::query_as(
+                    r#"SELECT d.context_id, d.document_kind, d.document_id,
+                              COALESCE(octet_length(d.searchable_text), 0)
+                       FROM recall_documents d
+                       ORDER BY d.context_id, d.document_kind, d.document_id
+                       LIMIT ?"#,
+                )
+                .bind(PAGE)
+                .fetch_all(&mut **tx)
+                .await?
+            }
+        };
+        if size_rows.is_empty() {
+            break;
+        }
+        let mut total_bytes: usize = 0;
+        let mut cutoff: Option<(String, String, String)> = None;
+        for (ctx, kind, doc_id, row_bytes) in size_rows {
+            let entry_bytes = usize::try_from(row_bytes.max(0)).unwrap_or(usize::MAX);
+            if entry_bytes > super::recall_migration::DOCUMENT_BYTES {
+                return Err(format!("Recall migration: '{ctx}/{kind}/{doc_id}' exceeds the single-document budget; no text was dropped").into());
+            }
+            if cutoff.is_some() && total_bytes.saturating_add(entry_bytes) > MAX_PAGE_BYTES {
+                break;
+            }
+            total_bytes = total_bytes.saturating_add(entry_bytes);
+            cutoff = Some((ctx, kind, doc_id));
+        }
+        let (cut_ctx, cut_kind, cut_id) = cutoff.expect("non-empty size_rows yields cutoff");
         let page = match &cursor {
             Some((context_id, document_kind, document_id)) => sqlx::query(
                 r#"SELECT context_id, document_kind, document_id, searchable_text, retired
                    FROM recall_documents
                    WHERE (context_id, document_kind, document_id) > (?, ?, ?)
-                   ORDER BY context_id, document_kind, document_id
-                   LIMIT ?"#,
+                     AND (context_id, document_kind, document_id) <= (?, ?, ?)
+                   ORDER BY context_id, document_kind, document_id"#,
             )
             .bind(context_id)
             .bind(document_kind)
             .bind(document_id)
-            .bind(PAGE),
+            .bind(&cut_ctx)
+            .bind(&cut_kind)
+            .bind(&cut_id),
             None => sqlx::query(
                 r#"SELECT context_id, document_kind, document_id, searchable_text, retired
                    FROM recall_documents
-                   ORDER BY context_id, document_kind, document_id
-                   LIMIT ?"#,
+                   WHERE (context_id, document_kind, document_id) <= (?, ?, ?)
+                   ORDER BY context_id, document_kind, document_id"#,
             )
-            .bind(PAGE),
+            .bind(&cut_ctx)
+            .bind(&cut_kind)
+            .bind(&cut_id),
         }
         .fetch_all(&mut **tx)
         .await?;
         if page.is_empty() {
             break;
         }
-        let first = &page[0];
         let last = &page[page.len() - 1];
-        let mut legacy_by_document =
-            std::collections::HashMap::<(String, String, String), Vec<String>>::new();
-        if has_legacy_chunks {
-            let legacy_rows = sqlx::query(
-                r#"SELECT context_id, document_kind, document_id, searchable_text
-                   FROM recall_document_chunks
-                   WHERE (context_id, document_kind, document_id) >= (?, ?, ?)
-                     AND (context_id, document_kind, document_id) <= (?, ?, ?)
-                   ORDER BY context_id, document_kind, document_id, chunk_index"#,
-            )
-            .bind(first.get::<String, _>("context_id"))
-            .bind(first.get::<String, _>("document_kind"))
-            .bind(first.get::<String, _>("document_id"))
-            .bind(last.get::<String, _>("context_id"))
-            .bind(last.get::<String, _>("document_kind"))
-            .bind(last.get::<String, _>("document_id"))
-            .fetch_all(&mut **tx)
-            .await?;
-            for row in legacy_rows {
-                legacy_by_document
-                    .entry((
-                        row.get("context_id"),
-                        row.get("document_kind"),
-                        row.get("document_id"),
-                    ))
-                    .or_default()
-                    .push(row.get("searchable_text"));
-            }
-        }
         for row in &page {
             let context_id = row.get::<String, _>("context_id");
             let document_kind = row.get::<String, _>("document_kind");
             let document_id = row.get::<String, _>("document_id");
             let stored = row.get::<String, _>("searchable_text");
             let retired = row.get::<i64, _>("retired") != 0;
-            let key = (
-                context_id.clone(),
-                document_kind.clone(),
-                document_id.clone(),
-            );
-            let segmented = legacy_by_document
-                .remove(&key)
-                .filter(|chunks| !chunks.is_empty())
-                .map(|chunks| crate::memory::lexical::merge_legacy_recall_chunks(&chunks))
-                .unwrap_or_else(|| crate::memory::segment_recall_text(&stored));
+            let segmented = if has_legacy_chunks {
+                super::recall_migration::sqlite_chunks(
+                    tx,
+                    &context_id,
+                    &document_kind,
+                    &document_id,
+                )
+                .await?
+            } else {
+                None
+            }
+            .unwrap_or_else(|| crate::memory::segment_recall_text(&stored));
             sqlx::query(
                 r#"UPDATE recall_documents SET searchable_text = ?, state_hash = ?
                    WHERE context_id = ? AND document_kind = ? AND document_id = ?"#,
@@ -3498,37 +3654,108 @@ async fn migrate_whole_recall_documents(
     Ok(())
 }
 
-/// Rebuilds Frame search text from the authoritative current Mind rather than
-/// trusting a historical projection that may predate full-document indexing.
+/// Rebuilds Frame search text from the authoritative current Mind using bounded
+/// node pages (<= 128 frames / <= 4 MiB per batch) rather than loading a multi-MiB
+/// full Context AST into memory at once.
 async fn rebuild_frame_recall_documents(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    context_db: &crate::context_db_runtime::ContextDbRuntimeAdapter,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let rows = sqlx::query("SELECT context_id, state_json FROM mind_projections")
-        .fetch_all(&mut **tx)
-        .await?;
-    for row in rows {
-        let context_id = row.get::<String, _>("context_id");
-        let state = match serde_json::from_str::<crate::orchestrator::context::MindState>(
-            &row.get::<String, _>("state_json"),
-        ) {
-            Ok(state) => state,
-            Err(error) => {
-                tracing::warn!(event_code = "memory.sqlite.legacy_mind_projection_decode_failed", %context_id, error = %error, "Legacy Mind Projection could not be reconstructed as a cognitive frame; retaining the collapsed Recall Frame projection");
-                continue;
-            }
-        };
-        sqlx::query(
-            "DELETE FROM recall_documents WHERE context_id = ? AND document_kind = 'frame'",
-        )
-        .bind(&context_id)
+    const CONTEXT_PAGE_LIMIT: usize = 128;
+    const FRAME_PAGE_LIMIT: usize = 128;
+    const RELATION_PAGE_LIMIT: usize = 256;
+    const MAX_NODE_BATCH_BYTES: usize = 4 * 1024 * 1024;
+
+    use super::recall_migration as scratch;
+    sqlx::query(scratch::CREATE_INDEX)
         .execute(&mut **tx)
         .await?;
-        for document in
-            crate::orchestrator::context::all_frame_recall_documents(&context_id, &state)
-        {
-            upsert_recall_document_in_transaction(tx, &document).await?;
+    let mut after_context_id: Option<String> = None;
+    loop {
+        let context_ids = context_db
+            .load_context_ids_page_in_transaction(
+                tx,
+                after_context_id.as_deref(),
+                CONTEXT_PAGE_LIMIT,
+            )
+            .await?;
+        if context_ids.is_empty() {
+            break;
+        }
+        after_context_id = context_ids.last().cloned();
+        for context_id in context_ids {
+            sqlx::query(scratch::CLEAR_INDEX).execute(&mut **tx).await?;
+            let mut relation_cursor: Option<(i64, String)> = None;
+            loop {
+                let page = context_db
+                    .load_relations_byte_bounded_page_in_transaction(
+                        tx,
+                        &context_id,
+                        relation_cursor
+                            .as_ref()
+                            .map(|(order, node)| (*order, node.as_str())),
+                        RELATION_PAGE_LIMIT,
+                        MAX_NODE_BATCH_BYTES,
+                    )
+                    .await?;
+                if page.is_empty() {
+                    break;
+                }
+                for (order, node, relation) in page {
+                    scratch::sqlite_put(tx, order, &node, &relation.subject, &relation.object)
+                        .await?;
+                    relation_cursor = Some((order, node));
+                }
+            }
+            sqlx::query(
+                "DELETE FROM recall_documents WHERE context_id = ? AND document_kind = 'frame'",
+            )
+            .bind(&context_id)
+            .execute(&mut **tx)
+            .await?;
+
+            let mut frame_cursor: Option<(i64, String)> = None;
+            loop {
+                let frame_page = context_db
+                    .load_frame_nodes_byte_bounded_page_in_transaction(
+                        tx,
+                        &context_id,
+                        frame_cursor
+                            .as_ref()
+                            .map(|(order_key, node_id)| (*order_key, node_id.as_str())),
+                        FRAME_PAGE_LIMIT,
+                        MAX_NODE_BATCH_BYTES,
+                    )
+                    .await?;
+                if frame_page.is_empty() {
+                    break;
+                }
+                frame_cursor = frame_page
+                    .last()
+                    .map(|(order_key, node_id, _)| (*order_key, node_id.clone()));
+
+                for (_, _, frame) in &frame_page {
+                    let retiring = context_db
+                        .load_retiring_entry_in_transaction(tx, &context_id, &frame.id)
+                        .await?;
+                    let retired = context_db
+                        .is_event_retired_in_transaction(tx, &context_id, &frame.id)
+                        .await?;
+                    let mut text =
+                        crate::orchestrator::context::frame_recall_text(frame, retiring.as_ref());
+                    scratch::sqlite_append(tx, &context_id, &frame.id, &mut text).await?;
+                    let document = crate::orchestrator::context::finish_frame_recall_document(
+                        &context_id,
+                        frame,
+                        retired,
+                        &text,
+                    );
+                    upsert_recall_document_in_transaction(tx, &document).await?;
+                }
+            }
         }
     }
+    sqlx::query(scratch::DROP_INDEX).execute(&mut **tx).await?;
     Ok(())
 }
 
@@ -3758,7 +3985,7 @@ async fn migrate_session_timeline_text_pages(
     Ok(())
 }
 
-async fn migrate_recall_projection(
+async fn migrate_recall_projection_schema_and_chunks(
     pool: &SqlitePool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     sqlx::query(
@@ -3810,98 +4037,99 @@ async fn migrate_recall_projection(
             .await?;
     }
 
-    // One logical Event/Frame is one physical FTS row. The FTS table uses the
-    // authoritative projection rowid as its identity, so updates delete by
-    // rowid instead of scanning an FTS virtual table on UNINDEXED metadata.
-    // Claim, collapse and rebuild in one transaction: interruption rolls the
-    // entire derived index migration back without touching persisted Event truth.
-    let mut tx = pool.begin().await?;
-    let claimed =
-        sqlx::query("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)")
-            .bind(RECALL_WHOLE_DOCUMENT_INDEX_MIGRATION)
-            .bind(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
-            .execute(&mut *tx)
-            .await?;
-    let rebuilding = claimed.rows_affected() > 0;
-    if rebuilding {
-        for statement in [
-            "DROP TRIGGER IF EXISTS recall_documents_ai",
-            "DROP TRIGGER IF EXISTS recall_documents_ad",
-            "DROP TRIGGER IF EXISTS recall_documents_au",
-            "DROP TRIGGER IF EXISTS recall_document_chunks_ai",
-            "DROP TRIGGER IF EXISTS recall_document_chunks_ad",
-            "DROP TRIGGER IF EXISTS recall_document_chunks_au",
-            "DROP TABLE IF EXISTS recall_documents_fts",
-        ] {
-            sqlx::query(statement).execute(&mut *tx).await?;
-        }
+    if !sqlite_migration_applied(pool, RECALL_WHOLE_DOCUMENT_INDEX_MIGRATION).await? {
+        let mut tx = begin_immediate_sqlite_transaction(pool).await?;
+        let index_already_applied = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = ?",
+        )
+        .bind(RECALL_WHOLE_DOCUMENT_INDEX_MIGRATION)
+        .fetch_one(&mut *tx)
+        .await?
+            > 0;
         let has_legacy_chunks = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'recall_document_chunks'",
         )
         .fetch_one(&mut *tx)
         .await?
             > 0;
-        migrate_whole_recall_documents(&mut tx, has_legacy_chunks).await?;
-        rebuild_frame_recall_documents(&mut tx).await?;
-        sqlx::query("DROP TABLE IF EXISTS recall_document_chunks")
-            .execute(&mut *tx)
-            .await?;
-        // SQLite may rewrite implicit rowids during VACUUM. Persist the FTS
-        // identity as ordinary Projection data so index/content association
-        // remains stable across compaction and backup/restore maintenance.
-        sqlx::query("UPDATE recall_documents SET fts_rowid = rowid WHERE fts_rowid IS NULL")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_recall_documents_fts_rowid ON recall_documents(fts_rowid)",
+        let has_fts = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'recall_documents_fts'",
         )
-        .execute(&mut *tx)
-        .await?;
+        .fetch_one(&mut *tx)
+        .await?
+            > 0;
+        if !index_already_applied && (has_legacy_chunks || !has_fts) {
+            for statement in [
+                "DROP TRIGGER IF EXISTS recall_documents_ai",
+                "DROP TRIGGER IF EXISTS recall_documents_ad",
+                "DROP TRIGGER IF EXISTS recall_documents_au",
+                "DROP TRIGGER IF EXISTS recall_document_chunks_ai",
+                "DROP TRIGGER IF EXISTS recall_document_chunks_ad",
+                "DROP TRIGGER IF EXISTS recall_document_chunks_au",
+                "DROP TABLE IF EXISTS recall_documents_fts",
+            ] {
+                sqlx::query(statement).execute(&mut *tx).await?;
+            }
+            migrate_whole_recall_documents(&mut tx, has_legacy_chunks).await?;
+            sqlx::query("DROP TABLE IF EXISTS recall_document_chunks")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE recall_documents SET fts_rowid = rowid WHERE fts_rowid IS NULL")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_recall_documents_fts_rowid ON recall_documents(fts_rowid)",
+            )
+            .execute(&mut *tx)
+            .await?;
 
-        let fts = sqlx::query(
-            r#"CREATE VIRTUAL TABLE recall_documents_fts USING fts5(
-                   searchable_text,
-                   content='recall_documents',
-                   content_rowid='fts_rowid',
-                   tokenize='unicode61'
-               )"#,
-        )
-        .execute(&mut *tx)
-        .await;
-        if let Err(error) = fts {
-            tracing::warn!(event_code = "memory.sqlite.fts5_unavailable", error = %error, "SQLite does not support FTS5; Recall is limited to exact document-ID queries");
+            let fts = sqlx::query(
+                r#"CREATE VIRTUAL TABLE recall_documents_fts USING fts5(
+                       searchable_text,
+                       content='recall_documents',
+                       content_rowid='fts_rowid',
+                       tokenize='unicode61'
+                   )"#,
+            )
+            .execute(&mut *tx)
+            .await;
+            if let Err(error) = fts {
+                tracing::warn!(event_code = "memory.sqlite.fts5_unavailable", error = %error, "SQLite does not support FTS5; Recall is limited to exact document-ID queries");
+                tx.rollback().await?;
+                return Ok(());
+            }
+            sqlx::query("INSERT INTO recall_documents_fts(recall_documents_fts) VALUES('rebuild')")
+                .execute(&mut *tx)
+                .await?;
+
+            for statement in [
+                r#"CREATE TRIGGER recall_documents_ai AFTER INSERT ON recall_documents BEGIN
+                     UPDATE recall_documents SET fts_rowid = new.rowid
+                       WHERE rowid = new.rowid AND fts_rowid IS NULL;
+                     INSERT INTO recall_documents_fts(rowid, searchable_text)
+                       SELECT fts_rowid, searchable_text FROM recall_documents
+                       WHERE rowid = new.rowid;
+                   END"#,
+                r#"CREATE TRIGGER recall_documents_ad AFTER DELETE ON recall_documents BEGIN
+                     INSERT INTO recall_documents_fts(recall_documents_fts, rowid, searchable_text)
+                     VALUES ('delete', old.fts_rowid, old.searchable_text);
+                   END"#,
+                r#"CREATE TRIGGER recall_documents_au
+                   AFTER UPDATE OF searchable_text ON recall_documents
+                   WHEN old.searchable_text IS NOT new.searchable_text BEGIN
+                     INSERT INTO recall_documents_fts(recall_documents_fts, rowid, searchable_text)
+                     VALUES ('delete', old.fts_rowid, old.searchable_text);
+                     INSERT INTO recall_documents_fts(rowid, searchable_text)
+                     VALUES (new.fts_rowid, new.searchable_text);
+                   END"#,
+            ] {
+                sqlx::query(statement).execute(&mut *tx).await?;
+            }
+            tx.commit().await?;
+        } else {
             tx.rollback().await?;
-            return Ok(());
-        }
-        sqlx::query("INSERT INTO recall_documents_fts(recall_documents_fts) VALUES('rebuild')")
-            .execute(&mut *tx)
-            .await?;
-
-        for statement in [
-            r#"CREATE TRIGGER recall_documents_ai AFTER INSERT ON recall_documents BEGIN
-                 UPDATE recall_documents SET fts_rowid = new.rowid
-                   WHERE rowid = new.rowid AND fts_rowid IS NULL;
-                 INSERT INTO recall_documents_fts(rowid, searchable_text)
-                   SELECT fts_rowid, searchable_text FROM recall_documents
-                   WHERE rowid = new.rowid;
-               END"#,
-            r#"CREATE TRIGGER recall_documents_ad AFTER DELETE ON recall_documents BEGIN
-                 INSERT INTO recall_documents_fts(recall_documents_fts, rowid, searchable_text)
-                 VALUES ('delete', old.fts_rowid, old.searchable_text);
-               END"#,
-            r#"CREATE TRIGGER recall_documents_au
-               AFTER UPDATE OF searchable_text ON recall_documents
-               WHEN old.searchable_text IS NOT new.searchable_text BEGIN
-                 INSERT INTO recall_documents_fts(recall_documents_fts, rowid, searchable_text)
-                 VALUES ('delete', old.fts_rowid, old.searchable_text);
-                 INSERT INTO recall_documents_fts(rowid, searchable_text)
-                 VALUES (new.fts_rowid, new.searchable_text);
-               END"#,
-        ] {
-            sqlx::query(statement).execute(&mut *tx).await?;
         }
     }
-    tx.commit().await?;
 
     // Re-enqueue immutable Event sources once. This repairs databases whose
     // oldest projection retained only the first 16K characters before the
@@ -3956,6 +4184,26 @@ async fn migrate_recall_projection(
     .bind(&now)
     .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn finalize_recall_frame_rebuild(
+    pool: &SqlitePool,
+    context_db: &crate::context_db_runtime::ContextDbRuntimeAdapter,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut tx = pool.begin().await?;
+    let claimed =
+        sqlx::query("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)")
+            .bind(RECALL_WHOLE_DOCUMENT_INDEX_MIGRATION)
+            .bind(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
+            .execute(&mut *tx)
+            .await?;
+    if claimed.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(());
+    }
+    rebuild_frame_recall_documents(&mut tx, context_db).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -4170,6 +4418,7 @@ const SESSION_PROJECTION_SEQUENCE_MIGRATION: &str = "20260815_03_session_project
 /// never rewritten or replayed, and explicit retirement remains authoritative.
 async fn migrate_terminal_delivery_observations(
     pool: &SqlitePool,
+    context_db: &crate::context_db_runtime::ContextDbRuntimeAdapter,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     const VERSION: &str = "20261018_01_terminal_delivery_observations";
     let mut tx = pool.begin().await?;
@@ -4183,27 +4432,106 @@ async fn migrate_terminal_delivery_observations(
         tx.rollback().await?;
         return Ok(());
     }
-    let rows = sqlx::query(
-        r#"SELECT e.id, e.timestamp, e.actor, e.type, e.topic, e.payload
-        FROM events e WHERE e.topic = 'session/io_state'
-        AND e.context_id IS NOT NULL AND e.session_id IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM mind_projections m,
-            json_each(COALESCE(json_extract(m.state_json, '$.retired'), '[]')) r
-            WHERE m.context_id = e.context_id AND r.value = e.id)"#,
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-    for row in rows {
-        let event = Event {
-            id: row.get("id"),
-            sequence: None,
-            timestamp: parse_time(&row.get::<String, _>("timestamp")),
-            actor: row.get("actor"),
-            event_type: row.get("type"),
-            topic: row.get("topic"),
-            payload: serde_json::from_str(&row.get::<String, _>("payload"))?,
+    const PAGE_SIZE: i64 = 256;
+    const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
+    let mut after_rowid: Option<i64> = None;
+    loop {
+        let size_rows: Vec<(i64, i64)> = if let Some(after_rowid) = after_rowid {
+            sqlx::query_as(
+                r#"SELECT e.rowid, COALESCE(octet_length(e.payload), 0)
+                   FROM events e
+                   WHERE e.topic = 'session/io_state'
+                     AND e.context_id IS NOT NULL
+                     AND e.session_id IS NOT NULL
+                     AND e.rowid > ?
+                   ORDER BY e.rowid ASC
+                   LIMIT ?"#,
+            )
+            .bind(after_rowid)
+            .bind(PAGE_SIZE)
+            .fetch_all(&mut *tx)
+            .await?
+        } else {
+            sqlx::query_as(
+                r#"SELECT e.rowid, COALESCE(octet_length(e.payload), 0)
+                   FROM events e
+                   WHERE e.topic = 'session/io_state'
+                     AND e.context_id IS NOT NULL
+                     AND e.session_id IS NOT NULL
+                   ORDER BY e.rowid ASC
+                   LIMIT ?"#,
+            )
+            .bind(PAGE_SIZE)
+            .fetch_all(&mut *tx)
+            .await?
         };
-        project_observation_in_transaction(&mut tx, &event).await?;
+        if size_rows.is_empty() {
+            break;
+        }
+        let mut total_bytes: usize = 0;
+        let mut cutoff_rowid: Option<i64> = None;
+        for (rowid, byte_len) in size_rows {
+            let entry_bytes = usize::try_from(byte_len.max(0)).unwrap_or(usize::MAX);
+            if cutoff_rowid.is_some() && total_bytes.saturating_add(entry_bytes) > MAX_PAGE_BYTES {
+                break;
+            }
+            total_bytes = total_bytes.saturating_add(entry_bytes);
+            cutoff_rowid = Some(rowid);
+        }
+        let cutoff_rowid = cutoff_rowid.expect("non-empty size_rows yields cutoff_rowid");
+        let rows = if let Some(after_rowid) = after_rowid {
+            sqlx::query(
+                r#"SELECT e.rowid, e.id, e.context_id, e.timestamp, e.actor, e.type, e.topic, e.payload
+                   FROM events e
+                   WHERE e.topic = 'session/io_state'
+                     AND e.context_id IS NOT NULL
+                     AND e.session_id IS NOT NULL
+                     AND e.rowid > ?
+                     AND e.rowid <= ?
+                   ORDER BY e.rowid ASC"#,
+            )
+            .bind(after_rowid)
+            .bind(cutoff_rowid)
+            .fetch_all(&mut *tx)
+            .await?
+        } else {
+            sqlx::query(
+                r#"SELECT e.rowid, e.id, e.context_id, e.timestamp, e.actor, e.type, e.topic, e.payload
+                   FROM events e
+                   WHERE e.topic = 'session/io_state'
+                     AND e.context_id IS NOT NULL
+                     AND e.session_id IS NOT NULL
+                     AND e.rowid <= ?
+                   ORDER BY e.rowid ASC"#,
+            )
+            .bind(cutoff_rowid)
+            .fetch_all(&mut *tx)
+            .await?
+        };
+        if rows.is_empty() {
+            break;
+        }
+        after_rowid = Some(cutoff_rowid);
+        for row in rows {
+            let context_id = row.get::<String, _>("context_id");
+            let id = row.get::<String, _>("id");
+            if context_db
+                .is_event_retired_in_transaction(&mut tx, &context_id, &id)
+                .await?
+            {
+                continue;
+            }
+            let event = Event {
+                id,
+                sequence: None,
+                timestamp: parse_time(&row.get::<String, _>("timestamp")),
+                actor: row.get("actor"),
+                event_type: row.get("type"),
+                topic: row.get("topic"),
+                payload: serde_json::from_str(&row.get::<String, _>("payload"))?,
+            };
+            project_observation_in_transaction(&mut tx, &event).await?;
+        }
     }
     tx.commit().await?;
     Ok(())
@@ -4260,6 +4588,7 @@ async fn migrate_session_projection_sequences(
 
 async fn migrate_session_projections(
     pool: &SqlitePool,
+    context_db: &crate::context_db_runtime::ContextDbRuntimeAdapter,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let applied =
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM schema_migrations WHERE version = ?")
@@ -4308,17 +4637,49 @@ async fn migrate_session_projections(
     .execute(&mut *tx)
     .await?;
 
-    let projections = sqlx::query("SELECT state_json FROM mind_projections")
-        .fetch_all(&mut *tx)
-        .await?;
-    for row in projections {
-        let state: JsonValue = serde_json::from_str(&row.get::<String, _>("state_json"))?;
-        if let Some(retired) = state.get("retired").and_then(JsonValue::as_array) {
-            for event_id in retired.iter().filter_map(JsonValue::as_str) {
-                sqlx::query("DELETE FROM session_projections WHERE event_id = ?")
-                    .bind(event_id)
+    const CONTEXT_PAGE_LIMIT: usize = 128;
+    const RETIRED_PAGE_LIMIT: usize = 256;
+    let mut after_context_id: Option<String> = None;
+    loop {
+        let context_ids = context_db
+            .load_context_ids_page_in_transaction(
+                &mut tx,
+                after_context_id.as_deref(),
+                CONTEXT_PAGE_LIMIT,
+            )
+            .await?;
+        if context_ids.is_empty() {
+            break;
+        }
+        after_context_id = context_ids.last().cloned();
+        for context_id in context_ids {
+            let mut cursor: Option<(i64, String)> = None;
+            loop {
+                let page = context_db
+                    .load_retired_event_ids_page_for_context_in_transaction(
+                        &mut tx,
+                        &context_id,
+                        cursor
+                            .as_ref()
+                            .map(|(order_key, node_id)| (*order_key, node_id.as_str())),
+                        RETIRED_PAGE_LIMIT,
+                    )
+                    .await?;
+                if page.is_empty() {
+                    break;
+                }
+                cursor = page
+                    .last()
+                    .map(|(order_key, node_id, _)| (*order_key, node_id.clone()));
+                for (_, _, event_id) in page {
+                    sqlx::query(
+                        "DELETE FROM session_projections WHERE context_id = ? AND event_id = ?",
+                    )
+                    .bind(&context_id)
+                    .bind(&event_id)
                     .execute(&mut *tx)
                     .await?;
+                }
             }
         }
     }
@@ -4332,6 +4693,7 @@ async fn migrate_session_projections(
 /// Assistant tool calls became model-visible execution history.
 async fn migrate_tool_call_history(
     pool: &SqlitePool,
+    context_db: &crate::context_db_runtime::ContextDbRuntimeAdapter,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut tx = pool.begin().await?;
     let claimed =
@@ -4345,44 +4707,91 @@ async fn migrate_tool_call_history(
         return Ok(());
     }
 
-    let active_tool_calls = r#"e.topic = 'chat/assistant_call'
-        AND json_type(e.payload, '$.tool_calls') = 'array'
-        AND json_array_length(json_extract(e.payload, '$.tool_calls')) > 0
-        AND NOT EXISTS (
-            SELECT 1
-            FROM mind_projections m, json_each(
-                COALESCE(json_extract(m.state_json, '$.retired'), '[]')
-            ) retired
-            WHERE m.context_id = e.context_id AND retired.value = e.id
-        )"#;
-    sqlx::query(&format!(
-        r#"INSERT OR IGNORE INTO session_projections
-           (event_id, context_id, session_id, event_sequence)
-           SELECT e.id, e.context_id, e.session_id, e.rowid
-           FROM events e
-           WHERE e.context_id IS NOT NULL AND e.session_id IS NOT NULL
-             AND {active_tool_calls}"#,
-    ))
-    .execute(&mut *tx)
-    .await?;
-
+    const PAGE_SIZE: usize = 256;
+    let limit = PAGE_SIZE as i64;
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-    sqlx::query(&format!(
-        r#"INSERT OR IGNORE INTO recall_projection_outbox
-           (context_id, document_kind, document_id, generation, document_json,
-            status, attempts, available_at, claimed_by, claim_expires_at,
-            last_error, created_at, updated_at)
-           SELECT e.context_id, 'event', e.id,
-                  CASE WHEN e.rowid > 0 THEN e.rowid ELSE 1 END,
-                  '{{"retired":false}}', 'pending', 0, ?, NULL, NULL, NULL, ?, ?
-           FROM events e
-           WHERE e.context_id IS NOT NULL AND {active_tool_calls}"#,
-    ))
-    .bind(&now)
-    .bind(&now)
-    .bind(&now)
-    .execute(&mut *tx)
-    .await?;
+    let mut after_rowid: Option<i64> = None;
+    loop {
+        let rows = if let Some(after_rowid) = after_rowid {
+            sqlx::query(
+                r#"SELECT e.rowid, e.id, e.context_id, e.session_id
+                   FROM events e
+                   WHERE e.topic = 'chat/assistant_call'
+                     AND e.context_id IS NOT NULL
+                     AND json_type(e.payload, '$.tool_calls') = 'array'
+                     AND json_array_length(json_extract(e.payload, '$.tool_calls')) > 0
+                     AND e.rowid > ?
+                   ORDER BY e.rowid ASC
+                   LIMIT ?"#,
+            )
+            .bind(after_rowid)
+            .bind(limit)
+            .fetch_all(&mut *tx)
+            .await?
+        } else {
+            sqlx::query(
+                r#"SELECT e.rowid, e.id, e.context_id, e.session_id
+                   FROM events e
+                   WHERE e.topic = 'chat/assistant_call'
+                     AND e.context_id IS NOT NULL
+                     AND json_type(e.payload, '$.tool_calls') = 'array'
+                     AND json_array_length(json_extract(e.payload, '$.tool_calls')) > 0
+                   ORDER BY e.rowid ASC
+                   LIMIT ?"#,
+            )
+            .bind(limit)
+            .fetch_all(&mut *tx)
+            .await?
+        };
+        if rows.is_empty() {
+            break;
+        }
+        let page_len = rows.len();
+        after_rowid = rows.last().map(|row| row.get::<i64, _>("rowid"));
+        for row in rows {
+            let id = row.get::<String, _>("id");
+            let context_id = row.get::<String, _>("context_id");
+            if context_db
+                .is_event_retired_in_transaction(&mut tx, &context_id, &id)
+                .await?
+            {
+                continue;
+            }
+            let session_id = row.get::<Option<String>, _>("session_id");
+            let rowid = row.get::<i64, _>("rowid");
+            if let Some(session_id) = session_id {
+                sqlx::query(
+                    r#"INSERT OR IGNORE INTO session_projections
+                       (event_id, context_id, session_id, event_sequence)
+                       VALUES (?, ?, ?, ?)"#,
+                )
+                .bind(&id)
+                .bind(&context_id)
+                .bind(&session_id)
+                .bind(rowid)
+                .execute(&mut *tx)
+                .await?;
+            }
+            sqlx::query(
+                r#"INSERT OR IGNORE INTO recall_projection_outbox
+                   (context_id, document_kind, document_id, generation, document_json,
+                    status, attempts, available_at, claimed_by, claim_expires_at,
+                    last_error, created_at, updated_at)
+                   VALUES (?, 'event', ?, ?, '{"retired":false}', 'pending', 0, ?, NULL, NULL, NULL, ?, ?)"#,
+            )
+            .bind(&context_id)
+            .bind(&id)
+            .bind(if rowid > 0 { rowid } else { 1 })
+            .bind(&now)
+            .bind(&now)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        if page_len < PAGE_SIZE {
+            break;
+        }
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -5234,8 +5643,7 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
             .map(serde_json::to_string)
             .transpose()?;
         // Keep the bounded Runtime directory and the authoritative ContextDB
-        // Mind on one SQLite read snapshot. Legacy mode also benefits from the
-        // explicit boundary without changing its query shape.
+        // Mind on one SQLite read snapshot.
         let mut transaction = self.pool.begin().await?;
         // Every scalar subquery belongs to this one SQLite statement snapshot.
         // `json(...)` marks nested JSON values so arrays contain objects rather
@@ -5511,45 +5919,6 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                    )
                  ) AS cognitive_clock_json,
 "#;
-        let legacy_mind_columns = r#"
-                 COALESCE(
-                   (SELECT CASE WHEN projection.revision = ?7
-                    THEN 'null'
-                    ELSE json_object(
-                      'context_id', projection.context_id,
-                      'revision', projection.revision,
-                      'state', json(projection.state_json),
-                      'state_hash', projection.state_hash,
-                      'head_event_id', head.head_event_id,
-                      'updated_at', projection.updated_at
-                    ) END
-                    FROM mind_projections projection
-                    JOIN context_heads head ON head.context_id = projection.context_id
-                    WHERE projection.context_id = c.id
-                      AND projection.revision = head.revision
-                      AND projection.state_hash = head.projection_hash),
-                   'null'
-                 ) AS mind_json,
-                 (SELECT context_id FROM context_heads WHERE context_id = c.id)
-                   AS mind_head_context_id,
-                 (SELECT revision FROM context_heads WHERE context_id = c.id)
-                   AS mind_head_revision,
-                 (SELECT projection.updated_at
-                    FROM mind_projections projection
-                    JOIN context_heads head ON head.context_id = projection.context_id
-                   WHERE projection.context_id = c.id
-                     AND projection.revision = head.revision
-                     AND projection.state_hash = head.projection_hash)
-                   AS mind_head_updated_at,
-                 (SELECT projection_hash FROM context_heads WHERE context_id = c.id)
-                   AS mind_head_hash,
-                 (SELECT head_event_id FROM context_heads WHERE context_id = c.id)
-                   AS mind_head_event_id,
-                 (SELECT revision FROM mind_projections WHERE context_id = c.id)
-                   AS mind_projection_revision,
-                 (SELECT state_hash FROM mind_projections WHERE context_id = c.id)
-                   AS mind_projection_hash,
-"#;
         let context_db_mind_columns = r#"
                  COALESCE(
                    (SELECT CASE WHEN runtime_head.revision = ?7
@@ -5572,33 +5941,33 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                              'content_hash', node.content_hash,
                              'subtree_hash', node.subtree_hash
                            ) AS node_value
-                           FROM experimental_contextdb_nodes node
+                           FROM contextdb_nodes node
                            WHERE node.context_id = context_db.context_id
                            ORDER BY node.parent_id, node.order_key, node.node_id
                          )),
                         '[]'
                       ))
                     ) END
-                    FROM experimental_contextdb_contexts context_db
-                    JOIN experimental_contextdb_runtime_heads runtime_head
+                    FROM contextdb_contexts context_db
+                    JOIN contextdb_runtime_heads runtime_head
                       ON runtime_head.context_id = context_db.context_id
                     WHERE context_db.context_id = c.id
                       AND context_db.schema_version = 1),
                    'null'
                  ) AS context_db_mind_json,
-                 (SELECT context_id FROM experimental_contextdb_runtime_heads
+                 (SELECT context_id FROM contextdb_runtime_heads
                    WHERE context_id = c.id)
                    AS mind_head_context_id,
-                 (SELECT revision FROM experimental_contextdb_runtime_heads
+                 (SELECT revision FROM contextdb_runtime_heads
                    WHERE context_id = c.id)
                    AS mind_head_revision,
-                 (SELECT updated_at FROM experimental_contextdb_runtime_heads
+                 (SELECT updated_at FROM contextdb_runtime_heads
                    WHERE context_id = c.id)
                    AS mind_head_updated_at,
-                 (SELECT state_hash FROM experimental_contextdb_runtime_heads
+                 (SELECT state_hash FROM contextdb_runtime_heads
                    WHERE context_id = c.id)
                    AS mind_head_hash,
-                 (SELECT head_event_id FROM experimental_contextdb_runtime_heads
+                 (SELECT head_event_id FROM contextdb_runtime_heads
                    WHERE context_id = c.id)
                    AS mind_head_event_id,
 "#;
@@ -5625,19 +5994,15 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
                    AS principal_bindings_json
                FROM cognitive_contexts c
                WHERE c.id = ?1"#;
-        #[cfg(feature = "context-db")]
-        let use_context_db = self.context_db.is_some();
-        #[cfg(not(feature = "context-db"))]
-        let use_context_db = false;
-        static LEGACY_DIRECTORY_SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         static CONTEXT_DB_DIRECTORY_SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        let (directory_sql_cache, mind_columns) = if use_context_db {
-            (&CONTEXT_DB_DIRECTORY_SQL, context_db_mind_columns)
-        } else {
-            (&LEGACY_DIRECTORY_SQL, legacy_mind_columns)
-        };
-        let directory_sql = directory_sql_cache
-            .get_or_init(|| [directory_sql_prefix, mind_columns, directory_sql_suffix].concat());
+        let directory_sql = CONTEXT_DB_DIRECTORY_SQL.get_or_init(|| {
+            [
+                directory_sql_prefix,
+                context_db_mind_columns,
+                directory_sql_suffix,
+            ]
+            .concat()
+        });
         let row = sqlx::query(directory_sql.as_str())
             .bind(context_id)
             .bind(active_session_id)
@@ -5653,10 +6018,6 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
             transaction.commit().await?;
             return Ok(None);
         };
-        #[cfg(feature = "context-db")]
-        let read_legacy_mind = !use_context_db;
-        #[cfg(not(feature = "context-db"))]
-        let read_legacy_mind = true;
         let head_revision = row.get::<Option<i64>, _>("mind_head_revision");
         let context_state_head = match head_revision {
             Some(revision) => Some(ContextStateHead {
@@ -5675,46 +6036,13 @@ impl ContextRuntimeSnapshotStore for SqliteStore {
             }),
             None => None,
         };
-        let legacy_mind = if read_legacy_mind {
-            let projection_revision = row.get::<Option<i64>, _>("mind_projection_revision");
-            match (head_revision, projection_revision) {
-                (None, None) => None,
-                (Some(head_revision), Some(projection_revision)) => {
-                    let head_hash = row
-                        .get::<Option<String>, _>("mind_head_hash")
-                        .ok_or("Context Head 缺少 projection_hash")?;
-                    let projection_hash = row
-                        .get::<Option<String>, _>("mind_projection_hash")
-                        .ok_or("Mind Projection 缺少 state_hash")?;
-                    if head_revision != projection_revision || head_hash != projection_hash {
-                        return Err(format!(
-                            "Context '{context_id}' 的 Mind Projection head/hash/revision 不一致"
-                        )
-                        .into());
-                    }
-                    let projection = sqlite_snapshot_component::<Option<MindProjectionRecord>>(
-                        &row,
-                        "mind_json",
-                    )?;
-                    if projection.is_none() && Some(head_revision) != known_context_state_revision {
-                        return Err("一致的 Mind Projection 没有返回投影内容".into());
-                    }
-                    projection.map(decode_legacy_context_state).transpose()?
-                }
-                _ => return Err(format!("Context '{context_id}' 的 Mind Projection 不完整").into()),
-            }
-        } else {
-            None
-        };
-        #[cfg(feature = "context-db")]
-        let context_state = if let Some(context_db) = &self.context_db {
-            context_db
-                .decode_context_state_snapshot_json(&row.get::<String, _>("context_db_mind_json"))?
-        } else {
-            legacy_mind
-        };
-        #[cfg(not(feature = "context-db"))]
-        let context_state = legacy_mind;
+        let context_state = self
+            .context_db
+            .decode_context_state_snapshot_json(&row.get::<String, _>("context_db_mind_json"))?;
+        crate::context_store::ensure_context_head_matches_state(
+            context_state_head.as_ref(),
+            context_state.as_ref(),
+        )?;
         if context_state.is_none()
             && context_state_head
                 .as_ref()
@@ -6358,27 +6686,10 @@ impl StorageMaintenanceStore for SqliteStore {
             return Ok(StorageMaintenanceReport::default());
         }
         let limit = i64::try_from(policy.batch_limit)?;
-        let outbox_cutoff = policy
-            .resolved_signal_outbox_before
-            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let credentials_cutoff = policy
             .expired_edge_credentials_before
             .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let mut tx = self.pool.begin().await?;
-        let outbox = sqlx::query(
-            r#"DELETE FROM signal_outbox
-               WHERE event_id IN (
-                 SELECT event_id FROM signal_outbox
-                 WHERE status IN ('materialized', 'discarded')
-                   AND resolved_at IS NOT NULL AND resolved_at <= ?
-                 ORDER BY resolved_at, event_id LIMIT ?
-               )"#,
-        )
-        .bind(&outbox_cutoff)
-        .bind(limit)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
         let pairing_codes = sqlx::query(
             r#"DELETE FROM execution_node_pairing_codes
                WHERE code_hash IN (
@@ -6407,7 +6718,6 @@ impl StorageMaintenanceStore for SqliteStore {
         .rows_affected();
         tx.commit().await?;
         Ok(StorageMaintenanceReport {
-            resolved_signal_outbox_deleted: outbox,
             expired_pairing_codes_deleted: pairing_codes,
             expired_challenges_deleted: challenges,
         })
@@ -7822,26 +8132,6 @@ fn scheduler_dependency_from_row(
         updated_at: parse_time(&row.get::<String, _>("updated_at")),
         satisfied_at: row
             .get::<Option<String>, _>("satisfied_at")
-            .as_deref()
-            .map(parse_time),
-    })
-}
-
-fn signal_outbox_from_row(
-    row: &sqlx::sqlite::SqliteRow,
-) -> Result<SignalOutboxRecord, Box<dyn std::error::Error + Send + Sync>> {
-    Ok(SignalOutboxRecord {
-        event_id: row.get("event_id"),
-        status: match row.get::<String, _>("status").as_str() {
-            "pending" => SignalOutboxStatus::Pending,
-            "materialized" => SignalOutboxStatus::Materialized,
-            "discarded" => SignalOutboxStatus::Discarded,
-            value => return Err(format!("未知 Signal Outbox 状态: {value}").into()),
-        },
-        signal_id: row.get("signal_id"),
-        created_at: parse_time(&row.get::<String, _>("created_at")),
-        resolved_at: row
-            .get::<Option<String>, _>("resolved_at")
             .as_deref()
             .map(parse_time),
     })
@@ -9267,21 +9557,6 @@ async fn upsert_recall_document_in_transaction(
     Ok(())
 }
 
-fn mind_projection_from_row(
-    row: &SqliteRow,
-) -> Result<MindProjectionRecord, Box<dyn std::error::Error + Send + Sync>> {
-    let revision = u64::try_from(row.get::<i64, _>("revision"))
-        .map_err(|_| "Mind Projection revision 不能为负数")?;
-    Ok(MindProjectionRecord {
-        context_id: row.get("context_id"),
-        revision,
-        state: serde_json::from_str(&row.get::<String, _>("state_json"))?,
-        state_hash: row.get("state_hash"),
-        head_event_id: row.get("head_event_id"),
-        updated_at: parse_time(&row.get::<String, _>("updated_at")),
-    })
-}
-
 fn mind_snapshot_from_row(
     row: &SqliteRow,
 ) -> Result<MindSnapshotRecord, Box<dyn std::error::Error + Send + Sync>> {
@@ -9295,92 +9570,6 @@ fn mind_snapshot_from_row(
         head_event_id: row.get("head_event_id"),
         created_at: parse_time(&row.get::<String, _>("created_at")),
     })
-}
-
-async fn get_mind_projection_from_executor<'e, E>(
-    executor: E,
-    context_id: &str,
-) -> Result<Option<MindProjectionRecord>, Box<dyn std::error::Error + Send + Sync>>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
-{
-    let row = sqlx::query(
-        r#"SELECT p.context_id, p.revision, p.state_json, p.state_hash,
-                  h.head_event_id, p.updated_at
-           FROM mind_projections p
-           JOIN context_heads h ON h.context_id = p.context_id
-           WHERE p.context_id = ?
-             AND h.revision = p.revision
-             AND h.projection_hash = p.state_hash"#,
-    )
-    .bind(context_id)
-    .fetch_optional(executor)
-    .await?;
-    row.as_ref().map(mind_projection_from_row).transpose()
-}
-
-/// Read the Projection pair and its consistency markers from one SQLite
-/// statement. Performing a valid JOIN first and separate existence probes
-/// afterwards creates a TOCTOU window: another Runtime may atomically install
-/// the pair between those statements, making a healthy Projection look
-/// one-sided. One statement observes one WAL snapshot and can distinguish the
-/// three real states without that false corruption report.
-async fn get_mind_projection_consistent(
-    pool: &SqlitePool,
-    context_id: &str,
-) -> Result<Option<MindProjectionRecord>, Box<dyn std::error::Error + Send + Sync>> {
-    get_mind_projection_consistent_from_executor(pool, context_id).await
-}
-
-async fn get_mind_projection_consistent_from_executor<'e, E>(
-    executor: E,
-    context_id: &str,
-) -> Result<Option<MindProjectionRecord>, Box<dyn std::error::Error + Send + Sync>>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
-{
-    let row = sqlx::query(
-        r#"SELECT h.context_id AS head_context_id,
-                  h.revision AS head_revision,
-                  h.projection_hash AS head_projection_hash,
-                  p.context_id AS projection_context_id,
-                  p.context_id, p.revision, p.state_json, p.state_hash,
-                  h.head_event_id, p.updated_at
-           FROM (SELECT 1) anchor
-           LEFT JOIN context_heads h ON h.context_id = ?
-           LEFT JOIN mind_projections p ON p.context_id = ?"#,
-    )
-    .bind(context_id)
-    .bind(context_id)
-    .fetch_one(executor)
-    .await?;
-    let head_context_id = row.get::<Option<String>, _>("head_context_id");
-    let projection_context_id = row.get::<Option<String>, _>("projection_context_id");
-    match (head_context_id, projection_context_id) {
-        (None, None) => Ok(None),
-        (Some(_), Some(_)) => {
-            let head_revision = row
-                .get::<Option<i64>, _>("head_revision")
-                .ok_or("Context Head 缺少 revision")?;
-            let projection_revision = row
-                .get::<Option<i64>, _>("revision")
-                .ok_or("Mind Projection 缺少 revision")?;
-            let head_hash = row
-                .get::<Option<String>, _>("head_projection_hash")
-                .ok_or("Context Head 缺少 projection_hash")?;
-            let projection_hash = row
-                .get::<Option<String>, _>("state_hash")
-                .ok_or("Mind Projection 缺少 state_hash")?;
-            if head_revision != projection_revision || head_hash != projection_hash {
-                return Err(format!(
-                    "Context '{context_id}' 的 Mind Projection head/hash/revision 不一致"
-                )
-                .into());
-            }
-            mind_projection_from_row(&row).map(Some)
-        }
-        _ => Err(format!("Context '{context_id}' 的 Mind Projection 不完整").into()),
-    }
 }
 
 async fn update_attention_in_transaction(
@@ -9773,17 +9962,6 @@ async fn append_direct_thread_signal_in_transaction(
         )
         .into());
     }
-    // Compatibility cleanup for databases written by the old bridge. The
-    // immutable Event remains; only its obsolete transport envelope retires.
-    sqlx::query(
-        r#"UPDATE signal_outbox SET status = 'discarded', signal_id = ?, resolved_at = ?
-           WHERE event_id = ? AND status != 'discarded'"#,
-    )
-    .bind(&signal_id)
-    .bind(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
-    .bind(&event.id)
-    .execute(&mut **tx)
-    .await?;
     Ok(inserted.rows_affected() == 1)
 }
 
@@ -9821,26 +9999,13 @@ impl ContextStore for SqliteStore {
         &self,
         context_id: &str,
     ) -> Result<Option<ContextStateRecord>, Box<dyn std::error::Error + Send + Sync>> {
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            let mut transaction = self.pool.begin().await?;
-            let state = context_db
-                .load_context_state_in_transaction(&mut transaction, context_id)
-                .await?;
-            transaction.commit().await?;
-            return Ok(state);
-        }
-        let Some(projection) = get_mind_projection_consistent(&self.pool, context_id).await? else {
-            return Ok(None);
-        };
-        Ok(Some(ContextStateRecord {
-            context_id: projection.context_id,
-            revision: projection.revision,
-            state: serde_json::from_value(projection.state)?,
-            state_hash: projection.state_hash,
-            head_event_id: projection.head_event_id,
-            updated_at: projection.updated_at,
-        }))
+        let mut transaction = self.pool.begin().await?;
+        let state = self
+            .context_db
+            .load_context_state_in_transaction(&mut transaction, context_id)
+            .await?;
+        transaction.commit().await?;
+        Ok(state)
     }
 
     async fn list_context_state_summaries(
@@ -9850,45 +10015,20 @@ impl ContextStore for SqliteStore {
         if context_ids.is_empty() {
             return Ok(Vec::new());
         }
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            let mut transaction = self.pool.begin().await?;
-            let heads = context_db
-                .load_projection_heads_in_transaction(&mut transaction, context_ids)
-                .await?;
-            transaction.commit().await?;
-            return Ok(heads
-                .into_iter()
-                .map(|head| ContextStateSummary {
-                    context_id: head.context_id,
-                    revision: head.revision,
-                    updated_at: head.updated_at,
-                })
-                .collect());
-        }
-        let context_ids_json = serde_json::to_string(context_ids)?;
-        let rows = sqlx::query(
-            r#"SELECT p.context_id, p.revision, p.updated_at
-               FROM mind_projections p
-               JOIN context_heads h ON h.context_id = p.context_id
-                 AND h.revision = p.revision
-                 AND h.projection_hash = p.state_hash
-               WHERE p.context_id IN (SELECT value FROM json_each(?))
-               ORDER BY p.updated_at DESC, p.context_id"#,
-        )
-        .bind(context_ids_json)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(ContextStateSummary {
-                    context_id: row.try_get("context_id")?,
-                    revision: u64::try_from(row.try_get::<i64, _>("revision")?)
-                        .map_err(|_| "Context state revision 不能为负数")?,
-                    updated_at: parse_time(&row.try_get::<String, _>("updated_at")?),
-                })
+        let mut transaction = self.pool.begin().await?;
+        let heads = self
+            .context_db
+            .load_context_state_heads_in_transaction(&mut transaction, context_ids)
+            .await?;
+        transaction.commit().await?;
+        Ok(heads
+            .into_iter()
+            .map(|head| ContextStateSummary {
+                context_id: head.context_id,
+                revision: head.revision,
+                updated_at: head.updated_at,
             })
-            .collect()
+            .collect())
     }
 
     async fn get_latest_context_snapshot(
@@ -9978,76 +10118,6 @@ impl ContextStore for SqliteStore {
     }
 }
 
-#[async_trait::async_trait]
-impl MindProjectionStore for SqliteStore {
-    async fn get_mind_projection(
-        &self,
-        context_id: &str,
-    ) -> Result<Option<MindProjectionRecord>, Box<dyn std::error::Error + Send + Sync>> {
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            let mut transaction = self.pool.begin().await?;
-            let projection = context_db
-                .load_projection_in_transaction(&mut transaction, context_id)
-                .await?;
-            transaction.commit().await?;
-            return Ok(projection);
-        }
-        get_mind_projection_consistent(&self.pool, context_id).await
-    }
-
-    async fn list_mind_projection_heads(
-        &self,
-        context_ids: &[String],
-    ) -> Result<Vec<MindProjectionHead>, Box<dyn std::error::Error + Send + Sync>> {
-        Ok(
-            ContextStore::list_context_state_summaries(self, context_ids)
-                .await?
-                .into_iter()
-                .map(|summary| MindProjectionHead {
-                    context_id: summary.context_id,
-                    revision: summary.revision,
-                    updated_at: summary.updated_at,
-                })
-                .collect(),
-        )
-    }
-
-    async fn get_latest_mind_snapshot(
-        &self,
-        context_id: &str,
-    ) -> Result<Option<MindSnapshotRecord>, Box<dyn std::error::Error + Send + Sync>> {
-        ContextStore::get_latest_context_snapshot(self, context_id).await
-    }
-
-    async fn initialize_mind_projection(
-        &self,
-        projection: NewMindProjection,
-    ) -> Result<MindProjectionRecord, Box<dyn std::error::Error + Send + Sync>> {
-        self.initialize_mind_projection_impl(projection).await
-    }
-
-    async fn commit_mind_projection_transaction(
-        &self,
-        event: &Event,
-        attention_updates: &[SessionAttentionUpdate],
-        session_projection: &SessionProjectionMutation,
-        mutation_plan: Option<&crate::context_store::ContextMutationPlan>,
-        expected_revision: u64,
-        next_projection: NewMindProjection,
-    ) -> Result<MindProjectionCommit, Box<dyn std::error::Error + Send + Sync>> {
-        self.commit_mind_projection_transaction_impl(
-            event,
-            attention_updates,
-            session_projection,
-            mutation_plan,
-            expected_revision,
-            next_projection,
-        )
-        .await
-    }
-}
-
 impl SqliteStore {
     async fn initialize_context_state_impl(
         &self,
@@ -10062,156 +10132,36 @@ impl SqliteStore {
         {
             return Err("Context initialization commitment differs from its typed state".into());
         }
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            let mut tx = self.pool.begin().await?;
-            let context =
-                sqlx::query("UPDATE cognitive_contexts SET updated_at = updated_at WHERE id = ?")
-                    .bind(context_id)
-                    .execute(&mut *tx)
-                    .await?;
-            if context.rows_affected() != 1 {
-                return Err(format!("Context '{context_id}' 不存在").into());
-            }
-            let already_initialized = context_db
-                .load_context_state_in_transaction(&mut tx, context_id)
-                .await?
-                .is_some();
-            let installed = context_db
-                .install_context_state_in_transaction(
-                    &mut tx,
-                    context_id,
-                    state,
-                    commitment,
-                    head_event_id,
-                    Utc::now(),
-                )
-                .await?;
-            if !already_initialized {
-                for document in recall_documents {
-                    enqueue_recall_document_in_transaction(&mut tx, document).await?;
-                }
-            }
-            tx.commit().await?;
-            return Ok(installed);
-        }
-        let installed = self
-            .initialize_mind_projection(NewMindProjection {
-                context_id: context_id.to_string(),
-                revision: state.version,
-                state: serde_json::to_value(state)?,
-                state_hash: commitment.state_hash().to_string(),
-                head_event_id: head_event_id.map(str::to_string),
-                recall_documents: recall_documents.to_vec(),
-            })
-            .await?;
-        Ok(ContextStateRecord {
-            context_id: installed.context_id,
-            revision: installed.revision,
-            state: serde_json::from_value(installed.state)?,
-            state_hash: installed.state_hash,
-            head_event_id: installed.head_event_id,
-            updated_at: installed.updated_at,
-        })
-    }
-}
-
-impl SqliteStore {
-    async fn initialize_mind_projection_impl(
-        &self,
-        projection: NewMindProjection,
-    ) -> Result<MindProjectionRecord, Box<dyn std::error::Error + Send + Sync>> {
-        let revision = i64::try_from(projection.revision)
-            .map_err(|_| "Mind Projection revision 超出 SQLite INTEGER 范围")?;
-        let state_json = serde_json::to_string(&projection.state)?;
-        let now_instant = Utc::now();
-        let now = now_instant.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let mut tx = self.pool.begin().await?;
-
-        // Acquire SQLite's single-writer slot before checking for a lazily
-        // initialized row, so concurrent Runtime instances converge cleanly.
         let context =
             sqlx::query("UPDATE cognitive_contexts SET updated_at = updated_at WHERE id = ?")
-                .bind(&projection.context_id)
+                .bind(context_id)
                 .execute(&mut *tx)
                 .await?;
         if context.rows_affected() != 1 {
-            return Err(format!("Context '{}' 不存在", projection.context_id).into());
+            return Err(format!("Context '{context_id}' 不存在").into());
         }
-
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            let already_initialized = context_db
-                .load_projection_in_transaction(&mut tx, &projection.context_id)
-                .await?
-                .is_some();
-            let installed = context_db
-                .install_projection_in_transaction(&mut tx, &projection, now_instant)
-                .await?;
-            if !already_initialized {
-                for document in &projection.recall_documents {
-                    enqueue_recall_document_in_transaction(&mut tx, document).await?;
-                }
-            }
-            tx.commit().await?;
-            return Ok(installed);
-        }
-
-        let head_count =
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM context_heads WHERE context_id = ?")
-                .bind(&projection.context_id)
-                .fetch_one(&mut *tx)
-                .await?;
-        let projection_count = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM mind_projections WHERE context_id = ?",
-        )
-        .bind(&projection.context_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if head_count != projection_count {
-            return Err(format!(
-                "Context '{}' 的 Mind Projection 仅存在部分记录，拒绝自动修补",
-                projection.context_id
+        let already_initialized = self
+            .context_db
+            .load_context_state_in_transaction(&mut tx, context_id)
+            .await?
+            .is_some();
+        let installed = self
+            .context_db
+            .install_context_state_in_transaction(
+                &mut tx,
+                context_id,
+                state,
+                commitment,
+                head_event_id,
+                Utc::now(),
             )
-            .into());
-        }
-        if head_count == 0 {
-            sqlx::query(
-                r#"INSERT INTO context_heads
-                   (context_id, revision, projection_hash, head_event_id, updated_at)
-                   VALUES (?, ?, ?, ?, ?)"#,
-            )
-            .bind(&projection.context_id)
-            .bind(revision)
-            .bind(&projection.state_hash)
-            .bind(&projection.head_event_id)
-            .bind(&now)
-            .execute(&mut *tx)
             .await?;
-            sqlx::query(
-                r#"INSERT INTO mind_projections
-                   (context_id, revision, state_json, state_hash, updated_at)
-                   VALUES (?, ?, ?, ?, ?)"#,
-            )
-            .bind(&projection.context_id)
-            .bind(revision)
-            .bind(state_json)
-            .bind(&projection.state_hash)
-            .bind(&now)
-            .execute(&mut *tx)
-            .await?;
-            for document in &projection.recall_documents {
+        if !already_initialized {
+            for document in recall_documents {
                 enqueue_recall_document_in_transaction(&mut tx, document).await?;
             }
         }
-        let installed = get_mind_projection_from_executor(&mut *tx, &projection.context_id)
-            .await?
-            .ok_or_else(|| {
-                format!(
-                    "Context '{}' 的 Mind Projection head/hash/revision 不一致",
-                    projection.context_id
-                )
-            })?;
         tx.commit().await?;
         Ok(installed)
     }
@@ -10250,303 +10200,59 @@ impl SqliteStore {
             return Err("native Context Mutation revision or Event route differs".into());
         }
 
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            let now_instant = Utc::now();
-            let now = now_instant.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-            let mut tx = self.begin_context_write_transaction().await?;
-            let committed_head = match context_db
-                .apply_mutation_plan_in_transaction(
-                    &mut tx,
-                    mutation_plan,
-                    next_state,
-                    next_commitment,
-                    &event.id,
-                    now_instant,
-                )
-                .await
-            {
-                Ok(head) => head,
-                Err(crate::context_db::ContextDbError::Conflict { actual, .. }) => {
-                    tx.rollback().await?;
-                    return Ok(ContextStateCommit::Conflict {
-                        current_revision: Some(actual),
-                    });
-                }
-                Err(error) => return Err(error.into()),
-            };
-            for update in attention_updates {
-                update_attention_in_transaction(&mut tx, update).await?;
-            }
-            append_event_in_transaction(&mut tx, event).await?;
-            mutate_session_projection_in_transaction(
-                &mut tx,
-                &mutation_plan.context_id,
-                session_projection,
-            )
-            .await?;
-            for document in recall_documents {
-                enqueue_recall_document_in_transaction(&mut tx, document).await?;
-            }
-            if context_transaction_requires_snapshot(event, mutation_plan.next_revision) {
-                let state_json = serde_json::to_string(next_state)?;
-                insert_mind_snapshot_in_transaction(
-                    &mut tx,
-                    &mutation_plan.context_id,
-                    mutation_plan.next_revision,
-                    &state_json,
-                    &mutation_plan.next_state_hash,
-                    &event.id,
-                    &now,
-                )
-                .await?;
-            }
-            tx.commit().await?;
-            return Ok(ContextStateCommit::Committed {
-                head: committed_head,
-            });
-        }
-
-        // Temporary compatibility for binaries which have not selected the
-        // ContextDB backend yet.  The final cutover removes this branch with
-        // the legacy `mind_projections` table; importantly, it is unreachable
-        // on the authoritative ContextDB hot path above.
-        if next_commitment.revision() != next_state.version
-            || next_commitment.state_hash() != mutation_plan.next_state_hash
-        {
-            return Err(
-                "legacy fallback state differs from its native Context Mutation fence".into(),
-            );
-        }
-        let committed = self
-            .commit_mind_projection_transaction(
-                event,
-                attention_updates,
-                session_projection,
-                Some(mutation_plan),
-                mutation_plan.expected_revision,
-                NewMindProjection {
-                    context_id: mutation_plan.context_id.clone(),
-                    revision: mutation_plan.next_revision,
-                    state: serde_json::to_value(next_state)?,
-                    state_hash: mutation_plan.next_state_hash.clone(),
-                    head_event_id: Some(event.id.clone()),
-                    recall_documents: recall_documents.to_vec(),
-                },
-            )
-            .await?;
-        Ok(match committed {
-            MindProjectionCommit::Committed { projection } => ContextStateCommit::Committed {
-                head: crate::context_store::ContextStateHead {
-                    context_id: projection.context_id,
-                    revision: projection.revision,
-                    state_hash: projection.state_hash,
-                    head_event_id: projection.head_event_id,
-                    updated_at: projection.updated_at,
-                },
-            },
-            MindProjectionCommit::Conflict { current_revision } => {
-                ContextStateCommit::Conflict { current_revision }
-            }
-        })
-    }
-}
-
-impl SqliteStore {
-    async fn commit_mind_projection_transaction_impl(
-        &self,
-        event: &Event,
-        attention_updates: &[SessionAttentionUpdate],
-        session_projection: &SessionProjectionMutation,
-        mutation_plan: Option<&crate::context_store::ContextMutationPlan>,
-        expected_revision: u64,
-        next_projection: NewMindProjection,
-    ) -> Result<MindProjectionCommit, Box<dyn std::error::Error + Send + Sync>> {
-        if let Some(plan) = mutation_plan {
-            plan.validate_shape()?;
-            if plan.context_id != next_projection.context_id
-                || plan.expected_revision != expected_revision
-                || plan.next_revision != next_projection.revision
-                || plan.next_state_hash != next_projection.state_hash
-            {
-                return Err("Context Mutation plan and SQLite projection fence differ".into());
-            }
-        }
-        if next_projection.head_event_id.as_deref() != Some(event.id.as_str()) {
-            return Err(
-                "Mind Projection head_event_id 必须指向本次 Context transaction Event".into(),
-            );
-        }
-        if next_projection.revision != expected_revision.saturating_add(1) {
-            return Err("Mind Projection 下一 revision 必须等于 expected_revision + 1".into());
-        }
-        if event.payload.get("context_id").and_then(JsonValue::as_str)
-            != Some(next_projection.context_id.as_str())
-        {
-            return Err("Context transaction Event 与 Mind Projection 的 context_id 不一致".into());
-        }
-        let expected = i64::try_from(expected_revision)
-            .map_err(|_| "Context expected revision 超出 SQLite INTEGER 范围")?;
-        let next = i64::try_from(next_projection.revision)
-            .map_err(|_| "Mind Projection revision 超出 SQLite INTEGER 范围")?;
-        let state_json = serde_json::to_string(&next_projection.state)?;
         let now_instant = Utc::now();
         let now = now_instant.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let mut tx = self.begin_context_write_transaction().await?;
-
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            let plan = mutation_plan.ok_or(
-                "authoritative ContextDB commits require a domain-emitted Context Mutation plan",
-            )?;
-            let next_state = serde_json::from_value::<crate::context_state::MindState>(
-                next_projection.state.clone(),
-            )?;
-            let next_commitment = crate::context_store::context_state_commitment(&next_state)?;
-            let committed_head = match context_db
-                .apply_mutation_plan_in_transaction(
-                    &mut tx,
-                    plan,
-                    &next_state,
-                    &next_commitment,
-                    &event.id,
-                    now_instant,
-                )
-                .await
-            {
-                Ok(head) => head,
-                Err(crate::context_db::ContextDbError::Conflict { actual, .. }) => {
-                    tx.rollback().await?;
-                    return Ok(MindProjectionCommit::Conflict {
-                        current_revision: Some(actual),
-                    });
-                }
-                Err(error) => return Err(error.into()),
-            };
-            for update in attention_updates {
-                update_attention_in_transaction(&mut tx, update).await?;
-            }
-            append_event_in_transaction(&mut tx, event).await?;
-            mutate_session_projection_in_transaction(
+        let committed_head = match self
+            .context_db
+            .apply_mutation_plan_in_transaction(
                 &mut tx,
-                &next_projection.context_id,
-                session_projection,
+                mutation_plan,
+                next_state,
+                next_commitment,
+                &event.id,
+                now_instant,
             )
-            .await?;
-            for document in &next_projection.recall_documents {
-                enqueue_recall_document_in_transaction(&mut tx, document).await?;
+            .await
+        {
+            Ok(head) => head,
+            Err(crate::context_db::ContextDbError::Conflict { actual, .. }) => {
+                tx.rollback().await?;
+                return Ok(ContextStateCommit::Conflict {
+                    current_revision: Some(actual),
+                });
             }
-            if context_transaction_requires_snapshot(event, next_projection.revision) {
-                insert_mind_snapshot_in_transaction(
-                    &mut tx,
-                    &next_projection.context_id,
-                    next_projection.revision,
-                    &state_json,
-                    &next_projection.state_hash,
-                    &event.id,
-                    &now,
-                )
-                .await?;
-            }
-            tx.commit().await?;
-            return Ok(MindProjectionCommit::Committed {
-                projection: MindProjectionRecord {
-                    context_id: committed_head.context_id,
-                    revision: committed_head.revision,
-                    state: next_projection.state,
-                    state_hash: committed_head.state_hash,
-                    head_event_id: committed_head.head_event_id,
-                    updated_at: committed_head.updated_at,
-                },
-            });
-        }
-
-        let head = sqlx::query(
-            r#"UPDATE context_heads
-               SET revision = ?, projection_hash = ?, updated_at = ?
-               WHERE context_id = ? AND revision = ?"#,
-        )
-        .bind(next)
-        .bind(&next_projection.state_hash)
-        .bind(&now)
-        .bind(&next_projection.context_id)
-        .bind(expected)
-        .execute(&mut *tx)
-        .await?;
-        if head.rows_affected() != 1 {
-            tx.rollback().await?;
-            let current_revision = sqlx::query_scalar::<_, i64>(
-                "SELECT revision FROM context_heads WHERE context_id = ?",
-            )
-            .bind(&next_projection.context_id)
-            .fetch_optional(&self.pool)
-            .await?
-            .map(u64::try_from)
-            .transpose()
-            .map_err(|_| "Context head revision 不能为负数")?;
-            return Ok(MindProjectionCommit::Conflict { current_revision });
-        }
-
-        let materialized = sqlx::query(
-            r#"UPDATE mind_projections
-               SET revision = ?, state_json = ?, state_hash = ?, updated_at = ?
-               WHERE context_id = ? AND revision = ?"#,
-        )
-        .bind(next)
-        .bind(&state_json)
-        .bind(&next_projection.state_hash)
-        .bind(&now)
-        .bind(&next_projection.context_id)
-        .bind(expected)
-        .execute(&mut *tx)
-        .await?;
-        if materialized.rows_affected() != 1 {
-            return Err(format!(
-                "Context '{}' 的 Mind Projection revision 与 head 不一致",
-                next_projection.context_id
-            )
-            .into());
-        }
+            Err(error) => return Err(error.into()),
+        };
         for update in attention_updates {
             update_attention_in_transaction(&mut tx, update).await?;
         }
         append_event_in_transaction(&mut tx, event).await?;
         mutate_session_projection_in_transaction(
             &mut tx,
-            &next_projection.context_id,
+            &mutation_plan.context_id,
             session_projection,
         )
         .await?;
-        for document in &next_projection.recall_documents {
+        for document in recall_documents {
             enqueue_recall_document_in_transaction(&mut tx, document).await?;
         }
-        if context_transaction_requires_snapshot(event, next_projection.revision) {
+        if context_transaction_requires_snapshot(event, mutation_plan.next_revision) {
+            let state_json = serde_json::to_string(next_state)?;
             insert_mind_snapshot_in_transaction(
                 &mut tx,
-                &next_projection.context_id,
-                next_projection.revision,
+                &mutation_plan.context_id,
+                mutation_plan.next_revision,
                 &state_json,
-                &next_projection.state_hash,
+                &mutation_plan.next_state_hash,
                 &event.id,
                 &now,
             )
             .await?;
         }
-        sqlx::query(
-            "UPDATE context_heads SET head_event_id = ? WHERE context_id = ? AND revision = ?",
-        )
-        .bind(&event.id)
-        .bind(&next_projection.context_id)
-        .bind(next)
-        .execute(&mut *tx)
-        .await?;
-
-        let committed = get_mind_projection_from_executor(&mut *tx, &next_projection.context_id)
-            .await?
-            .ok_or("提交后 Mind Projection 不完整")?;
         tx.commit().await?;
-        Ok(MindProjectionCommit::Committed {
-            projection: committed,
+        Ok(ContextStateCommit::Committed {
+            head: committed_head,
         })
     }
 }
@@ -10577,129 +10283,46 @@ impl SqliteStore {
         }
         let source_version = i64::try_from(source_version)
             .map_err(|_| "Seed source version 超出 SQLite INTEGER 范围")?;
-        #[cfg(feature = "context-db")]
-        let state_value = serde_json::to_value(next_state)?;
         let state_json = serde_json::to_string(next_state)?;
         let now_instant = Utc::now();
         let now = now_instant.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let mut tx = self.pool.begin().await?;
 
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            let context =
-                sqlx::query("UPDATE cognitive_contexts SET updated_at = updated_at WHERE id = ?")
-                    .bind(target_context_id)
-                    .execute(&mut *tx)
-                    .await?;
-            if context.rows_affected() != 1 {
-                return Err(format!("Context '{target_context_id}' 不存在").into());
-            }
-            let current = context_db
-                .load_projection_in_transaction(&mut tx, target_context_id)
-                .await?
-                .ok_or_else(|| {
-                    format!(
-                        "Context '{}' 缺少待写入的初始 ContextDB Mind",
-                        target_context_id
-                    )
-                })?;
-            if current.revision != 0 || current.head_event_id.is_some() {
-                tx.rollback().await?;
-                return Ok(ContextStateCommit::Conflict {
-                    current_revision: Some(current.revision),
-                });
-            }
-            let next_projection = NewMindProjection {
-                context_id: target_context_id.to_string(),
-                revision: 0,
-                state: state_value.clone(),
-                state_hash: next_commitment.state_hash().to_string(),
-                head_event_id: Some(event.id.clone()),
-                recall_documents: Vec::new(),
-            };
-            let committed = context_db
-                .sync_projection_in_transaction(&mut tx, &next_projection, now_instant)
+        let context =
+            sqlx::query("UPDATE cognitive_contexts SET updated_at = updated_at WHERE id = ?")
+                .bind(target_context_id)
+                .execute(&mut *tx)
                 .await?;
-            let context = sqlx::query(
-                r#"UPDATE cognitive_contexts
-                   SET seed_context_id = ?, seed_context_version = ?, seed_snapshot_hash = ?,
-                       seed_projection = ?, updated_at = ?
-                   WHERE id = ? AND seed_context_id IS NULL"#,
-            )
-            .bind(source_context_id)
-            .bind(source_version)
-            .bind(source_state_hash)
-            .bind(projection_kind)
-            .bind(&now)
-            .bind(target_context_id)
-            .execute(&mut *tx)
-            .await?;
-            if context.rows_affected() != 1 {
-                return Err("目标 Context 已存在 seed provenance，拒绝覆盖".into());
-            }
-            append_event_in_transaction(&mut tx, event).await?;
-            for document in recall_documents {
-                enqueue_recall_document_in_transaction(&mut tx, document).await?;
-            }
-            insert_mind_snapshot_in_transaction(
-                &mut tx,
-                target_context_id,
-                0,
-                &state_json,
-                next_commitment.state_hash(),
-                &event.id,
-                &now,
-            )
-            .await?;
-            tx.commit().await?;
-            return Ok(ContextStateCommit::Committed {
-                head: crate::context_store::ContextStateHead {
-                    context_id: committed.context_id,
-                    revision: committed.revision,
-                    state_hash: committed.state_hash,
-                    head_event_id: committed.head_event_id,
-                    updated_at: committed.updated_at,
-                },
+        if context.rows_affected() != 1 {
+            return Err(format!("Context '{target_context_id}' 不存在").into());
+        }
+        let current = self
+            .context_db
+            .load_context_state_in_transaction(&mut tx, target_context_id)
+            .await?
+            .ok_or_else(|| {
+                format!(
+                    "Context '{}' 缺少待写入的初始 ContextDB Mind",
+                    target_context_id
+                )
+            })?;
+        if current.revision != 0 || current.head_event_id.is_some() {
+            tx.rollback().await?;
+            return Ok(ContextStateCommit::Conflict {
+                current_revision: Some(current.revision),
             });
         }
-
-        let head = sqlx::query(
-            r#"UPDATE context_heads
-               SET projection_hash = ?, updated_at = ?
-               WHERE context_id = ? AND revision = 0 AND head_event_id IS NULL"#,
-        )
-        .bind(next_commitment.state_hash())
-        .bind(&now)
-        .bind(target_context_id)
-        .execute(&mut *tx)
-        .await?;
-        if head.rows_affected() != 1 {
-            tx.rollback().await?;
-            let current_revision = sqlx::query_scalar::<_, i64>(
-                "SELECT revision FROM context_heads WHERE context_id = ?",
+        let committed = self
+            .context_db
+            .sync_context_state_in_transaction(
+                &mut tx,
+                target_context_id,
+                next_state,
+                next_commitment,
+                Some(&event.id),
+                now_instant,
             )
-            .bind(target_context_id)
-            .fetch_optional(&self.pool)
-            .await?
-            .map(u64::try_from)
-            .transpose()
-            .map_err(|_| "Context head revision 不能为负数")?;
-            return Ok(ContextStateCommit::Conflict { current_revision });
-        }
-        let materialized = sqlx::query(
-            r#"UPDATE mind_projections
-               SET state_json = ?, state_hash = ?, updated_at = ?
-               WHERE context_id = ? AND revision = 0"#,
-        )
-        .bind(&state_json)
-        .bind(next_commitment.state_hash())
-        .bind(&now)
-        .bind(target_context_id)
-        .execute(&mut *tx)
-        .await?;
-        if materialized.rows_affected() != 1 {
-            return Err("Seed Mind Projection 与 Context head 不一致".into());
-        }
+            .await?;
         let context = sqlx::query(
             r#"UPDATE cognitive_contexts
                SET seed_context_id = ?, seed_context_version = ?, seed_snapshot_hash = ?,
@@ -10731,16 +10354,6 @@ impl SqliteStore {
             &now,
         )
         .await?;
-        sqlx::query(
-            "UPDATE context_heads SET head_event_id = ? WHERE context_id = ? AND revision = 0",
-        )
-        .bind(&event.id)
-        .bind(target_context_id)
-        .execute(&mut *tx)
-        .await?;
-        let committed = get_mind_projection_from_executor(&mut *tx, target_context_id)
-            .await?
-            .ok_or("Seed 提交后 Mind Projection 不完整")?;
         tx.commit().await?;
         Ok(ContextStateCommit::Committed {
             head: crate::context_store::ContextStateHead {
@@ -12425,14 +12038,6 @@ impl ActivationStore for SqliteStore {
             .bind(&stored_signal.id)
             .execute(&mut *tx)
             .await?;
-            sqlx::query(
-                r#"UPDATE signal_outbox SET status = 'discarded', resolved_at = ?
-                   WHERE event_id = ? AND status = 'pending'"#,
-            )
-            .bind(&now)
-            .bind(&stored_signal.event_id)
-            .execute(&mut *tx)
-            .await?;
             tx.commit().await?;
             tracing::warn!(
                 signal_id = %stored_signal.id,
@@ -12472,33 +12077,6 @@ impl ActivationStore for SqliteStore {
                 signal.event_id
             )
             .into());
-        }
-
-        if let Some(outbox) = sqlx::query("SELECT * FROM signal_outbox WHERE event_id = ?")
-            .bind(&stored_signal.event_id)
-            .fetch_optional(&mut *tx)
-            .await?
-        {
-            let outbox = signal_outbox_from_row(&outbox)?;
-            if outbox.status == SignalOutboxStatus::Materialized
-                && outbox.signal_id.as_deref() != Some(stored_signal.id.as_str())
-            {
-                return Err(format!(
-                    "Signal Outbox Event '{}' was materialized as a different Signal",
-                    stored_signal.event_id
-                )
-                .into());
-            }
-            sqlx::query(
-                r#"UPDATE signal_outbox
-                   SET status = 'materialized', signal_id = ?, resolved_at = ?
-                   WHERE event_id = ? AND status = 'pending'"#,
-            )
-            .bind(&stored_signal.id)
-            .bind(&now)
-            .bind(&stored_signal.event_id)
-            .execute(&mut *tx)
-            .await?;
         }
 
         if let Some(row) = sqlx::query(
@@ -12953,93 +12531,6 @@ impl ActivationStore for SqliteStore {
             );
         }
         self.get_thread_activation(&activation.id).await
-    }
-
-    async fn list_signal_outbox(
-        &self,
-        status: SignalOutboxStatus,
-        limit: usize,
-    ) -> Result<Vec<SignalOutboxRecord>, Box<dyn std::error::Error + Send + Sync>> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let limit =
-            i64::try_from(limit).map_err(|_| "Signal Outbox 查询上限超出 SQLite INTEGER 范围")?;
-        let rows = sqlx::query(
-            r#"SELECT outbox.* FROM signal_outbox outbox
-               JOIN events ON events.id = outbox.event_id
-               WHERE outbox.status = ?
-               ORDER BY events.rowid, outbox.event_id
-               LIMIT ?"#,
-        )
-        .bind(status.as_str())
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(signal_outbox_from_row).collect()
-    }
-
-    async fn list_signal_outbox_page(
-        &self,
-        status: SignalOutboxStatus,
-        after_created_at: Option<DateTime<Utc>>,
-        after_event_id: Option<String>,
-        limit: usize,
-    ) -> Result<Vec<SignalOutboxRecord>, Box<dyn std::error::Error + Send + Sync>> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let limit =
-            i64::try_from(limit).map_err(|_| "Signal Outbox 查询上限超出 SQLite INTEGER 范围")?;
-        let rows = if let (Some(after_created_at), Some(after_event_id)) =
-            (after_created_at, after_event_id)
-        {
-            let after_created_at =
-                after_created_at.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-            sqlx::query(
-                r#"SELECT * FROM signal_outbox
-                   WHERE status = ?
-                     AND (created_at > ? OR (created_at = ? AND event_id > ?))
-                   ORDER BY created_at, event_id
-                   LIMIT ?"#,
-            )
-            .bind(status.as_str())
-            .bind(&after_created_at)
-            .bind(&after_created_at)
-            .bind(after_event_id)
-            .bind(limit)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query(
-                r#"SELECT * FROM signal_outbox
-                   WHERE status = ?
-                   ORDER BY created_at, event_id
-                   LIMIT ?"#,
-            )
-            .bind(status.as_str())
-            .bind(limit)
-            .fetch_all(&self.pool)
-            .await?
-        };
-        rows.iter().map(signal_outbox_from_row).collect()
-    }
-
-    async fn discard_signal_outbox(
-        &self,
-        event_id: &str,
-    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-        let result = sqlx::query(
-            r#"UPDATE signal_outbox
-               SET status = 'discarded', resolved_at = ?
-               WHERE event_id = ? AND status = 'pending'"#,
-        )
-        .bind(&now)
-        .bind(event_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(result.rows_affected() == 1)
     }
 
     async fn list_context_thread_signals(
@@ -17245,14 +16736,6 @@ impl ThreadStore for SqliteStore {
             r#"SELECT DISTINCT pending.session_id
                FROM threads AS pending
                WHERE pending.delivery_status = 'pending'
-                 AND NOT EXISTS (
-                   SELECT 1
-                   FROM signal_outbox AS outbox
-                   JOIN events AS event ON event.id = outbox.event_id
-                   WHERE event.session_id = pending.session_id
-                     AND event.topic = 'chat/thread_completion_ready'
-                     AND outbox.status = 'pending'
-                 )
                  AND NOT EXISTS (
                    SELECT 1
                    FROM threads AS delivery
@@ -30155,7 +29638,7 @@ impl RecallProjectionStore for SqliteStore {
         {
             return Err("Recall rebuild document 属于错误的 Context".into());
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_context_write_transaction().await?;
         // `documents` is a snapshot assembled before this transaction. A
         // Event/Mind commit may therefore enqueue a newer intent after the
         // snapshot was read but before we acquire SQLite's Writer. Preserve
@@ -30363,84 +29846,9 @@ impl SessionProjectionStore for SqliteStore {
         include_context_wide: bool,
         known_context_state_revision: Option<u64>,
     ) -> Result<ContextEncodingStateSnapshot, Box<dyn std::error::Error + Send + Sync>> {
-        #[cfg(feature = "context-db")]
-        if let Some(context_db) = &self.context_db {
-            let mut transaction = self.pool.begin().await?;
-            let mut heads = context_db
-                .load_context_state_heads_in_transaction(
-                    &mut transaction,
-                    &[context_id.to_string()],
-                )
-                .await?;
-            let context_state_head = heads.pop();
-            let context_state = if context_state_head
-                .as_ref()
-                .is_some_and(|head| Some(head.revision) == known_context_state_revision)
-            {
-                None
-            } else {
-                context_db
-                    .load_context_state_in_transaction(&mut transaction, context_id)
-                    .await?
-            };
-            let mut events_query = QueryBuilder::new(
-                r#"SELECT e.rowid AS event_sequence, e.id, e.timestamp,
-                          e.actor, e.type, e.topic, e.payload
-                   FROM session_projections projection
-                   JOIN events e ON e.id = projection.event_id
-                   WHERE projection.context_id = "#,
-            );
-            events_query.push_bind(context_id);
-            events_query.push(" AND (");
-            if include_context_wide {
-                events_query.push("projection.session_id IS NULL");
-                if !session_ids.is_empty() {
-                    events_query.push(" OR ");
-                }
-            }
-            if !session_ids.is_empty() {
-                events_query.push("projection.session_id IN (");
-                let mut separated = events_query.separated(", ");
-                for session_id in session_ids {
-                    separated.push_bind(session_id);
-                }
-                events_query.push(")");
-            } else if !include_context_wide {
-                events_query.push("0");
-            }
-            events_query.push(") ORDER BY projection.event_sequence ASC");
-            let rows = events_query.build().fetch_all(&mut *transaction).await?;
-            let events = rows
-                .into_iter()
-                .map(|row| {
-                    Ok(Event {
-                        id: row.get("id"),
-                        sequence: Some(u64::try_from(row.get::<i64, _>("event_sequence"))?),
-                        timestamp: parse_time(&row.get::<String, _>("timestamp")),
-                        actor: row.get("actor"),
-                        event_type: row.get("type"),
-                        topic: row.get("topic"),
-                        payload: serde_json::from_str(&row.get::<String, _>("payload"))?,
-                    })
-                })
-                .collect::<Result<Vec<_>, Box<dyn std::error::Error + Send + Sync>>>()?;
-            let event_sequence_upper_bound = u64::try_from(
-                sqlx::query_scalar::<_, i64>(
-                    "SELECT COALESCE(MAX(rowid), 0) FROM events WHERE context_id = ?",
-                )
-                .bind(context_id)
-                .fetch_one(&mut *transaction)
-                .await?,
-            )?;
-            transaction.commit().await?;
-            return Ok(ContextEncodingStateSnapshot {
-                context_state_head,
-                context_state,
-                events,
-                event_sequence_upper_bound,
-                event_visibility_snapshot: None,
-            });
-        }
+        let known_revision_i64 = known_context_state_revision
+            .map(i64::try_from)
+            .transpose()?;
         let mut builder = QueryBuilder::new(
             r#"SELECT snapshot.row_kind, snapshot.event_sequence,
                       snapshot.event_id, snapshot.event_timestamp,
@@ -30455,28 +29863,48 @@ impl SessionProjectionStore for SqliteStore {
                         NULL AS event_timestamp, NULL AS event_actor,
                         NULL AS event_type, NULL AS event_topic,
                         NULL AS event_payload,
-                        projection.context_id AS mind_context_id,
-                        projection.revision AS mind_revision,
-                        CASE WHEN projection.revision = "#,
+                        context_db.context_id AS mind_context_id,
+                        runtime_head.revision AS mind_revision,
+                        CASE WHEN runtime_head.revision = "#,
         );
-        builder.push_bind(
-            known_context_state_revision
-                .map(i64::try_from)
-                .transpose()?,
-        );
+        builder.push_bind(known_revision_i64);
         builder.push(
-            r#" THEN NULL ELSE projection.state_json END AS mind_state_json,
-                        projection.state_hash AS mind_state_hash,
-                        head.head_event_id AS mind_head_event_id,
-                        projection.updated_at AS mind_updated_at
-                 FROM mind_projections projection
-                 JOIN context_heads head ON head.context_id = projection.context_id
-                 WHERE projection.context_id = "#,
+            r#" THEN NULL ELSE json_object(
+                          'context_id', context_db.context_id,
+                          'revision', context_db.revision,
+                          'root_node_id', context_db.root_node_id,
+                          'root_hash', context_db.root_hash,
+                          'nodes', json(COALESCE(
+                            (SELECT json_group_array(json(node_value))
+                             FROM (
+                               SELECT json_object(
+                                 'node_id', node.node_id,
+                                 'parent_id', node.parent_id,
+                                 'order_key', node.order_key,
+                                 'owner_domain', node.owner_domain,
+                                 'node_revision', node.node_revision,
+                                 'body_sexpr', node.body_sexpr,
+                                 'content_hash', node.content_hash,
+                                 'subtree_hash', node.subtree_hash
+                               ) AS node_value
+                               FROM contextdb_nodes node
+                               WHERE node.context_id = context_db.context_id
+                               ORDER BY node.parent_id, node.order_key, node.node_id
+                             )),
+                            '[]'
+                          ))
+                        ) END AS mind_state_json,
+                        runtime_head.state_hash AS mind_state_hash,
+                        runtime_head.head_event_id AS mind_head_event_id,
+                        runtime_head.updated_at AS mind_updated_at
+                 FROM contextdb_contexts context_db
+                 JOIN contextdb_runtime_heads runtime_head
+                   ON runtime_head.context_id = context_db.context_id
+                 WHERE context_db.context_id = "#,
         );
         builder.push_bind(context_id);
         builder.push(
-            r#" AND projection.revision = head.revision
-                   AND projection.state_hash = head.projection_hash
+            r#" AND context_db.schema_version = 1
                  UNION ALL
                  SELECT 1 AS sort_key, 'event' AS row_kind,
                         e.rowid AS event_sequence, e.id AS event_id,
@@ -30486,9 +29914,9 @@ impl SessionProjectionStore for SqliteStore {
                         NULL AS mind_context_id, NULL AS mind_revision,
                         NULL AS mind_state_json, NULL AS mind_state_hash,
                         NULL AS mind_head_event_id, NULL AS mind_updated_at
-               FROM session_projections projection
-               JOIN events e ON e.id = projection.event_id
-               WHERE projection.context_id = "#,
+                 FROM session_projections projection
+                 JOIN events e ON e.id = projection.event_id
+                 WHERE projection.context_id = "#,
         );
         builder.push_bind(context_id);
         builder.push(" AND (");
@@ -30531,75 +29959,64 @@ impl SessionProjectionStore for SqliteStore {
         for row in rows {
             match row.get::<String, _>("row_kind").as_str() {
                 "mind" => {
-                    let context_id = row
+                    let mind_context_id = row
                         .get::<Option<String>, _>("mind_context_id")
-                        .ok_or("Mind Projection snapshot 缺少 context_id")?;
+                        .ok_or("Context state snapshot 缺少 context_id")?;
                     let revision = u64::try_from(
                         row.get::<Option<i64>, _>("mind_revision")
-                            .ok_or("Mind Projection snapshot 缺少 revision")?,
+                            .ok_or("Context state snapshot 缺少 revision")?,
                     )?;
                     let updated_at = parse_time(
                         &row.get::<Option<String>, _>("mind_updated_at")
-                            .ok_or("Mind Projection snapshot 缺少 updated_at")?,
+                            .ok_or("Context state snapshot 缺少 updated_at")?,
                     );
                     let state_hash = row
                         .get::<Option<String>, _>("mind_state_hash")
                         .ok_or("Context state snapshot 缺少 state_hash")?;
                     let head_event_id: Option<String> = row.get("mind_head_event_id");
                     context_state_head = Some(ContextStateHead {
-                        context_id: context_id.clone(),
+                        context_id: mind_context_id,
                         revision,
-                        state_hash: state_hash.clone(),
-                        head_event_id: head_event_id.clone(),
+                        state_hash,
+                        head_event_id,
                         updated_at,
                     });
-                    if let Some(state) = row.get::<Option<String>, _>("mind_state_json") {
-                        context_state = Some(ContextStateRecord {
-                            context_id,
-                            revision,
-                            state: serde_json::from_str(&state)?,
-                            state_hash,
-                            head_event_id,
-                            updated_at,
-                        });
+                    if let Some(encoded) = row.get::<Option<String>, _>("mind_state_json") {
+                        context_state = self
+                            .context_db
+                            .decode_context_state_snapshot_json(&encoded)?;
                     }
                 }
                 "event" => events.push(Event {
-                    id: row
-                        .get::<Option<String>, _>("event_id")
-                        .ok_or("Context Encoding snapshot Event 缺少 id")?,
-                    sequence: Some(u64::try_from(
-                        row.get::<Option<i64>, _>("event_sequence")
-                            .ok_or("Context Encoding snapshot Event 缺少 sequence")?,
-                    )?),
-                    timestamp: parse_time(
-                        &row.get::<Option<String>, _>("event_timestamp")
-                            .ok_or("Context Encoding snapshot Event 缺少 timestamp")?,
-                    ),
-                    actor: row
-                        .get::<Option<String>, _>("event_actor")
-                        .ok_or("Context Encoding snapshot Event 缺少 actor")?,
-                    event_type: row
-                        .get::<Option<String>, _>("event_type")
-                        .ok_or("Context Encoding snapshot Event 缺少 type")?,
-                    topic: row
-                        .get::<Option<String>, _>("event_topic")
-                        .ok_or("Context Encoding snapshot Event 缺少 topic")?,
-                    payload: serde_json::from_str(
-                        &row.get::<Option<String>, _>("event_payload")
-                            .ok_or("Context Encoding snapshot Event 缺少 payload")?,
-                    )?,
+                    id: row.get("event_id"),
+                    sequence: Some(u64::try_from(row.get::<i64, _>("event_sequence"))?),
+                    timestamp: parse_time(&row.get::<String, _>("event_timestamp")),
+                    actor: row.get("event_actor"),
+                    event_type: row.get("event_type"),
+                    topic: row.get("event_topic"),
+                    payload: serde_json::from_str(&row.get::<String, _>("event_payload"))?,
                 }),
                 "frontier" => {
-                    event_sequence_upper_bound = u64::try_from(
-                        row.get::<Option<i64>, _>("event_sequence")
-                            .ok_or("Context Encoding snapshot 缺少 Event frontier")?,
-                    )?;
+                    event_sequence_upper_bound =
+                        u64::try_from(row.get::<i64, _>("event_sequence"))?;
                 }
                 other => {
-                    return Err(format!("未知 Context Encoding snapshot row kind '{other}'").into())
+                    return Err(format!("未知 Context encoding snapshot 行类型: {other}").into())
                 }
             }
+        }
+        crate::context_store::ensure_context_head_matches_state(
+            context_state_head.as_ref(),
+            context_state.as_ref(),
+        )?;
+        if context_state.is_none()
+            && context_state_head
+                .as_ref()
+                .is_some_and(|head| Some(head.revision) != known_context_state_revision)
+        {
+            return Err(
+                "ContextStore encoding state snapshot omitted a non-matching state payload".into(),
+            );
         }
         Ok(ContextEncodingStateSnapshot {
             context_state_head,
@@ -30637,7 +30054,11 @@ impl SqliteStore {
 mod tests {
     use super::*;
     use crate::approval_authority::stable_approval_identity;
-    #[cfg(feature = "context-db")]
+    use crate::context_state::MindState;
+    use crate::context_store::{
+        context_state_commitment, context_state_hash, ContextMutationPlan, ContextNodeValue,
+        ContextStateMutation,
+    };
     use crate::memory::ContextRuntimeSessionFilter;
     use crate::memory::{
         PlanExecutionFilter, PlanExecutionStatus, PlanExecutionStore, PlanExecutionWaitKind,
@@ -30646,9 +30067,7 @@ mod tests {
     use crate::test_sqlite::TempSqliteDb;
     use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
     use sqlx::{Connection, Executor, SqliteConnection};
-    use std::collections::HashMap;
-    #[cfg(feature = "context-db")]
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::{BTreeSet, HashMap};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -31578,22 +30997,6 @@ mod tests {
             .await
             .unwrap();
         }
-        for (event_id, resolved_at) in [
-            ("retention-old-event", old.as_str()),
-            ("retention-fresh-event", fresh.as_str()),
-        ] {
-            sqlx::query(
-                r#"INSERT INTO signal_outbox
-                   (event_id, status, signal_id, created_at, resolved_at)
-                   VALUES (?, 'discarded', NULL, ?, ?)"#,
-            )
-            .bind(event_id)
-            .bind(&old)
-            .bind(resolved_at)
-            .execute(&store.pool)
-            .await
-            .unwrap();
-        }
         sqlx::query(
             r#"INSERT INTO execution_nodes
                (id, owner_principal_id, name, status, device_key_fingerprint,
@@ -31635,20 +31038,14 @@ mod tests {
 
         let report = store
             .prune_transient_storage(TransientStorageRetention {
-                resolved_signal_outbox_before: now,
                 expired_edge_credentials_before: now,
                 batch_limit: 10,
             })
             .await
             .unwrap();
-        assert_eq!(report.resolved_signal_outbox_deleted, 1);
         assert_eq!(report.expired_pairing_codes_deleted, 1);
         assert_eq!(report.expired_challenges_deleted, 1);
-        for table in [
-            "signal_outbox",
-            "execution_node_pairing_codes",
-            "execution_node_challenges",
-        ] {
+        for table in ["execution_node_pairing_codes", "execution_node_challenges"] {
             assert_eq!(
                 sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM {table}"))
                     .fetch_one(&store.pool)
@@ -33008,6 +32405,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recall_rebuild_waits_for_writer_and_preserves_newer_outbox() {
+        let db = TempSqliteDb::new().unwrap();
+        let store = Arc::new(SqliteStore::new(db.path().to_str().unwrap()).await.unwrap());
+        store
+            .create_test_context(NewCognitiveContext {
+                id: "recall-rebuild-lock".into(),
+                agent_id: "recall-rebuild-agent".into(),
+                title: "Recall lock test".into(),
+            })
+            .await
+            .unwrap();
+        let mut writer = store.begin_context_write_transaction().await.unwrap();
+        let new_document = RecallDocument {
+            context_id: "recall-rebuild-lock".into(),
+            document_kind: RecallDocumentKind::Frame,
+            document_id: "newer-fact".into(),
+            revision: 10,
+            searchable_text: "newer durable fact".into(),
+            legacy_searchable_chunks: vec![],
+            preview: "newer durable fact".into(),
+            retired: false,
+            updated_sequence: 10,
+            state_hash: "newer-fact".into(),
+        };
+        enqueue_recall_document_in_transaction(&mut writer, &new_document)
+            .await
+            .unwrap();
+        let mut rebuild = Box::pin(store.replace_recall_documents("recall-rebuild-lock", &[]));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), rebuild.as_mut())
+                .await
+                .is_err()
+        );
+        writer.commit().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(4), rebuild)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .project_recall_outbox_batch("rebuild-lock-fixture", 8)
+            .await
+            .unwrap();
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT document_id FROM recall_documents WHERE context_id = 'recall-rebuild-lock'",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(ids, ["newer-fact"]);
+    }
+
+    #[tokio::test]
     async fn recall_whole_document_migration_collapses_chunks_and_reprojects_events() {
         let tmp_file = TempSqliteDb::new().unwrap();
         let path = tmp_file.path().to_str().unwrap().to_string();
@@ -33044,7 +32493,10 @@ mod tests {
             .project_recall_outbox_batch("recall-migration-initial", 8)
             .await
             .unwrap();
-        let frame_body = format!("{} 帧尾部不可丢失", "完整认知帧内容 ".repeat(5_000));
+        let frame_body = format!(
+            "(note \"{} 帧尾部不可丢失\")",
+            "完整认知帧内容 ".repeat(5_000)
+        );
         let mind = crate::orchestrator::context::MindState {
             version: 9,
             frames: vec![crate::orchestrator::context::ContextFrame {
@@ -33058,16 +32510,16 @@ mod tests {
             }],
             ..Default::default()
         };
-        sqlx::query(
-            r#"INSERT INTO mind_projections
-               (context_id, revision, state_json, state_hash, updated_at)
-               VALUES ('recall-migration-context', 9, ?, 'mind-hash', ?)"#,
-        )
-        .bind(serde_json::to_string(&mind).unwrap())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&store.pool)
-        .await
-        .unwrap();
+        store
+            .initialize_context_state(
+                "recall-migration-context",
+                &mind,
+                &crate::context_store::context_state_commitment(&mind).unwrap(),
+                None,
+                &[],
+            )
+            .await
+            .unwrap();
 
         // Simulate the temporary chunked schema after its Event backfill. The
         // second row repeats the last two terms from the first row.
@@ -36626,11 +36078,6 @@ mod tests {
                 .len(),
             1
         );
-        assert!(store
-            .list_signal_outbox(SignalOutboxStatus::Pending, 10)
-            .await
-            .unwrap()
-            .is_empty());
         let signals = store
             .list_context_thread_signals(&created.context_id, Some(ThreadSignalStatus::Pending))
             .await
@@ -36654,11 +36101,6 @@ mod tests {
                 .unwrap(),
             ExecutionJobMutation::Existing(_)
         ));
-        assert!(store
-            .list_signal_outbox(SignalOutboxStatus::Pending, 10)
-            .await
-            .unwrap()
-            .is_empty());
     }
 
     #[tokio::test]
@@ -37376,11 +36818,6 @@ mod tests {
                 .delivery_status,
             DeliveryStatus::Delivered
         );
-        assert!(store
-            .list_signal_outbox(SignalOutboxStatus::Pending, 8)
-            .await
-            .unwrap()
-            .is_empty());
     }
 
     #[tokio::test]
@@ -39109,11 +38546,6 @@ mod tests {
                 .unwrap(),
             MessageClaim::Accepted { .. }
         ));
-        assert!(store
-            .list_signal_outbox(SignalOutboxStatus::Pending, 16)
-            .await
-            .unwrap()
-            .is_empty());
         let thread = store.get_thread_by_root(&event.id).await.unwrap().unwrap();
         let pending = store
             .next_pending_thread_signal(&thread.id)
@@ -39173,11 +38605,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(activation.id, "outbox-activation");
-        assert!(store
-            .list_signal_outbox(SignalOutboxStatus::Pending, 16)
-            .await
-            .unwrap()
-            .is_empty());
         assert!(store
             .next_pending_thread_signal(&thread.id)
             .await
@@ -39896,16 +39323,6 @@ mod tests {
             3,
             "competing workers may create only one clock-advancing batch"
         );
-        assert!(store
-            .list_signal_outbox(SignalOutboxStatus::Pending, 16)
-            .await
-            .unwrap()
-            .is_empty());
-        assert!(store
-            .list_signal_outbox(SignalOutboxStatus::Materialized, 16)
-            .await
-            .unwrap()
-            .is_empty());
     }
 
     #[tokio::test]
@@ -41004,13 +40421,6 @@ mod tests {
                 .len(),
             1,
         );
-        let obsolete_outbox_rows: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM signal_outbox WHERE event_id = ?")
-                .bind(barrier_id)
-                .fetch_one(&store.pool)
-                .await
-                .unwrap();
-        assert_eq!(obsolete_outbox_rows, 0);
         assert!(matches!(
             store
                 .control_thread(
@@ -42896,12 +42306,6 @@ mod tests {
             .unwrap());
         let completed = store.get_delegation("delegation-1").await.unwrap().unwrap();
         assert_eq!(completed.result_event_id.as_deref(), Some("result-event"));
-        assert!(store
-            .list_signal_outbox(SignalOutboxStatus::Pending, 16)
-            .await
-            .unwrap()
-            .iter()
-            .all(|entry| entry.event_id != "result-event"));
         assert_eq!(
             store
                 .list_context_thread_signals("context-root", None)
@@ -43815,19 +43219,24 @@ mod tests {
             .await
             .unwrap();
 
+        let initial_state = MindState::default();
         let initialized = store
-            .initialize_mind_projection(NewMindProjection {
-                context_id: "projection-context".to_string(),
-                revision: 0,
-                state: serde_json::json!({"version": 0, "frames": []}),
-                state_hash: "hash-0".to_string(),
-                head_event_id: None,
-                recall_documents: Vec::new(),
-            })
+            .initialize_context_state(
+                "projection-context",
+                &initial_state,
+                &context_state_commitment(&initial_state).unwrap(),
+                None,
+                &[],
+            )
             .await
             .unwrap();
         assert_eq!(initialized.revision, 0);
 
+        let next_state = MindState {
+            version: 1,
+            retired: BTreeSet::from(["r1".to_string()]),
+            ..MindState::default()
+        };
         let event = Event::new(
             "projection-event-1".to_string(),
             "Agent-Context".to_string(),
@@ -43838,31 +43247,41 @@ mod tests {
                 .unwrap()
                 .clone(),
         );
+        let plan = ContextMutationPlan {
+            context_id: "projection-context".to_string(),
+            expected_revision: 0,
+            next_revision: 1,
+            expected_state_hash: context_state_hash(&initial_state).unwrap(),
+            next_state_hash: context_state_hash(&next_state).unwrap(),
+            mutations: vec![ContextStateMutation::Upsert {
+                value: ContextNodeValue::Retired("r1".to_string()),
+                order: None,
+            }],
+        };
         let committed = store
-            .commit_mind_projection_transaction(
+            .commit_context_mutation_transaction(
                 &event,
                 &[],
                 &SessionProjectionMutation::default(),
-                None,
-                0,
-                NewMindProjection {
-                    context_id: "projection-context".to_string(),
-                    revision: 1,
-                    state: serde_json::json!({"version": 1, "frames": []}),
-                    state_hash: "hash-1".to_string(),
-                    head_event_id: Some(event.id.clone()),
-                    recall_documents: Vec::new(),
-                },
+                &plan,
+                &next_state,
+                &context_state_commitment(&next_state).unwrap(),
+                &[],
             )
             .await
             .unwrap();
         assert!(matches!(
             committed,
-            MindProjectionCommit::Committed {
-                projection: MindProjectionRecord { revision: 1, .. }
+            ContextStateCommit::Committed {
+                head: ContextStateHead { revision: 1, .. }
             }
         ));
 
+        let stale_state = MindState {
+            version: 1,
+            retired: BTreeSet::from(["stale".to_string()]),
+            ..MindState::default()
+        };
         let stale_event = Event::new(
             "projection-event-stale".to_string(),
             "Agent-Context".to_string(),
@@ -43873,36 +43292,44 @@ mod tests {
                 .unwrap()
                 .clone(),
         );
+        let stale_plan = ContextMutationPlan {
+            context_id: "projection-context".to_string(),
+            expected_revision: 0,
+            next_revision: 1,
+            expected_state_hash: context_state_hash(&initial_state).unwrap(),
+            next_state_hash: context_state_hash(&stale_state).unwrap(),
+            mutations: vec![ContextStateMutation::Upsert {
+                value: ContextNodeValue::Retired("stale".to_string()),
+                order: None,
+            }],
+        };
         let stale = store
-            .commit_mind_projection_transaction(
+            .commit_context_mutation_transaction(
                 &stale_event,
                 &[],
                 &SessionProjectionMutation::default(),
-                None,
-                0,
-                NewMindProjection {
-                    context_id: "projection-context".to_string(),
-                    revision: 1,
-                    state: serde_json::json!({"version": 1, "frames": ["stale"]}),
-                    state_hash: "stale-hash".to_string(),
-                    head_event_id: Some(stale_event.id.clone()),
-                    recall_documents: Vec::new(),
-                },
+                &stale_plan,
+                &stale_state,
+                &context_state_commitment(&stale_state).unwrap(),
+                &[],
             )
             .await
             .unwrap();
         assert_eq!(
             stale,
-            MindProjectionCommit::Conflict {
+            ContextStateCommit::Conflict {
                 current_revision: Some(1)
             }
         );
         let projection = store
-            .get_mind_projection("projection-context")
+            .get_context_state("projection-context")
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(projection.state_hash, "hash-1");
+        assert_eq!(
+            projection.state_hash,
+            context_state_hash(&next_state).unwrap()
+        );
         let events = store
             .query(QueryFilter {
                 context_id: Some("projection-context".to_string()),
@@ -43914,588 +43341,6 @@ mod tests {
         assert_eq!(events[0].id, event.id);
     }
 
-    #[cfg(feature = "context-db")]
-    #[tokio::test]
-    async fn context_db_default_switch_imports_and_canonicalizes_a_v34_legacy_mind_once() {
-        use crate::orchestrator::context::{ContextFrame, FrameIdentityProvenance, MindState};
-        use serde::Serialize;
-        use sha2::{Digest, Sha256};
-
-        fn state_hash(state: &MindState) -> String {
-            crate::orchestrator::context::mind_state_hash(state).unwrap()
-        }
-
-        #[derive(Serialize)]
-        struct MindStateHashV34<'a> {
-            version: u64,
-            frames: &'a [ContextFrame],
-            relations: &'a [crate::orchestrator::context::ContextRelation],
-            retired: &'a BTreeSet<String>,
-            retiring: &'a BTreeMap<String, crate::orchestrator::context::FrameRetirement>,
-            protected: &'a BTreeSet<String>,
-            checkpoints: Vec<serde_json::Value>,
-        }
-
-        fn v34_state_hash(state: &MindState) -> String {
-            let legacy = MindStateHashV34 {
-                version: state.version,
-                frames: &state.frames,
-                relations: &state.relations,
-                retired: &state.retired,
-                retiring: &state.retiring,
-                protected: &state.protected,
-                checkpoints: Vec::new(),
-            };
-            format!("{:x}", Sha256::digest(serde_json::to_vec(&legacy).unwrap()))
-        }
-
-        let tmp_file = TempSqliteDb::new().unwrap();
-        let path = tmp_file.path().to_str().unwrap();
-        let legacy = SqliteStore::new(path).await.unwrap();
-        legacy
-            .create_test_context(NewCognitiveContext {
-                id: "context-db-migration-context".to_string(),
-                agent_id: "context-db-migration-agent".to_string(),
-                title: "ContextDB migration context".to_string(),
-            })
-            .await
-            .unwrap();
-        let legacy_state = MindState {
-            version: 4,
-            frames: vec![ContextFrame {
-                id: "legacy-frame".to_string(),
-                body: "(fact preserved-across-authority-migration)".to_string(),
-                sources: vec!["legacy-source".to_string()],
-                provenance: FrameIdentityProvenance::default(),
-                revision: 3,
-                created_version: 1,
-                updated_version: 4,
-            }],
-            ..Default::default()
-        };
-        let legacy_state_hash = v34_state_hash(&legacy_state);
-        assert_ne!(legacy_state_hash, state_hash(&legacy_state));
-        let mut legacy_state_json = serde_json::to_value(&legacy_state).unwrap();
-        legacy_state_json
-            .as_object_mut()
-            .unwrap()
-            .remove("mutation_clocks");
-        legacy
-            .initialize_mind_projection(NewMindProjection {
-                context_id: "context-db-migration-context".to_string(),
-                revision: legacy_state.version,
-                state: legacy_state_json,
-                state_hash: legacy_state_hash.clone(),
-                head_event_id: None,
-                recall_documents: Vec::new(),
-            })
-            .await
-            .unwrap();
-        legacy.pool.close().await;
-        drop(legacy);
-
-        let rejected = SqliteStore::new_with_context_db(path, &SqliteStorageConfig::default())
-            .await
-            .err()
-            .expect("startup must not migrate cognitive Store data implicitly");
-        assert!(rejected
-            .to_string()
-            .contains("storage migrate-cognitive-store --to context_db"));
-        let transition = SqliteStore::migrate_cognitive_store(
-            path,
-            &SqliteStorageConfig::default(),
-            CognitiveStoreBackend::ContextDb,
-        )
-        .await
-        .unwrap();
-        assert_eq!(transition.previous, None);
-        assert_eq!(transition.selected, CognitiveStoreBackend::ContextDb);
-        assert_eq!(transition.synchronized, 1);
-        let authoritative = SqliteStore::new_with_context_db(path, &SqliteStorageConfig::default())
-            .await
-            .unwrap();
-        let imported = authoritative
-            .get_mind_projection("context-db-migration-context")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(imported.revision, legacy_state.version);
-        assert_eq!(imported.state_hash, state_hash(&legacy_state));
-        assert_ne!(imported.state_hash, legacy_state_hash);
-        assert_eq!(
-            sqlx::query_scalar::<_, String>(
-                "SELECT active_store FROM cognitive_store_control WHERE singleton = 1"
-            )
-            .fetch_one(&authoritative.pool)
-            .await
-            .unwrap(),
-            "context_db"
-        );
-        authoritative.pool.close().await;
-        drop(authoritative);
-
-        let report = SqliteStore::migrate_legacy_mind_projections_to_context_db(
-            path,
-            &SqliteStorageConfig::default(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            report,
-            ContextDbLegacyMigrationReport {
-                discovered: 1,
-                imported: 0,
-                already_authoritative: 1,
-            }
-        );
-        let repeated_report = SqliteStore::migrate_legacy_mind_projections_to_context_db(
-            path,
-            &SqliteStorageConfig::default(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            repeated_report,
-            ContextDbLegacyMigrationReport {
-                discovered: 1,
-                imported: 0,
-                already_authoritative: 1,
-            }
-        );
-        let migrated = SqliteStore::new_with_context_db(path, &SqliteStorageConfig::default())
-            .await
-            .unwrap();
-        let authoritative = migrated
-            .get_mind_projection("context-db-migration-context")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(authoritative.revision, legacy_state.version);
-        assert_eq!(
-            authoritative.state,
-            serde_json::to_value(&legacy_state).unwrap()
-        );
-        assert_eq!(authoritative.state_hash, state_hash(&legacy_state));
-        assert_ne!(authoritative.state_hash, legacy_state_hash);
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM experimental_contextdb_contexts WHERE context_id = ?",
-            )
-            .bind("context-db-migration-context")
-            .fetch_one(&migrated.pool)
-            .await
-            .unwrap(),
-            1
-        );
-
-        // Reopening must observe the existing authoritative tree rather than
-        // re-importing or advancing it from compatibility rows.
-        let context_db_revision = sqlx::query_scalar::<_, i64>(
-            "SELECT revision FROM experimental_contextdb_contexts WHERE context_id = ?",
-        )
-        .bind("context-db-migration-context")
-        .fetch_one(&migrated.pool)
-        .await
-        .unwrap();
-        migrated.pool.close().await;
-        drop(migrated);
-        let reopened = SqliteStore::new_with_context_db(path, &SqliteStorageConfig::default())
-            .await
-            .unwrap();
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>(
-                "SELECT revision FROM experimental_contextdb_contexts WHERE context_id = ?",
-            )
-            .bind("context-db-migration-context")
-            .fetch_one(&reopened.pool)
-            .await
-            .unwrap(),
-            context_db_revision
-        );
-        assert_eq!(
-            reopened
-                .get_mind_projection("context-db-migration-context")
-                .await
-                .unwrap()
-                .unwrap()
-                .state,
-            serde_json::to_value(legacy_state).unwrap()
-        );
-    }
-
-    #[cfg(feature = "context-db")]
-    #[tokio::test]
-    async fn cognitive_store_migration_chunks_contexts_larger_than_one_physical_transaction() {
-        use crate::context_store::context_state_commitment;
-        use crate::orchestrator::context::MindState;
-
-        let tmp_file = TempSqliteDb::new().unwrap();
-        let path = tmp_file.path().to_str().unwrap();
-        let config = SqliteStorageConfig::default();
-        let context_id = "large-cognitive-store-migration-context";
-        let legacy = SqliteStore::new_with_legacy(path, &config).await.unwrap();
-        legacy
-            .create_test_context(NewCognitiveContext {
-                id: context_id.to_string(),
-                agent_id: "large-cognitive-store-migration-agent".to_string(),
-                title: "Large cognitive Store migration".to_string(),
-            })
-            .await
-            .unwrap();
-        let state = MindState {
-            version: 1,
-            retired: (0..=crate::context_db::MAX_TRANSACTION_OPERATIONS)
-                .map(|index| format!("retired-observation-{index:05}"))
-                .collect(),
-            ..Default::default()
-        };
-        legacy
-            .initialize_context_state(
-                context_id,
-                &state,
-                &context_state_commitment(&state).unwrap(),
-                None,
-                &[],
-            )
-            .await
-            .unwrap();
-        legacy.pool.close().await;
-        drop(legacy);
-
-        let transition =
-            SqliteStore::migrate_cognitive_store(path, &config, CognitiveStoreBackend::ContextDb)
-                .await
-                .unwrap();
-        assert_eq!(transition.previous, Some(CognitiveStoreBackend::Legacy));
-        assert_eq!(transition.synchronized, 1);
-
-        let context_db = SqliteStore::new_with_context_db(path, &config)
-            .await
-            .unwrap();
-        assert_eq!(
-            context_db
-                .get_context_state(context_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .state,
-            state
-        );
-        assert!(
-            sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM experimental_contextdb_receipts WHERE context_id = ?",
-            )
-            .bind(context_id)
-            .fetch_one(&context_db.pool)
-            .await
-            .unwrap()
-                >= 2,
-            "a Context larger than the physical operation limit must be synchronized in chunks"
-        );
-        context_db.pool.close().await;
-        drop(context_db);
-
-        let repeated =
-            SqliteStore::migrate_cognitive_store(path, &config, CognitiveStoreBackend::ContextDb)
-                .await
-                .unwrap();
-        assert_eq!(repeated.synchronized, 0);
-    }
-
-    #[cfg(feature = "context-db")]
-    #[tokio::test]
-    async fn cognitive_store_switch_round_trips_without_hidden_dual_write() {
-        use crate::context_store::{
-            context_state_commitment, context_state_hash, ContextMutationPlan, ContextStateMutation,
-        };
-        use crate::orchestrator::context::MindState;
-
-        fn replacement_plan(
-            context_id: &str,
-            current: &MindState,
-            next: &MindState,
-        ) -> ContextMutationPlan {
-            ContextMutationPlan {
-                context_id: context_id.to_string(),
-                expected_revision: current.version,
-                next_revision: next.version,
-                expected_state_hash: context_state_hash(current).unwrap(),
-                next_state_hash: context_state_hash(next).unwrap(),
-                mutations: vec![ContextStateMutation::ReplaceMind {
-                    state: next.clone(),
-                }],
-            }
-        }
-
-        fn transaction_event(id: &str, context_id: &str) -> Event {
-            Event::new(
-                id.to_string(),
-                "Agent-Context".to_string(),
-                "context_transaction".to_string(),
-                "chat/context_tx_committed".to_string(),
-                serde_json::json!({"context_id": context_id})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            )
-        }
-
-        let tmp_file = TempSqliteDb::new().unwrap();
-        let path = tmp_file.path().to_str().unwrap();
-        let config = SqliteStorageConfig::default();
-        let context_id = "cognitive-store-switch-context";
-
-        let legacy = SqliteStore::new_with_legacy(path, &config).await.unwrap();
-        legacy
-            .create_test_context(NewCognitiveContext {
-                id: context_id.to_string(),
-                agent_id: "cognitive-store-switch-agent".to_string(),
-                title: "Cognitive Store switch".to_string(),
-            })
-            .await
-            .unwrap();
-        let initial = MindState::default();
-        legacy
-            .initialize_context_state(
-                context_id,
-                &initial,
-                &context_state_commitment(&initial).unwrap(),
-                None,
-                &[],
-            )
-            .await
-            .unwrap();
-        legacy.pool.close().await;
-        drop(legacy);
-
-        assert!(SqliteStore::new_with_context_db(path, &config)
-            .await
-            .err()
-            .expect("ContextDB startup must require explicit migration")
-            .to_string()
-            .contains("storage migrate-cognitive-store --to context_db"));
-        SqliteStore::migrate_cognitive_store(path, &config, CognitiveStoreBackend::ContextDb)
-            .await
-            .unwrap();
-        let context_db = SqliteStore::new_with_context_db(path, &config)
-            .await
-            .unwrap();
-        assert_eq!(
-            context_db
-                .get_context_state(context_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .state,
-            initial
-        );
-        let mut context_db_state = initial.clone();
-        context_db_state.version = 1;
-        context_db_state
-            .protected
-            .insert("written-only-to-context-db".to_string());
-        let context_db_event = transaction_event("cognitive-store-context-db-event", context_id);
-        assert!(matches!(
-            context_db
-                .commit_context_mutation_transaction(
-                    &context_db_event,
-                    &[],
-                    &SessionProjectionMutation::default(),
-                    &replacement_plan(context_id, &initial, &context_db_state),
-                    &context_db_state,
-                    &context_state_commitment(&context_db_state).unwrap(),
-                    &[],
-                )
-                .await
-                .unwrap(),
-            ContextStateCommit::Committed { .. }
-        ));
-        let inactive_legacy = get_mind_projection_consistent(&context_db.pool, context_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            inactive_legacy.revision, 0,
-            "normal ContextDB commits must not dual-write legacy"
-        );
-        context_db.pool.close().await;
-        drop(context_db);
-
-        assert!(SqliteStore::new_with_legacy(path, &config)
-            .await
-            .err()
-            .expect("legacy startup must require explicit migration")
-            .to_string()
-            .contains("storage migrate-cognitive-store --to legacy"));
-        SqliteStore::migrate_cognitive_store(path, &config, CognitiveStoreBackend::Legacy)
-            .await
-            .unwrap();
-        let legacy = SqliteStore::new_with_legacy(path, &config).await.unwrap();
-        assert_eq!(
-            legacy
-                .get_context_state(context_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .state,
-            context_db_state
-        );
-        let mut legacy_state = context_db_state.clone();
-        legacy_state.version = 2;
-        legacy_state
-            .protected
-            .insert("written-only-to-legacy".to_string());
-        let legacy_event = transaction_event("cognitive-store-legacy-event", context_id);
-        assert!(matches!(
-            legacy
-                .commit_context_mutation_transaction(
-                    &legacy_event,
-                    &[],
-                    &SessionProjectionMutation::default(),
-                    &replacement_plan(context_id, &context_db_state, &legacy_state),
-                    &legacy_state,
-                    &context_state_commitment(&legacy_state).unwrap(),
-                    &[],
-                )
-                .await
-                .unwrap(),
-            ContextStateCommit::Committed { .. }
-        ));
-        let adapter =
-            crate::context_db_runtime::ContextDbRuntimeAdapter::attach(legacy.pool.clone())
-                .await
-                .unwrap();
-        let mut transaction = legacy.pool.begin().await.unwrap();
-        let inactive_context_db = adapter
-            .load_projection_in_transaction(&mut transaction, context_id)
-            .await
-            .unwrap()
-            .unwrap();
-        transaction.commit().await.unwrap();
-        assert_eq!(
-            inactive_context_db.revision, 1,
-            "normal legacy commits must not dual-write ContextDB"
-        );
-        legacy.pool.close().await;
-        drop(legacy);
-
-        assert!(SqliteStore::new_with_context_db(path, &config)
-            .await
-            .err()
-            .expect("ContextDB startup must require explicit migration")
-            .to_string()
-            .contains("storage migrate-cognitive-store --to context_db"));
-        SqliteStore::migrate_cognitive_store(path, &config, CognitiveStoreBackend::ContextDb)
-            .await
-            .unwrap();
-        let context_db = SqliteStore::new_with_context_db(path, &config)
-            .await
-            .unwrap();
-        let final_state = context_db
-            .get_context_state(context_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(final_state.revision, 2);
-        assert_eq!(final_state.state, legacy_state);
-        assert_eq!(
-            sqlx::query_scalar::<_, String>(
-                "SELECT active_store FROM cognitive_store_control WHERE singleton = 1"
-            )
-            .fetch_one(&context_db.pool)
-            .await
-            .unwrap(),
-            "context_db"
-        );
-    }
-
-    #[cfg(feature = "context-db")]
-    #[tokio::test]
-    async fn cognitive_store_migration_rejects_equal_revision_divergence() {
-        use crate::context_store::{context_state_commitment, context_state_hash};
-        use crate::orchestrator::context::MindState;
-
-        let tmp_file = TempSqliteDb::new().unwrap();
-        let path = tmp_file.path().to_str().unwrap();
-        let config = SqliteStorageConfig::default();
-        let context_id = "cognitive-store-divergence-context";
-
-        let legacy = SqliteStore::new_with_legacy(path, &config).await.unwrap();
-        legacy
-            .create_test_context(NewCognitiveContext {
-                id: context_id.to_string(),
-                agent_id: "cognitive-store-divergence-agent".to_string(),
-                title: "Cognitive Store divergence".to_string(),
-            })
-            .await
-            .unwrap();
-        let initial = MindState::default();
-        legacy
-            .initialize_context_state(
-                context_id,
-                &initial,
-                &context_state_commitment(&initial).unwrap(),
-                None,
-                &[],
-            )
-            .await
-            .unwrap();
-        legacy.pool.close().await;
-        drop(legacy);
-
-        SqliteStore::migrate_cognitive_store(path, &config, CognitiveStoreBackend::ContextDb)
-            .await
-            .unwrap();
-        let context_db = SqliteStore::new_with_context_db(path, &config)
-            .await
-            .unwrap();
-
-        let mut divergent = initial;
-        divergent
-            .protected
-            .insert("inactive-store-divergence".to_string());
-        let divergent_json = serde_json::to_string(&divergent).unwrap();
-        let divergent_hash = context_state_hash(&divergent).unwrap();
-        sqlx::query(
-            "UPDATE mind_projections SET state_json = ?, state_hash = ? WHERE context_id = ?",
-        )
-        .bind(divergent_json)
-        .bind(&divergent_hash)
-        .bind(context_id)
-        .execute(&context_db.pool)
-        .await
-        .unwrap();
-        sqlx::query("UPDATE context_heads SET projection_hash = ? WHERE context_id = ?")
-            .bind(divergent_hash)
-            .bind(context_id)
-            .execute(&context_db.pool)
-            .await
-            .unwrap();
-        context_db.pool.close().await;
-        drop(context_db);
-
-        let error =
-            SqliteStore::migrate_cognitive_store(path, &config, CognitiveStoreBackend::Legacy)
-                .await
-                .expect_err("equal-revision divergence must fail closed");
-        assert!(error.to_string().contains("diverge at revision 0"));
-
-        let reopened = SqliteStore::new_with_context_db(path, &config)
-            .await
-            .unwrap();
-        assert_eq!(
-            sqlx::query_scalar::<_, String>(
-                "SELECT active_store FROM cognitive_store_control WHERE singleton = 1"
-            )
-            .fetch_one(&reopened.pool)
-            .await
-            .unwrap(),
-            "context_db",
-            "a rejected migration must preserve the previous authority marker"
-        );
-    }
-
-    #[cfg(feature = "context-db")]
     #[tokio::test]
     async fn context_db_is_authoritative_while_trajectory_and_control_commit_atomically() {
         use crate::orchestrator::context::{ContextFrame, FrameIdentityProvenance, MindState};
@@ -44519,7 +43364,7 @@ mod tests {
         }
 
         let tmp_file = TempSqliteDb::new().unwrap();
-        let store = SqliteStore::new_with_context_db(
+        let store = SqliteStore::new_with_config(
             tmp_file.path().to_str().unwrap(),
             &SqliteStorageConfig::default(),
         )
@@ -44536,20 +43381,16 @@ mod tests {
 
         let initial_state = MindState::default();
         let initialized = store
-            .initialize_mind_projection(NewMindProjection {
-                context_id: "context-db-runtime-context".to_string(),
-                revision: initial_state.version,
-                state: serde_json::to_value(&initial_state).unwrap(),
-                state_hash: state_hash(&initial_state),
-                head_event_id: None,
-                recall_documents: Vec::new(),
-            })
+            .initialize_context_state(
+                "context-db-runtime-context",
+                &initial_state,
+                &crate::context_store::context_state_commitment(&initial_state).unwrap(),
+                None,
+                &[],
+            )
             .await
             .unwrap();
-        assert_eq!(
-            initialized.state,
-            serde_json::to_value(&initial_state).unwrap()
-        );
+        assert_eq!(initialized.state, initial_state);
 
         // A syntactically valid plan may still be semantically incomplete.
         // The ContextDB Merkle commitment must reject it inside the same
@@ -44591,12 +43432,12 @@ mod tests {
         );
         assert_eq!(
             store
-                .get_mind_projection("context-db-runtime-context")
+                .get_context_state("context-db-runtime-context")
                 .await
                 .unwrap()
                 .unwrap()
                 .state,
-            serde_json::to_value(&initial_state).unwrap()
+            initial_state
         );
         assert!(store
             .query(QueryFilter {
@@ -44655,40 +43496,6 @@ mod tests {
                 .as_object()
                 .unwrap()
                 .clone(),
-        );
-        let missing_plan = store
-            .commit_mind_projection_transaction(
-                &event,
-                &[],
-                &SessionProjectionMutation {
-                    retired_event_ids: vec![observation.id.clone()],
-                    restored_event_ids: Vec::new(),
-                },
-                None,
-                0,
-                NewMindProjection {
-                    context_id: "context-db-runtime-context".to_string(),
-                    revision: next_state.version,
-                    state: serde_json::to_value(&next_state).unwrap(),
-                    state_hash: state_hash(&next_state),
-                    head_event_id: Some(event.id.clone()),
-                    recall_documents: Vec::new(),
-                },
-            )
-            .await
-            .unwrap_err();
-        assert!(missing_plan
-            .to_string()
-            .contains("require a domain-emitted Context Mutation plan"));
-        assert_eq!(
-            store
-                .get_mind_projection("context-db-runtime-context")
-                .await
-                .unwrap()
-                .unwrap()
-                .state,
-            serde_json::to_value(&initial_state).unwrap(),
-            "a planless compatibility write must fail closed without mutating ContextDB"
         );
         let first_plan = mutation_plan(
             &initial_state,
@@ -44794,12 +43601,12 @@ mod tests {
         assert!(rejected.is_err());
         assert_eq!(
             store
-                .get_mind_projection("context-db-runtime-context")
+                .get_context_state("context-db-runtime-context")
                 .await
                 .unwrap()
                 .unwrap()
                 .state,
-            serde_json::to_value(&next_state).unwrap()
+            next_state
         );
         assert!(
             store
@@ -44911,24 +43718,22 @@ mod tests {
             .any(|hit| hit.document_id == "durable-frame"));
 
         let repeated_initialization = store
-            .initialize_mind_projection(NewMindProjection {
-                context_id: "context-db-runtime-context".to_string(),
-                revision: initial_state.version,
-                state: serde_json::to_value(&initial_state).unwrap(),
-                state_hash: state_hash(&initial_state),
-                head_event_id: None,
-                recall_documents: Vec::new(),
-            })
+            .initialize_context_state(
+                "context-db-runtime-context",
+                &initial_state,
+                &crate::context_store::context_state_commitment(&initial_state).unwrap(),
+                None,
+                &[],
+            )
             .await
             .unwrap();
         assert_eq!(
-            repeated_initialization.state,
-            serde_json::to_value(&final_state).unwrap(),
+            repeated_initialization.state, final_state,
             "initialization must never replace an existing authoritative ContextDB Mind"
         );
         let structural_rows = sqlx::query(
             r#"SELECT node_id, node_revision
-               FROM experimental_contextdb_nodes
+               FROM contextdb_nodes
                WHERE context_id = ?
                  AND (node_id = 'morphz/frames' OR parent_id = 'morphz/frames')
                ORDER BY node_id"#,
@@ -44957,20 +43762,6 @@ mod tests {
             "only the changed Frame leaf should advance"
         );
 
-        let legacy_head_count =
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM context_heads WHERE context_id = ?")
-                .bind("context-db-runtime-context")
-                .fetch_one(&store.pool)
-                .await
-                .unwrap();
-        let legacy_projection_count = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM mind_projections WHERE context_id = ?",
-        )
-        .bind("context-db-runtime-context")
-        .fetch_one(&store.pool)
-        .await
-        .unwrap();
-        assert_eq!((legacy_head_count, legacy_projection_count), (0, 0));
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
                 "SELECT COUNT(*) FROM mind_snapshots WHERE context_id = ?",
@@ -44983,39 +43774,12 @@ mod tests {
             "ordinary native Context mutations must not materialize full-state JSON snapshots",
         );
 
-        // Install a deliberately corrupt legacy decoy only after proving the
-        // authoritative path did not dual-write it. ContextDB reads and
-        // restart must ignore the decoy rather than treating it as fallback.
-        sqlx::query(
-            r#"INSERT INTO context_heads
-               (context_id, revision, projection_hash, head_event_id, updated_at)
-               VALUES (?, 999, 'decoy-hash', ?, ?)"#,
-        )
-        .bind("context-db-runtime-context")
-        .bind(&second_event.id)
-        .bind(Utc::now().to_rfc3339())
-        .execute(&store.pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            r#"INSERT INTO mind_projections
-               (context_id, revision, state_json, state_hash, updated_at)
-               VALUES (?, 999, '{"corrupt":true}', 'decoy-hash', ?)"#,
-        )
-        .bind("context-db-runtime-context")
-        .bind(Utc::now().to_rfc3339())
-        .execute(&store.pool)
-        .await
-        .unwrap();
         let authoritative = store
-            .get_mind_projection("context-db-runtime-context")
+            .get_context_state("context-db-runtime-context")
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(
-            authoritative.state,
-            serde_json::to_value(&final_state).unwrap()
-        );
+        assert_eq!(authoritative.state, final_state);
         assert_eq!(
             authoritative.head_event_id.as_deref(),
             Some(second_event.id.as_str())
@@ -45071,7 +43835,7 @@ mod tests {
             "a matching resident revision must not reconstruct ContextDB Nodes"
         );
         let heads = store
-            .list_mind_projection_heads(&["context-db-runtime-context".to_string()])
+            .list_context_state_summaries(&["context-db-runtime-context".to_string()])
             .await
             .unwrap();
         assert_eq!(heads.len(), 1);
@@ -45092,7 +43856,7 @@ mod tests {
         // The optimized Runtime loader skips the public full-tree rendering,
         // but it must still reject a physically altered stable Node identity.
         let frame_node_id = sqlx::query_scalar::<_, String>(
-            r#"SELECT node_id FROM experimental_contextdb_nodes
+            r#"SELECT node_id FROM contextdb_nodes
                WHERE context_id = ? AND parent_id = 'morphz/frames'"#,
         )
         .bind("context-db-runtime-context")
@@ -45101,7 +43865,7 @@ mod tests {
         .unwrap();
         let corrupted_frame_node_id = format!("{frame_node_id}-corrupt");
         sqlx::query(
-            r#"UPDATE experimental_contextdb_nodes SET node_id = ?
+            r#"UPDATE contextdb_nodes SET node_id = ?
                WHERE context_id = ? AND node_id = ?"#,
         )
         .bind(&corrupted_frame_node_id)
@@ -45111,7 +43875,7 @@ mod tests {
         .await
         .unwrap();
         let corruption = store
-            .get_mind_projection("context-db-runtime-context")
+            .get_context_state("context-db-runtime-context")
             .await
             .unwrap_err();
         assert!(
@@ -45120,7 +43884,7 @@ mod tests {
             "stable Node identity corruption must fail closed at identity or Merkle validation: {corruption}"
         );
         sqlx::query(
-            r#"UPDATE experimental_contextdb_nodes SET node_id = ?
+            r#"UPDATE contextdb_nodes SET node_id = ?
                WHERE context_id = ? AND node_id = ?"#,
         )
         .bind(&frame_node_id)
@@ -45132,21 +43896,18 @@ mod tests {
 
         store.pool.close().await;
         drop(store);
-        let restarted = SqliteStore::new_with_context_db(
+        let restarted = SqliteStore::new_with_config(
             tmp_file.path().to_str().unwrap(),
             &SqliteStorageConfig::default(),
         )
         .await
         .unwrap();
         let after_restart = restarted
-            .get_mind_projection("context-db-runtime-context")
+            .get_context_state("context-db-runtime-context")
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(
-            after_restart.state,
-            serde_json::to_value(final_state).unwrap()
-        );
+        assert_eq!(after_restart.state, final_state);
         assert_eq!(
             restarted
                 .query(QueryFilter {
@@ -45160,7 +43921,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "context-db")]
     #[tokio::test]
     async fn context_db_writer_reservation_prevents_busy_snapshot_and_preserves_cas() {
         use crate::context_store::{
@@ -45172,7 +43932,7 @@ mod tests {
         let tmp_file = TempSqliteDb::new().unwrap();
         let path = tmp_file.path().to_str().unwrap();
         let context_id = "context-db-writer-reservation";
-        let store = SqliteStore::new_with_context_db(path, &SqliteStorageConfig::default())
+        let store = SqliteStore::new_with_config(path, &SqliteStorageConfig::default())
             .await
             .unwrap();
         store
@@ -45211,7 +43971,7 @@ mod tests {
             }],
         };
         let next_commitment = context_state_commitment(&next).unwrap();
-        let adapter = store.context_db.as_ref().unwrap();
+        let adapter = &store.context_db;
         let mut writer = SqliteConnection::connect_with(
             &SqliteConnectOptions::new()
                 .filename(path)
@@ -45321,7 +44081,7 @@ mod tests {
             1
         );
         let receipts = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM experimental_contextdb_receipts WHERE context_id = ?",
+            "SELECT COUNT(*) FROM contextdb_receipts WHERE context_id = ?",
         )
         .bind(context_id)
         .fetch_one(&store.pool)
@@ -45357,7 +44117,7 @@ mod tests {
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM experimental_contextdb_receipts WHERE context_id = ?",
+                "SELECT COUNT(*) FROM contextdb_receipts WHERE context_id = ?",
             )
             .bind(context_id)
             .fetch_one(&store.pool)
@@ -45368,7 +44128,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "context-db")]
     #[tokio::test]
     async fn context_db_periodic_snapshot_boundary_is_atomic_sparse_and_restartable() {
         use crate::context_store::{
@@ -45409,7 +44168,7 @@ mod tests {
 
         let tmp_file = TempSqliteDb::new().unwrap();
         let context_id = "context-db-snapshot-boundary";
-        let store = SqliteStore::new_with_context_db(
+        let store = SqliteStore::new_with_config(
             tmp_file.path().to_str().unwrap(),
             &SqliteStorageConfig::default(),
         )
@@ -45436,14 +44195,13 @@ mod tests {
             ..MindState::default()
         };
         store
-            .initialize_mind_projection(NewMindProjection {
-                context_id: context_id.to_string(),
-                revision: at_63.version,
-                state: serde_json::to_value(&at_63).unwrap(),
-                state_hash: hash(&at_63),
-                head_event_id: Some("import-at-63".to_string()),
-                recall_documents: Vec::new(),
-            })
+            .initialize_context_state(
+                context_id,
+                &at_63,
+                &context_state_commitment(&at_63).unwrap(),
+                Some("import-at-63"),
+                &[],
+            )
             .await
             .unwrap();
 
@@ -45489,7 +44247,7 @@ mod tests {
             "a failure after the native AST mutation must roll the revision-64 boundary back",
         );
         assert!(store
-            .get_latest_mind_snapshot(context_id)
+            .get_latest_context_snapshot(context_id)
             .await
             .unwrap()
             .is_none());
@@ -45511,7 +44269,7 @@ mod tests {
             ContextStateCommit::Committed { .. }
         ));
         let snapshot_64 = store
-            .get_latest_mind_snapshot(context_id)
+            .get_latest_context_snapshot(context_id)
             .await
             .unwrap()
             .unwrap();
@@ -45558,7 +44316,7 @@ mod tests {
 
         store.pool.close().await;
         drop(store);
-        let restarted = SqliteStore::new_with_context_db(
+        let restarted = SqliteStore::new_with_config(
             tmp_file.path().to_str().unwrap(),
             &SqliteStorageConfig::default(),
         )
@@ -45575,7 +44333,7 @@ mod tests {
         );
         assert_eq!(
             restarted
-                .get_latest_mind_snapshot(context_id)
+                .get_latest_context_snapshot(context_id)
                 .await
                 .unwrap()
                 .unwrap(),
@@ -45597,15 +44355,15 @@ mod tests {
             })
             .await
             .unwrap();
+        let context_db_initial = crate::orchestrator::context::MindState::default();
         store
-            .initialize_mind_projection(NewMindProjection {
-                context_id: "session-projection-context".to_string(),
-                revision: 0,
-                state: serde_json::json!({"version": 0, "frames": [], "retired": []}),
-                state_hash: "session-hash-0".to_string(),
-                head_event_id: None,
-                recall_documents: Vec::new(),
-            })
+            .initialize_context_state(
+                "session-projection-context",
+                &context_db_initial,
+                &crate::context_store::context_state_commitment(&context_db_initial).unwrap(),
+                None,
+                &[],
+            )
             .await
             .unwrap();
 
@@ -45669,24 +44427,35 @@ mod tests {
                 .unwrap()
                 .clone(),
         );
+        let retired_state = crate::orchestrator::context::MindState {
+            version: 1,
+            retired: [observation.id.clone()].into_iter().collect(),
+            ..Default::default()
+        };
+        let retire_plan = crate::context_store::ContextMutationPlan {
+            context_id: "session-projection-context".to_string(),
+            expected_revision: 0,
+            next_revision: 1,
+            expected_state_hash: crate::context_store::context_state_hash(&context_db_initial)
+                .unwrap(),
+            next_state_hash: crate::context_store::context_state_hash(&retired_state).unwrap(),
+            mutations: vec![crate::context_store::ContextStateMutation::Upsert {
+                value: crate::context_store::ContextNodeValue::Retired(observation.id.clone()),
+                order: None,
+            }],
+        };
         store
-            .commit_mind_projection_transaction(
+            .commit_context_mutation_transaction(
                 &retire,
                 &[],
                 &SessionProjectionMutation {
                     retired_event_ids: vec![observation.id.clone(), other_observation.id.clone()],
                     restored_event_ids: vec![],
                 },
-                None,
-                0,
-                NewMindProjection {
-                    context_id: "session-projection-context".to_string(),
-                    revision: 1,
-                    state: serde_json::json!({"version": 1, "retired": [observation.id]}),
-                    state_hash: "session-hash-1".to_string(),
-                    head_event_id: Some(retire.id.clone()),
-                    recall_documents: Vec::new(),
-                },
+                &retire_plan,
+                &retired_state,
+                &crate::context_store::context_state_commitment(&retired_state).unwrap(),
+                &[],
             )
             .await
             .unwrap();
@@ -45730,24 +44499,33 @@ mod tests {
                 .unwrap()
                 .clone(),
         );
+        let restored_state = crate::orchestrator::context::MindState {
+            version: 2,
+            ..Default::default()
+        };
+        let restore_plan = crate::context_store::ContextMutationPlan {
+            context_id: "session-projection-context".to_string(),
+            expected_revision: 1,
+            next_revision: 2,
+            expected_state_hash: crate::context_store::context_state_hash(&retired_state).unwrap(),
+            next_state_hash: crate::context_store::context_state_hash(&restored_state).unwrap(),
+            mutations: vec![crate::context_store::ContextStateMutation::Remove {
+                collection: crate::context_store::ContextCollection::Retired,
+                logical_id: observation.id.clone(),
+            }],
+        };
         store
-            .commit_mind_projection_transaction(
+            .commit_context_mutation_transaction(
                 &restore,
                 &[],
                 &SessionProjectionMutation {
                     retired_event_ids: vec![],
                     restored_event_ids: vec![observation.id.clone()],
                 },
-                None,
-                1,
-                NewMindProjection {
-                    context_id: "session-projection-context".to_string(),
-                    revision: 2,
-                    state: serde_json::json!({"version": 2, "retired": []}),
-                    state_hash: "session-hash-2".to_string(),
-                    head_event_id: Some(restore.id.clone()),
-                    recall_documents: Vec::new(),
-                },
+                &restore_plan,
+                &restored_state,
+                &crate::context_store::context_state_commitment(&restored_state).unwrap(),
+                &[],
             )
             .await
             .unwrap();
@@ -45774,15 +44552,15 @@ mod tests {
             })
             .await
             .unwrap();
+        let initial_state = crate::orchestrator::context::MindState::default();
         store
-            .initialize_mind_projection(NewMindProjection {
-                context_id: context_id.to_string(),
-                revision: 0,
-                state: serde_json::json!({"version": 0, "retired": []}),
-                state_hash: "migration-hash-0".to_string(),
-                head_event_id: None,
-                recall_documents: Vec::new(),
-            })
+            .initialize_context_state(
+                context_id,
+                &initial_state,
+                &crate::context_store::context_state_commitment(&initial_state).unwrap(),
+                None,
+                &[],
+            )
             .await
             .unwrap();
         let observation = |id: &str, text: &str| {
@@ -45815,29 +44593,39 @@ mod tests {
                 .unwrap()
                 .clone(),
         );
+        let next_state = crate::orchestrator::context::MindState {
+            version: 1,
+            retired: [retired.id.clone()].into_iter().collect(),
+            ..Default::default()
+        };
+        let plan = crate::context_store::ContextMutationPlan {
+            context_id: context_id.to_string(),
+            expected_revision: 0,
+            next_revision: 1,
+            expected_state_hash: crate::context_store::context_state_hash(&initial_state).unwrap(),
+            next_state_hash: crate::context_store::context_state_hash(&next_state).unwrap(),
+            mutations: vec![crate::context_store::ContextStateMutation::Upsert {
+                value: crate::context_store::ContextNodeValue::Retired(retired.id.clone()),
+                order: None,
+            }],
+        };
         assert!(matches!(
             store
-                .commit_mind_projection_transaction(
+                .commit_context_mutation_transaction(
                     &transaction,
                     &[],
                     &SessionProjectionMutation {
                         retired_event_ids: vec![retired.id.clone()],
                         restored_event_ids: Vec::new(),
                     },
-                    None,
-                    0,
-                    NewMindProjection {
-                        context_id: context_id.to_string(),
-                        revision: 1,
-                        state: serde_json::json!({"version": 1, "retired": [retired.id.clone()]}),
-                        state_hash: "migration-hash-1".to_string(),
-                        head_event_id: Some(transaction.id.clone()),
-                        recall_documents: Vec::new(),
-                    },
+                    &plan,
+                    &next_state,
+                    &crate::context_store::context_state_commitment(&next_state).unwrap(),
+                    &[],
                 )
                 .await
                 .unwrap(),
-            MindProjectionCommit::Committed { .. }
+            ContextStateCommit::Committed { .. }
         ));
 
         // Simulate a pre-migration database: immutable Events and current
@@ -45887,15 +44675,15 @@ mod tests {
             })
             .await
             .unwrap();
+        let initial_state = crate::orchestrator::context::MindState::default();
         store
-            .initialize_mind_projection(NewMindProjection {
-                context_id: context_id.to_string(),
-                revision: 0,
-                state: serde_json::json!({"version": 0, "frames": [], "retired": []}),
-                state_hash: "tool-history-hash-0".to_string(),
-                head_event_id: None,
-                recall_documents: Vec::new(),
-            })
+            .initialize_context_state(
+                context_id,
+                &initial_state,
+                &crate::context_store::context_state_commitment(&initial_state).unwrap(),
+                None,
+                &[],
+            )
             .await
             .unwrap();
         let call = |id: &str, tool_name: &str| {
@@ -45934,28 +44722,34 @@ mod tests {
                 .unwrap()
                 .clone(),
         );
+        let next_state = crate::orchestrator::context::MindState {
+            version: 1,
+            retired: [retired.id.clone()].into_iter().collect(),
+            ..Default::default()
+        };
+        let plan = crate::context_store::ContextMutationPlan {
+            context_id: context_id.to_string(),
+            expected_revision: 0,
+            next_revision: 1,
+            expected_state_hash: crate::context_store::context_state_hash(&initial_state).unwrap(),
+            next_state_hash: crate::context_store::context_state_hash(&next_state).unwrap(),
+            mutations: vec![crate::context_store::ContextStateMutation::Upsert {
+                value: crate::context_store::ContextNodeValue::Retired(retired.id.clone()),
+                order: None,
+            }],
+        };
         store
-            .commit_mind_projection_transaction(
+            .commit_context_mutation_transaction(
                 &transaction,
                 &[],
                 &SessionProjectionMutation {
                     retired_event_ids: vec![retired.id.clone()],
                     restored_event_ids: Vec::new(),
                 },
-                None,
-                0,
-                NewMindProjection {
-                    context_id: context_id.to_string(),
-                    revision: 1,
-                    state: serde_json::json!({
-                        "version": 1,
-                        "frames": [],
-                        "retired": [retired.id.clone()]
-                    }),
-                    state_hash: "tool-history-hash-1".to_string(),
-                    head_event_id: Some(transaction.id.clone()),
-                    recall_documents: Vec::new(),
-                },
+                &plan,
+                &next_state,
+                &crate::context_store::context_state_commitment(&next_state).unwrap(),
+                &[],
             )
             .await
             .unwrap();
@@ -46138,15 +44932,15 @@ mod tests {
             })
             .await
             .unwrap();
+        let initial_state = crate::orchestrator::context::MindState::default();
         bootstrap
-            .initialize_mind_projection(NewMindProjection {
-                context_id: "sqlite-shared-context".to_string(),
-                revision: 0,
-                state: serde_json::json!({"version": 0}),
-                state_hash: "sqlite-shared-0".to_string(),
-                head_event_id: None,
-                recall_documents: Vec::new(),
-            })
+            .initialize_context_state(
+                "sqlite-shared-context",
+                &initial_state,
+                &crate::context_store::context_state_commitment(&initial_state).unwrap(),
+                None,
+                &[],
+            )
             .await
             .unwrap();
         bootstrap.pool.close().await;
@@ -46175,50 +44969,72 @@ mod tests {
         let event_b = event("sqlite-shared-b");
         let mutation_a = SessionProjectionMutation::default();
         let mutation_b = SessionProjectionMutation::default();
+        let state_a = crate::orchestrator::context::MindState {
+            version: 1,
+            retired: ["worker-a".to_string()].into_iter().collect(),
+            ..Default::default()
+        };
+        let state_b = crate::orchestrator::context::MindState {
+            version: 1,
+            retired: ["worker-b".to_string()].into_iter().collect(),
+            ..Default::default()
+        };
+        let plan_a = crate::context_store::ContextMutationPlan {
+            context_id: "sqlite-shared-context".to_string(),
+            expected_revision: 0,
+            next_revision: 1,
+            expected_state_hash: crate::context_store::context_state_hash(&initial_state).unwrap(),
+            next_state_hash: crate::context_store::context_state_hash(&state_a).unwrap(),
+            mutations: vec![crate::context_store::ContextStateMutation::Upsert {
+                value: crate::context_store::ContextNodeValue::Retired("worker-a".to_string()),
+                order: None,
+            }],
+        };
+        let plan_b = crate::context_store::ContextMutationPlan {
+            context_id: "sqlite-shared-context".to_string(),
+            expected_revision: 0,
+            next_revision: 1,
+            expected_state_hash: crate::context_store::context_state_hash(&initial_state).unwrap(),
+            next_state_hash: crate::context_store::context_state_hash(&state_b).unwrap(),
+            mutations: vec![crate::context_store::ContextStateMutation::Upsert {
+                value: crate::context_store::ContextNodeValue::Retired("worker-b".to_string()),
+                order: None,
+            }],
+        };
+        let commit_a = crate::context_store::context_state_commitment(&state_a).unwrap();
+        let commit_b = crate::context_store::context_state_commitment(&state_b).unwrap();
         let (first_result, second_result) = tokio::join!(
-            first.commit_mind_projection_transaction(
+            first.commit_context_mutation_transaction(
                 &event_a,
                 &[],
                 &mutation_a,
-                None,
-                0,
-                NewMindProjection {
-                    context_id: "sqlite-shared-context".to_string(),
-                    revision: 1,
-                    state: serde_json::json!({"version": 1, "worker": "a"}),
-                    state_hash: "sqlite-shared-a".to_string(),
-                    head_event_id: Some(event_a.id.clone()),
-                    recall_documents: Vec::new(),
-                },
+                &plan_a,
+                &state_a,
+                &commit_a,
+                &[],
             ),
-            second.commit_mind_projection_transaction(
+            second.commit_context_mutation_transaction(
                 &event_b,
                 &[],
                 &mutation_b,
-                None,
-                0,
-                NewMindProjection {
-                    context_id: "sqlite-shared-context".to_string(),
-                    revision: 1,
-                    state: serde_json::json!({"version": 1, "worker": "b"}),
-                    state_hash: "sqlite-shared-b".to_string(),
-                    head_event_id: Some(event_b.id.clone()),
-                    recall_documents: Vec::new(),
-                },
+                &plan_b,
+                &state_b,
+                &commit_b,
+                &[],
             )
         );
         let results = [first_result.unwrap(), second_result.unwrap()];
         assert_eq!(
             results
                 .iter()
-                .filter(|result| matches!(result, MindProjectionCommit::Committed { .. }))
+                .filter(|result| matches!(result, ContextStateCommit::Committed { .. }))
                 .count(),
             1
         );
         assert_eq!(
             results
                 .iter()
-                .filter(|result| matches!(result, MindProjectionCommit::Conflict { .. }))
+                .filter(|result| matches!(result, ContextStateCommit::Conflict { .. }))
                 .count(),
             1
         );
@@ -47725,11 +46541,639 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn batch2_startup_renames_experimental_contextdb_and_retires_legacy_tables_idempotently()
+    {
+        use crate::context_store::{context_state_commitment, context_state_hash};
+        use crate::orchestrator::context::{ContextFrame, FrameIdentityProvenance, MindState};
+
+        let tmp_file = TempSqliteDb::new().unwrap();
+        let path = tmp_file.path().to_str().unwrap();
+        let store = SqliteStore::new(path).await.unwrap();
+        store
+            .create_test_context(NewCognitiveContext {
+                id: "ctx-upgrade".to_string(),
+                agent_id: "agent-upgrade".to_string(),
+                title: "Batch 2 Upgrade".to_string(),
+            })
+            .await
+            .unwrap();
+        let state = MindState {
+            version: 1,
+            frames: vec![ContextFrame {
+                id: "frame-upgrade".to_string(),
+                body: "(fact survived-rename)".to_string(),
+                sources: vec!["evt-1".to_string()],
+                provenance: FrameIdentityProvenance::default(),
+                revision: 1,
+                created_version: 1,
+                updated_version: 1,
+            }],
+            ..Default::default()
+        };
+        let state_hash = context_state_hash(&state).unwrap();
+        store
+            .initialize_context_state(
+                "ctx-upgrade",
+                &state,
+                &context_state_commitment(&state).unwrap(),
+                None,
+                &[],
+            )
+            .await
+            .unwrap();
+        store.pool.close().await;
+
+        let mut conn = sqlx::SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(false),
+        )
+        .await
+        .unwrap();
+        for (new_name, old_name) in [
+            ("contextdb_receipts", "experimental_contextdb_receipts"),
+            ("contextdb_nodes", "experimental_contextdb_nodes"),
+            (
+                "contextdb_runtime_heads",
+                "experimental_contextdb_runtime_heads",
+            ),
+            ("contextdb_contexts", "experimental_contextdb_contexts"),
+        ] {
+            sqlx::query(&format!("ALTER TABLE {new_name} RENAME TO {old_name}"))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
+        sqlx::query("DROP INDEX IF EXISTS idx_contextdb_nodes_parent")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE INDEX idx_experimental_contextdb_nodes_parent ON experimental_contextdb_nodes(context_id, parent_id, order_key, node_id)",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE cognitive_store_control (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), active_store TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO cognitive_store_control (singleton, active_store, updated_at) VALUES (1, 'context_db', '2026-01-01T00:00:00Z')",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE mind_projections (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json TEXT NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let state_json = serde_json::to_string(&state).unwrap();
+        sqlx::query(
+            "INSERT INTO mind_projections VALUES ('ctx-upgrade', 1, ?, ?, '2026-01-01T00:00:00Z')",
+        )
+        .bind(&state_json)
+        .bind(&state_hash)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE context_heads (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, projection_hash TEXT NOT NULL, head_event_id TEXT, updated_at TEXT NOT NULL)",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO context_heads VALUES ('ctx-upgrade', 1, ?, NULL, '2026-01-01T00:00:00Z')",
+        )
+        .bind(&state_hash)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE signal_outbox (event_id TEXT PRIMARY KEY, status TEXT NOT NULL, signal_id TEXT, created_at TEXT NOT NULL, resolved_at TEXT)",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO signal_outbox VALUES ('evt-resolved', 'discarded', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z')",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        conn.close().await.unwrap();
+
+        let refusal = SqliteStore::new(path)
+            .await
+            .err()
+            .expect("unfenced writer must not migrate");
+        assert!(
+            refusal.to_string().contains("fence-aware Runtime writer"),
+            "{refusal}"
+        );
+        let check = SqlitePool::connect_with(SqliteConnectOptions::new().filename(path))
+            .await
+            .unwrap();
+        assert!(sqlite_table_exists(&check, "mind_projections")
+            .await
+            .unwrap());
+        assert!(sqlite_table_exists(&check, "experimental_contextdb_nodes")
+            .await
+            .unwrap());
+        assert!(!sqlite_table_exists(&check, "contextdb_nodes")
+            .await
+            .unwrap());
+        assert!(!sqlite_table_exists(&check, "morphz_session_io_guard")
+            .await
+            .unwrap());
+        check.close().await;
+        let upgraded = SqliteStore::new_for_runtime(path, &SqliteStorageConfig::default(), true)
+            .await
+            .unwrap();
+        for absent in [
+            "experimental_contextdb_contexts",
+            "experimental_contextdb_runtime_heads",
+            "experimental_contextdb_nodes",
+            "experimental_contextdb_receipts",
+            "signal_outbox",
+            "mind_projections",
+            "context_heads",
+            "cognitive_store_control",
+        ] {
+            assert!(
+                !sqlite_table_exists(&upgraded.pool, absent).await.unwrap(),
+                "{absent}"
+            );
+        }
+        for present in [
+            "contextdb_contexts",
+            "contextdb_runtime_heads",
+            "contextdb_nodes",
+            "contextdb_receipts",
+        ] {
+            assert!(
+                sqlite_table_exists(&upgraded.pool, present).await.unwrap(),
+                "{present}"
+            );
+        }
+        let idx_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_contextdb_nodes_parent'",
+        )
+        .fetch_one(&upgraded.pool)
+        .await
+        .unwrap();
+        assert_eq!(idx_count, 1);
+        assert_eq!(
+            upgraded
+                .get_context_state("ctx-upgrade")
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            state
+        );
+        upgraded.pool.close().await;
+
+        let second_boot = SqliteStore::new_for_runtime(path, &SqliteStorageConfig::default(), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            second_boot
+                .get_context_state("ctx-upgrade")
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            state
+        );
+    }
+
+    #[tokio::test]
+    async fn batch2_startup_migration_fails_closed_on_unmigrated_pending_or_dual_tables() {
+        use crate::context_store::{context_state_commitment, context_state_hash};
+        use crate::orchestrator::context::MindState;
+
+        for case in [
+            "legacy_control",
+            "unsupported_control",
+            "unmigrated_mind_projections",
+            "stale_contextdb_behind_mind_projections",
+            "divergent_equal_revision_mind_projections",
+            "unmigrated_context_heads",
+            "divergent_equal_revision_context_heads_head_event_id",
+            "pending_signal_outbox",
+            "unknown_signal_outbox_status",
+            "dual_contextdb_tables",
+            "mixed_contextdb_family",
+        ] {
+            let tmp_file = TempSqliteDb::new().unwrap();
+            let path = tmp_file.path().to_str().unwrap();
+            let store = SqliteStore::new(path).await.unwrap();
+            let mut base_hash = String::new();
+            if matches!(
+                case,
+                "stale_contextdb_behind_mind_projections"
+                    | "divergent_equal_revision_mind_projections"
+                    | "divergent_equal_revision_context_heads_head_event_id"
+            ) {
+                store
+                    .create_test_context(NewCognitiveContext {
+                        id: "ctx-existing".to_string(),
+                        agent_id: "agent-existing".to_string(),
+                        title: "Existing Context".to_string(),
+                    })
+                    .await
+                    .unwrap();
+                let state = MindState {
+                    version: 1,
+                    ..Default::default()
+                };
+                base_hash = context_state_hash(&state).unwrap();
+                store
+                    .initialize_context_state(
+                        "ctx-existing",
+                        &state,
+                        &context_state_commitment(&state).unwrap(),
+                        None,
+                        &[],
+                    )
+                    .await
+                    .unwrap();
+            }
+            store.pool.close().await;
+
+            let mut conn = sqlx::SqliteConnection::connect_with(
+                &SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(false),
+            )
+            .await
+            .unwrap();
+            match case {
+                "legacy_control" | "unsupported_control" => {
+                    let value = if case == "legacy_control" {
+                        "legacy"
+                    } else {
+                        "unknown_engine"
+                    };
+                    sqlx::query(
+                        "CREATE TABLE cognitive_store_control (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), active_store TEXT NOT NULL, updated_at TEXT NOT NULL)",
+                    )
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+                    sqlx::query(
+                        "INSERT INTO cognitive_store_control VALUES (1, ?, '2026-01-01T00:00:00Z')",
+                    )
+                    .bind(value)
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+                }
+                "unmigrated_mind_projections"
+                | "stale_contextdb_behind_mind_projections"
+                | "divergent_equal_revision_mind_projections" => {
+                    sqlx::query(
+                        "CREATE TABLE mind_projections (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json TEXT NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+                    )
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+                    let (ctx_id, rev, hash) = match case {
+                        "unmigrated_mind_projections" => ("ctx-missing", 0_i64, "h".to_string()),
+                        "stale_contextdb_behind_mind_projections" => {
+                            ("ctx-existing", 2_i64, base_hash)
+                        }
+                        "divergent_equal_revision_mind_projections" => {
+                            ("ctx-existing", 1_i64, "different-hash".to_string())
+                        }
+                        _ => unreachable!(),
+                    };
+                    sqlx::query(
+                        "INSERT INTO mind_projections VALUES (?, ?, '{}', ?, '2026-01-01T00:00:00Z')",
+                    )
+                    .bind(ctx_id)
+                    .bind(rev)
+                    .bind(hash)
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+                }
+                "unmigrated_context_heads"
+                | "divergent_equal_revision_context_heads_head_event_id" => {
+                    sqlx::query(
+                        "CREATE TABLE context_heads (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, projection_hash TEXT NOT NULL, head_event_id TEXT, updated_at TEXT NOT NULL)",
+                    )
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+                    if case == "unmigrated_context_heads" {
+                        sqlx::query(
+                            "INSERT INTO context_heads VALUES ('ctx-missing', 0, 'h', NULL, '2026-01-01T00:00:00Z')",
+                        )
+                        .execute(&mut conn)
+                        .await
+                        .unwrap();
+                    } else {
+                        sqlx::query(
+                            "INSERT INTO context_heads VALUES ('ctx-existing', 1, ?, 'evt-seed', '2026-01-01T00:00:00Z')",
+                        )
+                        .bind(&base_hash)
+                        .execute(&mut conn)
+                        .await
+                        .unwrap();
+                    }
+                }
+                "pending_signal_outbox" | "unknown_signal_outbox_status" => {
+                    let status = if case == "pending_signal_outbox" {
+                        "pending"
+                    } else {
+                        "unknown"
+                    };
+                    sqlx::query(
+                        "CREATE TABLE signal_outbox (event_id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at TEXT NOT NULL)",
+                    )
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+                    sqlx::query(
+                        "INSERT INTO signal_outbox VALUES ('evt-unresolved', ?, '2026-01-01T00:00:00Z')",
+                    )
+                    .bind(status)
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+                }
+                "dual_contextdb_tables" => {
+                    sqlx::query(
+                        "CREATE TABLE experimental_contextdb_contexts (context_id TEXT PRIMARY KEY)",
+                    )
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+                }
+                "mixed_contextdb_family" => {
+                    sqlx::query("DROP TABLE contextdb_receipts")
+                        .execute(&mut conn)
+                        .await
+                        .unwrap();
+                    sqlx::query(
+                        "CREATE TABLE experimental_contextdb_receipts (context_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, request_hash TEXT NOT NULL, receipt_json TEXT NOT NULL, committed_at TEXT NOT NULL, PRIMARY KEY(context_id, idempotency_key))",
+                    )
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            conn.close().await.unwrap();
+
+            let err = SqliteStore::new(path)
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("{case} must fail closed"));
+            let msg = err.to_string();
+            match case {
+                "legacy_control" => assert!(msg.contains("retired 'legacy'"), "{msg}"),
+                "unsupported_control" => assert!(msg.contains("unsupported store"), "{msg}"),
+                "unmigrated_mind_projections"
+                | "stale_contextdb_behind_mind_projections"
+                | "unmigrated_context_heads"
+                | "divergent_equal_revision_context_heads_head_event_id" => {
+                    assert!(msg.contains("unmigrated"), "{msg}")
+                }
+                "divergent_equal_revision_mind_projections" => {
+                    assert!(msg.contains("corrupt") || msg.contains("diverges"), "{msg}")
+                }
+                "pending_signal_outbox" | "unknown_signal_outbox_status" => {
+                    assert!(msg.contains("still contains pending"), "{msg}")
+                }
+                "dual_contextdb_tables" | "mixed_contextdb_family" => {
+                    assert!(msg.contains("simultaneously contains"), "{msg}")
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn batch2_startup_accepts_v20_legacy_migrated_hashes_and_rejects_true_divergence() {
+        use crate::context_store::{context_state_commitment, context_state_hash};
+        use crate::orchestrator::context::{
+            mind_state_hash_v20, ContextFrame, FrameIdentityProvenance, MindState,
+        };
+
+        let build_pre_batch2_v20_db = |db_path: &str,
+                                       state: &MindState,
+                                       head_event: &str,
+                                       mp_state: &MindState,
+                                       mp_hash: &str,
+                                       ch_hash: &str,
+                                       ch_head_event: &str| {
+            let db_path = db_path.to_string();
+            let state = state.clone();
+            let head_event = head_event.to_string();
+            let mp_state = mp_state.clone();
+            let mp_hash = mp_hash.to_string();
+            let ch_hash = ch_hash.to_string();
+            let ch_head_event = ch_head_event.to_string();
+            async move {
+                let store = SqliteStore::new(&db_path).await.unwrap();
+                store
+                    .append(crate::event::Event::new(
+                        head_event.clone(),
+                        "agent-v20".into(),
+                        "context".into(),
+                        "test/v20".into(),
+                        serde_json::Map::new(),
+                    ))
+                    .await
+                    .unwrap();
+                store
+                    .create_test_context(NewCognitiveContext {
+                        id: "ctx-v20".into(),
+                        agent_id: "agent-v20".into(),
+                        title: "Historical v20 Migrated Context".into(),
+                    })
+                    .await
+                    .unwrap();
+                store
+                    .initialize_context_state(
+                        "ctx-v20",
+                        &state,
+                        &context_state_commitment(&state).unwrap(),
+                        Some(&head_event),
+                        &[],
+                    )
+                    .await
+                    .unwrap();
+                store.pool.close().await;
+
+                let mut conn = sqlx::SqliteConnection::connect_with(
+                    &SqliteConnectOptions::new()
+                        .filename(&db_path)
+                        .create_if_missing(false),
+                )
+                .await
+                .unwrap();
+                for (new_name, old_name) in [
+                    ("contextdb_receipts", "experimental_contextdb_receipts"),
+                    ("contextdb_nodes", "experimental_contextdb_nodes"),
+                    (
+                        "contextdb_runtime_heads",
+                        "experimental_contextdb_runtime_heads",
+                    ),
+                    ("contextdb_contexts", "experimental_contextdb_contexts"),
+                ] {
+                    sqlx::query(&format!("ALTER TABLE {new_name} RENAME TO {old_name}"))
+                        .execute(&mut conn)
+                        .await
+                        .unwrap();
+                }
+                sqlx::query(
+                    "CREATE TABLE mind_projections (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json TEXT NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+                )
+                .execute(&mut conn)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO mind_projections VALUES ('ctx-v20', ?, ?, ?, '2026-01-01T00:00:00Z')",
+                )
+                .bind(i64::try_from(mp_state.version).unwrap())
+                .bind(serde_json::to_string(&mp_state).unwrap())
+                .bind(&mp_hash)
+                .execute(&mut conn)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "CREATE TABLE context_heads (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, projection_hash TEXT NOT NULL, head_event_id TEXT, updated_at TEXT NOT NULL)",
+                )
+                .execute(&mut conn)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO context_heads VALUES ('ctx-v20', ?, ?, ?, '2026-01-01T00:00:00Z')",
+                )
+                .bind(i64::try_from(state.version).unwrap())
+                .bind(&ch_hash)
+                .bind(&ch_head_event)
+                .execute(&mut conn)
+                .await
+                .unwrap();
+                conn.close().await.unwrap();
+            }
+        };
+
+        let state = MindState {
+            version: 1,
+            frames: vec![ContextFrame {
+                id: "frame-v20".into(),
+                body: "(fact legacy-v20)".into(),
+                sources: vec!["evt-v20".into()],
+                provenance: FrameIdentityProvenance::default(),
+                revision: 1,
+                created_version: 1,
+                updated_version: 1,
+            }],
+            ..Default::default()
+        };
+        let canonical_hash = context_state_hash(&state).unwrap();
+        let v20_hash = mind_state_hash_v20(&state).unwrap().unwrap();
+        assert_ne!(
+            v20_hash, canonical_hash,
+            "v20 historical hash must differ from canonical hash to reproduce false-divergence bug"
+        );
+
+        // 1. Equivalent v20 hashes migrated by HEAD migrate-cognitive-store MUST succeed.
+        let ok_db = TempSqliteDb::new().unwrap();
+        let ok_path = ok_db.path().to_str().unwrap();
+        build_pre_batch2_v20_db(
+            ok_path, &state, "evt-v20", &state, &v20_hash, &v20_hash, "evt-v20",
+        )
+        .await;
+        let upgraded = SqliteStore::new_for_runtime(ok_path, &SqliteStorageConfig::default(), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            upgraded
+                .get_context_state("ctx-v20")
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            state
+        );
+        assert!(!sqlite_table_exists(&upgraded.pool, "mind_projections")
+            .await
+            .unwrap());
+        assert!(!sqlite_table_exists(&upgraded.pool, "context_heads")
+            .await
+            .unwrap());
+        upgraded.pool.close().await;
+
+        // 2. Modified state JSON even with matching self-consistent v20 hash MUST fail closed.
+        let mut other_state = state.clone();
+        other_state.frames[0].body = "(fact tampered)".into();
+        let other_v20_hash = mind_state_hash_v20(&other_state).unwrap().unwrap();
+        let bad_mp_db = TempSqliteDb::new().unwrap();
+        let bad_mp_path = bad_mp_db.path().to_str().unwrap();
+        build_pre_batch2_v20_db(
+            bad_mp_path,
+            &state,
+            "evt-v20",
+            &other_state,
+            &other_v20_hash,
+            &v20_hash,
+            "evt-v20",
+        )
+        .await;
+        assert!(SqliteStore::new(bad_mp_path).await.is_err());
+
+        // 3. Valid v20 hash for a different state in context_heads MUST fail closed.
+        let bad_ch_db = TempSqliteDb::new().unwrap();
+        let bad_ch_path = bad_ch_db.path().to_str().unwrap();
+        build_pre_batch2_v20_db(
+            bad_ch_path,
+            &state,
+            "evt-v20",
+            &state,
+            &v20_hash,
+            &other_v20_hash,
+            "evt-v20",
+        )
+        .await;
+        assert!(SqliteStore::new(bad_ch_path).await.is_err());
+
+        // 4. Mismatched head_event_id with matching v20 hash MUST fail closed.
+        let bad_evt_db = TempSqliteDb::new().unwrap();
+        let bad_evt_path = bad_evt_db.path().to_str().unwrap();
+        build_pre_batch2_v20_db(
+            bad_evt_path,
+            &state,
+            "evt-v20",
+            &state,
+            &v20_hash,
+            &v20_hash,
+            "evt-other",
+        )
+        .await;
+        assert!(SqliteStore::new(bad_evt_path).await.is_err());
+    }
 }
 
 #[cfg(test)]
 mod lane_query_tests {
     use super::*;
+    use crate::context_store::{context_state_commitment, context_state_hash};
+    use crate::orchestrator::context::{ContextFrame, FrameIdentityProvenance, MindState};
+    use std::path::Path;
     #[tokio::test]
     async fn lane_scope_pages_use_indexed_keyset_before_payload_joins() {
         let directory = tempfile::tempdir().unwrap();
@@ -48112,5 +47556,766 @@ mod lane_query_tests {
         .unwrap();
         assert_eq!(timeline.len(), 1);
         assert_eq!(timeline[0].entry_id, "entry-legacy-1");
+    }
+
+    #[tokio::test]
+    async fn batch2_incomplete_ast_or_meta_mismatch_fails_closed_and_preserves_legacy_tables() {
+        for corrupt_kind in ["missing_node", "tampered_meta_head"] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory
+                .path()
+                .join(format!("b2_ast_{corrupt_kind}.sqlite"));
+            let path_str = path.to_str().unwrap();
+
+            let store = SqliteStore::new(path_str).await.unwrap();
+            store
+                .create_agent(NewAgent {
+                    id: "agent-ast".into(),
+                    title: "Agent AST".into(),
+                    root_context_id: "ctx-ast".into(),
+                })
+                .await
+                .unwrap();
+            store
+                .create_context(NewCognitiveContext {
+                    id: "ctx-ast".into(),
+                    agent_id: "agent-ast".into(),
+                    title: "Ctx AST".into(),
+                })
+                .await
+                .unwrap();
+            let state = MindState {
+                version: 1,
+                frames: vec![ContextFrame {
+                    id: "frame-ast".into(),
+                    body: "(fact keep-me-recoverable)".into(),
+                    sources: vec!["evt-ast-1".into()],
+                    provenance: FrameIdentityProvenance::default(),
+                    revision: 1,
+                    created_version: 1,
+                    updated_version: 1,
+                }],
+                ..Default::default()
+            };
+            let state_hash = context_state_hash(&state).unwrap();
+            store
+                .initialize_context_state(
+                    "ctx-ast",
+                    &state,
+                    &context_state_commitment(&state).unwrap(),
+                    Some("evt-ast-1"),
+                    &[],
+                )
+                .await
+                .unwrap();
+            store.pool.close().await;
+
+            let mut conn = sqlx::SqliteConnection::connect_with(
+                &SqliteConnectOptions::new()
+                    .filename(path_str)
+                    .create_if_missing(false),
+            )
+            .await
+            .unwrap();
+            for (new_name, old_name) in [
+                ("contextdb_receipts", "experimental_contextdb_receipts"),
+                ("contextdb_nodes", "experimental_contextdb_nodes"),
+                (
+                    "contextdb_runtime_heads",
+                    "experimental_contextdb_runtime_heads",
+                ),
+                ("contextdb_contexts", "experimental_contextdb_contexts"),
+            ] {
+                sqlx::query(&format!("ALTER TABLE {new_name} RENAME TO {old_name}"))
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+            }
+            sqlx::query(
+                "CREATE TABLE mind_projections (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json TEXT NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO mind_projections VALUES ('ctx-ast', 1, ?, ?, '2026-01-01T00:00:00Z')",
+            )
+            .bind(serde_json::to_string(&state).unwrap())
+            .bind(&state_hash)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+            sqlx::query(
+                "CREATE TABLE context_heads (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, projection_hash TEXT NOT NULL, head_event_id TEXT, updated_at TEXT NOT NULL)",
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO context_heads VALUES ('ctx-ast', 1, ?, 'evt-ast-1', '2026-01-01T00:00:00Z')",
+            )
+            .bind(&state_hash)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+
+            if corrupt_kind == "missing_node" {
+                let deleted = sqlx::query(
+                    "DELETE FROM experimental_contextdb_nodes WHERE context_id = 'ctx-ast' AND parent_id = 'morphz/frames'",
+                )
+                .execute(&mut conn)
+                .await
+                .unwrap();
+                assert_eq!(deleted.rows_affected(), 1);
+            } else {
+                let meta_body: String = sqlx::query_scalar(
+                    "SELECT body_sexpr FROM experimental_contextdb_nodes WHERE context_id = 'ctx-ast' AND node_id = 'morphz/meta'",
+                )
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+                let tampered = meta_body.replace("evt-ast-1", "evt-tampered");
+                assert_ne!(tampered, meta_body);
+                let updated = sqlx::query(
+                    "UPDATE experimental_contextdb_nodes SET body_sexpr = ? WHERE context_id = 'ctx-ast' AND node_id = 'morphz/meta'",
+                )
+                .bind(tampered)
+                .execute(&mut conn)
+                .await
+                .unwrap();
+                assert_eq!(updated.rows_affected(), 1);
+            }
+            conn.close().await.unwrap();
+
+            let err = SqliteStore::new_for_runtime(path_str, &SqliteStorageConfig::default(), true)
+                .await
+                .err()
+                .expect("corrupt AST with matching raw hash must fail closed");
+            assert!(
+                err.to_string().contains("ContextDB AST")
+                    || err.to_string().contains("ContextDB integrity")
+                    || err.to_string().contains("diverges")
+                    || err.to_string().contains("corrupt"),
+                "{corrupt_kind}: {err}"
+            );
+
+            // Recoverable legacy tables and experimental_contextdb_* must remain completely intact!
+            let mut verify = sqlx::SqliteConnection::connect_with(
+                &SqliteConnectOptions::new()
+                    .filename(path_str)
+                    .read_only(true),
+            )
+            .await
+            .unwrap();
+            assert!(sqlite_table_exists(&mut verify, "mind_projections")
+                .await
+                .unwrap());
+            assert!(sqlite_table_exists(&mut verify, "context_heads")
+                .await
+                .unwrap());
+            assert!(
+                sqlite_table_exists(&mut verify, "experimental_contextdb_nodes")
+                    .await
+                    .unwrap()
+            );
+            assert!(!sqlite_table_exists(&mut verify, "morphz_session_io_guard")
+                .await
+                .unwrap());
+            let row_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mind_projections")
+                .fetch_one(&mut verify)
+                .await
+                .unwrap();
+            assert_eq!(row_count, 1);
+            verify.close().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn batch2_unfenced_upgrade_installs_v2_fence_atomically_and_blocks_v1_rollback() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("b2_unfenced_atomic.sqlite");
+        let path_str = path.to_str().unwrap();
+
+        let store = SqliteStore::new_for_runtime(path_str, &SqliteStorageConfig::default(), true)
+            .await
+            .unwrap();
+        store
+            .create_agent(NewAgent {
+                id: "agent-atomic".into(),
+                title: "Atomic".into(),
+                root_context_id: "ctx-atomic".into(),
+            })
+            .await
+            .unwrap();
+        store
+            .create_context(NewCognitiveContext {
+                id: "ctx-atomic".into(),
+                agent_id: "agent-atomic".into(),
+                title: "Atomic".into(),
+            })
+            .await
+            .unwrap();
+        let state = MindState {
+            version: 1,
+            frames: vec![ContextFrame {
+                id: "frame-atomic".into(),
+                body: "(fact atomic-upgrade)".into(),
+                sources: vec![],
+                provenance: FrameIdentityProvenance::default(),
+                revision: 1,
+                created_version: 1,
+                updated_version: 1,
+            }],
+            ..Default::default()
+        };
+        let state_hash = context_state_hash(&state).unwrap();
+        store
+            .initialize_context_state(
+                "ctx-atomic",
+                &state,
+                &context_state_commitment(&state).unwrap(),
+                None,
+                &[],
+            )
+            .await
+            .unwrap();
+        store.pool.close().await;
+
+        let mut conn = sqlx::SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(path_str)
+                .create_if_missing(false),
+        )
+        .await
+        .unwrap();
+        for (new_name, old_name) in [
+            ("contextdb_receipts", "experimental_contextdb_receipts"),
+            ("contextdb_nodes", "experimental_contextdb_nodes"),
+            (
+                "contextdb_runtime_heads",
+                "experimental_contextdb_runtime_heads",
+            ),
+            ("contextdb_contexts", "experimental_contextdb_contexts"),
+        ] {
+            sqlx::query(&format!("ALTER TABLE {new_name} RENAME TO {old_name}"))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
+        sqlx::query(
+            "CREATE TABLE cognitive_store_control (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), active_store TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO cognitive_store_control VALUES (1, 'context_db', '2026-01-01T00:00:00Z')",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE mind_projections (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json TEXT NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO mind_projections VALUES ('ctx-atomic', 1, ?, ?, '2026-01-01T00:00:00Z')",
+        )
+        .bind(serde_json::to_string(&state).unwrap())
+        .bind(&state_hash)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query("DROP TABLE IF EXISTS morphz_session_io_guard")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+
+        let upgraded =
+            SqliteStore::new_for_runtime(path_str, &SqliteStorageConfig::default(), true)
+                .await
+                .unwrap();
+        let fence_status = crate::session_io::fence::sqlite_status(Path::new(path_str))
+            .await
+            .unwrap();
+        assert!(fence_status.installed);
+        assert_eq!(fence_status.min_writer_version, Some(2));
+        assert_eq!(
+            upgraded
+                .get_context_state("ctx-atomic")
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            state
+        );
+        upgraded.pool.close().await;
+
+        let mut legacy_conn = sqlx::SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(path_str)
+                .create_if_missing(false),
+        )
+        .await
+        .unwrap();
+        assert!(
+            crate::session_io::fence::simulate_legacy_v1_sqlite_check(&mut legacy_conn)
+                .await
+                .is_err()
+        );
+        legacy_conn.close().await.unwrap();
+
+        // Interrupt-and-resume test: simulate a crash immediately after the
+        // atomic schema + v2-fence transaction commits (before post-DDL DML
+        // backfills). A v1 writer must already be rejected without recreating
+        // any retired table, and a clean v2 startup must recover and read the
+        // original Context state.
+        let interrupt_path = directory.path().join("b2_interrupt_recover.sqlite");
+        let interrupt_str = interrupt_path.to_str().unwrap();
+        let seed_store =
+            SqliteStore::new_for_runtime(interrupt_str, &SqliteStorageConfig::default(), true)
+                .await
+                .unwrap();
+        seed_store
+            .create_agent(NewAgent {
+                id: "agent-interrupt".into(),
+                title: "Interrupt".into(),
+                root_context_id: "ctx-interrupt".into(),
+            })
+            .await
+            .unwrap();
+        seed_store
+            .create_context(NewCognitiveContext {
+                id: "ctx-interrupt".into(),
+                agent_id: "agent-interrupt".into(),
+                title: "Interrupt".into(),
+            })
+            .await
+            .unwrap();
+        seed_store
+            .initialize_context_state(
+                "ctx-interrupt",
+                &state,
+                &context_state_commitment(&state).unwrap(),
+                None,
+                &[],
+            )
+            .await
+            .unwrap();
+        seed_store.pool.close().await;
+
+        let mut iconn = sqlx::SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(interrupt_str)
+                .create_if_missing(false),
+        )
+        .await
+        .unwrap();
+        for (new_name, old_name) in [
+            ("contextdb_receipts", "experimental_contextdb_receipts"),
+            ("contextdb_nodes", "experimental_contextdb_nodes"),
+            (
+                "contextdb_runtime_heads",
+                "experimental_contextdb_runtime_heads",
+            ),
+            ("contextdb_contexts", "experimental_contextdb_contexts"),
+        ] {
+            sqlx::query(&format!("ALTER TABLE {new_name} RENAME TO {old_name}"))
+                .execute(&mut iconn)
+                .await
+                .unwrap();
+        }
+        sqlx::query(
+            "CREATE TABLE cognitive_store_control (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), active_store TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        )
+        .execute(&mut iconn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO cognitive_store_control VALUES (1, 'context_db', '2026-01-01T00:00:00Z')",
+        )
+        .execute(&mut iconn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE mind_projections (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json TEXT NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        )
+        .execute(&mut iconn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO mind_projections VALUES ('ctx-interrupt', 1, ?, ?, '2026-01-01T00:00:00Z')",
+        )
+        .bind(serde_json::to_string(&state).unwrap())
+        .bind(&state_hash)
+        .execute(&mut iconn)
+        .await
+        .unwrap();
+        sqlx::query("DROP TABLE IF EXISTS morphz_session_io_guard")
+            .execute(&mut iconn)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM schema_migrations WHERE version = ?")
+            .bind(BATCH2_CONTEXTDB_MIGRATION)
+            .execute(&mut iconn)
+            .await
+            .unwrap();
+        iconn.close().await.unwrap();
+
+        let partial_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .after_connect(|conn, _| Box::pin(crate::session_io::fence::sqlite_writer(conn, true)))
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(interrupt_str)
+                    .create_if_missing(false)
+                    .journal_mode(SqliteJournalMode::Wal)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        assert!(
+            migrate_sqlite_retire_legacy_and_rename_contextdb(&partial_pool, true)
+                .await
+                .unwrap()
+        );
+        // Simulate process crash right after the atomic commit (before DML backfills).
+        partial_pool.close().await;
+
+        let mut old_writer = sqlx::SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(interrupt_str)
+                .create_if_missing(false),
+        )
+        .await
+        .unwrap();
+        assert!(
+            crate::session_io::fence::simulate_legacy_v1_sqlite_check(&mut old_writer)
+                .await
+                .is_err(),
+            "old v1 writer must already be rejected right after the atomic upgrade tx commits"
+        );
+        // Verify retired tables stay absent.
+        for retired in [
+            "signal_outbox",
+            "mind_projections",
+            "context_heads",
+            "cognitive_store_control",
+            "experimental_contextdb_contexts",
+        ] {
+            assert!(
+                !sqlite_table_exists(&mut old_writer, retired).await.unwrap(),
+                "{retired} must remain absent after interrupted upgrade"
+            );
+        }
+        old_writer.close().await.unwrap();
+
+        let recovered =
+            SqliteStore::new_for_runtime(interrupt_str, &SqliteStorageConfig::default(), true)
+                .await
+                .unwrap();
+        assert_eq!(
+            recovered
+                .get_context_state("ctx-interrupt")
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            state
+        );
+        recovered.pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn batch2_equivalence_query_plan_and_byte_bounded_migrations_preserve_completeness() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("b2_plan_and_bounds.sqlite");
+        let path_str = path.to_str().unwrap();
+
+        let store = SqliteStore::new(path_str).await.unwrap();
+        // 1. Seed 1,000 rows in mind_projections & contextdb_runtime_heads and verify EQP seeks BOTH sides.
+        let default_state = MindState::default();
+        let default_json = serde_json::to_string(&default_state).unwrap();
+        let default_hash = context_state_hash(&default_state).unwrap();
+        let mut tx = store.pool.begin().await.unwrap();
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS mind_projections (context_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json TEXT NOT NULL, state_hash TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        for i in 0..1_000 {
+            let agent_id = format!("agent-eqp-{i:04}");
+            let ctx_id = format!("ctx-eqp-{i:04}");
+            sqlx::query(
+                "INSERT INTO agents (id, title, status, root_context_id, created_at, updated_at) VALUES (?, ?, 'active', ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            )
+            .bind(&agent_id)
+            .bind(&agent_id)
+            .bind(&ctx_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO cognitive_contexts (id, agent_id, title, status, created_at, updated_at) VALUES (?, ?, ?, 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            )
+            .bind(&ctx_id)
+            .bind(&agent_id)
+            .bind(&ctx_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO contextdb_contexts (context_id, tenant_id, agent_id, revision, root_node_id, root_hash, schema_version, created_at, updated_at) VALUES (?, ?, ?, 1, 'morphz/root', 'rh', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            )
+            .bind(&ctx_id)
+            .bind(&agent_id)
+            .bind(&agent_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO contextdb_runtime_heads (context_id, revision, state_hash, head_event_id, updated_at) VALUES (?, 0, ?, NULL, '2026-01-01T00:00:00Z')",
+            )
+            .bind(&ctx_id)
+            .bind(&default_hash)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO mind_projections (context_id, revision, state_json, state_hash, updated_at) VALUES (?, 0, ?, ?, '2026-01-01T00:00:00Z')",
+            )
+            .bind(&ctx_id)
+            .bind(&default_json)
+            .bind(&default_hash)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+
+        let eqp_sql = format!(
+            "EXPLAIN QUERY PLAN {}",
+            sqlite_batch2_equivalence_page_sql(
+                "mind_projections",
+                "state_hash",
+                "contextdb_runtime_heads",
+                false,
+                true,
+            )
+        );
+        let plan_rows = sqlx::query(&eqp_sql)
+            .bind("ctx-eqp-0500")
+            .bind("ctx-eqp-0500")
+            .bind(128_i64)
+            .fetch_all(&store.pool)
+            .await
+            .unwrap();
+        let plan = plan_rows
+            .iter()
+            .map(|r| r.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !plan.contains("SCAN "),
+            "continuation equivalence query must use index seek on both join sides, got:\n{plan}"
+        );
+        assert!(
+            plan.contains("SEARCH m USING INDEX") && plan.contains("SEARCH h USING INDEX"),
+            "expected index SEARCH on both m and h, got:\n{plan}"
+        );
+
+        // 2. Verify byte-bounded recall rebuild and terminal delivery observation backfill admit
+        //    both multi-MiB batches and an oversized (> 4 MiB) single record without truncation.
+        let bounds_agent_id = "agent-eqp-bounds";
+        let bounds_ctx_id = "ctx-eqp-bounds";
+        store
+            .create_agent(NewAgent {
+                id: bounds_agent_id.into(),
+                title: "Bounds Agent".into(),
+                root_context_id: bounds_ctx_id.into(),
+            })
+            .await
+            .unwrap();
+        store
+            .create_context(NewCognitiveContext {
+                id: bounds_ctx_id.into(),
+                agent_id: bounds_agent_id.into(),
+                title: "Bounds Context".into(),
+            })
+            .await
+            .unwrap();
+        let large_text_3mb = "word ".repeat(650_000); // ~3.25 MB
+        let oversized_text_5mb = "oversized ".repeat(520_000); // ~5.2 MB (> 4 MiB page budget)
+        let frame_state = MindState {
+            version: 1,
+            relations: (0..270)
+                .map(|i| crate::context_state::ContextRelation {
+                    subject: "frame-large-1".into(),
+                    object: if i == 128 {
+                        "frame-large-1".into()
+                    } else {
+                        format!("related-object-{i}")
+                    },
+                    relation: format!("relatedmarker{i}"),
+                    created_version: 1,
+                })
+                .collect(),
+            frames: vec![
+                ContextFrame {
+                    id: "frame-large-1".into(),
+                    body: format!("(fact \"{}\")", large_text_3mb.trim()),
+                    sources: vec![],
+                    provenance: FrameIdentityProvenance::default(),
+                    revision: 1,
+                    created_version: 1,
+                    updated_version: 1,
+                },
+                ContextFrame {
+                    id: "frame-large-2".into(),
+                    body: format!("(fact \"{}\")", large_text_3mb.trim()),
+                    sources: vec![],
+                    provenance: FrameIdentityProvenance::default(),
+                    revision: 1,
+                    created_version: 1,
+                    updated_version: 1,
+                },
+                ContextFrame {
+                    id: "frame-oversized-3".into(),
+                    body: format!("(fact \"{}\")", oversized_text_5mb.trim()),
+                    sources: vec![],
+                    provenance: FrameIdentityProvenance::default(),
+                    revision: 1,
+                    created_version: 1,
+                    updated_version: 1,
+                },
+            ],
+            ..Default::default()
+        };
+        store
+            .initialize_context_state(
+                bounds_ctx_id,
+                &frame_state,
+                &context_state_commitment(&frame_state).unwrap(),
+                None,
+                &[],
+            )
+            .await
+            .unwrap();
+        let context_db =
+            crate::context_db_runtime::ContextDbRuntimeAdapter::attach(store.pool.clone())
+                .await
+                .unwrap();
+        let mut tx = store.pool.begin().await.unwrap();
+        let checked = super::super::batch2_ast_audit::sqlite(&mut tx, "contextdb_", bounds_ctx_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            checked.state_hash,
+            context_state_hash(&frame_state).unwrap()
+        );
+        let (_, next) = super::super::batch2_ast_audit::child_page_sql("contextdb_nodes");
+        let ast_plan: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(&format!("EXPLAIN QUERY PLAN {next}"))
+                .bind(bounds_ctx_id)
+                .bind("morphz/relations")
+                .bind(128_i64)
+                .bind("cursor")
+                .bind(128_i64)
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+        assert!(
+            ast_plan
+                .iter()
+                .any(|(_, _, _, detail)| detail.contains("SEARCH")
+                    && detail.contains("idx_contextdb_nodes_parent")),
+            "{ast_plan:?}"
+        );
+        assert!(
+            !ast_plan
+                .iter()
+                .any(|(_, _, _, detail)| detail.contains("TEMP B-TREE")),
+            "{ast_plan:?}"
+        );
+        rebuild_frame_recall_documents(&mut tx, &context_db)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let rebuilt_frames: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM recall_documents WHERE context_id = 'ctx-eqp-bounds' AND document_kind = 'frame'",
+        )
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rebuilt_frames, 3,
+            "byte-bounded frame rebuild must preserve all frames including >4 MiB frames"
+        );
+        let document: String = sqlx::query_scalar(
+            "SELECT searchable_text FROM recall_documents WHERE context_id = 'ctx-eqp-bounds' AND document_kind = 'frame' AND document_id = 'frame-large-1'",
+        ).fetch_one(&store.pool).await.unwrap();
+        assert_eq!(
+            document.matches("relatedmarker128").count(),
+            1,
+            "self-relations must not be duplicated"
+        );
+        assert!(
+            document.contains("relatedmarker269"),
+            "last child page must be included"
+        );
+
+        let big_payload_2_5mb = serde_json::json!({
+            "kind": "tool_output",
+            "session_id": "sess-term-bounds",
+            "surface": "terminal",
+            "blob": "x".repeat(2_600_000),
+        })
+        .to_string();
+        let huge_payload_4_5mb = serde_json::json!({
+            "kind": "tool_output",
+            "session_id": "sess-term-bounds",
+            "surface": "terminal",
+            "blob": "y".repeat(4_600_000),
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO sessions (id, agent_id, context_id, title, status, created_at, updated_at, last_activity_at) VALUES ('sess-term-bounds', 'agent-eqp-bounds', 'ctx-eqp-bounds', 'Term', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        for (idx, payload) in [
+            ("evt-tb-1", &big_payload_2_5mb),
+            ("evt-tb-2", &big_payload_2_5mb),
+            ("evt-tb-3", &huge_payload_4_5mb),
+        ] {
+            sqlx::query(
+                "INSERT INTO events (id, timestamp, actor, type, topic, context_id, session_id, payload) VALUES (?, '2026-01-01T00:00:00Z', 'agent', 'observation', 'session/io_state', 'ctx-eqp-bounds', 'sess-term-bounds', ?)",
+            )
+            .bind(idx)
+            .bind(payload)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "DELETE FROM schema_migrations WHERE version = '20261018_01_terminal_delivery_observations'",
+        )
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        migrate_terminal_delivery_observations(&store.pool, &context_db)
+            .await
+            .unwrap();
+        let applied_term =
+            sqlite_migration_applied(&store.pool, "20261018_01_terminal_delivery_observations")
+                .await
+                .unwrap();
+        assert!(applied_term);
     }
 }
