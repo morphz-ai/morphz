@@ -247,7 +247,10 @@ try {
   await expect(
     window.locator(".sidebar-project-list").getByText(title, { exact: true }),
   ).toBeVisible();
-  await window.getByRole("button", { name: title, exact: true }).click();
+  await window
+    .locator(".sidebar-project-list")
+    .getByRole("button", { name: title, exact: true })
+    .click();
   await window.getByRole("button", { name: "查看项目内容" }).click();
   await expect(
     window.getByRole("heading", { name: documentTitle, exact: true }),
