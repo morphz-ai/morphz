@@ -13,7 +13,11 @@ import {
   safeReadingSection,
 } from "../packages/application/src/reader-import.js";
 import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
-import { localAccess, type RecordedInput } from "../packages/core/src/model.js";
+import {
+  DomainError,
+  localAccess,
+  type RecordedInput,
+} from "../packages/core/src/model.js";
 import {
   readingReference,
   readingPosition,
@@ -812,10 +816,43 @@ test("阅读沿用 Session 输入及同一 Host：真实 Reader 前后文、私�
       viewportRoute,
     );
     assert.deepEqual(resolved.input.reading, position);
-    // Generic Objects reads cannot take ownership of a Reader original.
+    // Generic Objects reads cannot take ownership of a Reader original, and
+    // must return structured invalid guidance (HTTP 200) instead of forbidden (403).
     await assert.rejects(
       f.call({ action: "read", artifactId: id, revision: 1 }),
-      /内容不属于当前内容应用范围/,
+      (error: unknown) =>
+        error instanceof DomainError &&
+        error.code === "invalid" &&
+        /内容不属于当前内容应用范围/.test(error.message) &&
+        /reader\.contents/.test(error.message) &&
+        /reader\.read/.test(error.message),
+    );
+    const otherProjectId = `other-reader-project-${randomUUID()}`;
+    await f.withHuman((actor) =>
+      f.domains.work.service.createProject(actor, {
+        commandId: randomUUID(),
+        projectId: otherProjectId,
+        title: "其他项目",
+      }),
+    );
+    const otherPublication = await f.withHuman((actor) =>
+      f.domains.reader.service.import(actor, {
+        commandId: randomUUID(),
+        projectId: otherProjectId,
+        name: "other.epub",
+        bytes: zip(epubFiles),
+      }),
+    );
+    await assert.rejects(
+      f.call({
+        action: "read",
+        artifactId: otherPublication.entityId,
+        revision: 1,
+      }),
+      (error: unknown) =>
+        error instanceof Error &&
+        (error as { code?: unknown }).code === "forbidden" &&
+        /超出原始输入的项目范围|内容不属于当前内容应用范围/.test(error.message),
     );
     const contents = await f.call<{
       sections: { id: string }[];

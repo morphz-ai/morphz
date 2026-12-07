@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Pool } from "pg";
+import type { Pool } from "pg";
 import { z } from "zod";
 import {
   bookmarkOperations,
@@ -10,6 +10,7 @@ import {
   type Bookmark,
 } from "../../core/src/bookmarks.js";
 import {
+  acquireSharedPostgresPool,
   postgresQuery,
   safeInteger,
   schemaHash,
@@ -24,7 +25,12 @@ import { browserSchemaSql } from "./schema.js";
 
 type Backend =
   | { kind: "sqlite"; database: DatabaseSync }
-  | { kind: "postgres"; pool: Pool; schema: string };
+  | {
+      kind: "postgres";
+      pool: Pool;
+      releasePool: () => Promise<void>;
+      schema: string;
+    };
 type Row = Record<string, unknown>;
 export class BrowserStorageError extends Error {
   constructor(
@@ -178,19 +184,19 @@ export class BrowserStore {
   }) {
     if (!/^[a-z][a-z0-9_]{0,62}$/.test(options.schema))
       throw new Error("浏览器数据库 schema 名称无效。");
-    const pool = new Pool({
-      connectionString: options.connectionString,
-      max: 10,
-    });
+    const { pool, release } = acquireSharedPostgresPool(
+      options.connectionString,
+      10,
+    );
     try {
       const store = new BrowserStore(
-        { kind: "postgres", pool, schema: options.schema },
+        { kind: "postgres", pool, releasePool: release, schema: options.schema },
         options.authority,
       );
       await store.initialize();
       return store;
     } catch (error) {
-      await pool.end();
+      await release();
       throw error;
     }
   }
@@ -225,14 +231,15 @@ export class BrowserStore {
     }
     const client = await this.backend.pool.connect();
     try {
-      await client.query(readOnly ? "BEGIN READ ONLY" : "BEGIN");
+      const beginSql = readOnly ? "BEGIN READ ONLY" : "BEGIN";
       await client.query(
-        `SET LOCAL search_path TO "${this.backend.schema}", pg_catalog`,
+        `${beginSql}; SET LOCAL search_path TO "${this.backend.schema}", pg_catalog`,
       );
       const q = postgresQuery(client);
       const result = await work(q);
       await prepareSqlCommit(q, this.sqlChanges);
       await client.query("COMMIT");
+      publishSqlCommit(q, this.sqlChanges);
       return result;
     } catch (error) {
       await client.query("ROLLBACK");
@@ -298,7 +305,7 @@ export class BrowserStore {
 
   async close() {
     if (this.backend.kind === "sqlite") this.backend.database.close();
-    else await this.backend.pool.end();
+    else await this.backend.releasePool();
   }
 
   private async actor(

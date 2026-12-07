@@ -51,15 +51,20 @@ test("收起入口跟随真实形状的运行、并行、等待、重试、审�
   runtime.deliveries = [
     {
       inputId: "collapsed-current",
-      state: "queued",
+      state: "sending",
       error: null,
       retryable: false,
     },
   ];
   await f.refresh();
   await expect(entry).toHaveAttribute("data-state", "queued");
-  await expect(entry).toContainText("排队等待");
+  await expect(entry).toContainText("正在发送");
   await expect(entry).not.toHaveAttribute("data-animated", "true");
+  runtime.deliveries[0]!.state = "queued";
+  await f.refresh();
+  await expect(entry).toHaveAttribute("data-state", "processing");
+  await expect(entry).toContainText("正在处理");
+  await expect(entry).toHaveAttribute("data-animated", "true");
   runtime.deliveries[0]!.state = "running";
   await f.refresh();
   await expect(entry).toHaveAttribute("data-state", "processing");

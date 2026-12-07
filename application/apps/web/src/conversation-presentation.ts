@@ -4,7 +4,7 @@ import { isRuntimeMessageDiagnostic } from "../../../packages/core/src/runtime-m
 export { messageSourceSummary } from "../../../packages/core/src/message-source.js";
 
 export const modelActivityLabels = {
-  queued: "模型请求排队中…",
+  queued: "正在思考…",
   streaming: "等待模型输出…",
   reasoning: "正在思考…",
   waiting_final_output: "思考完成，等待输出…",
@@ -35,8 +35,6 @@ export function responseWaitingPresentation(
   if (!connected) return waiting("连接中断，等待恢复", false);
   if (delivery.cancelRequested || stopPending)
     return waiting("已请求停止，等待确认");
-  if (delivery.state === "sending") return waiting("正在发送…");
-  if (delivery.state === "queued") return waiting("排队等待…");
   const latestRecovery = messages
     .filter(
       (m) =>
@@ -128,6 +126,23 @@ export function responseWaitingPresentation(
     if (owned.some((t) => t.delegation || t.waitKinds?.includes("delegation")))
       return waiting("等待子任务结果…");
   }
+  const hasRuntimeExecution =
+    messages.some(
+      (m) =>
+        m.inputId === delivery.inputId &&
+        (m.kind === "tool" ||
+          Boolean(m.modelActivity) ||
+          Boolean(m.providerRecovery)),
+    ) ||
+    Boolean(
+      activity?.available &&
+        activity.threads.some(
+          (t) => t.inputId === delivery.inputId && t.lifecycle === "open",
+        ),
+    );
+  if (!hasRuntimeExecution) {
+    if (delivery.state === "sending") return waiting("正在发送…");
+  }
   return waiting("等待回复…");
 }
 
@@ -154,6 +169,37 @@ export function responseAnswered(
         m.kind === "error" ||
         (!m.incomplete && m.createdAt > recoveryAt)),
   );
+}
+
+export function unsentLocalInputAction({
+  delivery,
+  localInput,
+  hasSubmission,
+  configured,
+}: Readonly<{
+  delivery: ResponseDelivery | undefined;
+  localInput: boolean;
+  hasSubmission: boolean;
+  configured: boolean;
+}>): {
+  statusLabel: string;
+  actionLabel: "发送这条消息" | "重试发送" | null;
+} {
+  if (hasSubmission) return { statusLabel: "", actionLabel: null };
+  if (!delivery) {
+    if (!localInput) return { statusLabel: "", actionLabel: null };
+    return {
+      statusLabel: "已保存 · 未发送",
+      actionLabel: configured ? "发送这条消息" : null,
+    };
+  }
+  const retryable = Boolean(
+    (delivery as { retryable?: boolean }).retryable,
+  );
+  return {
+    statusLabel: "",
+    actionLabel: configured && retryable ? "重试发送" : null,
+  };
 }
 
 export function responseElapsed(createdAt: string, now: number): string | null {

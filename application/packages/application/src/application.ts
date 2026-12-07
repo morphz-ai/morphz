@@ -222,6 +222,10 @@ export type ApplicationOptions = {
       accessVersion: string;
       projectIds: string[];
     }>;
+    readAccessVersion?: (
+      access: AccessContext,
+      assertActive: () => void,
+    ) => Promise<string>;
   };
   profiles?: { authority: HumanPlatformAuthority; service: ProfileService };
   readerOcr?: import("./reader-ocr.js").ReaderOcr;
@@ -231,6 +235,7 @@ export type ApplicationOptions = {
   speech?: SpeechProvider;
   localFiles?: LocalFiles;
   connectionSetup?: LocalRuntimeConnection;
+  allowCloudOwnerModelSettings?: boolean;
   bookmarkDomain?: {
     authority: HumanPlatformAuthority;
     service: BrowserBookmarkService;
@@ -835,7 +840,8 @@ export class ApplicationSession {
   private canManageModelSettings() {
     return (
       !!this.options.runtime &&
-      !!this.options.connectionSetup &&
+      (!!this.options.connectionSetup ||
+        !!this.options.allowCloudOwnerModelSettings) &&
       !this.options.identity &&
       this.access.principalId === localAccess.principalId &&
       this.access.actantId === localAccess.actantId
@@ -2607,7 +2613,7 @@ export class ApplicationSession {
           "invalid",
           "这个引用的来源尚未接入新消息路径，请重新选择原文。",
         );
-      const key = `${source.projectId}\u0000${source.conversationId}\u0000${source.messageId}\u0000${source.inputId}`;
+      const key = `${source.projectId}\u0000${source.conversationId}\u0000${source.messageId}\u0000${source.inputId}\u0000${source.createdAt}`;
       let matched = quotedSources.get(key);
       if (matched === undefined) {
         matched = await runtime.platformMessageSource(
@@ -2618,6 +2624,7 @@ export class ApplicationSession {
           this.access,
           source.messageId,
           source.inputId,
+          source.createdAt,
         );
         quotedSources.set(key, matched);
       }
@@ -4225,11 +4232,13 @@ export class ApplicationSession {
     emit: (value: WorkspaceChange) => void,
     onClose: () => void,
     signal?: AbortSignal,
+    options?: { accessOnly?: boolean },
   ): Promise<() => void> {
     this.active();
     signal?.throwIfAborted();
     const domain = this.options.workspaceChanges;
     if (!domain) throw new ApplicationUnavailable("工作区变化通知尚未接入。");
+    const accessOnly = Boolean(options?.accessOnly && domain.readAccessVersion);
     let closed = false,
       ready = false,
       draining = false,
@@ -4263,6 +4272,27 @@ export class ApplicationSession {
           const resync = forceResync;
           forceResync = false;
           this.active();
+          if (accessOnly && domain.readAccessVersion) {
+            const nextAccessVersion = await domain.readAccessVersion(
+              this.access,
+              () => this.active(),
+            );
+            if (closed) break;
+            this.active();
+            const accessChanged =
+              accessVersion !== undefined &&
+              accessVersion !== nextAccessVersion;
+            if (resync || accessChanged) {
+              accessVersion = nextAccessVersion;
+              emit({
+                kind: "workspace",
+                sequence: ++sequence,
+                reason: resync ? "resync" : "changed",
+                accessChanged,
+              });
+            }
+            continue;
+          }
           const current = await domain.readVersion(this.access, () =>
             this.active(),
           );
@@ -4326,8 +4356,12 @@ export class ApplicationSession {
       void drain();
     };
     try {
+      const targetSources =
+        accessOnly && domain.sources.length
+          ? [domain.sources[0]!]
+          : domain.sources;
       const sources = new Map(
-        domain.sources.map((source) => [
+        targetSources.map((source) => [
           source.driver + source.identity,
           source,
         ]),
@@ -4336,10 +4370,12 @@ export class ApplicationSession {
         subscriptions.push(
           observeSqlChanges(source, (hint) => wake(hint.reason === "resync")),
         );
-      disposeRuntime = this.options.runtime?.observeWorkspaceChanges(() =>
-        wake(),
-      );
-      disposeOcr = this.options.readerOcr?.observeChanges(() => wake());
+      if (!accessOnly) {
+        disposeRuntime = this.options.runtime?.observeWorkspaceChanges(() =>
+          wake(),
+        );
+        disposeOcr = this.options.readerOcr?.observeChanges(() => wake());
+      }
       await Promise.all(
         subscriptions.map((subscription) => subscription.ready),
       );
@@ -4412,11 +4448,15 @@ export class ApplicationSession {
           ? (wake) =>
               this.observeWorkspaceChanges(
                 (change) => {
-                  if (change.accessChanged || change.reason === "resync")
+                  if (
+                    change.accessChanged ||
+                    (change.reason === "resync" && change.sequence > 1)
+                  )
                     wake();
                 },
                 close,
                 signal,
+                { accessOnly: true },
               )
           : undefined,
       );

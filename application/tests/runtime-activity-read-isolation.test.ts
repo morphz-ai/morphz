@@ -1,9 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DomainError, localAccess } from "../packages/core/src/model.js";
 import { activitySchema } from "../packages/core/src/conversation.js";
 import { hostFailureDiagnostic } from "../packages/application/src/host-diagnostics.js";
+import { RuntimeBridge } from "../packages/application/src/runtime.js";
+import { WorkspaceStore } from "../packages/application/src/store.js";
+import { storedData } from "./platform-local-input-fixture.js";
 import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
 
 const at = "2026-10-24T03:00:00.000Z";
@@ -1335,3 +1341,212 @@ for (const current of ["incomplete", "unavailable", "revoked"] as const)
       await x.f.close();
     }
   });
+
+test("容器重启清空本地会话后，refreshPlatformActivity 自动水合会话并恢复活动与工具执行记录", async () => {
+  const x = await fixture();
+  const restartedDir = mkdtempSync(join(tmpdir(), "morphz-restarted-runtime-"));
+  const restartedStore = new WorkspaceStore(
+    join(restartedDir, "transport.sqlite"),
+    { mode: "transport" },
+  );
+  const restartedRuntime = new RuntimeBridge(
+    restartedStore,
+    x.internal.config,
+    undefined,
+    false,
+  );
+  const restarted = restartedRuntime as any;
+  try {
+    restartedRuntime.bindPlatformReadAuthority(
+      x.internal.authorizePlatformRead,
+    );
+    restartedRuntime.bindPlatformSessionCandidates(
+      x.internal.platformSessionCandidates,
+    );
+    restarted.state.connected = true;
+
+    const savedDelivery = x.delivery;
+    const simulatedThreadId = "hydrated-thread-1";
+    const rootEvent = {
+      id: savedDelivery.rootId,
+      sequence: 1,
+      timestamp: at,
+      topic: "chat/user_message",
+      payload: {
+        session_id: savedDelivery.sessionId,
+        client_message_id: savedDelivery.inputId,
+        session_io: {
+          request: {
+            ...savedDelivery.request,
+            client_metadata: storedData(savedDelivery.request.client_metadata),
+            message: {
+              ...savedDelivery.request.message,
+              content: {
+                encoding: "json",
+                value: storedData(
+                  savedDelivery.request.message.content.value,
+                ),
+              },
+            },
+          },
+        },
+      },
+    };
+    const hydratedThread = x.thread(simulatedThreadId, "completed");
+
+    const calls: string[] = [];
+    restarted.request = async (path: string) => {
+      calls.push(path);
+      if (path.startsWith("/api/sessions?include_archived=true&limit=50&ids=")) {
+        return {
+          sessions: [
+            { id: savedDelivery.sessionId, context_id: x.contextId },
+          ],
+          has_more: false,
+          next_cursor: null,
+        };
+      }
+      if (path.startsWith("/api/admin/delegations?"))
+        return { delegations: [], has_more: false };
+      if (path.startsWith("/api/admin/approvals"))
+        return { approvals: [], has_more: false, next_cursor: null };
+      if (
+        path ===
+        `/api/sessions/${encodeURIComponent(savedDelivery.sessionId)}/events/${encodeURIComponent(savedDelivery.rootId)}`
+      )
+        return { event: rootEvent };
+      if (path.includes("/scheduler?"))
+        return path.includes("include_terminal=false")
+          ? x.view([])
+          : x.view([hydratedThread]);
+      if (path.includes("/execution-records?")) {
+        const params = new URL(`http://local${path}`).searchParams;
+        const selectedThreadId = params.get("thread_id");
+        return {
+          session_id: savedDelivery.sessionId,
+          context_id: x.contextId,
+          selected_thread_id: selectedThreadId,
+          source_root_id: selectedThreadId ? savedDelivery.rootId : null,
+          limit: 100,
+          has_more_jobs: false,
+          threads_truncated: false,
+          jobs: [],
+          next_job_cursor: null,
+          threads: [
+            {
+              id: simulatedThreadId,
+              session_id: savedDelivery.sessionId,
+              context_id: x.contextId,
+              root_turn_id: savedDelivery.rootId,
+              parent_thread_id: null,
+              generation: 1,
+              revision: 1,
+              lifecycle: "completed",
+              control_state: "active",
+              phase: "idle",
+              created_at: at,
+              updated_at: at,
+              intent: `TEST ${simulatedThreadId}`,
+            },
+          ],
+        };
+      }
+      if (path.includes("/jobs"))
+        return { jobs: [], has_more: false, next_cursor: null };
+      if (path.includes("/approvals"))
+        return { approvals: [], has_more: false, next_cursor: null };
+      throw new Error(`unexpected request: ${path}`);
+    };
+
+    const page = await restartedRuntime.refreshPlatformActivity(localAccess, [
+      x.f.projectId,
+      savedDelivery.platformSource.conversationId,
+    ]);
+    assert.equal(page.hasMore, false);
+    assert.ok(
+      calls.some((p) =>
+        p.startsWith("/api/sessions?include_archived=true&limit=50&ids="),
+      ),
+    );
+    const hydratedActivity = activitySchema.parse(restarted.state.activity);
+    assert.equal(hydratedActivity.available, true);
+    assert.equal(hydratedActivity.openWorkComplete, true);
+    const foundThread = hydratedActivity.threads.find(
+      (t) => t.id === simulatedThreadId,
+    );
+    assert.ok(foundThread);
+    assert.equal(foundThread.projectId, x.f.projectId);
+    assert.equal(
+      foundThread.conversationId,
+      savedDelivery.platformSource.conversationId,
+    );
+    assert.equal(foundThread.inputId, savedDelivery.inputId);
+    assert.ok(restarted.state.sessions[savedDelivery.sessionId]?.platform);
+    assert.equal(
+      restarted.state.sessions[savedDelivery.sessionId]?.hasWork,
+      false,
+    );
+    assert.equal(
+      calls.some((p) => p.includes("after_sequence=")),
+      false,
+    );
+
+    const threadControls = await restartedRuntime.platformExecutionControls(
+      {
+        projectId: x.f.projectId,
+        artifactId: null,
+        conversationId: savedDelivery.platformSource.conversationId,
+        threadId: simulatedThreadId,
+      },
+      localAccess,
+    );
+    const threadSnapshot = await threadControls.snapshot();
+    assert.deepEqual(threadSnapshot.jobs, []);
+
+    const conversationControls =
+      await restartedRuntime.platformExecutionControls(
+        {
+          projectId: x.f.projectId,
+          artifactId: null,
+          conversationId: savedDelivery.platformSource.conversationId,
+        },
+        localAccess,
+      );
+    const conversationSnapshot = await conversationControls.snapshot();
+    assert.deepEqual(conversationSnapshot.jobs, []);
+  } finally {
+    await restartedRuntime.stop();
+    restartedStore.close();
+    rmSync(restartedDir, { recursive: true, force: true });
+    await x.f.close();
+  }
+});
+
+test("新用户零会话时 refreshPlatformActivity 返回诚实空活动；断连时不伪造可用状态", async () => {
+  const f = await platformRuntimeHostFixture();
+  try {
+    await f.session().ensurePlatformSpaces();
+    const internal = f.runtime as any;
+    internal.state.connected = true;
+    internal.request = async (path: string) => {
+      if (path.startsWith("/api/sessions?include_archived=true&limit=50&ids="))
+        return { sessions: [], has_more: false, next_cursor: null };
+      throw new Error(`unexpected request: ${path}`);
+    };
+    const emptyPage = await f.runtime.refreshPlatformActivity(localAccess, [
+      f.projectId,
+    ]);
+    assert.deepEqual(emptyPage, { hasMore: false, nextCursor: null });
+    const empty = activitySchema.parse(internal.state.activity);
+    assert.equal(empty.available, true);
+    assert.equal(empty.openWorkComplete, true);
+    assert.deepEqual(empty.threads, []);
+
+    internal.state.activity = undefined;
+    internal.state.connected = false;
+    await f.runtime.refreshPlatformActivity(localAccess, [f.projectId]);
+    assert.equal(internal.state.activity, undefined);
+  } finally {
+    await f.close();
+  }
+});

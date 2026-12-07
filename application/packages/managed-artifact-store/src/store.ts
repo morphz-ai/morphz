@@ -20,9 +20,10 @@ import {
 import { open, link, lstat, mkdir, readdir, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Pool } from "pg";
+import type { Pool } from "pg";
 import type { S3Client } from "@aws-sdk/client-s3";
 import {
+  acquireSharedPostgresPool,
   postgresQuery,
   safeInteger,
   schemaHash,
@@ -51,7 +52,12 @@ import {
 
 type Backend =
   | { kind: "sqlite"; database: DatabaseSync }
-  | { kind: "postgres"; pool: Pool; schema: string };
+  | {
+      kind: "postgres";
+      pool: Pool;
+      releasePool: () => Promise<void>;
+      schema: string;
+    };
 
 export type StoreOperation = "write" | "read" | "delete";
 export type StorePrincipal = { tenantId: string; principalId: string };
@@ -485,10 +491,10 @@ export class ManagedArtifactStore {
     const root = realpathSync(options.root);
     if (!/^[a-z][a-z0-9_]{0,62}$/.test(options.schema))
       throw new Error("受管 Store 数据库 schema 名称无效。");
-    const pool = new Pool({
-      connectionString: options.connectionString,
-      max: 10,
-    });
+    const { pool, release } = acquireSharedPostgresPool(
+      options.connectionString,
+      10,
+    );
     try {
       const schema = await pool.query<{ present: number }>(
         "SELECT 1 AS present FROM pg_catalog.pg_namespace WHERE nspname=$1",
@@ -499,7 +505,7 @@ export class ManagedArtifactStore {
           "受管 Store 的 PostgreSQL schema 不存在，拒绝回退到其他 schema。",
         );
       const store = new ManagedArtifactStore(
-        { kind: "postgres", pool, schema: options.schema },
+        { kind: "postgres", pool, releasePool: release, schema: options.schema },
         root,
         validId(options.storeId, "Store ID"),
         options.authorizer,
@@ -509,7 +515,7 @@ export class ManagedArtifactStore {
       await store.initialize();
       return store;
     } catch (error) {
-      await pool.end();
+      await release();
       throw error;
     }
   }
@@ -551,10 +557,10 @@ export class ManagedArtifactStore {
     )
       throw new Error("云 Store 暂存目录不能复用本机字节 Store。");
     const cloudBytes = new S3BlobBytes(options.bytes, options.s3Client);
-    const pool = new Pool({
-      connectionString: options.connectionString,
-      max: 10,
-    });
+    const { pool, release } = acquireSharedPostgresPool(
+      options.connectionString,
+      10,
+    );
     try {
       const schema = await pool.query<{ present: number }>(
         "SELECT 1 AS present FROM pg_catalog.pg_namespace WHERE nspname=$1",
@@ -563,7 +569,7 @@ export class ManagedArtifactStore {
       if (schema.rowCount !== 1)
         throw new Error("云 Store PostgreSQL schema 不存在，拒绝回退。");
       const store = new ManagedArtifactStore(
-        { kind: "postgres", pool, schema: options.schema },
+        { kind: "postgres", pool, releasePool: release, schema: options.schema },
         root,
         validId(options.storeId, "Store ID"),
         options.authorizer,
@@ -575,7 +581,7 @@ export class ManagedArtifactStore {
       return store;
     } catch (error) {
       cloudBytes.close();
-      await pool.end();
+      await release();
       throw error;
     }
   }
@@ -663,11 +669,11 @@ export class ManagedArtifactStore {
     }
     const client = await this.backend.pool.connect();
     try {
+      const beginSql = readOnly
+        ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+        : "BEGIN";
       await client.query(
-        readOnly ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" : "BEGIN",
-      );
-      await client.query(
-        `SET LOCAL search_path TO "${this.backend.schema}", pg_catalog`,
+        `${beginSql}; SET LOCAL search_path TO "${this.backend.schema}", pg_catalog`,
       );
       const result = await work(postgresQuery(client));
       await client.query("COMMIT");
@@ -940,7 +946,7 @@ export class ManagedArtifactStore {
 
   async close() {
     if (this.backend.kind === "sqlite") this.backend.database.close();
-    else await this.backend.pool.end();
+    else await this.backend.releasePool();
     this.cloudBytes?.close();
   }
 

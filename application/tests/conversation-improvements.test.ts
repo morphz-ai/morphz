@@ -150,10 +150,21 @@ test("等待阶段来自同一输入的真实回执，不从耗时、另一项�
     error: null,
     retryable: false,
   };
-  assert.equal(responseWaitingPresentation(d, [], true).label, "等待回复…");
+  assert.equal(
+    responseWaitingPresentation(d, [], true).label,
+    "等待回复…",
+  );
   assert.equal(
     responseWaitingPresentation({ ...d, state: "queued" }, [], true).label,
-    "排队等待…",
+    "等待回复…",
+  );
+  assert.equal(
+    responseWaitingPresentation(
+      { ...d, state: "queued" },
+      [{ ...message({ kind: "tool", text: "", tool: { name: "host_morphz", status: "running", arguments: "" } }), inputId: "other" }],
+      true,
+    ).label,
+    "等待回复…",
   );
   assert.equal(
     responseWaitingPresentation({ ...d, state: "sending" }, [], true).label,
@@ -165,18 +176,24 @@ test("等待阶段来自同一输入的真实回执，不从耗时、另一项�
       text: "",
       tool: { name: "host_morphz", status, arguments: "" },
     });
-  assert.equal(
-    responseWaitingPresentation(d, [tool("running")], true).label,
-    "正在执行工具…",
-  );
-  assert.equal(
-    responseWaitingPresentation(d, [tool("generating")], true).label,
-    "正在生成工具调用…",
-  );
-  assert.equal(
-    responseWaitingPresentation(d, [tool("pending")], true).label,
-    "工具调用等待执行…",
-  );
+  for (const state of ["queued", "sending", "running"] as const) {
+    assert.equal(
+      responseWaitingPresentation({ ...d, state }, [tool("running")], true).label,
+      "正在执行工具…",
+    );
+    assert.equal(
+      responseWaitingPresentation({ ...d, state }, [tool("generating")], true).label,
+      "正在生成工具调用…",
+    );
+    assert.equal(
+      responseWaitingPresentation({ ...d, state }, [tool("pending")], true).label,
+      "工具调用等待执行…",
+    );
+    assert.equal(
+      responseWaitingPresentation({ ...d, state }, [tool("success")], true).label,
+      "等待回复…",
+    );
+  }
   assert.equal(
     responseWaitingPresentation(
       d,

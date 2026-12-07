@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import type { PoolClient } from "pg";
+import { Pool, type PoolClient } from "pg";
 import {
   postgresCommitChannel,
+  publishPostgresCommit,
   publishSqliteCommit,
   sqlChangeSchema,
   type SqlChangeSource,
@@ -10,6 +11,60 @@ import {
 
 export type SqlScalar = string | number | null;
 export type SqlRow = Record<string, unknown>;
+
+export function postgresPoolMax(defaultMax = 10): number {
+  const raw = process.env.MORPHZ_APP_PG_POOL_MAX?.trim();
+  if (!raw) return defaultMax;
+  const parsed = Number(raw);
+  if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 20) return parsed;
+  return defaultMax;
+}
+
+export type SharedPostgresPool = {
+  pool: Pool;
+  release(): Promise<void>;
+};
+
+const sharedPostgresPools = new Map<string, { pool: Pool; refs: number }>();
+
+/** Share one bounded Pool across all stores using the same database URL. Each
+ * transaction still sets its own `SET LOCAL search_path`, preserving schema isolation
+ * while keeping total connections within session-pooler limits. */
+export function acquireSharedPostgresPool(
+  connectionString: string,
+  defaultMax = 10,
+): SharedPostgresPool {
+  const max = postgresPoolMax(defaultMax);
+  const key = `${connectionString}\0${max}`;
+  let entry = sharedPostgresPools.get(key);
+  if (!entry) {
+    const pool = new Pool({
+      connectionString,
+      max,
+      idleTimeoutMillis: 15_000,
+      connectionTimeoutMillis: 10_000,
+    });
+    pool.on("error", () => {});
+    entry = { pool, refs: 0 };
+    sharedPostgresPools.set(key, entry);
+  }
+  entry.refs += 1;
+  let released = false;
+  return {
+    pool: entry.pool,
+    async release() {
+      if (released) return;
+      released = true;
+      const current = sharedPostgresPools.get(key);
+      if (current !== entry) return;
+      entry.refs -= 1;
+      if (entry.refs <= 0) {
+        sharedPostgresPools.delete(key);
+        await entry.pool.end();
+      }
+    },
+  };
+}
 export type SqlQuery = {
   all<T extends SqlRow>(sql: string, values?: SqlScalar[]): Promise<T[]>;
   change(sql: string, values?: SqlScalar[]): Promise<number>;
@@ -44,8 +99,9 @@ export function publishSqlCommit(
   source: SqlChangeSource,
 ): void {
   const state = mutations.get(query);
-  if (!state?.changed || state.published || source.driver !== "sqlite") return;
-  publishSqliteCommit(source);
+  if (!state?.changed || state.published) return;
+  if (source.driver === "sqlite") publishSqliteCommit(source);
+  else if (source.driver === "postgres") publishPostgresCommit(source);
   state.published = true;
 }
 

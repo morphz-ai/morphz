@@ -8,6 +8,7 @@ import type { ConversationStream } from "../packages/core/src/live-conversation.
 import { conversationRuntimeSchema } from "../packages/core/src/conversation.js";
 import { forbidLegacySnapshot } from "./host-transport-invariant.js";
 import { platformHistorySchema } from "../apps/web/src/platform-client.js";
+import { unsentLocalInputAction } from "../apps/web/src/conversation-presentation.js";
 import { resendRecordedInput } from "../apps/web/src/host/resend-recorded-input.js";
 import {
   conversationSearchPageSchema,
@@ -1318,6 +1319,283 @@ test("长历史分页有界，流式首次显示时间与最终正文共用一�
     }
     assert.equal(metrics().largestResponse, 100);
   } finally {
+    store.close();
+  }
+});
+
+test("仅本机保存且无 delivery 的消息才展示「已保存 · 未发送」，Runtime 已接收输入不误显示发送按钮", () => {
+  assert.deepEqual(
+    unsentLocalInputAction({
+      delivery: undefined,
+      localInput: true,
+      hasSubmission: false,
+      configured: true,
+    }),
+    { statusLabel: "已保存 · 未发送", actionLabel: "发送这条消息" },
+  );
+  assert.deepEqual(
+    unsentLocalInputAction({
+      delivery: undefined,
+      localInput: false,
+      hasSubmission: false,
+      configured: true,
+    }),
+    { statusLabel: "", actionLabel: null },
+  );
+  assert.deepEqual(
+    unsentLocalInputAction({
+      delivery: {
+        inputId: "input-retry",
+        state: "failed",
+        error: "网络超时",
+        retryable: true,
+        cancelRequested: false,
+        cancellable: false,
+      } as any,
+      localInput: false,
+      hasSubmission: false,
+      configured: true,
+    }),
+    { statusLabel: "", actionLabel: "重试发送" },
+  );
+});
+
+test("observePlatformConversation 带失效观察时复用授权缓存，并在失效后立即重检撤权", async (t) => {
+  type Options = ConstructorParameters<typeof ConversationFeed>[0];
+  let feedOptions!: Options;
+  t.mock.method(
+    ConversationFeed.prototype,
+    "sync",
+    async function (this: ConversationFeed) {
+      feedOptions = (this as unknown as { options: Options }).options;
+    },
+  );
+  const store = new WorkspaceStore(":memory:", { mode: "transport" });
+  const bridge = new RuntimeBridge(
+    store,
+    {
+      url: "http://127.0.0.1:1",
+      namespace: "cache-test",
+      token: "test",
+    },
+    undefined,
+    false,
+  );
+  let readable = true;
+  let authorizations = 0;
+  let publications = 0;
+  let failures = 0;
+  let triggerInvalidation: (() => void) | undefined;
+  let settle: (() => void) | undefined;
+  bridge.bindPlatformReadAuthority(async () => {
+    authorizations++;
+    if (!readable) throw new Error("authorization revoked");
+    return { personalDefault: false, projectIds: ["project"] };
+  });
+  const runtime = bridge as unknown as {
+    request: (path: string) => Promise<unknown>;
+  };
+  t.mock.method(runtime, "request", async (path: string) => {
+    const url = new URL(path, "http://localhost");
+    const sessionId = url.pathname.split("/")[3]!;
+    if (url.pathname.endsWith("/timeline"))
+      return { entries: [], next_before: null };
+    if (url.pathname.endsWith("/events"))
+      return { latest_sequence: 10, events: [] };
+    if (url.pathname.endsWith("/events/root-0"))
+      return {
+        event: timelinePair(
+          bridge,
+          sessionId,
+          0,
+          "2026-10-15T00:00:00.000Z",
+          "2026-10-15T00:00:00.100Z",
+          "2026-10-15T00:00:00.200Z",
+          "流式片段",
+        )[0]!.event,
+      };
+    throw new Error("unexpected request: " + path);
+  });
+  const waitSettle = (fn: () => void) =>
+    new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("Publication did not settle")),
+        2000,
+      );
+      settle = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      fn();
+    });
+  const close = await bridge.observePlatformConversation(
+    { projectId: "project", conversationId: "conversation" },
+    localAccess,
+    () => {
+      publications++;
+      settle?.();
+    },
+    () => {
+      failures++;
+      settle?.();
+    },
+    async (wake) => {
+      triggerInvalidation = wake;
+      return () => {};
+    },
+  );
+  try {
+    const before = authorizations;
+    for (let i = 0; i < 5; i++) {
+      await waitSettle(() =>
+        feedOptions.changed({
+          connected: true,
+          messages: [
+            {
+              id: "stream:attempt-0",
+              rootId: "root-0",
+              inputId: null,
+              projectId: "project",
+              conversationId: "conversation",
+              artifactId: null,
+              kind: "reply",
+              text: "片段 " + i,
+              streaming: true,
+              createdAt: "2026-10-15T00:00:00.100Z",
+            },
+          ],
+        }),
+      );
+    }
+    assert.equal(publications, 5);
+    assert.equal(
+      authorizations,
+      before,
+      "streaming deltas must reuse cached grant when observeChanges is active",
+    );
+    readable = false;
+    triggerInvalidation?.();
+    await assert.rejects(
+      async () => feedOptions.authorize(),
+      /authorization revoked/,
+    );
+    await waitSettle(() =>
+      feedOptions.changed({
+        connected: true,
+        messages: [
+          {
+            id: "stream:attempt-0",
+            rootId: "root-0",
+            inputId: null,
+            projectId: "project",
+            conversationId: "conversation",
+            artifactId: null,
+            kind: "reply",
+            text: "撤权后不得发布",
+            streaming: true,
+            createdAt: "2026-10-15T00:00:00.100Z",
+          },
+        ],
+      }),
+    );
+    assert.equal(publications, 5);
+    assert.equal(failures, 1);
+  } finally {
+    close();
+    await bridge.stop();
+    store.close();
+  }
+});
+
+test("platformMessageSource 为 publication 引用返回所有已验证时间边界", async () => {
+  const store = new WorkspaceStore(":memory:", { mode: "transport" });
+  const bridge = new RuntimeBridge(
+    store,
+    {
+      url: "http://127.0.0.1:1",
+      namespace: "quote-ts-test",
+      token: "test",
+    },
+    undefined,
+    false,
+  );
+  bridge.bindPlatformReadAuthority(async () => ({
+    personalDefault: false,
+    projectIds: ["project"],
+  }));
+  const firstVisibleAt = "2026-10-15T00:00:01.000000Z";
+  const visibleAt = "2026-10-15T00:00:03.000000Z";
+  const eventTimestamp = "2026-10-15T00:00:04.500000Z";
+  const sessionId = (
+    bridge as unknown as {
+      objectSessionId(
+        projectId: string,
+        conversationId: string,
+        personalDefault: boolean,
+      ): string;
+    }
+  ).objectSessionId("project", "conversation", false);
+  const [inputEntry, replyEntry] = timelinePair(
+    bridge,
+    sessionId,
+    0,
+    "2026-10-15T00:00:00.000000Z",
+    visibleAt,
+    eventTimestamp,
+    "已验证的正文引用内容",
+  );
+  const runtime = bridge as unknown as {
+    request: (path: string) => Promise<unknown>;
+  };
+  runtime.request = async (path: string) => {
+    if (path.includes("/messages/by-client-id/"))
+      return { event: inputEntry!.event };
+    if (path.includes("/timeline/entries/publication%3Aattempt-0"))
+      return { entry: replyEntry };
+    if (path.includes("/events/model_public_output_attempt-0"))
+      return {
+        input_event: inputEntry!.event,
+        event: {
+          id: "model_public_output_attempt-0",
+          sequence: 2,
+          timestamp: eventTimestamp,
+          topic: "runtime/model_public_output",
+          payload: {
+            root_turn_id: "root-0",
+            publication_key: "attempt-0",
+            attempt_id: "attempt-0",
+            first_visible_at: firstVisibleAt,
+            text: "已验证的正文引用内容",
+          },
+        },
+      };
+    if (path.endsWith("/events/root-0"))
+      return { event: inputEntry!.event };
+    throw new Error("unexpected path: " + path);
+  };
+  try {
+    for (const allowedTs of [firstVisibleAt, visibleAt, eventTimestamp]) {
+      const source = await bridge.platformMessageSource(
+        { projectId: "project", conversationId: "conversation" },
+        localAccess,
+        "publication:attempt-0",
+        "input-0",
+        allowedTs,
+      );
+      assert.ok(source);
+      assert.equal(source.createdAt, allowedTs);
+    }
+    const spoofed = await bridge.platformMessageSource(
+      { projectId: "project", conversationId: "conversation" },
+      localAccess,
+      "publication:attempt-0",
+      "input-0",
+      "2026-10-15T00:00:59.000000Z",
+    );
+    assert.ok(spoofed);
+    assert.equal(spoofed.createdAt, firstVisibleAt);
+  } finally {
+    await bridge.stop();
     store.close();
   }
 });

@@ -987,12 +987,47 @@ function causalThreadEvents(deliveries: StoredDelivery[]): RuntimeEvent[] {
 }
 export class RuntimeBridge {
   private permissionOperations = new Map<string, Promise<unknown>>();
+  private permissionReads = new Map<string, Set<Promise<unknown>>>();
+  private async concurrentSessionPolicyRead<T>(
+    id: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    while (this.permissionOperations.has(id)) {
+      await this.permissionOperations.get(id)!.catch(() => {});
+    }
+    let activeReads = this.permissionReads.get(id);
+    if (!activeReads) {
+      activeReads = new Set();
+      this.permissionReads.set(id, activeReads);
+    }
+    const current = operation();
+    activeReads.add(current);
+    try {
+      return await current;
+    } finally {
+      activeReads.delete(current);
+      if (
+        activeReads.size === 0 &&
+        this.permissionReads.get(id) === activeReads
+      ) {
+        this.permissionReads.delete(id);
+      }
+    }
+  }
   private async serialSessionPolicy<T>(
     id: string,
     operation: () => Promise<T>,
   ): Promise<T> {
     const previous = this.permissionOperations.get(id) ?? Promise.resolve();
-    const current = previous.catch(() => {}).then(operation);
+    const current = previous
+      .catch(() => {})
+      .then(async () => {
+        const activeReads = this.permissionReads.get(id);
+        if (activeReads?.size) {
+          await Promise.allSettled([...activeReads]);
+        }
+        return operation();
+      });
     this.permissionOperations.set(id, current);
     try {
       return await current;
@@ -1026,7 +1061,7 @@ export class RuntimeBridge {
     const scope = sessionPermissionsReadSchema.parse(raw);
     active();
     const route = await this.permissionScope(scope, access);
-    return this.serialSessionPolicy(route.id, async () => {
+    return this.concurrentSessionPolicyRead(route.id, async () => {
       active();
       const value = await this.readSessionPolicy(scope, access, route);
       active();
@@ -1039,6 +1074,7 @@ export class RuntimeBridge {
     route: { id: string; shared: boolean },
   ): Promise<SessionPermissionsSnapshot> {
     const verify = async () => {
+      if (!this.teamIdentity) return;
       const current = await this.permissionScope(scope, access);
       if (current.id !== route.id || current.shared !== route.shared)
         throw new DomainError(
@@ -1095,28 +1131,28 @@ export class RuntimeBridge {
         "Runtime 会话绑定不匹配，无法读取审批方式。",
       );
     const knownPrincipal = this.state.sessions[route.id]?.runtimePrincipalId;
-    if (knownPrincipal) {
-      const principal = z
-        .object({
-          principal_id: z.literal(knownPrincipal),
-          session_id: z.literal(route.id),
-          context_id: z.literal(session.context_id),
-        })
-        .safeParse(
-          await this.request(
-            `/api/sessions/${route.id}/principal`,
-            "GET",
-            undefined,
-            access,
-          ),
-        );
-      if (!principal.success)
-        throw new DomainError(
-          "forbidden",
-          "Runtime 会话身份发生变化，不能读取或修改审批方式。",
-        );
-    }
     if (this.state.sessions[route.id]?.permissionInitializationRequired) {
+      if (knownPrincipal) {
+        const principal = z
+          .object({
+            principal_id: z.literal(knownPrincipal),
+            session_id: z.literal(route.id),
+            context_id: z.literal(session.context_id),
+          })
+          .safeParse(
+            await this.request(
+              `/api/sessions/${route.id}/principal`,
+              "GET",
+              undefined,
+              access,
+            ),
+          );
+        if (!principal.success)
+          throw new DomainError(
+            "forbidden",
+            "Runtime 会话身份发生变化，不能读取或修改审批方式。",
+          );
+      }
       await verify();
       return safeDefault();
     }
@@ -1124,19 +1160,68 @@ export class RuntimeBridge {
     let sandbox = session.sandbox_mode ?? null;
     let reviewer: SessionPermissionsSnapshot["reviewer"] = null;
     const preset = permissionPreset(mode);
+    const needsAdminStatus =
+      !preset &&
+      !this.teamIdentity &&
+      access.principalId === localAccess.principalId &&
+      access.actantId === localAccess.actantId;
+    const [, defaults, targets] = await Promise.all([
+      knownPrincipal
+        ? (async () => {
+            const principal = z
+              .object({
+                principal_id: z.literal(knownPrincipal),
+                session_id: z.literal(route.id),
+                context_id: z.literal(session.context_id),
+              })
+              .safeParse(
+                await this.request(
+                  `/api/sessions/${route.id}/principal`,
+                  "GET",
+                  undefined,
+                  access,
+                ),
+              );
+            if (!principal.success)
+              throw new DomainError(
+                "forbidden",
+                "Runtime 会话身份发生变化，不能读取或修改审批方式。",
+              );
+          })()
+        : Promise.resolve(),
+      needsAdminStatus
+        ? permissionStatusSchema.parse(
+            await this.request("/api/admin/status", "GET", undefined, access),
+          )
+        : Promise.resolve(null),
+      (async () => {
+        const boundTargetId = await this.ensureCloudDefaultExecutionTarget(
+          route.id,
+          session,
+          access,
+        );
+        if (
+          boundTargetId !== undefined &&
+          boundTargetId !== session.default_target_id
+        ) {
+          session = { ...session, default_target_id: boundTargetId };
+        }
+        return sessionTargetsSchema.parse(
+          await this.request(
+            `/api/sessions/${route.id}/execution-targets`,
+            "GET",
+            undefined,
+            access,
+          ),
+        );
+      })(),
+    ]);
     if (preset) {
       sandbox = preset.sandboxMode;
       reviewer = preset.reviewer;
-    } else if (
-      !this.teamIdentity &&
-      access.principalId === localAccess.principalId &&
-      access.actantId === localAccess.actantId
-    ) {
+    } else if (defaults) {
       // The personal operator may read the Runtime default. Team readers must
       // never borrow that token's global configuration or invent an inherited preset.
-      const defaults = permissionStatusSchema.parse(
-        await this.request("/api/admin/status", "GET", undefined, access),
-      );
       mode = defaults.permission_mode;
       sandbox = defaults.sandbox_mode;
       reviewer = defaults.reviewer;
@@ -1155,14 +1240,6 @@ export class RuntimeBridge {
       mode = null;
       sandbox = null;
     }
-    const targets = sessionTargetsSchema.parse(
-      await this.request(
-        `/api/sessions/${route.id}/execution-targets`,
-        "GET",
-        undefined,
-        access,
-      ),
-    );
     if (targets.session_id !== route.id)
       throw new DomainError("forbidden", "执行节点的会话范围不匹配。");
     const target = targets.targets.find(
@@ -1282,7 +1359,7 @@ export class RuntimeBridge {
     const scope = sessionEvaluationScopeSchema.parse(raw);
     active();
     const route = await this.permissionScope(scope, access);
-    return this.serialSessionPolicy(route.id, async () => {
+    return this.concurrentSessionPolicyRead(route.id, async () => {
       active();
       const result = await this.readEvaluationPolicy(scope, access, route);
       active();
@@ -1482,6 +1559,7 @@ export class RuntimeBridge {
     route: { id: string; shared: boolean },
   ): Promise<SessionEvaluationSnapshot> {
     const verify = async () => {
+      if (!this.teamIdentity) return;
       const current = await this.permissionScope(scope, access);
       if (current.id !== route.id || current.shared !== route.shared)
         throw new DomainError("forbidden", "模型设置范围已变化，请重新读取。");
@@ -1940,20 +2018,40 @@ export class RuntimeBridge {
     for (const message of baseline)
       if (message.publicationKey)
         publicationTimes.set(message.publicationKey, message.createdAt);
-    let pendingAuthorization = Promise.resolve();
-    const authorize = () => {
-      pendingAuthorization = pendingAuthorization.then(async () => {
-        grant = await authorizeRead(baseScope, access);
-      });
-      return pendingAuthorization;
-    };
     let closed = false;
     let disposeChanges: (() => void) | undefined;
     let feed: ConversationFeed | undefined;
-    let pendingPublication = Promise.resolve();
-    const publish = (value: ConversationStream) => {
-      pendingPublication = pendingPublication
-        .then(async () => {
+    const canCacheAuth = Boolean(observeChanges && !this.teamIdentity);
+    let authValid = false;
+    let authInFlight: Promise<void> | null = null;
+    let needsGrantRefresh = false;
+    const invalidateAuth = () => {
+      authValid = false;
+      needsGrantRefresh = true;
+      void feed?.sync();
+    };
+    const authorize = () => {
+      if (canCacheAuth && authValid && !needsGrantRefresh) {
+        return Promise.resolve();
+      }
+      if (!authInFlight) {
+        authInFlight = (async () => {
+          grant = await authorizeRead(baseScope, access);
+          authValid = canCacheAuth;
+          needsGrantRefresh = false;
+        })().finally(() => {
+          authInFlight = null;
+        });
+      }
+      return authInFlight;
+    };
+    let latestValue: ConversationStream | null = null;
+    let publishLoop: Promise<void> | null = null;
+    const drainPublish = async () => {
+      try {
+        while (latestValue && !closed) {
+          const value = latestValue;
+          latestValue = null;
           await authorize();
           if (closed) return;
           const candidates = await Promise.all(
@@ -1963,7 +2061,7 @@ export class RuntimeBridge {
               return route ? { raw, route } : null;
             }),
           );
-          await authorize();
+          if (!canCacheAuth) await authorize();
           if (closed) return;
           const visible = candidates.flatMap((candidate) => {
             if (!candidate) return [];
@@ -2066,9 +2164,26 @@ export class RuntimeBridge {
               ? { discussionActivity: value.discussionActivity }
               : {}),
           });
-        })
-        .catch(() => feed?.close());
+        }
+      } catch {
+        feed?.close();
+      } finally {
+        publishLoop = null;
+        if (latestValue && !closed) {
+          publishLoop = drainPublish();
+        }
+      }
     };
+    const publish = (value: ConversationStream) => {
+      latestValue = value;
+      if (!publishLoop && !closed) {
+        publishLoop = drainPublish();
+      }
+    };
+    disposeChanges = await observeChanges?.(invalidateAuth);
+    if (canCacheAuth && !needsGrantRefresh) {
+      authValid = true;
+    }
     feed = new ConversationFeed({
       authorize,
       failed: () => {
@@ -2107,6 +2222,7 @@ export class RuntimeBridge {
         const event = { ...raw, sequence: raw.sequence ?? 0 };
         const route = parseRoot(event);
         cacheRoot(event.id, Promise.resolve(route));
+        if (route) this.publishWorkspaceChange();
       },
       route: (_id, event) => ({
         projectId: scope.projectId,
@@ -2121,14 +2237,7 @@ export class RuntimeBridge {
       }),
     });
     this.feeds.add(feed);
-    try {
-      disposeChanges = await observeChanges?.(() => void feed?.sync());
-      if (closed) disposeChanges?.();
-    } catch (error) {
-      this.feeds.delete(feed);
-      feed.close();
-      throw error;
-    }
+    if (needsGrantRefresh) void feed.sync();
     return () => {
       closed = true;
       disposeChanges?.();
@@ -2944,6 +3053,7 @@ export class RuntimeBridge {
   readonly modelSettings = new RuntimeModelSettings(
     () => this.config,
     (...args) => this.fetchRuntime(...args),
+    () => Boolean(this.host.allowCloudOwnerModelSettings),
   );
   readonly profiles = new RuntimeProfileClient(
     () => this.config,
@@ -2959,6 +3069,7 @@ export class RuntimeBridge {
   private deliveriesIndexedArray: StoredDelivery[] | null = null;
   private deliveriesIndexedLength = 0;
   private inputAdmissionListeners = new Map<string, Set<() => void>>();
+  private autoBoundDefaultTargets = new Set<string>();
   // Ephemeral: approvals must be refreshed after restart, never restored as live.
   private attention: ExecutionAttention = { available: false, approvals: [] };
   private attentionReconcileVersion = 0;
@@ -3230,6 +3341,17 @@ export class RuntimeBridge {
     scope: { projectId: string; conversationId: string },
     access: AccessContext,
   ) => Promise<PlatformReadGrant>;
+  private platformSessionCandidates?: (
+    access: AccessContext,
+    projectIds?: readonly string[],
+  ) => Promise<
+    Array<{
+      projectId: string;
+      conversationId: string;
+      sharedDefault: boolean;
+    }>
+  >;
+  private needsInitialSessionHydration = false;
   private messageAttachments?: MessageAttachmentService;
   private platformAgentScope?: (
     route: HostInvocation,
@@ -3243,6 +3365,7 @@ export class RuntimeBridge {
     private readonly host: {
       reportFailure?: HostFailureReporter;
       request?: typeof fetch;
+      allowCloudOwnerModelSettings?: boolean;
     } = {},
   ) {
     if (this.teamIdentity && !identity)
@@ -3298,6 +3421,7 @@ export class RuntimeBridge {
     }
     this.deliveriesIndexedArray = this.state.deliveries;
     this.deliveriesIndexedLength = this.state.deliveries.length;
+    this.needsInitialSessionHydration = this.activeSessions().length === 0;
     if (persistOnConstruction) this.save();
   }
   private markDeliveryDirty(delivery: StoredDelivery) {
@@ -3344,6 +3468,20 @@ export class RuntimeBridge {
     ) => Promise<PlatformReadGrant>,
   ) {
     this.authorizePlatformRead = authorize;
+  }
+  bindPlatformSessionCandidates(
+    read?: (
+      access: AccessContext,
+      projectIds?: readonly string[],
+    ) => Promise<
+      Array<{
+        projectId: string;
+        conversationId: string;
+        sharedDefault: boolean;
+      }>
+    >,
+  ) {
+    this.platformSessionCandidates = read;
   }
   bindMessageAttachments(service?: MessageAttachmentService) {
     this.messageAttachments = service;
@@ -4717,12 +4855,45 @@ export class RuntimeBridge {
     };
     const readable = async () => {
       const grant = await authorize(conversation, access);
-      const deliveries = this.platformReadDeliveries(
-        conversation,
-        access,
-        grant,
+      const origins: Array<{
+        inputId: string;
+        sessionId: string;
+        rootId?: string | null;
+        platformSource?: PlatformInputSource;
+      }> = [
+        ...this.platformReadDeliveries(conversation, access, grant),
+      ];
+      const seenRoots = new Set(
+        origins
+          .filter((delivery) => delivery.rootId)
+          .map((delivery) => `${delivery.sessionId}\0${delivery.rootId}`),
       );
-      const selected = deliveries.filter((delivery) => {
+      const seenInputs = new Set(origins.map((delivery) => delivery.inputId));
+      const orderedBindings = Object.values(this.state.threadBindings).sort(
+        (a, b) =>
+          Number(Boolean(a.parentThreadId)) - Number(Boolean(b.parentThreadId)),
+      );
+      for (const binding of orderedBindings) {
+        if (!binding.inputId) continue;
+        const rootKey = `${binding.sessionId}\0${binding.rootId}`;
+        if (seenRoots.has(rootKey) || seenInputs.has(binding.inputId)) continue;
+        if (!this.state.sessions[binding.sessionId]?.platform) continue;
+        const source = this.activitySources.get(binding.inputId);
+        if (
+          !source ||
+          !this.platformSourceReadable(source, conversation, access, grant)
+        )
+          continue;
+        seenRoots.add(rootKey);
+        seenInputs.add(binding.inputId);
+        origins.push({
+          inputId: binding.inputId,
+          sessionId: binding.sessionId,
+          rootId: binding.rootId,
+          platformSource: source,
+        });
+      }
+      const selected = origins.filter((delivery) => {
         const source = delivery.platformSource!;
         if (scope.inputId && delivery.inputId !== scope.inputId) return false;
         if (scope.inputId && source.projectId !== scope.projectId) return false;
@@ -5813,6 +5984,7 @@ export class RuntimeBridge {
       signal,
       this.teamIdentity ? this.principalId("morphz-service") : undefined,
       (...args) => this.fetchRuntime(...args),
+      Boolean(this.host.allowCloudOwnerModelSettings),
     );
     return {
       ...details,
@@ -6071,7 +6243,11 @@ export class RuntimeBridge {
     rootId: string,
     attemptId: string,
     access: AccessContext,
-  ): Promise<{ event: RuntimeEvent; createdAt: string } | null> {
+  ): Promise<{
+    event: RuntimeEvent;
+    createdAt: string;
+    acceptedCreatedAts: string[];
+  } | null> {
     if (!attemptId || attemptId.length > 256) return null;
     let response: unknown;
     try {
@@ -6104,9 +6280,18 @@ export class RuntimeBridge {
       attemptId,
       access,
     );
+    const createdAt = output?.createdAt ?? entry.event.timestamp;
+    const acceptedCreatedAts = [
+      ...new Set(
+        [output?.createdAt, entry.visible_at, entry.event.timestamp].filter(
+          (value): value is string => typeof value === "string" && !!value,
+        ),
+      ),
+    ];
     return {
       event: entry.event,
-      createdAt: output?.createdAt ?? entry.event.timestamp,
+      createdAt,
+      acceptedCreatedAts,
     };
   }
 
@@ -6119,6 +6304,7 @@ export class RuntimeBridge {
     messageId: string,
     inputId: string,
     authorize: NonNullable<typeof this.authorizePlatformRead>,
+    acceptedCreatedAt?: string,
   ) {
     const grant = await authorize(scope, access);
     const sessionId = this.objectSessionId(
@@ -6238,8 +6424,17 @@ export class RuntimeBridge {
           !published
         )
           return null;
+        const expectedMicros = acceptedCreatedAt
+          ? isoTimeMicros(acceptedCreatedAt)
+          : null;
         createdAt =
-          publication?.createdAt ??
+          (acceptedCreatedAt &&
+          expectedMicros !== null &&
+          publication?.acceptedCreatedAts.some(
+            (ts) => isoTimeMicros(ts) === expectedMicros,
+          )
+            ? acceptedCreatedAt
+            : publication?.createdAt) ??
           (await this.platformProgressCreatedAt(
             sessionId,
             root.id,
@@ -6277,6 +6472,7 @@ export class RuntimeBridge {
     access: AccessContext,
     messageId: string,
     inputId: string,
+    acceptedCreatedAt?: string,
   ): Promise<{
     id: string;
     inputId: string;
@@ -6328,6 +6524,7 @@ export class RuntimeBridge {
       messageId,
       inputId,
       authorize,
+      acceptedCreatedAt,
     );
   }
 
@@ -7415,6 +7612,16 @@ export class RuntimeBridge {
           ),
         );
       this.readRecovered("conversation-history");
+      if (
+        this.adoptObservedPlatformSession({
+          id: sessionId,
+          projectId: scope.projectId,
+          conversationId: scope.conversationId,
+          sharedDefault: grant.personalDefault,
+          cursor: page.latest_sequence ?? 0,
+        })
+      )
+        this.save();
       return { sessionId, latestSequence: page.latest_sequence ?? 0 };
     } catch (error) {
       if (error instanceof UpstreamError && error.status === 404)
@@ -7905,11 +8112,45 @@ export class RuntimeBridge {
             session.sharedDefault &&
             access.principalId === localAccess.principalId),
       );
+    if (
+      !cursor &&
+      (permitted().length === 0 ||
+        (this.needsInitialSessionHydration &&
+          this.state.deliveries.length === 0))
+    ) {
+      const { hydrated, completed } = await this.hydratePlatformSessions(
+        access,
+        projectIds,
+      );
+      if (this.platformSessionCandidates && completed)
+        this.needsInitialSessionHydration = false;
+      if (hydrated.length > 0) void this.refreshAttention();
+    }
     const contexts = [
       ...new Set(
         permitted().map((session) => this.contextId(session.projectId)),
       ),
     ].sort();
+    if (!contexts.length && !cursor && this.state.connected) {
+      this.state.activity = {
+        available: true,
+        historyVersion: this.activityHistoryVersion,
+        truncated: false,
+        openWorkComplete: true,
+        limit: 50,
+        objectivesTruncated: false,
+        objectives: [],
+        schedulesAvailable: true,
+        schedulesTruncated: false,
+        schedules: [],
+        delegationsAvailable: true,
+        delegationsTruncated: false,
+        readScopes: [],
+        threads: [],
+      };
+      this.notifyWorkspaceChanges();
+      return { hasMore: false, nextCursor: null };
+    }
     const canonicalSession = permitted().find(
       (session) => session.sharedDefault,
     );
@@ -9455,29 +9696,36 @@ export class RuntimeBridge {
           return value;
         };
         const records = new Map<string, DelegationRecord>();
-        for (const terminal of [true, false]) {
-          const path = `/api/admin/delegations?${new URLSearchParams({ context_id: contextId, include_terminal: String(terminal), limit: "64" })}`;
-          if (
-            terminal &&
-            !historyDemand.has(contextId) &&
-            !this.delegatedHistoryCache.has(`${scopeKey}:${path}`)
-          ) {
+        const delegationSchema = z.object({
+          delegations: z.array(delegationRecordSchema).max(64),
+          has_more: z.boolean(),
+        });
+        const delegationPages = await Promise.all(
+          ([true, false] as const).map(async (terminal) => {
+            const path = `/api/admin/delegations?${new URLSearchParams({ context_id: contextId, include_terminal: String(terminal), limit: "64" })}`;
+            if (
+              terminal &&
+              !historyDemand.has(contextId) &&
+              !this.delegatedHistoryCache.has(`${scopeKey}:${path}`)
+            )
+              return { terminal, truncatedOnly: true as const };
+            const page = delegationSchema.parse(
+              await (terminal ? readRetained : this.request.bind(this))(path),
+            );
+            return { terminal, truncatedOnly: false as const, page };
+          }),
+        );
+        for (const entry of delegationPages) {
+          if (entry.truncatedOnly) {
             activity.delegationsTruncated = true;
             continue;
           }
-          const page = z
-            .object({
-              delegations: z.array(delegationRecordSchema).max(64),
-              has_more: z.boolean(),
-            })
-            .parse(
-              await (terminal ? readRetained : this.request.bind(this))(path),
-            );
-          activity.delegationsTruncated ||= page.has_more;
-          for (const record of page.delegations)
+          activity.delegationsTruncated ||= entry.page.has_more;
+          for (const record of entry.page.delegations)
             if (
               record.parent_context_id === contextId &&
-              (!terminal || !["queued", "running"].includes(record.status)) &&
+              (!entry.terminal ||
+                !["queued", "running"].includes(record.status)) &&
               this.state.sessions[record.parent_session_id]?.platform
             )
               records.set(record.id, record);
@@ -10153,15 +10401,171 @@ export class RuntimeBridge {
     if (sharedDefault) this.state.sessions[sessionId]!.sharedDefault = true;
     return sessionId;
   }
-  /** Host-only execution Session for a Platform task's authorized project.
-   * It is separate from chat navigation, but uses the same Agent/Context and
-   * one stable identity for every task run in this project. */
-  async preparePlatformTaskSession(projectId: string) {
+  private platformTaskSessionId(projectId: string) {
     const key = createHash("sha256")
       .update(JSON.stringify(["platform-task-run", projectId]))
       .digest("hex")
       .slice(0, 24);
-    const id = `mw-${this.config.namespace.slice(0, 8)}-${key}`;
+    return `mw-${this.config.namespace.slice(0, 8)}-${key}`;
+  }
+  private adoptObservedPlatformSession(info: {
+    id: string;
+    projectId: string;
+    conversationId: string;
+    sharedDefault: boolean;
+    cursor?: number;
+  }): boolean {
+    const existing = this.state.sessions[info.id];
+    if (existing?.platform) {
+      if (
+        info.cursor &&
+        info.cursor > existing.cursor &&
+        existing.cursor === 0 &&
+        !this.state.deliveries.some((d) => d.sessionId === info.id && d.rootId)
+      ) {
+        existing.cursor = info.cursor;
+        return true;
+      }
+      return false;
+    }
+    const canonicalProjectId = info.sharedDefault
+      ? info.conversationId
+      : info.projectId;
+    this.state.sessions[info.id] = existing
+      ? {
+          ...existing,
+          projectId: canonicalProjectId,
+          conversationId: info.conversationId,
+          scope: "workspace",
+          sharedDefault: info.sharedDefault || existing.sharedDefault,
+          platform: true,
+          hasWork: existing.hasWork,
+        }
+      : {
+          id: info.id,
+          projectId: canonicalProjectId,
+          conversationId: info.conversationId,
+          artifactId: null,
+          scope: "workspace",
+          sharedDefault: info.sharedDefault,
+          platform: true,
+          cursor: info.cursor ?? 0,
+          events: [],
+          runtimePrincipalId: null,
+          turnControl: false,
+          schedules: false,
+          hasWork: false,
+        };
+    return true;
+  }
+  private async hydratePlatformSessions(
+    access: AccessContext,
+    projectIds?: readonly string[],
+  ): Promise<{ hydrated: string[]; completed: boolean }> {
+    const loadCandidates = this.platformSessionCandidates;
+    if (!loadCandidates) return { hydrated: [], completed: false };
+    let candidates: Array<{
+      projectId: string;
+      conversationId: string;
+      sharedDefault: boolean;
+    }>;
+    try {
+      candidates = await loadCandidates(access, projectIds);
+    } catch {
+      return { hydrated: [], completed: false };
+    }
+    const probeById = new Map<
+      string,
+      {
+        id: string;
+        projectId: string;
+        conversationId: string;
+        sharedDefault: boolean;
+        contextId: string;
+      }
+    >();
+    const projectScope = new Set<string>(projectIds ?? []);
+    for (const c of candidates) {
+      projectScope.add(c.projectId);
+      const id = this.objectSessionId(
+        c.projectId,
+        c.conversationId,
+        c.sharedDefault,
+      );
+      if (this.state.sessions[id]?.platform) continue;
+      probeById.set(id, {
+        id,
+        projectId: c.projectId,
+        conversationId: c.conversationId,
+        sharedDefault: c.sharedDefault,
+        contextId: this.contextId(
+          c.sharedDefault ? c.conversationId : c.projectId,
+        ),
+      });
+    }
+    for (const projectId of [...projectScope].slice(0, 50)) {
+      const id = this.platformTaskSessionId(projectId);
+      if (this.state.sessions[id]?.platform || probeById.has(id)) continue;
+      probeById.set(id, {
+        id,
+        projectId,
+        conversationId: projectId,
+        sharedDefault: false,
+        contextId: this.contextId(projectId),
+      });
+    }
+    const ids = [...probeById.keys()].slice(0, 100);
+    if (!ids.length) return { hydrated: [], completed: true };
+    const hydrated: string[] = [];
+    let completed = true;
+    const pageSchema = z.object({
+      sessions: z
+        .array(
+          z
+            .object({
+              id: z.string(),
+              context_id: z.string(),
+            })
+            .passthrough(),
+        )
+        .default([]),
+    });
+    for (let offset = 0; offset < ids.length; offset += 50) {
+      const batch = ids.slice(offset, offset + 50);
+      try {
+        const parsed = pageSchema.parse(
+          await this.request(
+            `/api/sessions?include_archived=true&limit=50&ids=${encodeURIComponent(JSON.stringify(batch))}`,
+            "GET",
+            undefined,
+            this.teamIdentity ? access : undefined,
+          ),
+        );
+        for (const found of parsed.sessions) {
+          const candidate = probeById.get(found.id);
+          if (!candidate || found.context_id !== candidate.contextId) continue;
+          if (this.adoptObservedPlatformSession(candidate))
+            hydrated.push(found.id);
+        }
+      } catch (error) {
+        // Older/mock Runtime instances may not implement batch ID lookup.
+        if (
+          !(
+            error instanceof UpstreamError &&
+            [404, 405, 501].includes(error.status)
+          )
+        )
+          completed = false;
+      }
+    }
+    if (hydrated.length > 0) this.save();
+    return { hydrated, completed };
+  }
+  /** Host-only execution Session for a Platform task's authorized project.
+   * It is separate from chat navigation, but uses the same Agent/Context and
+   * one stable identity for every task run in this project. */
+  async preparePlatformTaskSession(projectId: string) {
+    const id = this.platformTaskSessionId(projectId);
     const existing = this.state.sessions[id];
     if (
       existing &&
@@ -11194,7 +11598,125 @@ export class RuntimeBridge {
       // in Dashboard. Do not overwrite that authority with a Host default.
       delete binding.permissionInitializationRequired;
     }
+    await this.ensureCloudDefaultExecutionTarget(id, session);
     this.save();
+  }
+  /** Auto-bind Cloud Sandbox as the default execution target for unconfigured
+   * sessions in Personal Cloud Workspaces without overwriting user choices. */
+  private async ensureCloudDefaultExecutionTarget(
+    sessionId: string,
+    session: z.infer<typeof permissionSessionSchema>,
+    access?: AccessContext,
+  ): Promise<string | null | undefined> {
+    if (!this.host.allowCloudOwnerModelSettings || this.teamIdentity) {
+      return undefined;
+    }
+    if (
+      session.default_target_id != null ||
+      this.autoBoundDefaultTargets.has(sessionId)
+    ) {
+      return undefined;
+    }
+    try {
+      const targets = z
+        .object({
+          selected_target_id: z.string().nullable().optional(),
+          effective_target_id: z.string().nullable(),
+          ready: z.boolean(),
+          reason: z.string(),
+          targets: z.array(
+            z.object({
+              id: z.string(),
+              name: z.string(),
+              kind: z.string().optional(),
+              provider_node_id: z.string().nullable().optional(),
+              status: z.string().optional(),
+              workspace_root: z.string().nullable().optional(),
+            }),
+          ),
+        })
+        .parse(
+          await this.request(
+            `/api/sessions/${encodeURIComponent(sessionId)}/execution-targets`,
+            "GET",
+            undefined,
+            access,
+          ),
+        );
+      if (
+        targets.selected_target_id != null ||
+        targets.effective_target_id != null ||
+        targets.ready
+      ) {
+        this.autoBoundDefaultTargets.add(sessionId);
+        return targets.selected_target_id ?? targets.effective_target_id ?? null;
+      }
+      const userTargets = targets.targets.filter(
+        (target) => target.kind !== "in_process_local" && target.id !== "local",
+      );
+      if (
+        targets.reason !== "target_selection_required" ||
+        userTargets.length === 0
+      ) {
+        return undefined;
+      }
+      const pickPreferred = <T extends { status?: string }>(items: T[]) =>
+        items.find(
+          (item) => item.status === "online" || item.status === "ready",
+        ) ?? items[0];
+      let preferred = pickPreferred(
+        userTargets.filter((target) => target.name === "Cloud Sandbox"),
+      );
+      if (!preferred && userTargets.length === 1) {
+        preferred = userTargets[0];
+      }
+      if (!preferred) {
+        const edgeNodes = await this.request(
+          "/api/edge/nodes?limit=50",
+          "GET",
+          undefined,
+          access,
+        )
+          .then((data) =>
+            z
+              .object({
+                nodes: z.array(
+                  z.object({
+                    id: z.string(),
+                    name: z.string().nullable().optional(),
+                  }),
+                ),
+              })
+              .parse(data),
+          )
+          .catch(() => null);
+        const sandboxNodeIds = new Set(
+          (edgeNodes?.nodes ?? [])
+            .filter((node) => node.name === "Cloud Sandbox")
+            .map((node) => node.id),
+        );
+        if (sandboxNodeIds.size > 0) {
+          preferred = pickPreferred(
+            userTargets.filter(
+              (target) =>
+                target.provider_node_id != null &&
+                sandboxNodeIds.has(target.provider_node_id),
+            ),
+          );
+        }
+      }
+      if (!preferred) return undefined;
+      await this.request(
+        `/api/sessions/${encodeURIComponent(sessionId)}/policy`,
+        "PATCH",
+        { default_target_id: preferred.id },
+        access,
+      );
+      this.autoBoundDefaultTargets.add(sessionId);
+      return preferred.id;
+    } catch {
+      return undefined;
+    }
   }
   start() {
     if (this.started || this.stopped) return;
@@ -11776,6 +12298,18 @@ export class RuntimeBridge {
         this.state.commentDiscussions = false;
         this.loadedHarnesses = null;
         this.retainedHarnesses = null;
+      }
+      if (
+        !this.teamIdentity &&
+        !changedSessions &&
+        this.needsInitialSessionHydration &&
+        this.state.deliveries.length === 0 &&
+        this.platformSessionCandidates
+      ) {
+        const { hydrated, completed } =
+          await this.hydratePlatformSessions(localAccess);
+        if (completed) this.needsInitialSessionHydration = false;
+        for (const id of hydrated) activityHintSessions.add(id);
       }
       for (const delivery of this.activeDeliveries().filter(
         (item) => item.state === "queued" && item.platformHeld,

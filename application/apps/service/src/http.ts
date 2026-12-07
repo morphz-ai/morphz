@@ -7,7 +7,7 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { resolve, relative, isAbsolute, extname } from "node:path";
 import { z, ZodError } from "zod";
@@ -144,6 +144,14 @@ function platformArrayQuery(value: string | undefined): unknown {
   }
 }
 
+function credentialMatches(actual: string | undefined, expected: string): boolean {
+  if (!actual || !expected) return false;
+  const a = Buffer.from(actual, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.byteLength !== b.byteLength) return false;
+  return timingSafeEqual(a, b);
+}
+
 /** Web-only HTTP adapter. Business operations live in the shared package. */
 export function createAppServer(
   store: WorkspaceStore,
@@ -153,10 +161,24 @@ export function createAppServer(
     devOrigin?: string;
     publicOrigin?: string;
     agentTools?: AgentTools;
+    cloudProxyAuth?: {
+      token: string;
+      internalHosts?: string[];
+    };
   },
 ) {
   const application = new Application(store, options);
   const token = randomBytes(32).toString("hex");
+  const allowCloudOwnerSessionSettings = Boolean(
+    options.allowCloudOwnerModelSettings && options.cloudProxyAuth,
+  );
+  const cloudProxyCsrf = options.cloudProxyAuth
+    ? createHash("sha256")
+        .update(`${options.cloudProxyAuth.token}:csrf`)
+        .digest("hex")
+    : undefined;
+  if (options.cloudProxyAuth && options.identity)
+    throw new Error("云代理鉴权与团队成员身份不能同时启用。");
   if (options.publicOrigin) {
     const publicURL = new URL(options.publicOrigin);
     if (
@@ -164,7 +186,8 @@ export function createAppServer(
       publicURL.origin !== options.publicOrigin
     )
       throw new Error("公开 Web 地址必须是明确的 HTTPS origin。");
-    if (!options.identity) throw new Error("公开 Web 服务必须启用身份认证。");
+    if (!options.identity && !options.cloudProxyAuth)
+      throw new Error("公开 Web 服务必须启用身份认证。");
   }
   const origins = new Set([
     `http://127.0.0.1:${options.port}`,
@@ -172,7 +195,10 @@ export function createAppServer(
     ...(options.devOrigin ? [options.devOrigin] : []),
     ...(options.publicOrigin ? [options.publicOrigin] : []),
   ]);
-  const hosts = new Set([...origins].map((origin) => new URL(origin).host));
+  const hosts = new Set([
+    ...[...origins].map((origin) => new URL(origin).host),
+    ...(options.cloudProxyAuth?.internalHosts ?? []),
+  ]);
   const streams = new Set<() => void>();
   const server = createServer(async (req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -185,14 +211,34 @@ export function createAppServer(
         json(res, 403, { message: "不接受这个 Host。" });
         return;
       }
+      const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
+      const isCloudCrossSiteNavigation =
+        Boolean(options.cloudProxyAuth) &&
+        !url.pathname.startsWith("/api/") &&
+        (req.method === "GET" || req.method === "HEAD") &&
+        req.headers["sec-fetch-mode"] === "navigate";
       if (
         (req.headers.origin && !origins.has(req.headers.origin)) ||
-        req.headers["sec-fetch-site"] === "cross-site"
+        (req.headers["sec-fetch-site"] === "cross-site" &&
+          !isCloudCrossSiteNavigation)
       ) {
         json(res, 403, { message: "不接受跨站请求。" });
         return;
       }
-      const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
+      if (
+        options.cloudProxyAuth &&
+        !["/api/health", "/api/host-tools/call"].includes(url.pathname)
+      ) {
+        const provided = req.headers["x-morphz-cloud-proxy-token"];
+        const headerValue = Array.isArray(provided) ? provided[0] : provided;
+        if (!credentialMatches(headerValue, options.cloudProxyAuth.token)) {
+          json(res, 401, {
+            code: "authentication_required",
+            message: "请登录后继续操作。",
+          });
+          return;
+        }
+      }
       if (req.method === "POST" && url.pathname === "/api/identity/login") {
         if (
           !options.identity ||
@@ -220,7 +266,7 @@ export function createAppServer(
         req.headers.cookie,
       );
       const access = authentication?.access ?? localAccess,
-        requestToken = authentication?.csrf ?? token;
+        requestToken = cloudProxyCsrf ?? authentication?.csrf ?? token;
       if (
         options.identity &&
         !authentication &&
@@ -286,12 +332,38 @@ export function createAppServer(
       if (
         ["/api/model-settings/read", "/api/model-settings/update"].includes(
           url.pathname,
-        )
+        ) &&
+        !(options.allowCloudOwnerModelSettings && options.cloudProxyAuth)
       )
         throw new DomainError(
           "forbidden",
           "请在本机 Morphz 中管理模型；远端或多人工作空间请联系管理员。",
         );
+      if (
+        req.method === "GET" &&
+        url.pathname === "/api/model-settings/read" &&
+        options.allowCloudOwnerModelSettings &&
+        options.cloudProxyAuth
+      ) {
+        const controller = new AbortController();
+        const abort = () => {
+          if (!res.writableEnded) controller.abort();
+        };
+        req.on("aborted", abort);
+        res.on("close", abort);
+        try {
+          const result = await business.modelSettings(
+            undefined,
+            controller.signal,
+            false,
+          );
+          if (!controller.signal.aborted) json(res, 200, result);
+        } finally {
+          req.off("aborted", abort);
+          res.off("close", abort);
+        }
+        return;
+      }
       let cognitiveDocument;
       try {
         cognitiveDocument = parseCognitiveAppDocumentResourceURL(url);
@@ -1216,14 +1288,21 @@ export function createAppServer(
             projectId: query.value("projectId"),
             conversationId: query.value("conversationId"),
           });
-          // This transport is Web/remote, not the local Human settings host.
-          json(res, 200, {
-            ...result,
-            canUpdate: false,
-            readOnlyReason: result.canUpdate
-              ? "local_only"
-              : result.readOnlyReason,
-          });
+          // Remote/team web transports stay read-only; personal Cloud Workspaces
+          // owned by the signed-in user can adjust session policy in-place.
+          json(
+            res,
+            200,
+            allowCloudOwnerSessionSettings
+              ? result
+              : {
+                  ...result,
+                  canUpdate: false,
+                  readOnlyReason: result.canUpdate
+                    ? "local_only"
+                    : result.readOnlyReason,
+                },
+          );
           return;
         }
         if (url.pathname === "/api/session-evaluation") {
@@ -1232,24 +1311,37 @@ export function createAppServer(
             projectId: query.value("projectId"),
             conversationId: query.value("conversationId"),
           });
-          json(res, 200, {
-            ...result,
-            canUpdate: false,
-            readOnlyReason: result.canUpdate
-              ? "local_only"
-              : result.readOnlyReason,
-          });
+          json(
+            res,
+            200,
+            allowCloudOwnerSessionSettings
+              ? result
+              : {
+                  ...result,
+                  canUpdate: false,
+                  readOnlyReason: result.canUpdate
+                    ? "local_only"
+                    : result.readOnlyReason,
+                },
+          );
           return;
         }
         if (url.pathname === "/api/session-context-budget") {
           const query = platformQuery(url, ["projectId", "conversationId"]);
-          json(res, 200, {
-            ...(await business.readSessionContextBudget({
-              projectId: query.value("projectId"),
-              conversationId: query.value("conversationId"),
-            })),
-            canUpdate: false,
+          const result = await business.readSessionContextBudget({
+            projectId: query.value("projectId"),
+            conversationId: query.value("conversationId"),
           });
+          json(
+            res,
+            200,
+            allowCloudOwnerSessionSettings
+              ? result
+              : {
+                  ...result,
+                  canUpdate: false,
+                },
+          );
           return;
         }
         if (url.pathname === "/api/executions") {
@@ -1412,7 +1504,8 @@ export function createAppServer(
                 if (closed) return;
                 if (!res.headersSent) {
                   res.writeHead(200, {
-                    "Content-Type": "text/event-stream",
+                    "Content-Type": "text/event-stream; charset=utf-8",
+                    "Cache-Control": "no-cache, no-store, no-transform",
                     "X-Accel-Buffering": "no",
                     Connection: "keep-alive",
                   });
@@ -1476,7 +1569,8 @@ export function createAppServer(
             if (closed) return;
             if (!res.headersSent) {
               res.writeHead(200, {
-                "Content-Type": "text/event-stream",
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-cache, no-store, no-transform",
                 "X-Accel-Buffering": "no",
                 Connection: "keep-alive",
               });
@@ -1536,7 +1630,8 @@ export function createAppServer(
             if (closed) return;
             if (!res.headersSent) {
               res.writeHead(200, {
-                "Content-Type": "text/event-stream",
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-cache, no-store, no-transform",
                 "X-Accel-Buffering": "no",
                 Connection: "keep-alive",
               });
@@ -1595,7 +1690,8 @@ export function createAppServer(
             if (closed) return;
             if (!res.headersSent) {
               res.writeHead(200, {
-                "Content-Type": "text/event-stream",
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-cache, no-store, no-transform",
                 "X-Accel-Buffering": "no",
                 Connection: "keep-alive",
               });
@@ -1745,21 +1841,57 @@ export function createAppServer(
           /^\/api\/platform\/scripts\/editor\/(head|page|detail)$/.exec(
             url.pathname,
           );
-        if (url.pathname === "/api/session-permissions/update")
-          throw new DomainError(
-            "forbidden",
-            "审批方式只能由本机本人调整；团队与远端会话暂为只读。",
+        if (url.pathname === "/api/session-permissions/update") {
+          if (!allowCloudOwnerSessionSettings)
+            throw new DomainError(
+              "forbidden",
+              "审批方式只能由本机本人调整；团队与远端会话暂为只读。",
+            );
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          json(
+            res,
+            200,
+            await business.updateSessionPermissions(await jsonBody(req, 16 * 1024)),
           );
-        if (url.pathname === "/api/session-evaluation/update")
-          throw new DomainError(
-            "forbidden",
-            "会话模型只能由本机本人调整；团队与远端暂为只读。",
+          return;
+        }
+        if (url.pathname === "/api/session-evaluation/update") {
+          if (!allowCloudOwnerSessionSettings)
+            throw new DomainError(
+              "forbidden",
+              "会话模型只能由本机本人调整；团队与远端暂为只读。",
+            );
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          json(
+            res,
+            200,
+            await business.updateSessionEvaluation(await jsonBody(req, 16 * 1024)),
           );
-        if (url.pathname === "/api/session-context-budget/update")
-          throw new DomainError(
-            "forbidden",
-            "共享上下文容量只能在本机本人界面调整。",
+          return;
+        }
+        if (url.pathname === "/api/session-context-budget/update") {
+          if (!allowCloudOwnerSessionSettings)
+            throw new DomainError(
+              "forbidden",
+              "共享上下文容量只能在本机本人界面调整。",
+            );
+          if (req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          json(
+            res,
+            200,
+            await business.updateSessionContextBudget(await jsonBody(req, 16 * 1024)),
           );
+          return;
+        }
         if (scriptEditor) {
           if (req.headers["content-type"] !== "application/json") {
             json(res, 415, { message: "需要 JSON 请求。" });
@@ -2180,6 +2312,38 @@ export function createAppServer(
           return;
         }
         if (
+          ["/api/model-settings/read", "/api/model-settings/update"].includes(
+            url.pathname,
+          ) &&
+          options.allowCloudOwnerModelSettings &&
+          options.cloudProxyAuth
+        ) {
+          const isWrite = url.pathname === "/api/model-settings/update";
+          if (isWrite && req.headers["content-type"] !== "application/json") {
+            json(res, 415, { message: "需要 JSON 请求。" });
+            return;
+          }
+          const controller = new AbortController();
+          const abort = () => {
+            if (!res.writableEnded) controller.abort();
+          };
+          req.on("aborted", abort);
+          res.on("close", abort);
+          try {
+            const payload = isWrite ? await jsonBody(req, 64 * 1024) : undefined;
+            const result = await business.modelSettings(
+              payload,
+              controller.signal,
+              isWrite,
+            );
+            if (!controller.signal.aborted) json(res, 200, result);
+          } finally {
+            req.off("aborted", abort);
+            res.off("close", abort);
+          }
+          return;
+        }
+        if (
           ["/api/connection/check", "/api/connection/configure"].includes(
             url.pathname,
           )
@@ -2204,7 +2368,10 @@ export function createAppServer(
                 configurable: false,
                 endpoint: undefined,
                 version: undefined,
-                modelSettingsAvailable: undefined,
+                modelSettingsAvailable:
+                  options.allowCloudOwnerModelSettings && options.cloudProxyAuth
+                    ? true
+                    : undefined,
               });
           } finally {
             req.off("aborted", abort);
@@ -2465,9 +2632,16 @@ export function createAppServer(
         const info = await stat(target);
         if (!info.isFile()) throw new Error("not a file");
         const file = await readFile(target);
+        const immutableAsset =
+          url.pathname.startsWith("/assets/") ||
+          url.pathname.startsWith("/pdfjs/") ||
+          url.pathname.startsWith("/ocr-runtime/");
         res.writeHead(200, {
           "Content-Type":
             resourceMime[extname(target)] ?? "application/octet-stream",
+          ...(immutableAsset
+            ? { "Cache-Control": "public, max-age=31536000, immutable" }
+            : {}),
         });
         res.end(req.method === "HEAD" ? undefined : file);
       } catch {

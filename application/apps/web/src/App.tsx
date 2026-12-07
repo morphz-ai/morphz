@@ -136,7 +136,6 @@ import { type ComposerOption } from "./ComposerOptions.js";
 import { ExchangePanel, ExchangeControls } from "./ExchangePanel.js";
 import { BrandMark } from "./BrandMark.js";
 import { NavigationIcon } from "./NavigationIcon.js";
-import { ProductBridge } from "./ProductBridge.js";
 import { ObjectCollection } from "./ObjectCollection.js";
 import { ProjectDirectory } from "./WorkspaceViews.js";
 import { TaskList } from "./TaskList.js";
@@ -331,14 +330,27 @@ function WorkspaceConnection({
   client: ReturnType<typeof useWorkspace>;
 }) {
   return (
-    <main className="connection-screen">
-      <BrandMark />
-      <h1>Morphz</h1>
-      <p>{client.error || "正在打开工作空间…"}</p>
-      <Button variant="secondary" onClick={() => void client.refresh()}>
-        重试
-      </Button>
-    </main>
+    <div className="connection-shell">
+      <main className="connection-screen">
+        <BrandMark />
+        <h1>Morphz</h1>
+        <p className="connection-status">
+          {!client.error && (
+            <LoaderCircle
+              className="connection-spinner"
+              size={16}
+              aria-hidden="true"
+            />
+          )}
+          <span>{client.error || "正在打开工作空间…"}</span>
+        </p>
+        {client.error && (
+          <Button variant="secondary" onClick={() => void client.refresh()}>
+            重试
+          </Button>
+        )}
+      </main>
+    </div>
   );
 }
 function WorkspaceNavigationHost({
@@ -3046,12 +3058,6 @@ function WorkspaceApp({
           </div>
         </div>
         <div className="sidebar-bottom">
-          {!window.morphzDesktop && (
-            <ProductBridge
-              productHomeUrl={import.meta.env.VITE_MORPHZ_PRODUCT_HUB_URL}
-              officialUrl={import.meta.env.VITE_MORPHZ_OFFICIAL_PERSONA_URL}
-            />
-          )}
           <ProfileMenu
             {...profileMenu}
             placement={leftSidebar.compact ? "right" : "vertical"}

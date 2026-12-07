@@ -1179,6 +1179,14 @@
     color: var(--studio-ink);
   }
 
+  .connection-shell {
+    min-height: 100dvh;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    background: var(--studio-shell);
+  }
+
   .connection-screen {
     max-width: 440px;
     margin: 16vh auto;
@@ -1190,6 +1198,29 @@
     background: var(--studio-canvas);
     color: var(--studio-ink);
     box-shadow: var(--studio-elevation-floating);
+  }
+
+  .connection-shell .connection-screen {
+    width: min(440px, 100%);
+    margin: 0;
+  }
+
+  .connection-status {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+  }
+
+  .connection-spinner {
+    flex: none;
+    animation: connection-spin 0.9s linear infinite;
+  }
+
+  @keyframes connection-spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
 
   .connection-screen > svg {

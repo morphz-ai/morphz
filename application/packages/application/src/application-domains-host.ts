@@ -1041,58 +1041,62 @@ export async function openApplicationDomainsHost(
                 return "unavailable";
               }
             };
-            const originals = await Promise.all(
-              before.contentRefs.map(async (ref) => [
-                ref.appId,
-                ref.objectId,
-                ref.appId === "morphz.objects"
-                  ? await readable(() =>
-                      contentObjects.workspaceChangeVersion({
-                        credential: actor.credential,
-                        objectId: ref.objectId,
-                      }),
-                    )
-                  : ref.appId === "morphz.script-studio"
+            const [originals, bookmarks, profile] = await Promise.all([
+              Promise.all(
+                before.contentRefs.map(async (ref) => [
+                  ref.appId,
+                  ref.objectId,
+                  ref.appId === "morphz.objects"
                     ? await readable(() =>
-                        contentStudio.readProductionHead({
+                        contentObjects.workspaceChangeVersion({
                           credential: actor.credential,
-                          productionId: ref.objectId,
+                          objectId: ref.objectId,
                         }),
                       )
-                    : ref.appId === "morphz.reader"
+                    : ref.appId === "morphz.script-studio"
                       ? await readable(() =>
-                          contentReader.readBookHead({
+                          contentStudio.readProductionHead({
                             credential: actor.credential,
-                            bookId: ref.objectId,
+                            productionId: ref.objectId,
                           }),
                         )
-                      : null,
-                await readable(() =>
-                  contentReader.workspaceChangeVersion({
-                    credential: actor.credential,
-                    ...ref,
-                  }),
-                ),
-              ]),
-            );
-            const bookmarks = await readable(() =>
-              contentBrowser.workspaceChangeVersion(actor),
-            );
-            const profile = await readable(async () => {
-              const snapshot = await profiles.read(actor, assertActive);
-              return [
-                snapshot.human.revision,
-                snapshot.human.available,
-                snapshot.agent.id,
-                snapshot.agent.revision,
-                snapshot.agent.available,
-              ];
-            });
+                      : ref.appId === "morphz.reader"
+                        ? await readable(() =>
+                            contentReader.readBookHead({
+                              credential: actor.credential,
+                              bookId: ref.objectId,
+                            }),
+                          )
+                        : null,
+                  await readable(() =>
+                    contentReader.workspaceChangeVersion({
+                      credential: actor.credential,
+                      ...ref,
+                    }),
+                  ),
+                ]),
+              ),
+              readable(() => contentBrowser.workspaceChangeVersion(actor)),
+              readable(async () => {
+                const snapshot = await profiles.read(actor, assertActive);
+                return [
+                  snapshot.human.revision,
+                  snapshot.human.available,
+                  snapshot.agent.id,
+                  snapshot.agent.revision,
+                  snapshot.agent.available,
+                ];
+              }),
+            ]);
             assertActive();
             // A grant removed during an app read never re-publishes its old proof.
             // Frames contain only invalidation, so a changed grant clears Client
             // protected projections before any independent re-read.
-            const after = await platform.workspaceChangeVersion(actor);
+            // Single-owner personal workspaces cannot experience concurrent team
+            // revocation during this read, so avoid a duplicate remote roundtrip.
+            const after = identity
+              ? await platform.workspaceChangeVersion(actor)
+              : before;
             assertActive();
             return {
               version: createHash("sha256")
@@ -1108,6 +1112,16 @@ export async function openApplicationDomainsHost(
               accessVersion: after.accessVersion,
               projectIds: after.projectIds,
             };
+          });
+        },
+        async readAccessVersion(
+          access: AccessContext,
+          assertActive: () => void,
+        ) {
+          return human.withSession(access, assertActive, async (actor) => {
+            const current = await platform.workspaceChangeVersion(actor);
+            assertActive();
+            return current.accessVersion;
           });
         },
       },
@@ -1378,6 +1392,17 @@ export async function openApplicationDomainsHost(
             (actor) => platform.authorizeConversationRead(actor, scope),
           ),
         );
+        runtime.bindPlatformSessionCandidates?.((access, projectIds) =>
+          human.withSession(
+            access,
+            () => {},
+            (actor) =>
+              platform.listRuntimeSessionCandidates(actor, {
+                projectIds,
+                limit: 40,
+              }),
+          ),
+        );
         const authority = agentFor(runtime);
         runtime.bindPlatformAgentScope((route, allowDelegatedReader) =>
           authority.withInvocation(
@@ -1505,6 +1530,7 @@ export async function openApplicationDomainsHost(
           work.bindRetirementRuntime(undefined);
           activeAgent.runtime.bindPlatformInputAuthority(undefined);
           activeAgent.runtime.bindPlatformReadAuthority(undefined);
+          activeAgent.runtime.bindPlatformSessionCandidates?.(undefined);
           activeAgent.runtime.bindPlatformAgentScope(undefined);
           activeAgent.runtime.bindMessageAttachments(undefined);
           activeAgent = undefined;

@@ -134,7 +134,7 @@ export class ConversationFeed {
       } catch {
         this.close();
       }
-    }, 50);
+    }, 20);
   }
   async sync() {
     if (this.disposed) return;
@@ -234,7 +234,7 @@ export class ConversationFeed {
           url.searchParams.set(key, value);
         const ws = new WebSocket(url, {
           headers: this.options.headers(),
-          handshakeTimeout: 1500,
+          handshakeTimeout: 5000,
           maxPayload: 4 * 1024 * 1024,
         });
         c.socket = ws;
@@ -264,7 +264,7 @@ export class ConversationFeed {
           this.scheduleRetry();
         });
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 1600);
+          const timer = setTimeout(resolve, 5100);
           const done = () => {
             clearTimeout(timer);
             resolve();
@@ -340,7 +340,7 @@ export class ConversationFeed {
       url.searchParams.set("after", cursor);
       for (const [key, value] of Object.entries(this.options.readScope ?? {}))
         url.searchParams.set(key, value);
-      timer = setTimeout(() => controller.abort(), 1500);
+      timer = setTimeout(() => controller.abort(), 5000);
       const response = await fetch(url, {
         headers: this.options.headers(),
         signal: controller.signal,

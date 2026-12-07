@@ -13,6 +13,7 @@ import {
   postgresChangeSource,
   postgresCommitChannel,
   publishSqliteCommit,
+  setPostgresListenClientFactoryForTest,
   sqliteChangeSource,
   type SqlChangeHint,
 } from "../packages/storage/src/commit-notifications.js";
@@ -728,3 +729,47 @@ test(
     }
   },
 );
+
+test("Postgres COMMIT 后进程内 publishSqlCommit 立即异步通知同进程订阅者，不依赖远端 pg_notify", async () => {
+  setPostgresListenClientFactoryForTest(() => ({
+    on() {
+      return this;
+    },
+    async connect() {},
+    async query() {
+      return { rows: [] };
+    },
+    async end() {},
+  }));
+  const source = postgresChangeSource(
+    { connectionString: "postgres://localhost:5432/test_inproc_commit" },
+    "u_test_commit_schema",
+  );
+  const hints: SqlChangeHint[] = [];
+  const subscription = observeSqlChanges(source, (hint) => {
+    hints.push(hint);
+  });
+  try {
+    await subscription.ready;
+    await until(() => hints.some((hint) => hint.reason === "resync"));
+    hints.length = 0;
+    const client = {
+      async query(sql: string) {
+        if (sql.startsWith("INSERT")) return { command: "INSERT", rowCount: 1, rows: [] };
+        return { command: "SELECT", rowCount: 0, rows: [] };
+      },
+    } as unknown as import("pg").PoolClient;
+    const q = postgresQuery(client);
+    await q.change("INSERT INTO demo VALUES (?)", ["v1"]);
+    assert.equal(hasSqlChanges(q), true);
+    publishSqlCommit(q, source);
+    await until(() => hints.length === 1 && hints[0]?.reason === "commit");
+    // Second publish on the same query is idempotent / no duplicate hint.
+    publishSqlCommit(q, source);
+    await pause(20);
+    assert.equal(hints.length, 1);
+  } finally {
+    await subscription.close();
+    setPostgresListenClientFactoryForTest(undefined);
+  }
+});

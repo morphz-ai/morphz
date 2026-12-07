@@ -289,7 +289,7 @@ function render(
 
 test("真实消息投影保留等待/发送/断线/停止确认；Logo不把取消当处理", () => {
   for (const [state, label] of [
-    ["queued", "排队等待…"],
+    ["queued", "等待回复…"],
     ["sending", "正在发送…"],
     ["running", "等待回复…"],
   ] as const) {

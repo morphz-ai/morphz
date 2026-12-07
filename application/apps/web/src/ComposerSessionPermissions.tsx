@@ -204,7 +204,7 @@ export function ComposerSessionPermissions({
       !snapshot?.canUpdate ||
       !snapshot.permissionMode ||
       !snapshot.fingerprint ||
-      current?.loading ||
+      (current?.loading && !snapshot) ||
       current?.error
     )
       return;
@@ -281,14 +281,15 @@ export function ComposerSessionPermissions({
     continuation ||
     !snapshot?.canUpdate ||
     !snapshot.permissionMode ||
-    current?.loading ||
+    (current?.loading && !snapshot) ||
     current?.saving ||
     !!current?.error;
-  const transientNote = current?.loading
-    ? "正在读取审批方式…"
-    : current?.saving
-      ? "正在确认审批方式…"
-      : "";
+  const transientNote =
+    current?.loading && !snapshot
+      ? "正在读取审批方式…"
+      : current?.saving
+        ? "正在确认审批方式…"
+        : "";
   const staticNote =
     !scope || snapshot?.readOnlyReason === "not_started"
       ? "首次发送后可调整"
