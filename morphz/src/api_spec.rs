@@ -2129,9 +2129,21 @@ mod tests {
     #[test]
     fn openapi_success_status_codes_match_handler_implementations() {
         let web_prod = WEB_SOURCE
-            .split("\n#[cfg(test)]\nmod tests")
+            .split("\n#[cfg(test)]\nmod tests {")
             .next()
             .unwrap_or(WEB_SOURCE);
+        let web_sources = [
+            web_prod,
+            include_str!("web/admin.rs"),
+            include_str!("web/auth.rs"),
+            include_str!("web/coordination.rs"),
+            include_str!("web/edge.rs"),
+            include_str!("web/objectives.rs"),
+            include_str!("web/providers.rs"),
+            include_str!("web/recall.rs"),
+            include_str!("web/sessions.rs"),
+            include_str!("web/ws.rs"),
+        ];
         let io_src = include_str!("web_session_io.rs");
         let lanes_src = include_str!("web_session_lanes.rs");
         let traj_src = include_str!("web_trajectories.rs");
@@ -2183,18 +2195,20 @@ mod tests {
             if route.handler == "inline_health_probe" {
                 continue;
             }
-            let (src, fn_name) = if let Some((module, name)) = route.handler.rsplit_once("::") {
+            let body = if let Some((module, name)) = route.handler.rsplit_once("::") {
                 let s = match module {
                     "session_io_http" => io_src,
                     "session_lanes_http" => lanes_src,
                     "trajectories_http" => traj_src,
                     other => panic!("unexpected handler module `{other}` on {}", route.path),
                 };
-                (s, name)
+                extract_rust_fn_body(s, name)
             } else {
-                (web_prod, route.handler.as_str())
-            };
-            let body = extract_rust_fn_body(src, fn_name).unwrap_or_else(|| {
+                web_sources
+                    .iter()
+                    .find_map(|src| extract_rust_fn_body(src, route.handler.as_str()))
+            }
+            .unwrap_or_else(|| {
                 panic!(
                     "failed to extract body for handler `{}` ({} {})",
                     route.handler, route.method, route.path

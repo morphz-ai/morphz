@@ -979,7 +979,10 @@ impl Client for BuiltinToolRoutingClient {
                 })
                 .unwrap_or_else(|| panic!("missing tool receipt for {call_id}"));
             serde_json::from_str::<Value>(&message.content).unwrap_or_else(|error| {
-                panic!("tool receipt for {call_id} was not valid JSON ({error}): {}", message.content)
+                panic!(
+                    "tool receipt for {call_id} was not valid JSON ({error}): {}",
+                    message.content
+                )
             })
         };
 
@@ -1106,9 +1109,15 @@ async fn edge_session_routes_list_skills_by_target_and_keeps_recall_inline() {
     let edge1_skills = root.join("edge1-skills");
     let edge2_workspace = root.join("edge2");
     let edge2_skills = root.join("edge2-skills");
-    tokio::fs::create_dir_all(&cloud_empty_skills).await.unwrap();
-    tokio::fs::create_dir_all(edge1_skills.join("pdf")).await.unwrap();
-    tokio::fs::create_dir_all(edge2_skills.join("ocr")).await.unwrap();
+    tokio::fs::create_dir_all(&cloud_empty_skills)
+        .await
+        .unwrap();
+    tokio::fs::create_dir_all(edge1_skills.join("pdf"))
+        .await
+        .unwrap();
+    tokio::fs::create_dir_all(edge2_skills.join("ocr"))
+        .await
+        .unwrap();
     tokio::fs::create_dir_all(&edge1_workspace).await.unwrap();
     tokio::fs::create_dir_all(&edge2_workspace).await.unwrap();
     tokio::fs::write(
@@ -1141,7 +1150,10 @@ async fn edge_session_routes_list_skills_by_target_and_keeps_recall_inline() {
     config.background_task.artifact_dir = root.join("relay").to_string_lossy().into_owned();
 
     let runtime = MorphzRuntime::builder(config, client)
-        .store("builtin-routing-e2e", Arc::clone(&store) as Arc<dyn RuntimeStore>)
+        .store(
+            "builtin-routing-e2e",
+            Arc::clone(&store) as Arc<dyn RuntimeStore>,
+        )
         .secret_store(Arc::new(
             SecretStore::new(
                 root.join("central-secrets.json"),
@@ -1179,13 +1191,34 @@ async fn edge_session_routes_list_skills_by_target_and_keeps_recall_inline() {
     });
     let router = Router::new()
         .route("/api/edge/pair", post(handle_pair_execution_node))
-        .route("/api/edge/nodes/:node_id/challenge", post(handle_create_execution_node_challenge))
-        .route("/api/edge/nodes/:node_id/connect", post(handle_connect_execution_node))
-        .route("/api/edge/nodes/:node_id/heartbeat", post(handle_heartbeat_execution_node))
-        .route("/api/edge/nodes/:node_id/jobs/claim", post(handle_claim_edge_command))
-        .route("/api/edge/nodes/:node_id/jobs/:job_id/heartbeat", post(handle_heartbeat_edge_command))
-        .route("/api/edge/nodes/:node_id/jobs/:job_id/output", post(handle_append_edge_command_output))
-        .route("/api/edge/nodes/:node_id/jobs/:job_id/finish", post(handle_finish_edge_command))
+        .route(
+            "/api/edge/nodes/:node_id/challenge",
+            post(handle_create_execution_node_challenge),
+        )
+        .route(
+            "/api/edge/nodes/:node_id/connect",
+            post(handle_connect_execution_node),
+        )
+        .route(
+            "/api/edge/nodes/:node_id/heartbeat",
+            post(handle_heartbeat_execution_node),
+        )
+        .route(
+            "/api/edge/nodes/:node_id/jobs/claim",
+            post(handle_claim_edge_command),
+        )
+        .route(
+            "/api/edge/nodes/:node_id/jobs/:job_id/heartbeat",
+            post(handle_heartbeat_edge_command),
+        )
+        .route(
+            "/api/edge/nodes/:node_id/jobs/:job_id/output",
+            post(handle_append_edge_command_output),
+        )
+        .route(
+            "/api/edge/nodes/:node_id/jobs/:job_id/finish",
+            post(handle_finish_edge_command),
+        )
         .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -1404,7 +1437,9 @@ async fn edge_session_routes_list_skills_by_target_and_keeps_recall_inline() {
         .find(|call| call.get("id").and_then(Value::as_str) == Some("call-list-default-edge"))
         .expect("runtime/tool_calls_selected must include call-list-default-edge");
     assert_eq!(
-        default_edge_selected.get("target_id").and_then(Value::as_str),
+        default_edge_selected
+            .get("target_id")
+            .and_then(Value::as_str),
         Some("edge-skill-1"),
         "running preview for implicit physical tool call must project resolved thread target"
     );

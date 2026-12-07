@@ -11,6 +11,7 @@ binmode STDOUT, ':encoding(UTF-8)';
 my $repo_root = File::Spec->rel2abs(File::Spec->catdir($Bin, '..'));
 my @relative_paths = (
     glob(File::Spec->catfile($repo_root, 'yao', 'src', '*.rs')),
+    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'web', '*.rs')),
     map { File::Spec->catfile($repo_root, 'morphz', 'src', $_) } (
         'approval.rs',
         'approval_authority.rs',
