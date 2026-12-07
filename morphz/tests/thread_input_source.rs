@@ -1552,7 +1552,8 @@ async fn assert_execution_records(
         )
         .await
         .unwrap();
-    assert!(!physical.has_more);
+    assert!(physical.has_more);
+    assert!(physical.next_cursor.is_some());
     assert_eq!(physical.items.len(), 3);
     assert!(physical
         .items

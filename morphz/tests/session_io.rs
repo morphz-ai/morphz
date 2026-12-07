@@ -1145,16 +1145,16 @@ async fn http_acceptance_history_cursor_and_stream_are_authenticated_and_lossles
         session.id(),
         receipt["event_id"].as_str().unwrap()
     );
-    assert_eq!(
-        client
-            .get(&page_url)
-            .query(&[("token", "io-fixture-token")])
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        401
-    );
+    assert_eq!(client.get(&page_url).send().await.unwrap().status(), 401);
+    let query_token_response = client
+        .get(&page_url)
+        .query(&[("token", "io-fixture-token")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(query_token_response.status(), 400);
+    let query_token_body: serde_json::Value = query_token_response.json().await.unwrap();
+    assert_eq!(query_token_body["code"], "url_token_forbidden");
     let page = client
         .get(&page_url)
         .bearer_auth("io-fixture-token")
@@ -1206,15 +1206,18 @@ async fn http_acceptance_history_cursor_and_stream_are_authenticated_and_lossles
         session.id()
     );
     assert_eq!(
-        client
-            .get(&download_url)
-            .query(&[("token", "io-fixture-token")])
-            .send()
-            .await
-            .unwrap()
-            .status(),
+        client.get(&download_url).send().await.unwrap().status(),
         401
     );
+    let download_query_token = client
+        .get(&download_url)
+        .query(&[("token", "io-fixture-token")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download_query_token.status(), 400);
+    let download_query_body: serde_json::Value = download_query_token.json().await.unwrap();
+    assert_eq!(download_query_body["code"], "url_token_forbidden");
     let download = client
         .get(&download_url)
         .bearer_auth("io-fixture-token")

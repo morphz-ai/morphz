@@ -156,10 +156,10 @@ async fn assert_later_request_receipts(
     assert_eq!(
         jobs.len(),
         2,
-        "only the two requested readonly Recall Jobs are physical"
+        "only the two requested readonly Read Jobs are physical"
     );
     for job in &jobs {
-        assert_eq!(job.tool_name, "recall");
+        assert_eq!(job.tool_name, "read");
         assert_eq!(job.status, ExecutionJobStatus::Succeeded);
         assert!(job.result_event_id.is_some());
         assert!(
@@ -182,8 +182,8 @@ async fn assert_later_request_receipts(
             .is_some_and(|value| value.is_boolean()));
         assert_eq!(
             business_request,
-            json!({"query":"GROUP_WAIT_PARENT","limit":128}),
-            "only exact original Recall arguments may remain after Runtime routing"
+            json!({"path":"group-wait-task.txt"}),
+            "only exact original Read arguments may remain after Runtime routing"
         );
     }
 
@@ -502,8 +502,8 @@ impl Client for GroupWaitClient {
         let owner = role == "parent" || role == "A";
         let (name, arguments) = if owner && self.read_before_spawn && count == 1 {
             (
-                "recall",
-                json!({"query":"GROUP_WAIT_PARENT","limit":128,"_morphz":{
+                "read",
+                json!({"path":"group-wait-task.txt","_morphz":{
                     "execution":{"title":format!("Group {role}"),
                         "progress":"Read the persisted synthetic task before dispatch",
                         "result":"This work result is a candidate, not a completed execution"},
@@ -580,6 +580,11 @@ async fn run_group_wait(read_before_spawn: bool) {
         .with_test_writer()
         .try_init();
     let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("group-wait-task.txt"),
+        "GROUP_WAIT_PARENT",
+    )
+    .unwrap();
     let store = Arc::new(
         SqliteStore::new(directory.path().join("group-wait.sqlite").to_str().unwrap())
             .await
@@ -603,10 +608,10 @@ async fn run_group_wait(read_before_spawn: bool) {
         )
         .tool_policy(RuntimeToolPolicy {
             // The original waiting-only regression needs only logical Context
-            // tools. The receipt chain also executes the real, physical Recall
-            // tool, which normal Runtime registration intentionally omits in
-            // context-only mode. Do not pretend that a missing tool is a
-            // receipt failure or change the original regression's tool policy.
+            // tools. The receipt chain also executes a real, readonly physical
+            // tool (`read`), which normal Runtime registration intentionally
+            // omits in context-only mode. Do not pretend that a missing tool
+            // is a receipt failure or change the original regression's policy.
             context_only: !read_before_spawn,
             coding_eval: false,
         })
