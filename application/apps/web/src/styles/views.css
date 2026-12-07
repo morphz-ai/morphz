@@ -174,41 +174,41 @@ h3 {
   font-weight: 500;
 }
 .product-bridge {
-  margin-bottom: 10px;
-  padding: 11px 12px;
+  margin-bottom: 4px;
+  padding: 8px 10px;
   display: grid;
-  gap: 8px;
+  gap: 4px;
   border: 1px solid var(--studio-border);
-  border-radius: var(--radius-card);
-  background: color-mix(in oklab, var(--studio-canvas) 62%, var(--studio-shell));
-  line-height: 1.45;
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--studio-canvas) 48%, var(--studio-shell));
+  line-height: 1.4;
 }
 .product-bridge > span {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   color: var(--ink);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 11.5px;
+  font-weight: 600;
 }
 .product-bridge .brand-mark {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 .product-bridge > a {
   display: flex;
   justify-content: space-between;
   color: var(--accent);
-  font-size: 12px;
-  font-weight: 620;
+  font-size: 11px;
+  font-weight: 600;
 }
 .product-bridge > a:hover {
   text-decoration: underline;
 }
 .product-bridge > small {
   color: var(--muted);
-  font-size: 10px;
-  line-height: 1.55;
+  font-size: 11px;
+  line-height: 1.4;
 }
 .presence-dot {
   width: 5px;
@@ -373,15 +373,31 @@ h3 {
   align-items: center;
   gap: 3px;
 }
+.filter-tabs {
+  padding: 3px;
+  gap: 2px;
+  border-radius: 10px;
+  background: var(--studio-surface-subtle);
+  border: 1px solid var(--studio-hairline);
+}
 .filter-tabs button {
   color: var(--muted);
-  padding: 6px 10px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
   white-space: nowrap;
+  transition:
+    background-color var(--motion-feedback) ease,
+    color var(--motion-feedback) ease;
+}
+.filter-tabs button:hover:not([aria-pressed="true"]) {
+  color: var(--studio-ink);
 }
 .filter-tabs button[aria-pressed="true"] {
-  background: var(--soft);
-  color: var(--ink);
+  background: var(--studio-canvas);
+  color: var(--studio-ink);
   font-weight: 550;
+  box-shadow: var(--studio-elevation-small);
 }
 .filter-tabs small {
   font-size: 10px;
@@ -395,11 +411,17 @@ h3 {
   align-items: center;
   gap: 7px;
   min-width: 0;
-  width: 165px;
-  padding: 5px 9px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
+  width: 185px;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid var(--studio-control-border);
+  border-radius: var(--radius-control);
+  background: var(--studio-control-fill);
   color: var(--muted);
+  transition: border-color var(--motion-feedback) ease;
+}
+.search-field:hover {
+  border-color: var(--studio-border-strong);
 }
 .search-field svg {
   width: 13px;
@@ -410,7 +432,7 @@ h3 {
   padding: 0;
   border: none;
   width: 100%;
-  font-size: 11px;
+  font-size: 12.5px;
   outline: none;
 }
 .search-field:focus-within {
@@ -421,15 +443,16 @@ h3 {
   padding: 0;
 }
 .layout-switch {
-  border-left: 1px solid var(--line);
-  padding-left: 7px;
+  border-left: 1px solid var(--studio-hairline);
+  padding-left: 8px;
 }
 .layout-switch button {
   padding: 6px;
+  border-radius: 7px;
   color: var(--muted);
 }
 .layout-switch button[aria-pressed="true"] {
-  background: var(--soft);
+  background: var(--studio-surface-subtle);
   color: var(--ink);
 }
 .layout-switch svg {
@@ -440,8 +463,8 @@ h3 {
   display: flex;
   justify-content: space-between;
   color: var(--muted);
-  font-size: 10px;
-  padding: 17px 0 12px;
+  font-size: 11.5px;
+  padding: 10px 0 8px;
 }
 .empty-state {
   display: flex;
@@ -660,7 +683,7 @@ h3 {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 34px 0 18px;
+  margin: 18px 0 14px;
   color: var(--muted);
   font-size: 12px;
 }
@@ -668,7 +691,7 @@ h3 {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 22px;
+  margin-bottom: 12px;
   color: var(--muted);
 }
 .project-folder {
@@ -687,7 +710,7 @@ h3 {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 25px;
+  margin-top: 10px;
   font-size: 11px;
   color: var(--muted);
 }
@@ -1098,11 +1121,11 @@ h3 {
   display: flex;
   align-items: start;
   gap: 8px;
-  background: var(--soft);
-  border-left: 2px solid var(--accent);
+  background: var(--studio-accent-soft);
+  border: 1px solid color-mix(in oklab, var(--accent) 24%, var(--line));
   margin: 10px 0;
-  padding: 8px 11px;
-  border-radius: 0 6px 6px 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
 }
 .selection-quote blockquote {
   font-size: 11px;
@@ -1697,9 +1720,10 @@ h3 {
   display: flex;
   align-items: center;
   gap: 6px;
-  border: 1px solid var(--line);
-  padding: 8px;
-  border-radius: 10px 10px 0 0;
+  border: 1px solid var(--studio-border);
+  background: transparent;
+  padding: 8px 10px;
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
 }
 .browser-toolbar button {
   display: inline-flex;
@@ -2548,9 +2572,11 @@ h3 {
   }
 .app.sidebar-compact .browser-sidebar-toggle {
     left: calc(var(--sidebar-width) + 12px);
+    top: 18px;
   }
 .app.sidebar-compact[data-desktop="mac"] .browser-sidebar-toggle {
     left: 100px;
+    top: 18px;
   }
 .app.sidebar-compact.application-browser-workspace .browser-toolbar {
     margin-left: 44px;
@@ -2761,8 +2787,8 @@ body:has(dialog[open]) .cognitive-application-frame {
 .sidebar-project-heading {
   display: flex;
   align-items: center;
-  min-height: 36px;
-  border-radius: var(--ui-radius-control);
+  min-height: 32px;
+  border-radius: var(--radius-control);
   padding-right: 4px;
 }
 .sidebar-project-heading[data-active="true"],
@@ -2778,8 +2804,8 @@ body:has(dialog[open]) .cognitive-application-frame {
   align-items: center;
   flex: 1;
   min-width: 0;
-  min-height: 36px;
-  padding: 6px 10px;
+  min-height: 32px;
+  padding: 5px 10px;
   gap: 8px;
   color: var(--muted);
   font-size: 13px;
@@ -2970,8 +2996,11 @@ body:has(dialog[open]) .cognitive-application-frame {
   border: 0;
   padding: 10px 14px;
   background: var(--human-message-fill);
-  border-radius: 14px 14px 4px 14px;
+  border-radius: 16px 16px 6px 16px;
   box-shadow: none;
+}
+.conversation .human-message:not([data-execution-record]) {
+  border: 1px solid var(--human-message-border);
 }
 .conversation .human-message:first-child {
   border-top: 0;
@@ -4058,10 +4087,12 @@ body:has(dialog[open]) .cognitive-application-frame {
   min-height: 44px;
   width: 100%;
   padding: 6px 8px;
+  border-radius: 10px;
   background: none;
   border: 0;
   color: var(--ink);
   text-align: left;
+  transition: background-color var(--motion-feedback) ease;
 }
 .profile-identity {
   display: grid;
@@ -5361,9 +5392,23 @@ summary:focus-visible {
   flex-direction: column;
   align-items: stretch;
   justify-content: flex-start;
-  padding: 14px;
+  padding: 14px 16px;
   text-align: left;
-  border-radius: 9px;
+  border-radius: var(--radius-card);
+  background: var(--studio-surface);
+  border: 1px solid var(--studio-border);
+  box-shadow: var(--studio-elevation-card), var(--studio-top-highlight);
+  transition:
+    background-color var(--motion-surface) var(--motion-ease),
+    border-color var(--motion-surface) var(--motion-ease),
+    box-shadow var(--motion-surface) var(--motion-ease),
+    transform var(--motion-surface) var(--motion-ease);
+}
+.app .artifact-grid .artifact-card:hover:not(:disabled) {
+  background: var(--studio-surface-raised);
+  border-color: var(--studio-border-strong);
+  box-shadow: var(--studio-elevation-card-hover);
+  transform: translateY(-1px);
 }
 .artifact-card-heading {
   display: flex;
@@ -5380,7 +5425,9 @@ summary:focus-visible {
 }
 .artifact-card-heading h2 {
   font-size: 14px;
-  line-height: 1.55;
+  line-height: 1.5;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   margin: 0;
   overflow-wrap: anywhere;
 }
@@ -5388,12 +5435,12 @@ summary:focus-visible {
   height: auto;
   max-height: 160px;
   padding: 0;
-  margin: 8px 0 12px;
+  margin: 6px 0 10px;
   background: transparent;
 }
 .app .artifact-preview p {
-  font-size: 12px;
-  line-height: 1.65;
+  font-size: 12.5px;
+  line-height: 1.6;
   margin: 0;
   -webkit-line-clamp: 2;
 }
@@ -5403,8 +5450,9 @@ summary:focus-visible {
   border-radius: 5px;
 }
 .app .artifact-grid .artifact-caption {
-  padding: 0;
+  padding: 10px 0 0;
   margin-top: auto;
+  border-top: 1px solid var(--studio-hairline);
   gap: 8px;
 }
 .app .artifact-caption small {
@@ -5437,12 +5485,17 @@ summary:focus-visible {
   }
 }
 .app .object-paper > h1 {
-  margin: 8px 0 10px;
-  font-size: 26px;
+  margin: 4px 0 8px;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
 }
 .app .object-paper .byline {
-  margin-bottom: 16px;
-  font-size: 12px;
+  margin-bottom: 20px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--studio-hairline);
+  font-size: 12.5px;
   gap: 6px;
 }
 .app .object-relations {
@@ -5876,8 +5929,20 @@ summary:focus-visible {
   flex: 1;
   height: 32px;
   padding: 0 10px;
-  background: var(--soft);
-  border-radius: var(--ui-radius-control);
+  background: var(--studio-surface-subtle);
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-control);
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-ease-out),
+    background-color var(--motion-duration-fast) var(--motion-ease-out);
+}
+.browser-toolbar form:focus-within {
+  border-color: color-mix(
+    in oklab,
+    var(--studio-accent) 55%,
+    var(--studio-border-strong)
+  );
+  background: var(--studio-canvas);
 }
 .browser-navigation {
   display: flex;
@@ -6727,22 +6792,27 @@ summary:focus-visible {
   display: flex;
   gap: 2px;
   flex-shrink: 0;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--studio-surface-subtle);
+  border: 1px solid var(--studio-hairline);
 }
 .app .task-view-tabs button {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
   border-radius: 6px;
   color: var(--text-secondary);
 }
 .task-view-tabs svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
 }
 .app .task-view-tabs button[aria-pressed="true"] {
-  background: var(--soft);
-  color: var(--ink);
+  background: var(--studio-canvas);
+  color: var(--studio-ink);
+  box-shadow: var(--studio-elevation-small);
 }
 .task-inline-properties {
   display: flex;
@@ -6983,11 +7053,11 @@ summary:focus-visible {
   padding-bottom: 16px;
 }
 .task-board-column {
-  border-radius: var(--radius-card);
-  background: var(--studio-surface);
+  border-radius: 14px;
+  background: var(--studio-surface-subtle);
   border: 1px solid var(--studio-hairline);
   min-height: 180px;
-  padding: 8px 8px 12px;
+  padding: 10px 10px 12px;
 }
 .task-cancelled-group {
   grid-column: 1 / -1;
@@ -6998,17 +7068,17 @@ summary:focus-visible {
 .app .task-list.task-board .task-row {
   margin: 8px 0;
   background: var(--studio-canvas);
-  box-shadow: var(--studio-elevation-small);
+  box-shadow: var(--studio-elevation-card), var(--studio-top-highlight);
   border: 1px solid var(--studio-border);
   border-radius: 10px;
-  padding: 4px 5px 6px;
+  padding: 5px 6px 7px;
   transition:
     border-color var(--motion-feedback) ease,
     box-shadow var(--motion-feedback) ease;
 }
 .app .task-list.task-board .task-row:hover {
   border-color: var(--studio-border-strong);
-  box-shadow: var(--studio-elevation-floating);
+  box-shadow: var(--studio-elevation-card-hover);
 }
 .app .task-list.task-board .task-row-open {
   align-items: start;
@@ -7047,16 +7117,22 @@ summary:focus-visible {
 }
 .task-owner-tabs {
   gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--studio-surface-subtle);
+  border: 1px solid var(--studio-hairline);
 }
 .task-owner-tabs button {
-  padding: 5px 10px;
+  padding: 4px 10px;
+  font-size: 12.5px;
   color: var(--text-secondary);
   border-radius: 6px;
 }
 .app .task-owner-tabs button[aria-pressed="true"] {
-  background: var(--soft);
-  color: var(--ink);
-  font-weight: 600;
+  background: var(--studio-canvas);
+  color: var(--studio-ink);
+  font-weight: 560;
+  box-shadow: var(--studio-elevation-small);
 }
 .task-list-wide .task-search {
   width: clamp(90px, 15vw, 200px);
@@ -7121,10 +7197,10 @@ summary:focus-visible {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin: 12px 8px 5px;
-  font-size: 13px;
+  margin: 16px 6px 8px;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--text-secondary);
+  color: var(--studio-ink-secondary);
 }
 .task-group-heading small {
   font-size: 11px;
@@ -7140,19 +7216,29 @@ summary:focus-visible {
   padding: 0;
   list-style: none;
 }
+.app .task-list:not(.task-board) .task-date-group ul {
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-card);
+  background: var(--studio-surface);
+  overflow: hidden;
+  box-shadow: var(--studio-elevation-card);
+}
 .app .task-list .task-row {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  padding: 0 5px;
-  min-height: 58px;
+  padding: 2px 8px;
+  min-height: 48px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 0;
   transition: background-color var(--motion-feedback) ease;
+}
+.app .task-list:not(.task-board) .task-date-group li + li .task-row {
+  border-top: 1px solid var(--studio-hairline);
 }
 .app .task-list .task-row:hover,
 .app .task-list .task-row:focus-within {
-  background: var(--soft);
+  background: var(--studio-surface-raised);
 }
 .app .task-toggle,
 .task-status-icon {
@@ -8133,9 +8219,10 @@ summary:focus-visible {
   text-align: left;
   border: 0;
   background: transparent;
-  border-radius: 12px;
-  padding: 12px 8px;
+  border-radius: var(--radius-control);
+  padding: 10px 10px;
   box-shadow: none;
+  transition: background var(--motion-duration-fast) var(--motion-ease-out);
 }
 .subject-record:hover,
 .subject-objective-heading:hover,
@@ -11185,11 +11272,10 @@ button.needs-input::before,
   white-space: pre-wrap;
 }
 .message-share-sheet blockquote {
-  border: 0;
-  border-left: 2px solid var(--line);
+  border: 1px solid var(--studio-border);
   padding: 10px 14px;
-  background: var(--soft);
-  border-radius: 0 5px 5px 0;
+  background: var(--studio-surface-subtle);
+  border-radius: var(--radius-control);
   color: var(--text-secondary);
   font-size: 16px;
   line-height: 1.7;
@@ -13819,7 +13905,7 @@ button.needs-input::before,
 .app
   :is(.composer-media-tools, .exchange-view-tools)
   > .composer-tool-group-start {
-  margin-left: 8px;
+  margin-left: 10px;
 }
 .app
   :is(.composer-media-tools, .exchange-view-tools)
@@ -14219,9 +14305,22 @@ button.needs-input::before,
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
+  padding: 6px 8px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--studio-border);
+  background: var(--studio-surface);
+  box-shadow: var(--studio-elevation-small);
   min-width: 0;
   max-width: 100%;
+  transition: border-color var(--motion-feedback) ease;
+}
+.task-quick-add:focus-within {
+  border-color: color-mix(
+    in oklab,
+    var(--studio-accent) 48%,
+    var(--studio-border-strong)
+  );
 }
 .task-quick-add input {
   flex: 1 1 200px;
@@ -14468,5 +14567,30 @@ button.needs-input::before,
   margin-top: 6px;
   padding-top: 6px;
   border-top: 1px solid var(--hairline);
+}
+.app .project-card {
+  background: var(--studio-surface);
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--studio-elevation-card), var(--studio-top-highlight);
+  transition:
+    background-color var(--motion-surface) var(--motion-ease),
+    border-color var(--motion-surface) var(--motion-ease),
+    box-shadow var(--motion-surface) var(--motion-ease),
+    transform var(--motion-surface) var(--motion-ease);
+}
+.app .project-card:hover {
+  background: var(--studio-surface-raised);
+  border-color: var(--studio-border-strong);
+  box-shadow: var(--studio-elevation-card-hover);
+  transform: translateY(-1px);
+}
+:root[data-app-motion="reduce"] .app .project-card:hover {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .app .project-card:hover {
+    transform: none;
+  }
 }
 }

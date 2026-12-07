@@ -387,9 +387,13 @@ export function SearchDocuments({
                   else onOpen(item.id, item.revision);
                 }}
               >
-                <ObjectIcon
-                  kind={item.kind as Parameters<typeof ObjectIcon>[0]["kind"]}
-                />
+                {item.kind === "script" ? (
+                  <Clapperboard size={16} aria-hidden="true" />
+                ) : (
+                  <ObjectIcon
+                    kind={item.kind as Parameters<typeof ObjectIcon>[0]["kind"]}
+                  />
+                )}
                 <span>
                   <SearchResultHeading
                     title={item.title}

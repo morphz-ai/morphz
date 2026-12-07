@@ -77,7 +77,7 @@
     font-weight: 500;
     line-height: 18px;
     white-space: nowrap;
-    box-shadow: none;
+    box-shadow: var(--studio-elevation-small);
     transition:
       background-color var(--motion-feedback) ease,
       border-color var(--motion-feedback) ease,
@@ -144,7 +144,7 @@
     color: var(--studio-ink);
     width: min(var(--ui-dialog-width, 460px), calc(100vw - 40px));
     max-height: var(--modal-max-height, calc(100dvh - 32px));
-    padding: 4px 12px 12px;
+    padding: 10px 16px 14px;
     overflow: auto;
   }
 
@@ -288,6 +288,13 @@
     min-height: var(--ui-dialog-heading-height);
     padding: 0;
     margin: 0 0 4px;
+  }
+
+  .create-dialog > header,
+  .create-dialog > form > header {
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid var(--studio-border);
   }
 
   .create-dialog > header > div {
@@ -454,6 +461,9 @@
     font-size: 12.5px;
     text-align: left;
     white-space: nowrap;
+    transition:
+      background var(--motion-duration-fast) var(--motion-ease-out),
+      color var(--motion-duration-fast) var(--motion-ease-out);
   }
 
   .settings-navigation > button:hover {
@@ -465,6 +475,10 @@
     background: var(--studio-accent-soft);
     color: var(--studio-ink);
     font-weight: 560;
+  }
+
+  .settings-navigation > button[aria-current="page"] svg {
+    color: var(--studio-accent);
   }
 
   .settings-content {
@@ -665,8 +679,14 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 12px 0;
+    padding: 12px 8px;
+    border-radius: var(--radius-control);
     border-bottom: 1px solid var(--studio-border);
+    transition: background var(--motion-duration-fast) var(--motion-ease-out);
+  }
+
+  .model-account-list li:hover {
+    background: var(--studio-hover);
   }
 
   .model-account-list li > div {

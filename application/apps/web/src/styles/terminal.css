@@ -10,7 +10,7 @@
     --terminal-hover: var(--studio-hover);
     --terminal-accent: var(--studio-accent-strong);
     --terminal-selection: color-mix(
-      in srgb,
+      in oklab,
       var(--studio-accent) 24%,
       var(--studio-canvas)
     );
@@ -44,8 +44,8 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    min-height: 31px;
-    padding: 0 8px 0 6px;
+    min-height: 36px;
+    padding: 0 10px;
     border-bottom: 1px solid var(--terminal-line);
     background: var(--studio-surface);
     flex-shrink: 0;
@@ -65,15 +65,17 @@
     align-items: center;
     gap: 7px;
     border: 0;
-    border-radius: 0;
-    border-bottom: 2px solid transparent;
-    min-height: 30px;
+    border-radius: var(--radius-control);
+    min-height: 26px;
     padding: 0 10px;
     max-width: 200px;
     background: transparent;
     color: var(--terminal-muted);
     font-size: 12px;
     white-space: nowrap;
+    transition:
+      background var(--motion-duration-fast) var(--motion-ease-out),
+      color var(--motion-duration-fast) var(--motion-ease-out);
   }
 
   .terminal-tabs button > span:last-child {
@@ -83,8 +85,8 @@
 
   .app .terminal-tabs button[aria-selected="true"] {
     color: var(--terminal-ink);
-    border-bottom-color: var(--terminal-accent);
-    background: color-mix(in srgb, var(--terminal-accent) 8%, transparent);
+    background: var(--studio-canvas);
+    box-shadow: var(--studio-elevation-small);
   }
 
   .app .terminal-toolbar .icon-button {

@@ -165,14 +165,14 @@
     pointer-events: auto;
   }
 
-  /* Flat Bordered Composer Box (calm separation without stacking shadows) */
+  /* Studio Composer Box (calm border separation without stacking shadows) */
   .composer {
     position: relative;
     display: flex;
     flex-direction: column;
-    padding: 10px 12px 8px;
-    border: 1px solid var(--studio-border);
-    border-radius: var(--radius-card);
+    padding: 9px 12px 6px;
+    border: 1px solid var(--studio-border-strong);
+    border-radius: 16px;
     background: var(--studio-surface-raised);
     box-shadow: none;
     transition: border-color var(--motion-feedback) ease;
@@ -181,7 +181,7 @@
   .composer:focus-within {
     border-color: color-mix(
       in oklab,
-      var(--studio-accent) 48%,
+      var(--studio-accent) 55%,
       var(--studio-border-strong)
     );
   }
@@ -195,14 +195,14 @@
   .composer textarea {
     width: 100%;
     min-width: 0;
-    min-height: 60px;
+    min-height: 48px;
     border: 0;
     background: transparent;
     color: var(--studio-ink);
-    padding: 4px;
+    padding: 3px 4px 0;
     resize: none;
-    line-height: 1.6;
-    font-size: 15px;
+    line-height: 1.55;
+    font-size: 14.5px;
     field-sizing: content;
     outline: none;
   }
@@ -238,6 +238,10 @@
     min-width: 0;
   }
 
+  .composer-action-bar {
+    margin-top: 2px;
+  }
+
   .composer-action-leading,
   .composer-action-trailing {
     display: flex;
@@ -247,14 +251,14 @@
   }
 
   /* Collapsed Reopen Pill */
-  .composer-reopen {
+  .app .composer-reopen {
     display: inline-flex;
     align-items: center;
     gap: 10px;
     min-width: 0;
     max-width: min(520px, 100%);
     min-height: 36px;
-    padding: 4px 12px;
+    padding: 5px 14px;
     text-align: left;
     border: 1px solid var(--studio-border-strong);
     border-radius: var(--radius-pill);
@@ -269,7 +273,7 @@
       box-shadow var(--motion-surface) var(--motion-ease);
   }
 
-  .composer-reopen:hover {
+  .app .composer-reopen:hover:not(:disabled) {
     background: var(--studio-surface-raised);
     border-color: var(--studio-border-strong);
   }

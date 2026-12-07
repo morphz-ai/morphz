@@ -83,8 +83,8 @@
 .reader-selection {
   --studio-shell: light-dark(#ececef, #121214);
   --studio-canvas: light-dark(#ffffff, #1b1b1f);
-  --studio-surface: light-dark(#fafafc, #232328);
-  --studio-surface-subtle: light-dark(#f0f0f4, #2c2c32);
+  --studio-surface: light-dark(#f8f8fa, #222227);
+  --studio-surface-subtle: light-dark(#f0f0f5, #2a2a31);
   --studio-hover: light-dark(#e4e4e9, #2e2e35);
   --studio-selection: light-dark(#e8e8ee, #36363e);
 
@@ -106,7 +106,7 @@
     rgba(255, 255, 255, 0.16)
   );
 
-  --studio-surface-raised: light-dark(#ffffff, #28282e);
+  --studio-surface-raised: light-dark(#ffffff, #28282f);
   --studio-surface-glass: light-dark(
     rgba(252, 252, 254, 0.86),
     rgba(30, 30, 35, 0.88)
@@ -138,6 +138,17 @@
 
   --studio-elevation-small: 0 1px 2px
     light-dark(rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.24));
+  --studio-elevation-card:
+    0 1px 2px light-dark(rgba(15, 23, 42, 0.04), rgba(0, 0, 0, 0.28)),
+    0 0 0 1px
+      light-dark(rgba(24, 24, 27, 0.03), rgba(255, 255, 255, 0.03));
+  --studio-elevation-card-hover:
+    0 8px 24px -6px light-dark(rgba(15, 23, 42, 0.09), rgba(0, 0, 0, 0.45)),
+    0 2px 6px -1px light-dark(rgba(15, 23, 42, 0.04), rgba(0, 0, 0, 0.28));
+  --studio-elevation-composer:
+    0 6px 24px -6px light-dark(rgba(15, 23, 42, 0.08), rgba(0, 0, 0, 0.44)),
+    0 1px 3px light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.28));
+  --studio-composer-focus-ring: 0 0 0 3px var(--studio-accent-soft);
   --studio-elevation-canvas:
     0 2px 16px light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.38)),
     0 0 0 1px
@@ -293,8 +304,13 @@
     var(--studio-ink)
   );
   --human-message-fill: light-dark(
-    hsl(from var(--studio-accent) h 90% 88%),
-    color-mix(in oklab, var(--studio-accent) 25%, var(--studio-canvas))
+    color-mix(in oklab, var(--studio-accent) 14%, var(--studio-canvas)),
+    color-mix(in oklab, var(--studio-accent) 22%, var(--studio-canvas))
+  );
+  --human-message-border: color-mix(
+    in oklab,
+    var(--studio-accent) 20%,
+    transparent
   );
   --human-message-hover: color-mix(
     in oklab,
@@ -314,8 +330,8 @@
 
 .app[data-accent="mono"] {
   --human-message-fill: light-dark(
-    #f0f0f0,
-    color-mix(in oklab, var(--studio-accent) 25%, var(--studio-canvas))
+    #eef0f3,
+    color-mix(in oklab, var(--studio-accent) 20%, var(--studio-canvas))
   );
   --brand-mark-fill: var(--studio-accent);
 }
@@ -325,6 +341,22 @@
    ========================================================================= */
 :root[data-window-active="false"] .app {
   --nav-selected: color-mix(in oklab, var(--studio-accent) 8%, var(--studio-shell));
+}
+
+@media (forced-colors: active) {
+  :root,
+  .app,
+  .selection-actions,
+  .reader-selection {
+    --studio-border: CanvasText;
+    --studio-hairline: GrayText;
+    --studio-border-strong: CanvasText;
+    --studio-control-border: CanvasText;
+    --studio-popup-line: CanvasText;
+    --studio-popup-hairline: GrayText;
+    --studio-popup-control-border: CanvasText;
+    --sidebar-edge: CanvasText;
+  }
 }
 
 @media (prefers-reduced-transparency: reduce) {

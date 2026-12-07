@@ -69,13 +69,13 @@
   }
 
   .document-body h1 {
-    font-size: 27px;
+    font-size: 22px;
   }
   .document-body h2 {
-    font-size: 21px;
+    font-size: 18px;
   }
   .document-body h3 {
-    font-size: 17px;
+    font-size: 15.5px;
   }
 
   .app:is([data-text-size="large"], [data-text-size="larger"])
@@ -88,18 +88,33 @@
     font-size: calc(12px + var(--reading-increment));
   }
   .app:is([data-text-size="large"], [data-text-size="larger"]) .document-body h1 {
-    font-size: calc(27px + var(--reading-increment));
+    font-size: calc(22px + var(--reading-increment));
   }
   .app:is([data-text-size="large"], [data-text-size="larger"]) .document-body h2 {
-    font-size: calc(21px + var(--reading-increment));
+    font-size: calc(18px + var(--reading-increment));
   }
   .app:is([data-text-size="large"], [data-text-size="larger"]) .document-body h3 {
-    font-size: calc(17px + var(--reading-increment));
+    font-size: calc(15.5px + var(--reading-increment));
   }
 
   .conversation .reply-content strong,
   .document-body strong {
     font-weight: 600;
+  }
+
+  .conversation .reply-content ul,
+  .document-body ul {
+    list-style-type: disc;
+  }
+
+  .conversation .reply-content ul ul,
+  .document-body ul ul {
+    list-style-type: circle;
+  }
+
+  .conversation .reply-content ol,
+  .document-body ol {
+    list-style-type: decimal;
   }
 
   .conversation .reply-content :is(ul, ol),
@@ -123,16 +138,20 @@
     margin-block: 0.35em 0;
   }
 
-  .conversation .reply-content li::marker {
-    color: var(--studio-ink-secondary);
+  .conversation .reply-content li::marker,
+  .document-body li::marker {
+    color: var(--studio-muted);
   }
 
   .conversation .reply-content blockquote,
   .document-body blockquote {
-    margin-block: 0.85em;
+    margin-block: 0.9em;
     margin-inline: 0;
-    padding-inline: 0.85em 0;
-    border-inline-start: 2px solid var(--studio-border-strong);
+    padding: 10px 14px;
+    border: 1px solid
+      color-mix(in oklab, var(--studio-accent) 22%, var(--studio-border));
+    border-radius: var(--radius-control);
+    background: var(--studio-surface);
     color: var(--studio-ink-secondary);
   }
 

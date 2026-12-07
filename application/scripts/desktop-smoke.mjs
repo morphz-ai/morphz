@@ -138,7 +138,8 @@ try {
     "https://example.com/audit",
   ]);
   await window
-    .getByRole("button", { name: "查看全部内容", exact: true })
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "内容库", exact: true })
     .click();
   // Content is a native destination, not a closable Cognitive App tab.
   await expect(window.locator(".collection")).toBeVisible();
@@ -146,9 +147,7 @@ try {
     .getByRole("navigation", { name: "主导航" })
     .getByRole("button", { name: "工作台", exact: true })
     .click();
-  await expect(
-    window.getByRole("button", { name: "查看全部内容", exact: true }),
-  ).toBeVisible();
+  await expect(window.getByLabel("AI 输入内容")).toBeVisible();
   await expect(window.locator(".statusbar")).toHaveCount(0);
   await window.getByLabel("AI 输入内容").fill("桌面快捷键检查");
   await window.getByLabel("AI 输入内容").press("Control+j");

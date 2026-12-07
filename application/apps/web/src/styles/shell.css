@@ -102,6 +102,13 @@
     .app.sidebar-compact .sidebar-bottom .profile-controls {
       flex-direction: column;
     }
+    .app.sidebar-compact .sidebar-navigation nav > button {
+      width: 38px;
+      height: 36px;
+      margin-inline: auto;
+      padding: 0;
+      justify-content: center;
+    }
   }
 
   .sidebar-tools {
@@ -434,15 +441,47 @@
     grid-template-rows: var(--inspector-toolbar-height) minmax(0, 1fr);
     min-width: 0;
     min-height: 0;
-    margin: 0 8px 8px 0;
+    margin: 8px 8px 8px 0;
     border-radius: var(--radius-canvas);
     background: var(--studio-canvas);
     box-shadow: var(--studio-elevation-canvas);
     overflow: visible;
   }
 
-  .app.sidebar-hidden .workspace > .workspace-canvas {
-    margin-left: 8px;
+  .app:is(.sidebar-hidden, .application-immersive)
+    .workspace
+    > .workspace-canvas {
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .app:is(.sidebar-hidden, .application-immersive)
+    .workspace-canvas
+    > .topbar,
+  .app:is(.sidebar-hidden, .application-immersive)
+    .workspace-canvas
+    > .workspace-body,
+  .app:is(.sidebar-hidden, .application-immersive)
+    .workspace
+    .workspace-body {
+    border-radius: 0;
+  }
+
+  .app:is(.sidebar-hidden, .application-immersive)
+    .workspace
+    > .workspace-inspector-controls {
+    top: calc(
+      (var(--inspector-toolbar-height) - var(--inspector-controls-height, 32px)) /
+        2
+    );
+    right: 12px;
+  }
+
+  .app:is(.sidebar-hidden, .application-immersive)
+    .workspace:not([data-inspector-mode="docked"])
+    :is(.workspace-canvas > .topbar, > .topbar, .browser-toolbar) {
+    margin-right: var(--inspector-controls-space);
   }
 
   .app:is(.application-immersive, .application-browser-workspace)
@@ -487,6 +526,19 @@
     container-type: inline-size;
   }
 
+  .app .workspace > .workspace-canvas:has(> .topbar)::after,
+  .app.application-browser-workspace .workspace > .workspace-canvas::after {
+    content: "";
+    position: absolute;
+    top: calc(var(--inspector-toolbar-height) - 1px);
+    left: 0;
+    right: 0;
+    height: 1px;
+    background: var(--studio-hairline);
+    pointer-events: none;
+    z-index: 2;
+  }
+
   .app .workspace:not([data-inspector-mode="docked"]) .workspace-canvas > .topbar,
   .app .workspace:not([data-inspector-mode="docked"]) > .topbar,
   .app .workspace:not([data-inspector-mode="docked"]) .browser-toolbar {
@@ -497,9 +549,11 @@
   .app .workspace > .workspace-inspector-controls {
     position: absolute;
     top: calc(
-      (var(--inspector-toolbar-height) - var(--inspector-controls-height, 32px)) / 2
+      8px +
+        (var(--inspector-toolbar-height) - var(--inspector-controls-height, 32px)) /
+        2
     );
-    right: 12px;
+    right: 16px;
     display: flex;
     align-items: center;
     gap: 4px;
@@ -800,7 +854,7 @@
     max-width: 100%;
     min-width: 0;
     min-height: 0;
-    padding: 0;
+    padding: 8px 0 0;
     margin: 0;
     border: 0;
     border-radius: 0;
@@ -808,6 +862,13 @@
     box-shadow: none;
     font-size: 13px;
     z-index: var(--z-inspector);
+  }
+
+  .app:is(.sidebar-hidden, .application-immersive)
+    .workspace
+    > .workspace-inspector {
+    padding-top: 0;
+    border-left: 1px solid var(--studio-hairline);
   }
 
   .app .workspace > .workspace-inspector[data-inspector-mode="overlay"] {
@@ -1044,6 +1105,9 @@
       border-radius: 0;
       box-shadow: none;
     }
+    .app .workspace > .workspace-canvas::after {
+      display: none;
+    }
     .app .workspace-canvas > .topbar,
     .app[data-desktop="mac"].sidebar-hidden .topbar {
       height: auto;
@@ -1051,6 +1115,7 @@
       flex-wrap: wrap;
       padding: 6px 12px;
       border-radius: 0;
+      border-bottom: 1px solid var(--studio-hairline);
     }
     .app .workspace:not([data-inspector-mode="docked"]) .workspace-canvas > .topbar,
     .app .workspace:not([data-inspector-mode="docked"]) .browser-toolbar {
@@ -1059,6 +1124,16 @@
     }
     .app .workspace-canvas > .workspace-body {
       border-radius: 0;
+    }
+    .app .workspace > .workspace-inspector-controls {
+      top: calc(
+        (var(--inspector-toolbar-height) - var(--inspector-controls-height, 32px)) /
+          2
+      );
+      right: 12px;
+    }
+    .app .workspace > .workspace-inspector {
+      padding-top: 0;
     }
     .space-label,
     .sidebar-section,
