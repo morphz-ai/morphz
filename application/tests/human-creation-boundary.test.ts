@@ -151,36 +151,36 @@ test("current Human creation keeps complete document/project props, guards, keys
   );
   rejected(guard, feature, /original document\/project creation guard/);
 });
-test("current Human creation preserves the complete original ten registrations and submit/lifetime/portal recipes", () => {
+test("current Human creation preserves the reviewed submit/lifetime/portal and project ownership recipes", () => {
   const alive = changed(
     feature,
-    "      if (alive.current) onCreated(result.entityId, kind);",
-    "      onCreated(result.entityId, kind);",
+    "      if (alive.current) onCreated(result.entityId, kind, submitProjectId);",
+    "      onCreated(result.entityId, kind, submitProjectId);",
   );
   rejected(
     app,
     alive,
-    /complete actual Git creation body ten hooks seven props and only approved client Pick/,
+    /complete reviewed creation inputs, project ownership, and lifecycle recipe/,
   );
   const prepare = changed(
     feature,
-    "    const created = prepareCreated?.();\n    try {",
-    "    try {\n      const created = prepareCreated?.();",
+    "    const created = prepareCreated?.();\n    const submitProjectId = resolvedProjectId;\n    try {",
+    "    const submitProjectId = resolvedProjectId;\n    try {\n      const created = prepareCreated?.();",
   );
   rejected(
     app,
     prepare,
-    /complete actual Git creation body ten hooks seven props and only approved client Pick/,
+    /complete reviewed creation inputs, project ownership, and lifecycle recipe/,
   );
   const dependencies = changed(
     feature,
-    "  }, [title, markdown, kind, draftId, storage]);",
-    "  }, [title, markdown, kind, draftId]);",
+    "  }, [title, markdown, resolvedProjectId, kind, draftId, storage]);",
+    "  }, [title, markdown, resolvedProjectId, kind, draftId]);",
   );
   rejected(
     app,
     dependencies,
-    /complete actual Git creation body ten hooks seven props and only approved client Pick/,
+    /complete reviewed creation inputs, project ownership, and lifecycle recipe/,
   );
   const portal = changed(
     feature,
@@ -190,7 +190,7 @@ test("current Human creation preserves the complete original ten registrations a
   rejected(
     app,
     portal,
-    /complete actual Git creation body ten hooks seven props and only approved client Pick/,
+    /complete reviewed creation inputs, project ownership, and lifecycle recipe/,
   );
 });
 test("current Human creation keeps type-only narrow Client and original same-module storage/reexport definitions", () => {
@@ -202,7 +202,7 @@ test("current Human creation keeps type-only narrow Client and original same-mod
   rejected(
     app,
     runtime,
-    /complete actual Git creation body ten hooks seven props and only approved client Pick/,
+    /complete reviewed creation inputs, project ownership, and lifecycle recipe/,
   );
   const widened = changed(
     feature,
@@ -212,7 +212,7 @@ test("current Human creation keeps type-only narrow Client and original same-mod
   rejected(
     app,
     widened,
-    /complete actual Git creation body ten hooks seven props and only approved client Pick/,
+    /complete reviewed creation inputs, project ownership, and lifecycle recipe/,
   );
   const reexport = changed(
     client,
@@ -294,7 +294,7 @@ test("current Human: foreign same export, unused correct import, consumed mirror
   rejected(
     app,
     dependency,
-    /complete actual Git creation body ten hooks seven props and only approved client Pick/,
+    /complete reviewed creation inputs, project ownership, and lifecycle recipe/,
   );
   const mirror = changed(
     feature,
@@ -304,7 +304,7 @@ test("current Human: foreign same export, unused correct import, consumed mirror
   rejected(
     app,
     mirror,
-    /complete actual Git creation body ten hooks seven props and only approved client Pick/,
+    /complete reviewed creation inputs, project ownership, and lifecycle recipe/,
   );
   rejected(
     app,

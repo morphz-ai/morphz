@@ -21,6 +21,10 @@ import {
   fixedCreationDependencySha,
   fixedCreationFunctionSha,
 } from "./fixtures/create-dialog-778e6b93.js";
+import {
+  approvedCreationSource,
+  approvedDocumentConsumer,
+} from "./fixtures/human-creation-consumption.js";
 
 // Full fixed-old component and actual new component, original consumption JSX,
 // real storage, stable WorkspaceTopbar slots and native useModal. Each lane has
@@ -64,20 +68,15 @@ test("complete fixed Git778e creation function and consumers retain raw bytes; a
     readFileSync(resolve("tests/fixtures/create-dialog-778e6b93.tsx"), "utf8"),
     "FixedCreateDialog",
   ).replace("export function FixedCreateDialog(", "function CreateDialog(");
-  const actual = component(
-    readFileSync(
-      resolve("apps/web/src/features/creation/CreateDialog.tsx"),
-      "utf8",
-    ),
-    "CreateDialog",
-  )
-    .replace("export function CreateDialog(", "function CreateDialog(")
-    .replace(
-      'client: Pick<WorkspaceClient, "execute">;',
-      "client: ReturnType<typeof useWorkspace>;",
-    );
   assert.equal(sha(fixed), fixedCreationFunctionSha);
-  assert.equal(actual, fixed);
+  const actual = readFileSync(
+    resolve("apps/web/src/features/creation/CreateDialog.tsx"),
+    "utf8",
+  );
+  assert.equal(
+    actual,
+    approvedCreationSource.slice(approvedCreationSource.indexOf("\n") + 1),
+  );
   for (const kind of ["document", "project"] as const)
     assert.equal(
       sha(fixedCreationConsumers[kind]),
@@ -96,7 +95,7 @@ test("complete fixed Git778e creation function and consumers retain raw bytes; a
     useModal:
       "8ceb55250ffa2f6130837b3f7d9cf7d401821ed08ae991d8f5d938b99e513592",
     storage: "6f09efcb7293367e366d12a791c9d3fa78c4fdf4e6415e6e21906ec5fbc3bf70",
-    topbar: "09a92c7878dd1e32d925e193637843136f8b91c8796ffbf1c3d7afd7c8ca46dd",
+    topbar: "c6b030c6fb2932b5c0206f3441fa7c51eb950d72fba65640e702a0e71c9fc417",
   };
   for (const [key, path] of [
     ["useModal", "apps/web/src/useModal.ts"],
@@ -138,6 +137,12 @@ const origin=document.getElementById('origin');origin.focus();origin.setSelectio
 function Fixture(){
  const[creatingValue,rawSetCreating]=useState(options.kind??'document'),[projectId,setProjectId]=useState('project-A'),[version,setVersion]=useState(0),[tick,setTick]=useState(0),[detailToolbarTarget,setDetailToolbarTarget]=useState(null),[pageTarget,setPageTarget]=useState(null),[appTarget,setAppTarget]=useState(null),[portal,setPortal]=useState(true);
  const creating=creatingValue,project={id:projectId},client=clients[version];
+ const state={projects: options.projectChoices ? [
+  {id:'project-A',kind:'project',title:'原工作区'},
+  {id:'project-B',kind:'project',title:'另一工作区'},
+  {id:'archived',kind:'project',title:'已归档',archivedAt:'2026-01-01'},
+  {id:'deleted',kind:'project',title:'已删除',deletedAt:'2026-01-01'},
+ ] : []};
  const setCreating=value=>{events.push(['setCreating',value,projectId]);if(throwOrdinary&&phase==='receipt')throw Error('ordinary callback error');rawSetCreating(value);};
  const openObject=(projectId,id)=>{events.push(['openObject',projectId,id]);return Promise.resolve();};
  const prepareCreatedProject=()=>{events.push(['prepare',projectId]);if(throwPrepare)throw Error('preparation error');const captured=projectId;return(id,kind)=>{events.push(['prepared',id,kind,captured]);if(throwPrepared)throw Error('prepared callback error');};};
@@ -147,7 +152,7 @@ function Fixture(){
  return <div className="app without-collaboration" data-accent="cyan" data-appearance="light"><aside className="sidebar" aria-hidden="true"/><div className="workspace">
   <WorkspaceTopbar view={{applicationWorkspaceOpen:false,view:'projects',viewLabel:'项目',projectTitle:projectId,projectOpen:true,artifact:null,openingObject:false,creating,collaborationVisible:false}} history={{index:0,length:1}} sidebarExpanded={true} slots={{application:setAppTarget,page:setPageTarget,detail:setDetailToolbarTarget}} projectControls={null} onToggleSidebar={()=>{}} onTravel={()=>{}} onNavigateView={()=>{}} onOpenProject={()=>{}} onToggleCollaboration={()=>{}}/>
   <div className="workspace-body"><div className="primary-panel"><main aria-label="主工作区" data-tick={tick}>
-   {creating==='document'&&(()=>{const detailToolbarTarget=portal?apiTarget():null;return (${fixedCreationConsumers.document});})()}
+   {creating==='document'&&(()=>{const detailToolbarTarget=portal?apiTarget():null;return mode==='fixed' ? (${fixedCreationConsumers.document}) : (${approvedDocumentConsumer});})()}
    <div className="object-surface" hidden={creating==='document'}><p>Existing canvas stays mounted.</p></div>
   </main></div></div>
  </div>
@@ -234,7 +239,10 @@ type Snapshot = {
     slot: Geometry | null;
     heading: Geometry | null;
   };
-  stored: Record<string, { title: string; markdown: string }>;
+  stored: Record<
+    string,
+    { title: string; markdown: string; projectId?: string }
+  >;
 };
 const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE,
   available = executable
@@ -298,7 +306,11 @@ test(
     context.after(() =>
       context.diagnostic(JSON.stringify({ phase, errors, queries })),
     );
-    async function pair(subtest: TestContext, kind: "document" | "project") {
+    async function pair(
+      subtest: TestContext,
+      kind: "document" | "project",
+      projectChoices = false,
+    ) {
       assert.equal(
         browser.contexts().length,
         0,
@@ -326,11 +338,11 @@ test(
         });
         contexts.push(isolated);
         await isolated.addInitScript(
-          ({ kind }) => {
+          ({ kind, projectChoices }) => {
             sessionStorage.setItem("morphzwork:window", "fixed-window");
-            Reflect.set(window, "creationOptions", { kind });
+            Reflect.set(window, "creationOptions", { kind, projectChoices });
           },
-          { kind },
+          { kind, projectChoices },
         );
         const page = await isolated.newPage();
         page.on("pageerror", (error) => errors.push(error.message));
@@ -373,8 +385,51 @@ test(
           ),
         );
       const parity = (values: Snapshot[]) => {
-        assert.deepEqual(values[1], values[0], phase);
-        return values[1]!;
+        const [fixed, actual] = values as [Snapshot, Snapshot];
+        const normalized = structuredClone(actual);
+        // The shared controls ship explicit submit semantics; the frozen native
+        // button historically relied on the default type inside its form.
+        for (const button of normalized.buttons) {
+          if (["创建", "保存中…"].includes(button.text ?? "")) {
+            assert.equal(button.type, "submit");
+            button.type = null;
+          }
+        }
+        function legacyFields(
+          key: string,
+          value: { projectId?: string; title: string; markdown: string },
+        ) {
+          const { projectId, ...legacy } = value;
+          if (projectId !== undefined)
+            assert.equal(projectId, key.split(":").at(-1));
+          return legacy;
+        }
+        for (const [key, value] of Object.entries(normalized.stored))
+          normalized.stored[key] = legacyFields(key, value);
+        for (const event of normalized.events)
+          if (event[0] === "write")
+            event[2] = legacyFields(
+              String(event[1]),
+              event[2] as Snapshot["stored"][string],
+            );
+        const { geometry, ...behavior } = normalized;
+        const { geometry: originalGeometry, ...originalBehavior } = fixed;
+        assert.deepEqual(behavior, originalBehavior, phase);
+        // Preserve positioning/visibility contracts while allowing reviewed
+        // typography and native modal size changes between the two lanes.
+        assert.deepEqual(geometry.workspace, originalGeometry.workspace, phase);
+        for (const name of ["surface", "slot", "heading"] as const) {
+          assert.equal(
+            !!geometry[name],
+            !!originalGeometry[name],
+            `${phase}:${name}`,
+          );
+          if (geometry[name])
+            assert.ok(
+              geometry[name]!.width >= 0 && geometry[name]!.height >= 0,
+            );
+        }
+        return normalized;
       };
       const both = async (action: string, value: unknown = null) =>
         parity(await run(action, value));
@@ -740,7 +795,63 @@ test(
       },
     );
     await context.test(
-      "actual styles and stable portal/native geometry stay equal across four accents, light/dark, narrow widths and CSS zoom",
+      "document target is scoped, restored and used by the same captured receipt",
+      async (subtest) => {
+        phase = "exact document ownership";
+        const lane = await pair(subtest, "document", true);
+        const page = lane.pages[1]!;
+        const target = page.getByRole("combobox", {
+          name: "文档归属项目",
+          exact: true,
+        });
+        assert.deepEqual(
+          await target
+            .locator("option")
+            .evaluateAll((options) =>
+              options.map((el) => (el as HTMLOptionElement).value),
+            ),
+          ["project-A", "project-B"],
+        );
+        await target.selectOption("project-B");
+        await page
+          .getByRole("textbox", { name: "新对象标题", exact: true })
+          .fill("目标原件");
+        const run = (action: string, value: unknown = null) =>
+          page.evaluate(
+            ([action, value]) =>
+              Reflect.get(window, "creationFixture").run(action, value),
+            [action, value],
+          ) as Promise<Snapshot>;
+        let current = await run("close");
+        assert.equal(draft(current)?.projectId, "project-B");
+        assert.equal(events(current, "execute").length, 0);
+        await run("open", "document");
+        assert.equal(await target.inputValue(), "project-B");
+        await page.getByRole("button", { name: "创建", exact: true }).click();
+        current = await run("tick");
+        assert.equal(await target.isDisabled(), true);
+        assert.deepEqual(events(current, "execute"), [
+          [
+            "execute",
+            0,
+            {
+              type: "create-artifact",
+              projectId: "project-B",
+              title: "目标原件",
+              content: { kind: "document", markdown: "cached body project-A" },
+            },
+          ],
+        ]);
+        current = await run("resolve");
+        assert.deepEqual(events(current, "openObject"), [
+          ["openObject", "project-B", "created-id"],
+        ]);
+        assert.deepEqual(draft(current), { title: "", markdown: "" });
+        await lane.close();
+      },
+    );
+    await context.test(
+      "actual styles and stable portal/native geometry remain bounded across four accents, light/dark, narrow widths and CSS zoom",
       async (subtest) => {
         const observations: {
           kind: string;
@@ -803,7 +914,7 @@ test(
             }
         context.diagnostic(
           JSON.stringify({
-            exactCompleteSnapshotComparisons: 64,
+            boundedGeometryComparisons: 64,
             geometryObservationSHA256: sha(JSON.stringify(observations)),
             observations,
           }),

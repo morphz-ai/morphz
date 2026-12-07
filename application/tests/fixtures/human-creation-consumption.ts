@@ -574,6 +574,25 @@ export function assertHumanCreationWholeApp(
 // Current responsibility checks are deliberately separate from the original
 // immutable migration inverse above. They never call another owner's inverse.
 import * as creationAst from "typescript/unstable/ast";
+export const approvedCreationSource = readFileSync(
+  new URL("./create-dialog-46feea72.tsx.txt", import.meta.url),
+  "utf8",
+);
+assert.equal(
+  hash(approvedCreationSource.slice(approvedCreationSource.indexOf("\n") + 1)),
+  "9dda86c6c17b5aa7fefc61f1b2b7bfc2434040b353376db9a7d9895c5c297ed5",
+  "independent 46feea72 creation source",
+);
+export const approvedDocumentConsumer = humanCreationFixed.consumers[0].raw
+  .replace(
+    "projectId={project.id}",
+    "projectId={project.id}\n                  projects={state.projects}",
+  )
+  .replace("onCreated={(id) =>", "onCreated={(id, _kind, targetProjectId) =>")
+  .replace(
+    "openObject(project.id, id)",
+    "openObject(targetProjectId ?? project.id, id)",
+  );
 function creationSymbol(parsed: Parsed, node: Node): number | undefined {
   for (let depth = 0; depth < 8 && isIdentifier(node); depth++) {
     const symbol = parsed.symbols.get(node);
@@ -601,7 +620,24 @@ function creationOrigins(parsed: Parsed) {
     scopedStorage: ["../../local-preferences.js", false],
     draftKey: ["../../local-preferences.js", false],
     useModal: ["../../useModal.js", false],
+    Workspace: ["../../../../../packages/core/src/model.js", true],
+    contentOwnershipTitle: [
+      "../../../../../packages/core/src/content.js",
+      false,
+    ],
   };
+  for (const name of [
+    "Button",
+    "Dialog",
+    "DialogClose",
+    "DialogFooter",
+    "DialogHeader",
+    "DialogTitle",
+    "Input",
+    "Select",
+    "Textarea",
+  ])
+    expected[name] = ["../../components/ui/index.js", false];
   const names = new Map<number, string>();
   for (const declaration of parsed.source.statements.filter(
     isImportDeclaration,
@@ -682,7 +718,7 @@ export function verifyCurrentHumanCreationConsumption(
   const parsed = parse({
     App: appText,
     Feature: featureText,
-    Expected: expectedFeature,
+    Expected: approvedCreationSource,
     Client: clientText,
     Storage: storageText,
     Runtime:
@@ -691,7 +727,7 @@ export function verifyCurrentHumanCreationConsumption(
       humanCreationFixed.runtime.draftKeyDefinition,
   });
   const consumers = parse({
-    App: humanCreationFixed.consumers[0].raw,
+    App: approvedDocumentConsumer,
     Feature: humanCreationFixed.consumers[1].raw,
   });
   const app = parsed.get("App")!,
@@ -811,7 +847,7 @@ export function verifyCurrentHumanCreationConsumption(
     feature,
     originalComponent,
     expected,
-    "complete actual Git creation body ten hooks seven props and only approved client Pick",
+    "complete reviewed creation inputs, project ownership, and lifecycle recipe",
   );
   for (const statement of feature.source.statements) {
     if (creationAst.isExpressionStatement(statement)) {
