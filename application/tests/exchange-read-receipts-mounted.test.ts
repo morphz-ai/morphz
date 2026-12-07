@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import { build } from "esbuild";
-import { chromium, type Browser } from "@playwright/test";
+import { chromium, expect, type Browser } from "@playwright/test";
 import { mountedAppAssets } from "./fixtures/mounted-app-assets.js";
 import { currentAppCSSImports } from "./fixtures/current-app-css.js";
 import { mountedFixtureObservation } from "./fixtures/mounted-fixture-observation.js";
@@ -98,7 +98,10 @@ const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
 const installed = executable
   ? existsSync(executable)
   : existsSync(chromium.executablePath());
-async function mountReceiptFixture(context: TestContext) {
+async function mountReceiptFixture(
+  context: TestContext,
+  { nativeWindows = false } = {},
+) {
   const observation = mountedFixtureObservation(
     context,
     "exchange-read-receipts",
@@ -176,7 +179,7 @@ async function mountReceiptFixture(context: TestContext) {
     ]),
   );
   const html =
-    '<!doctype html><html><head><style>main{display:flex;gap:20px}.test-lane{width:45%;min-width:0}.conversation{height:180px;overflow:auto}.conversation-message{padding:12px}.conversation-return{position:sticky;bottom:0}</style><link rel="stylesheet" href="/__read-receipts.css"></head><body><div id="root"></div><script type="module" src="/__read-receipts.js"></script></body></html>';
+    '<!doctype html><html><head><link rel="stylesheet" href="/__read-receipts.css"><style>main{display:flex;gap:20px}.test-lane{width:45%;min-width:0}.test-lane .conversation{height:180px;overflow:auto}.conversation-message{padding:12px}</style></head><body><div id="root" class="app"></div><script type="module" src="/__read-receipts.js"></script></body></html>';
   server = createServer((request, response) => {
     response.setHeader("Cache-Control", "no-store");
     if (request.url === "/__read-receipts") {
@@ -205,7 +208,7 @@ async function mountReceiptFixture(context: TestContext) {
   await once(server, "listening");
   observation.stage("fixture modules prepared");
   browser = await chromium.launch({
-    headless: true,
+    headless: !nativeWindows,
     executablePath: executable || undefined,
   });
   const address = server.address();
@@ -288,6 +291,7 @@ async function mountReceiptFixture(context: TestContext) {
     return settled();
   };
   return {
+    browser,
     page,
     browserContext,
     errors,
@@ -394,12 +398,27 @@ test(
       readingCount,
     );
     await run("show", true);
-    await page.locator(".conversation").evaluateAll((elements) =>
-      elements.forEach((element) => {
-        element.scrollTop = 0;
-      }),
-    );
-    await page.waitForSelector("#lane-production .conversation-return");
+    // Wait for each real scrollport to reach the bottom after its initial
+    // layout/ResizeObserver restore, then perform actual scroll gestures.
+    // Assigning scrollTop during the initial restore could be immediately undone.
+    for (const selector of ["#lane-fixed", "#lane-production"]) {
+      const scrollport = page.locator(selector + " .conversation");
+      await expect
+        .poll(() =>
+          scrollport.evaluate(
+            (element) =>
+              element.scrollHeight > element.clientHeight + 80 &&
+              element.scrollHeight - element.clientHeight - element.scrollTop <
+                2,
+          ),
+        )
+        .toBe(true);
+      await scrollport.hover();
+      await page.mouse.wheel(0, -2000);
+      await page
+        .locator(selector + " .conversation-return button")
+        .waitFor({ timeout: 4000 });
+    }
     current = await settled();
     current = await run("message", { id: "away", text: "TEST away unread" });
     assert.equal(current.production.unread, true);
@@ -555,6 +574,7 @@ test(
   },
   async (context) => {
     const {
+      browser,
       page,
       browserContext,
       errors,
@@ -563,12 +583,11 @@ test(
       run,
       setPhase,
       finish,
-    } = await mountReceiptFixture(context);
+    } = await mountReceiptFixture(context, { nativeWindows: true });
     // Disable Playwright's default focus=true only for this explicit native
     // capability test. No guard replacement or fake focus event is used.
-    await (
-      await browserContext.newCDPSession(page)
-    ).send("Emulation.setFocusEmulationEnabled", { enabled: false });
+    const cdp = await browserContext.newCDPSession(page);
+    await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
     setPhase("native initial foreground activation");
     await page.bringToFront();
     await page.waitForFunction(() => document.hasFocus());
@@ -578,12 +597,26 @@ test(
     assert.equal(current.production.unread, false);
     current = await run("show", true);
     assert.equal(current.production.unread, false);
-    const other = await browserContext.newPage();
-    await other.goto("about:blank");
+    // A second tab may leave the receipt page hidden; headless pages can
+    // instead both claim focus. Use a separate native Chromium window so
+    // the original document becomes unfocused while remaining visible.
+    setPhase("open separate native browser window");
+    const opened = browserContext.waitForEvent("page");
+    const browserCDP = await browser.newBrowserCDPSession();
+    const { targetInfo } = await cdp.send("Target.getTargetInfo");
+    assert.ok(targetInfo.browserContextId);
+    await browserCDP.send("Target.createTarget", {
+      url: "about:blank",
+      newWindow: true,
+      browserContextId: targetInfo.browserContextId,
+    });
+    const other = await opened;
     await other.setContent('<button type="button">Other page focus</button>');
-    await (
-      await browserContext.newCDPSession(other)
-    ).send("Emulation.setFocusEmulationEnabled", { enabled: false });
+    const otherCDP = await browserContext.newCDPSession(other);
+    await otherCDP.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+    const primaryWindow = await cdp.send("Browser.getWindowForTarget");
+    const secondaryWindow = await otherCDP.send("Browser.getWindowForTarget");
+    assert.notEqual(primaryWindow.windowId, secondaryWindow.windowId);
     setPhase("native background deactivation readiness");
     await other.bringToFront();
     await other.locator("button").click();

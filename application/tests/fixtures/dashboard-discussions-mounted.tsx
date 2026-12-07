@@ -303,7 +303,7 @@ function Fixture() {
   });
   return (
     <main
-      className="page-shell"
+      className="page-shell morphz-shell"
       data-color-mode={theme}
       data-accent="cyan"
       style={{

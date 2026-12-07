@@ -7,6 +7,7 @@ import test from "node:test";
 import react from "@vitejs/plugin-react";
 import { build } from "vite";
 import { chromium, expect } from "@playwright/test";
+import { mountedAppPostcss } from "./fixtures/current-app-css.js";
 
 test(
   "real Desktop and Dashboard discussion components preserve main drafts, scope subscriptions, and fit both themes and viewport sizes",
@@ -52,6 +53,7 @@ test(
         configFile: false,
         root: resolve("apps/web"),
         cacheDir: cache,
+        css: lane === "desktop" ? { postcss: mountedAppPostcss() } : undefined,
         mode: "development",
         resolve: { dedupe: ["react", "react-dom"] },
         define: {
@@ -153,10 +155,21 @@ test(
             name: "讨论消息",
             exact: true,
           });
+          const send = async (draft: string) => {
+            await input.fill(draft);
+            await input.press("Enter");
+            if (lane === "dashboard" && width === 760) {
+              // On a touch-only viewport Enter is a newline. The explicit
+              // form submission must still send that same discussion draft.
+              await expect(input).toHaveValue(draft + "\n");
+              await page
+                .getByRole("button", { name: "发送讨论消息", exact: true })
+                .click();
+            }
+            await expect(input).toHaveValue("");
+          };
           await expect(input).toBeVisible();
-          await input.fill("这段如何保留主线？");
-          await input.press("Enter");
-          await expect(input).toHaveValue("");
+          await send("这段如何保留主线？");
           const first = await page.evaluate(
             () => Reflect.get(window, "discussionFixture").report().active,
           );
@@ -494,9 +507,7 @@ test(
           await page.evaluate(() =>
             Reflect.get(window, "discussionFixture").open("b"),
           );
-          await input.fill("第二段独立讨论");
-          await input.press("Enter");
-          await expect(input).toHaveValue("");
+          await send("第二段独立讨论");
           const second = await page.evaluate(
             () => Reflect.get(window, "discussionFixture").report().active,
           );
@@ -548,19 +559,34 @@ test(
               overlay.id = "test-floating-exchange-occlusion";
               document.body.appendChild(overlay);
             }, markA);
-            await expect(page.locator(".discussion-source-mark")).toHaveCount(1);
-            await page.evaluate(() =>
-              document.getElementById("test-floating-exchange-occlusion")?.remove(),
+            await expect(page.locator(".discussion-source-mark")).toHaveCount(
+              1,
             );
-            await expect(page.locator(".discussion-source-mark")).toHaveCount(2);
+            await page.evaluate(() =>
+              document
+                .getElementById("test-floating-exchange-occlusion")
+                ?.remove(),
+            );
+            await expect(page.locator(".discussion-source-mark")).toHaveCount(
+              2,
+            );
 
-            const sourceARect = await page.locator("#source-a").evaluate((el) => {
-              const r = el.getBoundingClientRect();
-              return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-            });
+            const sourceARect = await page
+              .locator("#source-a")
+              .evaluate((el) => {
+                const r = el.getBoundingClientRect();
+                return {
+                  left: r.left,
+                  top: r.top,
+                  right: r.right,
+                  bottom: r.bottom,
+                };
+              });
             await page.evaluate(
               ({ mark }) => {
-                const discussionPanel = document.querySelector<HTMLElement>(".comment-discussion")!;
+                const discussionPanel = document.querySelector<HTMLElement>(
+                  ".comment-discussion",
+                )!;
                 discussionPanel.dataset.prevLeft = discussionPanel.style.left;
                 discussionPanel.dataset.prevTop = discussionPanel.style.top;
                 discussionPanel.style.left = `${Math.max(0, mark.left - 4)}px`;
@@ -569,10 +595,17 @@ test(
               },
               { mark: markA },
             );
-            await expect(page.locator(".discussion-source-mark")).toHaveCount(2);
+            await expect(page.locator(".discussion-source-mark")).toHaveCount(
+              2,
+            );
             assert.equal(
               await page.evaluate(
-                ({ x, y }) => Boolean(document.elementsFromPoint(x, y)[0]?.closest(".comment-discussion")),
+                ({ x, y }) =>
+                  Boolean(
+                    document
+                      .elementsFromPoint(x, y)[0]
+                      ?.closest(".comment-discussion"),
+                  ),
                 {
                   x: (markA.left + markA.right) / 2,
                   y: (markA.top + markA.bottom) / 2,
@@ -583,7 +616,9 @@ test(
             );
             await page.evaluate(
               ({ source }) => {
-                const discussionPanel = document.querySelector<HTMLElement>(".comment-discussion")!;
+                const discussionPanel = document.querySelector<HTMLElement>(
+                  ".comment-discussion",
+                )!;
                 discussionPanel.style.left = `${Math.max(0, (source.left + source.right) / 2 - 100)}px`;
                 discussionPanel.style.top = `${Math.max(0, source.top - 4)}px`;
               },
@@ -601,14 +636,19 @@ test(
               "clicking non-button area inside foreground .comment-discussion must not click-through to background highlight",
             );
             await page.evaluate(() => {
-              const discussionPanel = document.querySelector<HTMLElement>(".comment-discussion")!;
-              discussionPanel.style.left = discussionPanel.dataset.prevLeft ?? "";
+              const discussionPanel = document.querySelector<HTMLElement>(
+                ".comment-discussion",
+              )!;
+              discussionPanel.style.left =
+                discussionPanel.dataset.prevLeft ?? "";
               discussionPanel.style.top = discussionPanel.dataset.prevTop ?? "";
               delete discussionPanel.dataset.prevLeft;
               delete discussionPanel.dataset.prevTop;
               window.dispatchEvent(new Event("resize"));
             });
-            await expect(page.locator(".discussion-source-mark")).toHaveCount(2);
+            await expect(page.locator(".discussion-source-mark")).toHaveCount(
+              2,
+            );
           }
           if (lane === "dashboard") {
             await page.evaluate(
@@ -980,7 +1020,10 @@ test(
   async (context) => {
     const esbuild = await import("esbuild");
     const compiled = esbuild.transformSync(
-      readFileSync(resolve("packages/core/src/discussion-marks-dom.ts"), "utf8"),
+      readFileSync(
+        resolve("packages/core/src/discussion-marks-dom.ts"),
+        "utf8",
+      ),
       { loader: "ts", format: "iife", globalName: "DiscussionBundle" },
     ).code;
     const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
@@ -1166,7 +1209,10 @@ test(
   async (context) => {
     const esbuild = await import("esbuild");
     const compiled = esbuild.transformSync(
-      readFileSync(resolve("packages/core/src/discussion-marks-dom.ts"), "utf8"),
+      readFileSync(
+        resolve("packages/core/src/discussion-marks-dom.ts"),
+        "utf8",
+      ),
       { loader: "ts", format: "iife", globalName: "DiscussionBundle" },
     ).code;
     const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
@@ -1356,8 +1402,15 @@ test(
           JSON.stringify({ singleTextNode, stats }),
         );
         for (const step of stats.newLineResults) {
-          assert.equal(step.markCount, 1, JSON.stringify({ singleTextNode, step }));
-          assert.ok(step.deltaCalls <= 20, JSON.stringify({ singleTextNode, step }));
+          assert.equal(
+            step.markCount,
+            1,
+            JSON.stringify({ singleTextNode, step }),
+          );
+          assert.ok(
+            step.deltaCalls <= 20,
+            JSON.stringify({ singleTextNode, step }),
+          );
           assert.ok(
             step.deltaTotalRects <= 40,
             JSON.stringify({ singleTextNode, step }),
@@ -1533,10 +1586,18 @@ test(
         p2Height: number;
         enterStats: { deltaCalls: number; deltaRects: number };
         enterMark: { x: number; y: number } | undefined;
-        enterLine: { right: number; firstTop: number; firstHeight: number } | null;
+        enterLine: {
+          right: number;
+          firstTop: number;
+          firstHeight: number;
+        } | null;
         deepStats: { deltaCalls: number; deltaRects: number };
         deepMark: { x: number; y: number } | undefined;
-        deepLine: { right: number; firstTop: number; firstHeight: number } | null;
+        deepLine: {
+          right: number;
+          firstTop: number;
+          firstHeight: number;
+        } | null;
         cachedStats: { deltaCalls: number; deltaRects: number };
       };
       assert.ok(p2Metrics.p2Height > 1000, JSON.stringify(p2Metrics));
@@ -1550,7 +1611,8 @@ test(
           p2Metrics.enterLine &&
           Math.abs(
             p2Metrics.enterMark.y -
-              (p2Metrics.enterLine.firstTop + (p2Metrics.enterLine.firstHeight - 24) / 2),
+              (p2Metrics.enterLine.firstTop +
+                (p2Metrics.enterLine.firstHeight - 24) / 2),
           ) <= 6 &&
           p2Metrics.enterMark.x >= p2Metrics.enterLine.right + 7,
         JSON.stringify(p2Metrics),
@@ -1618,12 +1680,19 @@ test(
         quotePoint: { x: number; y: number };
         markPoint: { x: number; y: number } | null;
       };
-      assert.ok(p3Check.p2Bottom <= p3Check.scrollerTop, JSON.stringify(p3Check));
       assert.ok(
-        p3Check.markLeft !== null && p3Check.markLeft >= p3Check.p3LineRight + 7,
+        p3Check.p2Bottom <= p3Check.scrollerTop,
         JSON.stringify(p3Check),
       );
-      await threeParaPage.mouse.click(p3Check.quotePoint.x, p3Check.quotePoint.y);
+      assert.ok(
+        p3Check.markLeft !== null &&
+          p3Check.markLeft >= p3Check.p3LineRight + 7,
+        JSON.stringify(p3Check),
+      );
+      await threeParaPage.mouse.click(
+        p3Check.quotePoint.x,
+        p3Check.quotePoint.y,
+      );
       assert.ok(p3Check.markPoint !== null);
       await threeParaPage.mouse.click(
         p3Check.markPoint!.x,
@@ -1753,7 +1822,10 @@ test(
         );
         if (!multiSpanP2 && reviewScreenshots) {
           await crossPage.screenshot({
-            path: resolve(reviewScreenshots, "discussion-cross-paragraph-fixed.png"),
+            path: resolve(
+              reviewScreenshots,
+              "discussion-cross-paragraph-fixed.png",
+            ),
           });
         }
       } finally {
@@ -1806,7 +1878,8 @@ test(
       plugins: [
         {
           name: "dock-css-fixture",
-          resolveId: (id) => (id === "/__dock_css.js" ? "\0dock-css" : undefined),
+          resolveId: (id) =>
+            id === "/__dock_css.js" ? "\0dock-css" : undefined,
           load: (id) => (id === "\0dock-css" ? desktopCss : undefined),
         },
       ],
@@ -1821,7 +1894,10 @@ test(
 
     const esbuild = await import("esbuild");
     const marksScript = esbuild.transformSync(
-      readFileSync(resolve("packages/core/src/discussion-marks-dom.ts"), "utf8"),
+      readFileSync(
+        resolve("packages/core/src/discussion-marks-dom.ts"),
+        "utf8",
+      ),
       { loader: "ts", format: "iife", globalName: "DiscussionBundle" },
     ).code;
     const browser = await chromium.launch({
@@ -1833,7 +1909,9 @@ test(
       await rm(cache, { recursive: true, force: true });
     });
 
-    const page = await browser.newPage({ viewport: { width: 960, height: 640 } });
+    const page = await browser.newPage({
+      viewport: { width: 960, height: 640 },
+    });
     try {
       await page.setContent(`<!doctype html><html data-appearance="light"><head><meta charset="utf-8"><style>${stylesheet}
       body{margin:0}
@@ -2093,7 +2171,9 @@ test(
       const cx = initial.markRect.x + initial.markRect.w / 2;
       const cy = initial.markRect.y + initial.markRect.h / 2;
       const initialTransition = await page.evaluate(
-        () => getComputedStyle(document.querySelector(".application-dock-slot")!).transitionDuration,
+        () =>
+          getComputedStyle(document.querySelector(".application-dock-slot")!)
+            .transitionDuration,
       );
       assert.match(initialTransition, /0\.18s/);
 
@@ -2111,7 +2191,9 @@ test(
         "hidden",
       );
       assert.equal(
-        await page.evaluate(() => document.querySelector(".reader-scroll")!.scrollTop),
+        await page.evaluate(
+          () => document.querySelector(".reader-scroll")!.scrollTop,
+        ),
         initial.scrollTopBefore,
       );
 
@@ -2167,7 +2249,9 @@ test(
         afterClick.dockOpacity > 0 && afterClick.dockOpacity < 1,
         `expected click to complete while transition remained paused mid-fade-in, got ${JSON.stringify(afterClick)}`,
       );
-      await page.evaluate(() => (window as any).__dockFixture.releaseFadeFreeze());
+      await page.evaluate(() =>
+        (window as any).__dockFixture.releaseFadeFreeze(),
+      );
 
       // 2b. Engine defense-in-depth: even if visibility transitions over 180ms, pausing at 1/3 proves Dock still wins mid-fade-in
       await page.mouse.click(10, 10);
@@ -2177,9 +2261,14 @@ test(
         "hidden",
       );
       await page.evaluate(() => {
-        const slot = document.querySelector(".application-dock-slot") as HTMLElement;
+        const slot = document.querySelector(
+          ".application-dock-slot",
+        ) as HTMLElement;
         slot.style.transition = "opacity 180ms ease, visibility 180ms ease";
-        (window as any).__dockFixture.armFadeFreeze(1 / 3, ["opacity", "visibility"]);
+        (window as any).__dockFixture.armFadeFreeze(1 / 3, [
+          "opacity",
+          "visibility",
+        ]);
       });
       await page.locator(".composer-reopen").hover();
       const frozenLegacy = (await page.evaluate(() =>
@@ -2232,7 +2321,9 @@ test(
       );
       await page.evaluate(() => {
         (window as any).__dockFixture.releaseFadeFreeze();
-        const slot = document.querySelector(".application-dock-slot") as HTMLElement;
+        const slot = document.querySelector(
+          ".application-dock-slot",
+        ) as HTMLElement;
         slot.style.transition = "";
       });
 
@@ -2240,22 +2331,30 @@ test(
       await page.mouse.click(10, 10);
       await expect(page.locator(".discussion-source-mark")).toHaveCount(1);
       assert.equal(
-        await page.evaluate(() => document.querySelector(".reader-scroll")!.scrollTop),
+        await page.evaluate(
+          () => document.querySelector(".reader-scroll")!.scrollTop,
+        ),
         initial.scrollTopBefore,
       );
 
       // 4. Focus-within and data-expanded attribute toggles also sync without scrolling
       await page.locator(".composer-reopen").focus();
       await expect(page.locator(".discussion-source-mark")).toHaveCount(0);
-      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.evaluate(() =>
+        (document.activeElement as HTMLElement | null)?.blur(),
+      );
       await expect(page.locator(".discussion-source-mark")).toHaveCount(1);
 
       await page.evaluate(() =>
-        document.querySelector(".application-dock-slot")!.setAttribute("data-expanded", "true"),
+        document
+          .querySelector(".application-dock-slot")!
+          .setAttribute("data-expanded", "true"),
       );
       await expect(page.locator(".discussion-source-mark")).toHaveCount(0);
       await page.evaluate(() =>
-        document.querySelector(".application-dock-slot")!.removeAttribute("data-expanded"),
+        document
+          .querySelector(".application-dock-slot")!
+          .removeAttribute("data-expanded"),
       );
       await expect(page.locator(".discussion-source-mark")).toHaveCount(1);
     } finally {
@@ -2270,7 +2369,10 @@ test(
   async (context) => {
     const esbuild = await import("esbuild");
     const compiled = esbuild.transformSync(
-      readFileSync(resolve("packages/core/src/discussion-marks-dom.ts"), "utf8"),
+      readFileSync(
+        resolve("packages/core/src/discussion-marks-dom.ts"),
+        "utf8",
+      ),
       { loader: "ts", format: "iife", globalName: "DiscussionBundle" },
     ).code;
     const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
@@ -2282,7 +2384,9 @@ test(
       await browser.close();
     });
 
-    const page = await browser.newPage({ viewport: { width: 980, height: 760 } });
+    const page = await browser.newPage({
+      viewport: { width: 980, height: 760 },
+    });
     try {
       await page.setContent(`<!doctype html><html><head><meta charset="utf-8"><style>
       body{margin:0;font:15px/1.6 sans-serif}
