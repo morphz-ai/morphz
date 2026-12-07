@@ -58,7 +58,10 @@ class CiStagingTests(unittest.TestCase):
         self.assertIn("    uses: ./.github/workflows/linux-sandbox-service.yml", release)
         sandbox = (workflows / "linux-sandbox-service.yml").read_text()
         self.assertIn("  workflow_call:\n", sandbox)
-        self.assertIn("group: linux-sandbox-service-${{ github.workflow }}-${{ github.ref }}", sandbox)
+        concurrency = sandbox.split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]
+        self.assertEqual([line.strip() for line in concurrency.splitlines()
+                          if line.strip() and not line.lstrip().startswith("#")],
+                         ["group: linux-sandbox-service-${{ github.run_id }}", "cancel-in-progress: false"])
         publish = release.split("\n  publish:\n", 1)[1]
         needs = publish.split("needs: [", 1)[1].split("]", 1)[0]
         self.assertTrue({"validate-tag", "complete-ci", "release-readiness", "session-io", "linux-sandbox"}
