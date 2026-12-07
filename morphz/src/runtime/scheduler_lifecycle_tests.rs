@@ -49,8 +49,15 @@ async fn fixture() -> (crate::test_sqlite::TempSqliteDb, MorphzRuntime) {
 async fn fixture_with_client(
     client: Arc<dyn Client>,
 ) -> (crate::test_sqlite::TempSqliteDb, MorphzRuntime) {
+    fixture_with_config(client, AppConfig::default()).await
+}
+
+async fn fixture_with_config(
+    client: Arc<dyn Client>,
+    config: AppConfig,
+) -> (crate::test_sqlite::TempSqliteDb, MorphzRuntime) {
     let file = crate::test_sqlite::TempSqliteDb::new().unwrap();
-    let runtime = MorphzRuntime::builder(AppConfig::default(), client)
+    let runtime = MorphzRuntime::builder(config, client)
         .database_path(file.path().to_string_lossy())
         .build()
         .await
@@ -524,7 +531,12 @@ async fn assert_directed_interrupt_chain(with_infer: bool) {
         receipt_started: Default::default(),
         receipt_release: Default::default(),
     });
-    let (_file, runtime) = fixture_with_client(client.clone()).await;
+    let mut config = AppConfig::default();
+    // The production heartbeat interval is one third of the lease. Exercise
+    // real three-second ticks against SQLite's worker and wall-clock expiry,
+    // rather than pausing only Tokio time and polling IO with that clock frozen.
+    config.orchestrator.objective_evaluation_lease_secs = 9;
+    let (_file, runtime) = fixture_with_config(client.clone(), config).await;
     let parent = runtime
         .inner
         .store
@@ -700,55 +712,42 @@ async fn assert_directed_interrupt_chain(with_infer: bool) {
     }
     // Hold the real model response across three heartbeat intervals. The
     // receipt must stay alive without broadening its old execution authority.
-    tokio::time::pause();
-    let mut clock_guard = tokio::task::JoinSet::new();
-    clock_guard.spawn(async {
-        loop {
-            tokio::task::yield_now().await;
-        }
-    });
-    for _ in 0..3 {
-        let before = runtime
-            .inner
-            .store
-            .get_objective(&objective.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .evaluation_lease_expires_at;
-        tokio::time::advance(std::time::Duration::from_secs(31)).await;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            if runtime
-                .inner
-                .store
-                .get_objective(&objective.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .evaluation_lease_expires_at
-                > before
-            {
-                break;
+    let held = runtime.get_objective(&objective.id).await.unwrap().unwrap();
+    let evaluation_id = held
+        .active_evaluation_id
+        .expect("receipt owns an Evaluation");
+    let mut previous_expiry = held
+        .evaluation_lease_expires_at
+        .expect("receipt has a lease");
+    for round in 1..=3 {
+        previous_expiry = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let current = runtime
+                    .inner
+                    .store
+                    .get_objective(&objective.id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(current.generation, objective.generation);
+                assert_eq!(
+                    current.active_evaluation_id.as_deref(),
+                    Some(evaluation_id.as_str())
+                );
+                let expires_at = current
+                    .evaluation_lease_expires_at
+                    .expect("receipt retains its lease");
+                if expires_at > previous_expiry {
+                    break expires_at;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
-            assert!(std::time::Instant::now() < deadline, "the scheduled heartbeat must complete its durable IO before advancing the clock again");
-            tokio::task::yield_now().await;
-        }
-        assert!(
-            runtime
-                .inner
-                .store
-                .get_objective(&objective.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .evaluation_lease_expires_at
-                > before,
-            "receipt-only model request must retain liveness beyond the heartbeat interval"
-        );
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!("receipt heartbeat {round}/3 did not durably renew Evaluation {evaluation_id}")
+        });
     }
-    tokio::time::resume();
-    clock_guard.abort_all();
     client.receipt_release.notify_one();
     let reply = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
         .await
