@@ -211,7 +211,7 @@ jobs:
           for round in 1 2 3 4 5; do
             printf 'Context encoding clock pass %s/5\n' "$round"
             log="$RUNNER_TEMP/context-clock-$round.log"
-            cargo test --locked -p morphz --lib orchestrator::context::tests::custom_survives_measurement_and_recovery_without_changing_empty_encoding -- --exact --test-threads=1 | tee "$log"
+            cargo test --locked -p morphz --lib orchestrator::context::tests::concurrency_and_projections::custom_survives_measurement_and_recovery_without_changing_empty_encoding -- --exact --test-threads=1 | tee "$log"
             python3 -c 'from pathlib import Path; import sys; sys.exit(0 if any(line.startswith("test result: ok. 1 passed; 0 failed;") for line in Path(sys.argv[1]).read_text().splitlines()) else "The exact Context clock fixture did not run successfully")' "$log"
           done
       - name: Require five complete native question cold-restart passes
@@ -241,7 +241,7 @@ jobs:
             ordering_log="$RUNNER_TEMP/session-lane-ordering-$round.log"
             cargo test --locked -p morphz --test session_lanes_runtime -- --test-threads=1 --nocapture | tee "$stream_log"
             python3 -c 'from pathlib import Path; import sys; sys.exit(0 if any(line.startswith("test result: ok. 3 passed; 0 failed;") for line in Path(sys.argv[1]).read_text().splitlines()) else "The complete Session Lane transport fixture did not run successfully")' "$stream_log"
-            cargo test --locked -p morphz --lib web::tests::lane_activity_survives_durable_mirror_winning_before_local_projection -- --exact --test-threads=1 --nocapture | tee "$ordering_log"
+            cargo test --locked -p morphz --lib web::tests::routes_and_auth::lane_activity_survives_durable_mirror_winning_before_local_projection -- --exact --test-threads=1 --nocapture | tee "$ordering_log"
             python3 -c 'from pathlib import Path; import sys; sys.exit(0 if any(line.startswith("test result: ok. 1 passed; 0 failed;") for line in Path(sys.argv[1]).read_text().splitlines()) else "The deterministic Session Lane ordering fixture did not run successfully")' "$ordering_log"
           done
       - name: Require five complete PostgreSQL statement-budget passes
@@ -330,7 +330,7 @@ jobs:
           cargo test --locked -p morphz --lib session_io:: -- --test-threads=1
           cargo test --locked -p morphz --test session_io -- --test-threads=1
       - name: Verify one-shot approval boundary
-        run: cargo test -p morphz tool::tests::exec_ -- --nocapture
+        run: cargo test -p morphz tool::tests::filesystem_and_exec::exec_ -- --nocapture
       - name: Verify committed SQLite peer notifications and retained OS locks
         shell: bash
         run: |

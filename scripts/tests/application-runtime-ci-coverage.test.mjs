@@ -49,7 +49,7 @@ function verifyHarnessStackStability(source) {
   assert.match(step, /shell: bash/);
   assert.match(step, /for round in 1 2 3 4 5; do/);
   assert.match(step, /RUST_MIN_STACK=2097152 \/usr\/local\/libexec\/morphz-runtime-ci\/lib/);
-  assert.match(step, /runtime::tests::bound_runtime_harness_returns_without_a_model_rewrite_or_goal_completion/);
+  assert.match(step, /runtime::tests::scheduler_and_harnesses::bound_runtime_harness_returns_without_a_model_rewrite_or_goal_completion/);
   assert.match(step, /--exact --test-threads=1/);
   assert.doesNotMatch(step, /continue-on-error|\bif:|\|\||--ignored|\buntil\b/);
 }

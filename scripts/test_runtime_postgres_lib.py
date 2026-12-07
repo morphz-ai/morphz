@@ -26,7 +26,7 @@ CASES = (
     "memory::postgres::tests::session_text_timeline_pages_seek_past_metadata_postgres",
     "memory::postgres::tests::update_session_concurrent_title_and_isolation_postgres",
     "runtime::session_approval::tests::session_approval_postgres_contract",
-    "runtime::tests::postgres_dialogue_interrupt_retains_exact_input_handoff",
+    "runtime::tests::core_and_ingress::postgres_dialogue_interrupt_retains_exact_input_handoff",
     "steering::tests::postgres_directed_input_and_question_race",
     "steering::tests::postgres_typed_natural_steering_preserves_input_protocol_and_parallel_owner",
     "terminal::tests::terminal_postgres_store_and_real_pty_contract",

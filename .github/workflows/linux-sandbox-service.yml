@@ -9,6 +9,7 @@ on:
       - morphz/src/sandbox.rs
       - morphz/src/terminal.rs
       - morphz/src/tool.rs
+      - morphz/src/tool/**
       - morphz/tests/native_sandbox_contract.rs
       - scripts/test_runtime_postgres_lib.py
       - .github/workflows/linux-sandbox-service.yml
@@ -100,7 +101,7 @@ jobs:
           for round in 1 2 3 4 5; do
             printf 'Harness stack pass %s/5\n' "$round"
             RUST_MIN_STACK=2097152 /usr/local/libexec/morphz-runtime-ci/lib \
-              runtime::tests::bound_runtime_harness_returns_without_a_model_rewrite_or_goal_completion \
+              runtime::tests::scheduler_and_harnesses::bound_runtime_harness_returns_without_a_model_rewrite_or_goal_completion \
               --exact --test-threads=1
           done
       - name: Require real PostgreSQL approval, input and PTY contracts even after another failure

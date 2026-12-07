@@ -117,10 +117,14 @@ fn noninteractive_child_probe() {
 #[cfg(unix)]
 #[tokio::test]
 async fn noninteractive_process_has_no_input_or_controlling_terminal() {
+    let module = module_path!()
+        .split_once("::")
+        .map_or(module_path!(), |(_, rest)| rest);
+    let probe_test = format!("{module}::noninteractive_child_probe");
     let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
     command
         .arg("--exact")
-        .arg("tool::tests::noninteractive_child_probe")
+        .arg(&probe_test)
         .arg("--nocapture")
         .env("MORPHZ_NONINTERACTIVE_CHILD_PROBE", "1")
         .stdout(std::process::Stdio::piped())
@@ -131,10 +135,16 @@ async fn noninteractive_process_has_no_input_or_controlling_terminal() {
         .await
         .expect("non-interactive child must not wait for terminal input")
         .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains(&format!("test {probe_test} ... ok"))
+            && stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+        "child probe did not execute exactly 1 passing test ({probe_test}):\nstdout: {stdout}\nstderr: {stderr}"
     );
 }
 
