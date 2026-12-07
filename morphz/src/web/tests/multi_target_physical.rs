@@ -1282,6 +1282,7 @@ async fn edge_session_routes_list_skills_by_target_and_keeps_recall_inline() {
                 lease_seconds: 30,
                 claim_wait_seconds: 1,
                 heartbeat_interval: Duration::from_millis(50),
+                lock_workspace: false,
             },
         );
         worker.advertise().await.unwrap();
