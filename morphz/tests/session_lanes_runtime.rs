@@ -84,7 +84,7 @@ async fn reply(runtime: &MorphzRuntime, root: &str) {
         }
     })
     .await
-    .expect("scripted Evaluation did not publish its reply");
+    .unwrap_or_else(|_| panic!("scripted Evaluation for {root} did not publish its reply"));
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_lanes_keep_native_context_and_main_interrupt_ownership() {
@@ -437,16 +437,77 @@ async fn lane_http_history_live_stream_and_reconnect_keep_bodies_in_their_native
     handle.abort();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn legacy_discussion_db_upgrades_with_io_history_idempotent_replay_and_reply_delivery() {
+#[test]
+fn legacy_discussion_db_upgrades_with_io_history_idempotent_replay_and_reply_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    // A cloned Runtime or scheduler can still own live tasks after the outer
+    // handle is dropped. End the whole old executor before rewriting its DB.
+    let (principal, session_id, original_event_id) = {
+        let old = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap();
+        old.block_on(accept_legacy_fixture_input(dir.path()))
+    };
+    let upgraded = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    upgraded.block_on(check_legacy_discussion_upgrade(
+        dir.path(),
+        principal,
+        session_id,
+        original_event_id,
+    ));
+}
+
+async fn accept_legacy_fixture_input(dir: &std::path::Path) -> (String, String, String) {
+    let db_path = dir.join("legacy-discussion-upgrade.sqlite");
+    let model = Arc::new(Model::default());
+    let mut config = AppConfig::default();
+    config.permissions.workspace_root = dir.to_string_lossy().into_owned();
+    config.background_task.artifact_dir = dir.join("artifacts").to_string_lossy().into_owned();
+    let runtime = MorphzRuntime::builder(config, model.clone())
+        .database_path(db_path.to_string_lossy())
+        .build()
+        .await
+        .unwrap();
+    runtime.start().await.unwrap();
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "sess-upgrade".into(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "Upgrade".into(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    let principal = runtime.identity().principal_id.clone();
+    let accepted = session
+        .send_io_as_principal(
+            request("lane-upgrade", Some(("lane-upgrade", true)), true),
+            &principal,
+        )
+        .await
+        .unwrap();
+    arrived(&model, 1).await;
+    (principal, session.id().to_string(), accepted.id)
+}
+
+async fn check_legacy_discussion_upgrade(
+    dir: &std::path::Path,
+    principal: String,
+    session_id: String,
+    original_event_id: String,
+) {
     use morphz::web::{Server, ServerDefaults};
 
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("legacy-discussion-upgrade.sqlite");
+    let db_path = dir.join("legacy-discussion-upgrade.sqlite");
     let db_str = db_path.to_str().unwrap().to_string();
-    let principal: String;
-    let session_id: String;
-    let original_event_id: String;
     let raw_request_body = json!({
         "io_version": "1",
         "client_message_id": "lane-upgrade",
@@ -466,45 +527,6 @@ async fn legacy_discussion_db_upgrades_with_io_history_idempotent_replay_and_rep
         },
         "activation": { "dispatch_mode": "parallel" }
     });
-
-    // Phase 1: Accept a real Session IO lane input while keeping the turn unfinished.
-    {
-        let model = Arc::new(Model::default());
-        let mut config = AppConfig::default();
-        config.permissions.workspace_root = dir.path().to_string_lossy().into_owned();
-        config.background_task.artifact_dir =
-            dir.path().join("artifacts").to_string_lossy().into_owned();
-        let runtime = MorphzRuntime::builder(config, model.clone())
-            .database_path(&db_str)
-            .build()
-            .await
-            .unwrap();
-        runtime.start().await.unwrap();
-        let session = runtime
-            .ensure_session(NewSession {
-                id: "sess-upgrade".into(),
-                agent_id: runtime.identity().agent_id.clone(),
-                context_id: runtime.identity().context_id.clone(),
-                parent_session_id: None,
-                title: "Upgrade".into(),
-                mount_kind: SessionMountKind::ExistingContext,
-            })
-            .await
-            .unwrap();
-        principal = runtime.identity().principal_id.clone();
-        session_id = session.id().to_string();
-        let accepted = session
-            .send_io_as_principal(
-                request("lane-upgrade", Some(("lane-upgrade", true)), true),
-                &principal,
-            )
-            .await
-            .unwrap();
-        original_event_id = accepted.id.clone();
-        arrived(&model, 1).await;
-        drop(session);
-        drop(runtime);
-    }
 
     // Phase 2: Rewrite the persisted SQLite DB into the exact legacy pre-Lane format
     // (session_discussions, discussion_id, events.payload.session_io.request.discussion,
@@ -625,9 +647,8 @@ async fn legacy_discussion_db_upgrades_with_io_history_idempotent_replay_and_rep
     let model = Arc::new(Model::default());
     model.release.add_permits(4);
     let mut config = AppConfig::default();
-    config.permissions.workspace_root = dir.path().to_string_lossy().into_owned();
-    config.background_task.artifact_dir =
-        dir.path().join("artifacts").to_string_lossy().into_owned();
+    config.permissions.workspace_root = dir.to_string_lossy().into_owned();
+    config.background_task.artifact_dir = dir.join("artifacts").to_string_lossy().into_owned();
     let runtime = MorphzRuntime::builder(config, model.clone())
         .database_path(&db_str)
         .build()
