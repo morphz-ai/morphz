@@ -4068,8 +4068,8 @@ button.history-hint:disabled { cursor: wait; opacity: .7; }
   top: 0;
   left: 50%;
   display: inline-flex;
-  width: 32px;
-  height: 32px;
+  width: 24px;
+  height: 24px;
   align-items: center;
   justify-content: center;
   padding: 0;
@@ -4077,7 +4077,7 @@ button.history-hint:disabled { cursor: wait; opacity: .7; }
   border-radius: 50%;
   background: var(--surface-elevated, var(--surface));
   color: var(--text-soft);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--shadow-color, #000) 12%, transparent);
+  box-shadow: 0 1px 6px color-mix(in srgb, var(--shadow-color, #000) 11%, transparent);
   transform: translate(-50%, -50%);
   cursor: pointer;
   transition: border-color .15s ease, background .15s ease, color .15s ease, transform .15s ease, box-shadow .15s ease;
@@ -4086,7 +4086,7 @@ button.history-hint:disabled { cursor: wait; opacity: .7; }
   border-color: var(--accent);
   background: var(--surface);
   color: var(--accent-strong);
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--shadow-color, #000) 16%, transparent);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--shadow-color, #000) 15%, transparent);
 }
 .scroll-to-latest-button:active {
   transform: translate(-50%, -50%) scale(0.94);
@@ -4942,8 +4942,14 @@ button.objective-steering-button:disabled { cursor: default; opacity: .45; }
     line-height: 1.4;
   }
   .scroll-to-latest-button {
-    width: 34px;
-    height: 34px;
+    width: 26px;
+    height: 26px;
     touch-action: manipulation;
+  }
+  .scroll-to-latest-button::after {
+    content: '';
+    position: absolute;
+    inset: -6px;
+    border-radius: 50%;
   }
 }

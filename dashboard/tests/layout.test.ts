@@ -906,7 +906,7 @@ test('jump-to-latest button anchors as an icon circle on the composer top edge a
   )
   assert.match(
     appCss,
-    /@media \(max-width:\s*820px\),\s*\(hover:\s*none\) and \(pointer:\s*coarse\)[\s\S]*?\.scroll-to-latest-button\s*\{[^}]*touch-action:\s*manipulation;/s,
-    'mobile layout must give the jump-to-latest button touch-action: manipulation',
+    /@media \(max-width:\s*820px\),\s*\(hover:\s*none\) and \(pointer:\s*coarse\)[\s\S]*?\.scroll-to-latest-button\s*\{[^}]*width:\s*26px;[^}]*height:\s*26px;[^}]*touch-action:\s*manipulation;[\s\S]*?\.scroll-to-latest-button::after\s*\{/s,
+    'mobile layout must keep the jump-to-latest circle compact (26px) with expanded touch target and touch-action: manipulation',
   )
 })

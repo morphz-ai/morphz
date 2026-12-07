@@ -7361,21 +7361,16 @@ async fn handle_acknowledge_attention(
     }
 }
 
-#[derive(serde::Deserialize)]
-struct ThreadInspectionHttpQuery {
-    #[serde(flatten)]
-    read: crate::memory::inspection_page::ThreadInspectionQuery,
-}
 async fn handle_thread_inspection_page(
     State(state): State<Arc<AppState>>,
     Path((context_id, thread_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Query(query): Query<ThreadInspectionHttpQuery>,
+    Query(query): Query<crate::memory::inspection_page::ThreadInspectionQuery>,
 ) -> Response {
     if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
     }
-    if query.read.key(&thread_id).is_err() {
+    if query.key(&thread_id).is_err() {
         return (
             StatusCode::BAD_REQUEST,
             "invalid inspection cursor or scope",
@@ -7385,7 +7380,7 @@ async fn handle_thread_inspection_page(
     match state
         .sdk
         .runtime()
-        .thread_inspection_page(&context_id, &thread_id, query.read)
+        .thread_inspection_page(&context_id, &thread_id, query)
         .await
     {
         Ok(Some(page)) => Json(page).into_response(),
@@ -14782,7 +14777,7 @@ mod tests {
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let app = custom_operator_routes().with_state(state.clone());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         for (label, principal_scope) in [("scoped", Some("custom-human")), ("public", None)] {
             let command = crate::context::PutCustomCommand {
                 command_id: format!("custom-admin-{label}"),
@@ -15021,7 +15016,7 @@ mod tests {
     #[tokio::test]
     async fn custom_admin_routes_preserve_tokenless_operator_semantics() {
         let temp = tempfile::TempDir::new().unwrap();
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         for gateway_mode in [false, true] {
             let (mut state, _runtime) = test_state_at_with_workers(
                 &temp
@@ -21794,7 +21789,7 @@ account = "xai-account"
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let url = format!(
             "http://{address}/api/sessions/family-http-a/threads/family-http-parent/family"
         );
@@ -23393,7 +23388,7 @@ account = "xai-account"
             )
             .await
             .unwrap();
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
         // Create session via gateway principal (defaults to shared; supports atomic isolated creation)
         let create_resp = client
@@ -23694,7 +23689,7 @@ account = "xai-account"
             )
             .await
             .unwrap();
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
         for i in 0..10 {
             let sid = format!("sess-http-race-{i}");
@@ -23741,6 +23736,153 @@ account = "xai-account"
                 session_json["context_sharing"], "isolated",
                 "concurrent title update must not overwrite isolated policy on {sid}"
             );
+        }
+
+        server.shutdown(Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test]
+    async fn thread_inspection_records_http_accepts_numeric_limit_and_returns_jobs() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let (_state, runtime) =
+            test_state_at_with_workers(&temp.path().join("thread_inspection_http.sqlite"), false)
+                .await;
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let addr = format!("127.0.0.1:{port}");
+        let base_url = format!("http://{addr}");
+        let server = Server::new(
+            runtime.clone(),
+            ServerDefaults {
+                agent_id: "agent-test".into(),
+                context_id: "context-test".into(),
+            },
+        )
+        .with_identity(ServerIdentityConfig {
+            mode: ServerIdentityMode::TrustedGateway,
+            provider_id: "inspection-http-test".into(),
+            service_token_env: "MORPHZ_INSPECTION_HTTP_TEST".into(),
+        });
+        server
+            .start_with_auth_tokens(
+                &addr,
+                Some("dash-secret-token".into()),
+                Some("gw-secret-token".into()),
+            )
+            .await
+            .unwrap();
+
+        let store = SqliteStore::new(runtime.sqlite_database_path().unwrap())
+            .await
+            .unwrap();
+        runtime
+            .ensure_agent(crate::memory::NewAgent {
+                id: runtime.identity().agent_id.clone(),
+                title: "Inspection HTTP Test Agent".to_string(),
+                root_context_id: runtime.identity().context_id.clone(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .ensure_context(crate::memory::NewCognitiveContext {
+                id: runtime.identity().context_id.clone(),
+                agent_id: runtime.identity().agent_id.clone(),
+                title: "Inspection HTTP Test Context".to_string(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .ensure_session(NewSession {
+                id: "inspection-http-session".to_string(),
+                agent_id: runtime.identity().agent_id.clone(),
+                context_id: runtime.identity().context_id.clone(),
+                parent_session_id: None,
+                title: "Inspection HTTP Test".to_string(),
+                mount_kind: SessionMountKind::ExistingContext,
+            })
+            .await
+            .unwrap();
+        let thread = store
+            .ensure_thread(crate::memory::NewThread {
+                response_annotations: crate::response_annotations::Protocol::Off,
+                model_alias: None,
+                reasoning_effort: None,
+                id: "inspection-http-thread".to_string(),
+                agent_id: runtime.identity().agent_id.clone(),
+                context_id: runtime.identity().context_id.clone(),
+                session_id: "inspection-http-session".to_string(),
+                initiating_principal_id: Some(runtime.identity().principal_id.clone()),
+                root_turn_id: "inspection-http-root".to_string(),
+                kind: crate::memory::ThreadKind::Execution,
+                executor_kind: "self".to_string(),
+                executor_id: None,
+                target_id: None,
+                supervision: crate::memory::ThreadSupervision::legacy(),
+            })
+            .await
+            .unwrap();
+        let activation = crate::memory::ActivationStore::ensure_thread_activation(
+            &store,
+            crate::memory::NewThreadActivation {
+                id: "inspection-http-activation".to_string(),
+                agent_id: runtime.identity().agent_id.clone(),
+                context_id: runtime.identity().context_id.clone(),
+                session_id: "inspection-http-session".to_string(),
+                initiating_principal_id: Some(runtime.identity().principal_id.clone()),
+                trigger_event_id: "inspection-http-trigger".to_string(),
+                trigger_sequence: 1,
+                trigger_kind: "synthetic".to_string(),
+                parent_activation_id: None,
+                root_turn_id: "inspection-http-root".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        crate::memory::ExecutionJobStore::create_execution_job(
+            &store,
+            crate::memory::NewExecutionJob {
+                id: "inspection-http-job".to_string(),
+                activation_id: activation.id.clone(),
+                thread_id: thread.id.clone(),
+                agent_id: runtime.identity().agent_id.clone(),
+                context_id: runtime.identity().context_id.clone(),
+                session_id: "inspection-http-session".to_string(),
+                initiating_principal_id: Some(runtime.identity().principal_id.clone()),
+                target_id: "target-default".to_string(),
+                tool_call_id: "inspection-http-call".to_string(),
+                tool_name: "read".to_string(),
+                request: json!({"path": "/workspace/notes.md"}),
+                retry_safety: crate::memory::ExecutionRetrySafety::Idempotent,
+                requires_approval: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for query_suffix in ["kind=jobs&limit=32", "kind=jobs"] {
+            let resp = client
+                .get(format!(
+                    "{base_url}/api/admin/contexts/{}/threads/{}/records?{query_suffix}",
+                    thread.context_id, thread.id
+                ))
+                .bearer_auth("dash-secret-token")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::OK,
+                "records route must accept {query_suffix} instead of failing with Invalid request"
+            );
+            let payload: serde_json::Value = resp.json().await.unwrap();
+            let jobs = payload["jobs"].as_array().unwrap();
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0]["job"]["tool_name"], json!("read"));
+            assert_eq!(jobs[0]["job"]["target_id"], json!("target-default"));
+            assert_eq!(jobs[0]["job"]["status"], json!("queued"));
         }
 
         server.shutdown(Duration::from_secs(1)).await;

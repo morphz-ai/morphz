@@ -316,12 +316,12 @@ export function MessageThreadReference({
     .sort((left, right) => left.snapshot.job.created_at.localeCompare(right.snapshot.job.created_at) || left.order - right.order)
   const snapshotJobCount = Math.max(inlineJobs.length, threadJobCount(snapshot))
   const cacheKey = `${snapshot.thread.id}:${snapshot.thread.revision}:${snapshot.thread.updated_at}:${snapshotJobCount}:${snapshot.phase}`
-  const [loadedJobsState, setLoadedJobsState] = useState<{ key: string; jobs: SchedulerJobSnapshot[] } | null>(null)
+  const [loadedJobsState, setLoadedJobsState] = useState<{ threadId: string; key: string; jobs: SchedulerJobSnapshot[] } | null>(null)
   const [loadingJobs, setLoadingJobs] = useState(false)
   const [loadJobsError, setLoadJobsError] = useState('')
   const jobs = inlineJobs.length > 0
     ? inlineJobs
-    : (loadedJobsState?.key === cacheKey
+    : (loadedJobsState?.threadId === snapshot.thread.id
         ? [...loadedJobsState.jobs]
             .sort((left, right) => left.job.created_at.localeCompare(right.job.created_at) || left.job.id.localeCompare(right.job.id))
             .map((job, order) => ({ snapshot: job, order }))
@@ -404,7 +404,7 @@ export function MessageThreadReference({
     void loadJobs(snapshot.thread.context_id, snapshot.thread.id)
       .then(fetched => {
         if (!mountedRef.current) return
-        setLoadedJobsState({ key: requestKey, jobs: fetched })
+        setLoadedJobsState({ threadId: snapshot.thread.id, key: requestKey, jobs: fetched })
         setLoadingJobs(false)
         window.requestAnimationFrame(() => {
           if (mountedRef.current && toolchainRef.current?.matches(':popover-open')) {
@@ -437,6 +437,12 @@ export function MessageThreadReference({
       cancelToolchainHide()
     }
   }, [])
+
+  useEffect(() => {
+    if (inlineJobs.length > 0 || totalJobCount === 0) return
+    if (!toolchainRef.current?.matches(':popover-open')) return
+    ensureToolchainJobs()
+  }, [cacheKey, inlineJobs.length, totalJobCount, snapshot.thread.id])
 
   return (
     <div
@@ -10961,7 +10967,7 @@ export default function App() {
                 aria-label={t('conversation.jumpToLatest')}
                 title={t('conversation.jumpToLatest')}
               >
-                <ArrowDown size={15} strokeWidth={2} aria-hidden="true" />
+                <ArrowDown size={12} strokeWidth={2.1} aria-hidden="true" />
               </button>
             )}
             <Composer
