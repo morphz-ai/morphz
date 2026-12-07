@@ -4924,6 +4924,36 @@ paths:
       x-auth-scope: EdgeNodeSignature
       x-handler: handle_heartbeat_edge_background_execution
       x-scenarios: []
+  /api/edge/nodes/{node_id}/jobs/{job_id}/escalate-approval:
+    parameters:
+      - in: path
+        name: node_id
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: job_id
+        required: true
+        schema:
+          type: string
+    post:
+      description: 由 web.rs `handle_escalate_edge_command_approval` 处理。
+      operationId: postApiEdgeNodesByNodeIdJobsByJobIdEscalateApproval
+      responses:
+        "200":
+          description: Successful response
+        4XX:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorEnvelope"
+          description: Error response envelope
+      summary: "POST /api/edge/nodes/:node_id/jobs/:job_id/escalate-approval"
+      tags:
+        - Edge Nodes
+      x-auth-scope: EdgeNodeSignature
+      x-handler: handle_escalate_edge_command_approval
+      x-scenarios: []
   /api/edge/nodes/{node_id}/jobs/{job_id}/finish:
     parameters:
       - in: path
@@ -5013,6 +5043,36 @@ paths:
         - Edge Nodes
       x-auth-scope: EdgeNodeSignature
       x-handler: handle_append_edge_command_output
+      x-scenarios: []
+  /api/edge/nodes/{node_id}/jobs/{job_id}/secrets/materialize:
+    parameters:
+      - in: path
+        name: node_id
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: job_id
+        required: true
+        schema:
+          type: string
+    post:
+      description: 由 web.rs `handle_materialize_edge_command_secrets` 处理。
+      operationId: postApiEdgeNodesByNodeIdJobsByJobIdSecretsMaterialize
+      responses:
+        "200":
+          description: Successful response
+        4XX:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorEnvelope"
+          description: Error response envelope
+      summary: "POST /api/edge/nodes/:node_id/jobs/:job_id/secrets/materialize"
+      tags:
+        - Edge Nodes
+      x-auth-scope: EdgeNodeSignature
+      x-handler: handle_materialize_edge_command_secrets
       x-scenarios: []
   /api/edge/nodes/{node_id}/rotate-key:
     parameters:
