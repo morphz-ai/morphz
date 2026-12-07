@@ -14,6 +14,8 @@ my @relative_paths = (
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'web', '*.rs')),
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'context', '*.rs')),
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'orchestrator', '*.rs')),
+    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'execution_target', '*.rs')),
+    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'memory', 'contract', '*.rs')),
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'tool', '*.rs')),
     map { File::Spec->catfile($repo_root, 'morphz', 'src', $_) } (
         'approval.rs',
@@ -30,6 +32,7 @@ my @relative_paths = (
         'harness_package.rs',
         'harness_tool.rs',
         'model_input.rs',
+        'memory/contract.rs',
         'memory/mod.rs',
         'objective.rs',
         'orchestrator/context.rs',
@@ -60,6 +63,13 @@ my @relative_paths = (
         'scheduler/domain.rs',
         'scheduler/kernel.rs',
         'sdk.rs',
+        'sdk/context_and_objectives.rs',
+        'sdk/errors.rs',
+        'sdk/overview_and_threads.rs',
+        'sdk/secrets_and_providers.rs',
+        'sdk/sessions_and_approvals.rs',
+        'sdk/targets_and_edge.rs',
+        'sdk/types.rs',
         'secret_store.rs',
         'sexpr.rs',
         'sexpr_eval.rs',
@@ -99,8 +109,11 @@ for my $path (@relative_paths) {
 # Chinese diagnostic prefixes there unless a compatibility reader is clearly
 # annotated; new producers must use the canonical English prefixes.
 my @model_visible_paths = (
+    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'execution_target', '*.rs')),
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'context', '*.rs')),
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'orchestrator', '*.rs')),
+    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'execution_target', '*.rs')),
+    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'memory', 'contract', '*.rs')),
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'tool', '*.rs')),
     map { File::Spec->catfile($repo_root, 'morphz', 'src', $_) } (
         'event.rs',

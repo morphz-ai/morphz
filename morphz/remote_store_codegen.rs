@@ -8,6 +8,11 @@ pub fn generate() {
     let mut traits = BTreeMap::new();
     for path in [
         "src/memory/mod.rs",
+        "src/memory/contract/context_and_work.rs",
+        "src/memory/contract/execution_and_edge.rs",
+        "src/memory/contract/store_event_and_execution.rs",
+        "src/memory/contract/store_thread_and_objective.rs",
+        "src/memory/contract/store_provider_and_runtime.rs",
         "src/memory/terminal.rs",
         "src/scheduler/store.rs",
     ] {
