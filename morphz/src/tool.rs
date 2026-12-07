@@ -179,6 +179,13 @@ tokio::task_local! {
     /// It lets the host-owned OpenSSH client read the user's SSH configuration
     /// without making that configuration available to model-authored Shell.
     pub static CURRENT_RUNTIME_MANAGED_SSH: bool;
+    /// When true, secret aliases on Edge `exec` are validated and resolved by
+    /// the central Runtime Secret Store rather than the Edge node's local store.
+    pub(crate) static CURRENT_EDGE_REMOTE_SECRETS_DELEGATED: bool;
+    /// Authorized per-command secret environment values materialized on demand
+    /// from the Runtime Secret Store for one Edge `exec` invocation.
+    pub(crate) static CURRENT_EDGE_MATERIALIZED_SECRETS:
+        std::collections::HashMap<String, zeroize::Zeroizing<String>>;
 }
 
 #[derive(Debug, Clone)]
@@ -8211,7 +8218,32 @@ impl ExecuteCommandTool {
         &self,
         names: &[String],
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        for name in validate_secret_env_names(names)? {
+        let validated = validate_secret_env_names(names)?;
+        if validated.is_empty() {
+            return Ok(());
+        }
+        if CURRENT_EDGE_REMOTE_SECRETS_DELEGATED
+            .try_with(|delegated| *delegated)
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        if let Ok(missing) = CURRENT_EDGE_MATERIALIZED_SECRETS.try_with(|secrets| {
+            validated
+                .iter()
+                .find(|name| !secrets.contains_key(name.as_str()))
+                .cloned()
+        }) {
+            if let Some(name) = missing {
+                return Err(format!(
+                    "secret_env '{}' was not materialized by the Runtime Secret Store for this Edge command",
+                    name
+                )
+                .into());
+            }
+            return Ok(());
+        }
+        for name in validated {
             if !self.secret_store.contains_alias(&name)? {
                 return Err(format!(
                     "secret_env '{}' does not exist in the Secret Store or Runtime bootstrap environment",
@@ -8277,7 +8309,7 @@ fn requested_capability_delta(
     Ok(delta)
 }
 
-fn validate_secret_env_names(
+pub(crate) fn validate_secret_env_names(
     names: &[String],
 ) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
     let mut validated = Vec::new();
@@ -8297,6 +8329,13 @@ fn validate_secret_env_names(
         }
     }
     Ok(validated)
+}
+
+pub(crate) fn exec_requested_secret_env(
+    arguments: &str,
+) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
+    let args: ExecuteCommandArgs = serde_json::from_str(arguments)?;
+    validate_secret_env_names(&args.requested_permissions.secret_env)
 }
 
 fn canonicalize_permission_roots(
@@ -9187,7 +9226,24 @@ impl Tool for ExecuteCommandTool {
         let secret_session_id = session_id.clone();
         let secrets_to_inject =
             executable_secret_aliases(runtime_managed_ssh, &approved_secret_env);
-        let resolved_secret_env =
+        let resolved_secret_env = if secrets_to_inject.is_empty() {
+            Vec::new()
+        } else if let Ok(materialized) = CURRENT_EDGE_MATERIALIZED_SECRETS.try_with(|secrets| {
+            secrets_to_inject
+                .iter()
+                .map(|name| {
+                    let value = secrets.get(name.as_str()).ok_or_else(|| {
+                        format!(
+                            "secret_env '{}' was not materialized by the Runtime Secret Store for this Edge command",
+                            name
+                        )
+                    })?;
+                    Ok((name.clone(), value.as_str().to_string()))
+                })
+                .collect::<Result<Vec<(String, String)>, String>>()
+        }) {
+            materialized?
+        } else {
             tokio::task::spawn_blocking(move || -> Result<Vec<(String, String)>, String> {
                 secrets_to_inject
                     .into_iter()
@@ -9212,7 +9268,8 @@ impl Tool for ExecuteCommandTool {
             .await
             .map_err(|error| {
                 format!("Secret Store blocking task terminated unexpectedly: {error}")
-            })??;
+            })??
+        };
         let mut injected_secret_values = Vec::with_capacity(resolved_secret_env.len());
         for (name, value) in resolved_secret_env {
             cmd.env(&name, &value);

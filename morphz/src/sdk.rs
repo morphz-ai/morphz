@@ -647,6 +647,27 @@ pub struct EscalateEdgeCommandApproval {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MaterializeEdgeCommandSecretsCommand {
+    pub claim_token: String,
+    #[serde(default)]
+    pub secret_env: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MaterializedEdgeCommandSecrets {
+    pub secret_env: std::collections::BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for MaterializedEdgeCommandSecrets {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MaterializedEdgeCommandSecrets")
+            .field("keys", &self.secret_env.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppendEdgeOutputCommand {
     pub claim_token: String,
     pub stream: EdgeOutputStream,
@@ -4128,6 +4149,149 @@ impl MorphzSdk {
                 "Edge Command does not exist",
             )),
         }
+    }
+
+    pub async fn materialize_edge_command_secrets(
+        &self,
+        node_id: &str,
+        device_token: &str,
+        job_id: &str,
+        command: MaterializeEdgeCommandSecretsCommand,
+    ) -> SdkResult<MaterializedEdgeCommandSecrets> {
+        if command.claim_token.trim().is_empty() {
+            return Err(SdkError::new(
+                SdkErrorCode::Unauthorized,
+                "Edge secret materialization is missing a claim token",
+            ));
+        }
+        let record = self
+            .authorize_node_command(node_id, device_token, job_id)
+            .await?;
+        if record.tool_name != "exec" {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidArgument,
+                "Edge secret materialization is supported only for exec commands",
+            ));
+        }
+        if record.status != EdgeCommandStatus::Claimed
+            || record.claimed_by.as_deref()
+                == Some(crate::execution_target::EDGE_APPROVAL_WAIT_CLAIMED_BY)
+            || record.claim_token.as_deref() != Some(command.claim_token.as_str())
+            || record
+                .lease_expires_at
+                .is_none_or(|expires_at| expires_at <= chrono::Utc::now())
+        {
+            return Err(SdkError::new(
+                SdkErrorCode::Conflict,
+                "the Edge Command's claim lease is no longer valid for secret materialization",
+            ));
+        }
+        let route: crate::execution_target::ExecutionRouteSnapshot =
+            serde_json::from_value(record.route.clone()).map_err(|error| {
+                SdkError::new(
+                    SdkErrorCode::InvalidArgument,
+                    format!("Edge Command has an invalid frozen Route: {error}"),
+                )
+            })?;
+        if route.backend_kind != ExecutionTargetKind::EdgeNode
+            || route.provider_node_id.as_deref() != Some(node_id)
+            || route.target_id != record.target_id
+        {
+            return Err(SdkError::new(
+                SdkErrorCode::Forbidden,
+                "Edge Command Route is not authorized for Edge secret materialization",
+            ));
+        }
+        let frozen_names =
+            crate::tool::exec_requested_secret_env(&record.arguments).map_err(|error| {
+                SdkError::new(
+                    SdkErrorCode::InvalidArgument,
+                    format!("Edge Command arguments carry invalid secret_env: {error}"),
+                )
+            })?;
+        if frozen_names.is_empty() {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidArgument,
+                "Edge Command did not freeze any secret_env aliases",
+            ));
+        }
+        let requested_names =
+            crate::tool::validate_secret_env_names(&command.secret_env).map_err(|error| {
+                SdkError::new(
+                    SdkErrorCode::InvalidArgument,
+                    format!("Invalid secret_env request: {error}"),
+                )
+            })?;
+        if requested_names.is_empty() {
+            return Err(SdkError::new(
+                SdkErrorCode::InvalidArgument,
+                "secret_env request must contain at least one alias",
+            ));
+        }
+        for name in &requested_names {
+            if !frozen_names.iter().any(|frozen| frozen == name) {
+                return Err(SdkError::new(
+                    SdkErrorCode::Forbidden,
+                    format!(
+                        "secret_env '{name}' was not part of the frozen Edge Command request"
+                    ),
+                ));
+            }
+        }
+        let job = self
+            .runtime
+            .get_execution_job(job_id)
+            .await
+            .map_err(SdkError::internal)?
+            .ok_or_else(|| SdkError::new(SdkErrorCode::NotFound, "ExecutionJob does not exist"))?;
+        if job.status.is_terminal() || job.cancel_requested_at.is_some() {
+            return Err(SdkError::new(
+                SdkErrorCode::Conflict,
+                "ExecutionJob is no longer active for secret materialization",
+            ));
+        }
+        let authority: Option<crate::execution_target::EdgeExecutionAuthority> = record
+            .route
+            .get(crate::execution_target::EDGE_EXECUTION_AUTHORITY_KEY)
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| {
+                SdkError::new(
+                    SdkErrorCode::InvalidArgument,
+                    format!("Edge Command carries invalid control-plane authority: {error}"),
+                )
+            })?;
+        let authorized = authority.as_ref().is_some_and(|auth| {
+            auth.full_access
+                || auth.approval_grant.as_ref().is_some_and(|grant| {
+                    requested_names
+                        .iter()
+                        .all(|name| grant.requested.secret_env.contains(name))
+                })
+        });
+        if !authorized {
+            return Err(SdkError::new(
+                SdkErrorCode::Forbidden,
+                "Runtime control plane has not authorized secret_env materialization for this Edge command",
+            ));
+        }
+        let secret_env = self
+            .runtime
+            .materialize_edge_command_secrets_for_job(&job, &requested_names)
+            .await
+            .map_err(|error| match error {
+                crate::runtime::EdgeSecretMaterializationError::NotFound(msg) => {
+                    SdkError::new(SdkErrorCode::NotFound, msg)
+                }
+                crate::runtime::EdgeSecretMaterializationError::Forbidden(msg) => {
+                    SdkError::new(SdkErrorCode::Forbidden, msg)
+                }
+                crate::runtime::EdgeSecretMaterializationError::Internal(err) => {
+                    SdkError::internal(err)
+                }
+            })?;
+        Ok(MaterializedEdgeCommandSecrets { secret_env })
     }
 
     pub async fn append_edge_command_output(

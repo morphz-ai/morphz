@@ -1630,6 +1630,10 @@ impl Server {
                 post(handle_escalate_edge_command_approval),
             )
             .route(
+                "/api/edge/nodes/:node_id/jobs/:job_id/secrets/materialize",
+                post(handle_materialize_edge_command_secrets),
+            )
+            .route(
                 "/api/edge/nodes/:node_id/jobs/:job_id/background/reserve",
                 post(handle_reserve_edge_background_execution),
             )
@@ -6116,6 +6120,42 @@ async fn handle_escalate_edge_command_approval(
         Ok(job) => Json(job).into_response(),
         Err(error) => sdk_error_response(error),
     }
+}
+
+async fn handle_materialize_edge_command_secrets(
+    State(state): State<Arc<AppState>>,
+    Path((node_id, job_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(command): Json<crate::sdk::MaterializeEdgeCommandSecretsCommand>,
+) -> impl IntoResponse {
+    let device_token = match node_device_token(&headers) {
+        Ok(token) => token,
+        Err(response) => {
+            let mut response = response;
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+                .headers_mut()
+                .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+            return response;
+        }
+    };
+    let mut response = match state
+        .sdk
+        .materialize_edge_command_secrets(&node_id, device_token, &job_id, command)
+        .await
+    {
+        Ok(materialized) => Json(materialized).into_response(),
+        Err(error) => sdk_error_response(error),
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+        .headers_mut()
+        .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    response
 }
 
 async fn handle_reserve_edge_background_execution(

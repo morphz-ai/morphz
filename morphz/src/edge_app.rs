@@ -408,7 +408,13 @@ pub async fn build_standalone_edge_runtime(
 ) -> Result<(MorphzRuntime, AppConfig), EdgeNodeError> {
     let state_dir = standalone_edge_state_dir()?;
     std::fs::create_dir_all(&state_dir)?;
-    let config = standalone_edge_config(source, &state_dir, protected_paths);
+    let mut config = standalone_edge_config(source, &state_dir, protected_paths);
+    let artifact_dir = PathBuf::from(&config.background_task.artifact_dir);
+    std::fs::create_dir_all(&artifact_dir)?;
+    let artifact_dir_text = artifact_dir.to_string_lossy().into_owned();
+    if !config.permissions.read_roots.contains(&artifact_dir_text) {
+        config.permissions.read_roots.push(artifact_dir_text);
+    }
     let runtime = MorphzRuntime::builder(config.clone(), Arc::new(EdgeOfflineClient))
         .identity(RuntimeIdentity {
             agent_id: "morphz-edge".to_string(),
@@ -420,6 +426,19 @@ pub async fn build_standalone_edge_runtime(
         .build()
         .await?;
     Ok((runtime, config))
+}
+
+pub fn standalone_edge_artifact_dir(state_dir: &Path) -> PathBuf {
+    let dir_name = state_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("{name}-artifacts"))
+        .unwrap_or_else(|| "morphz-edge-artifacts".to_string());
+    match state_dir.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        Some(parent) => parent.join(&dir_name),
+        None => std::env::temp_dir().join(&dir_name),
+    }
 }
 
 pub fn standalone_edge_config(
@@ -439,8 +458,9 @@ pub fn standalone_edge_config(
         config.permissions.mode = crate::permission::PermissionMode::RequestApproval;
     }
     config.background_task = source.background_task.clone();
-    config.background_task.artifact_dir =
-        state_dir.join("artifacts").to_string_lossy().into_owned();
+    config.background_task.artifact_dir = standalone_edge_artifact_dir(state_dir)
+        .to_string_lossy()
+        .into_owned();
     config.edge_execution = source.edge_execution.clone();
     config.managed_ssh = source.managed_ssh.clone();
     for path in protected_paths
@@ -583,6 +603,20 @@ mod tests {
             .permissions
             .protected_paths
             .contains(&protected.to_string_lossy().into_owned()));
+        assert!(config
+            .permissions
+            .protected_paths
+            .contains(&directory.path().to_string_lossy().into_owned()));
+        let expected_artifact_dir = standalone_edge_artifact_dir(directory.path());
+        assert_eq!(
+            PathBuf::from(&config.background_task.artifact_dir),
+            expected_artifact_dir
+        );
+        assert!(
+            !expected_artifact_dir.starts_with(directory.path()),
+            "Edge exec archive directory must stay outside protected state_dir: {}",
+            expected_artifact_dir.display()
+        );
     }
 
     #[test]

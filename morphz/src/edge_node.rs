@@ -50,8 +50,10 @@ use crate::sdk::{
     EdgeBackgroundExecutionLease, EscalateEdgeCommandApproval, ExecutionNodeConnection,
     ExecutionNodeHeartbeatCommand, ExecutionNodeIdentityChallenge,
     FinishEdgeBackgroundExecutionCommand, FinishEdgeCommand,
-    HeartbeatEdgeBackgroundExecutionCommand, HeartbeatEdgeCommand, PairExecutionNodeCommand,
-    PairedExecutionNode, ReserveEdgeBackgroundExecutionCommand, RotateExecutionNodeKeyCommand,
+    HeartbeatEdgeBackgroundExecutionCommand, HeartbeatEdgeCommand,
+    MaterializeEdgeCommandSecretsCommand, MaterializedEdgeCommandSecrets,
+    PairExecutionNodeCommand, PairedExecutionNode, ReserveEdgeBackgroundExecutionCommand,
+    RotateExecutionNodeKeyCommand,
 };
 
 pub type EdgeNodeError = Box<dyn Error + Send + Sync>;
@@ -563,6 +565,39 @@ impl EdgeGatewayClient {
             }),
         )
         .await
+    }
+
+    pub async fn materialize_command_secrets(
+        &self,
+        credentials: &EdgeNodeCredentials,
+        command: &EdgeCommandRecord,
+        secret_env: &[String],
+    ) -> Result<std::collections::HashMap<String, zeroize::Zeroizing<String>>, EdgeNodeError> {
+        let claim_token = command
+            .claim_token
+            .as_deref()
+            .ok_or("claimed Edge Command is missing claim_token")?;
+        let response: MaterializedEdgeCommandSecrets = self
+            .send_json(
+                self.authorized(
+                    self.http.post(self.url(&format!(
+                        "/api/edge/nodes/{}/jobs/{}/secrets/materialize",
+                        credentials.node_id, command.job_id
+                    ))),
+                    credentials,
+                )
+                .await?
+                .json(&MaterializeEdgeCommandSecretsCommand {
+                    claim_token: claim_token.to_string(),
+                    secret_env: secret_env.to_vec(),
+                }),
+            )
+            .await?;
+        Ok(response
+            .secret_env
+            .into_iter()
+            .map(|(name, value)| (name, zeroize::Zeroizing::new(value)))
+            .collect())
     }
 
     pub async fn reserve_background_execution(
@@ -1539,6 +1574,36 @@ impl EdgeNodeWorker {
                 return Ok(true);
             }
         }
+        let edge_node_exec = execution_command.tool_name == "exec"
+            && serde_json::from_value::<ExecutionRouteSnapshot>(command.route.clone())
+                .is_ok_and(|route| route.backend_kind == ExecutionTargetKind::EdgeNode);
+        let materialized_secrets = if edge_node_exec {
+            let requested_secrets =
+                match crate::tool::exec_requested_secret_env(&execution_command.arguments) {
+                    Ok(secrets) => secrets,
+                    Err(error) => {
+                        self.finish_preflight_failure(&command, &error).await?;
+                        return Ok(true);
+                    }
+                };
+            if requested_secrets.is_empty() {
+                None
+            } else {
+                match self
+                    .gateway
+                    .materialize_command_secrets(&self.credentials, &command, &requested_secrets)
+                    .await
+                {
+                    Ok(secrets) => Some(secrets),
+                    Err(error) => {
+                        self.finish_preflight_failure(&command, &error).await?;
+                        return Ok(true);
+                    }
+                }
+            }
+        } else {
+            None
+        };
         let requested_background = if execution_command.tool_name == "exec" {
             match crate::tool::managed_exec_background_request(&execution_command.arguments) {
                 Ok(request) => request,
@@ -1599,13 +1664,15 @@ impl EdgeNodeWorker {
                     side_effect_tx,
                     crate::artifact::CURRENT_INTERNAL_ARTIFACT_STAGE.scope(
                         internal_stage,
-                        self.runtime.execute_edge_tool_streaming_with_authority(
-                            &execution_command,
-                            local_authority_approved,
-                            permission_override,
-                            delegated_grant,
-                            Some(output_tx),
-                        ),
+                        self.runtime
+                            .execute_edge_tool_streaming_with_authority_and_secrets(
+                                &execution_command,
+                                local_authority_approved,
+                                permission_override,
+                                delegated_grant,
+                                materialized_secrets,
+                                Some(output_tx),
+                            ),
                     ),
                 ),
             ),
@@ -2150,14 +2217,27 @@ impl EdgeNodeWorker {
         let capability = requirement.action.lease_capability();
         let capabilities = reusable_capabilities(&requirement.action, &requirement.requested);
         let policy_digest = capability_lease_policy_digest(&edge_policy_digest, &route.policy_digest);
-        if self.local_leases.covers(
-            &scope,
-            &command.target_id,
-            &capability,
-            &capabilities,
-            &requirement.requested,
-            &policy_digest,
-        ) {
+        let secrets_covered_by_authority = requirement.requested.secret_env.is_empty()
+            || authority.as_ref().is_some_and(|auth| {
+                auth.full_access
+                    || auth.approval_grant.as_ref().is_some_and(|grant| {
+                        requirement
+                            .requested
+                            .secret_env
+                            .iter()
+                            .all(|name| grant.requested.secret_env.contains(name))
+                    })
+            });
+        if secrets_covered_by_authority
+            && self.local_leases.covers(
+                &scope,
+                &command.target_id,
+                &capability,
+                &capabilities,
+                &requirement.requested,
+                &policy_digest,
+            )
+        {
             return Ok(EdgeAuthorizationOutcome::Allowed {
                 provider_local_preauthorized: true,
                 permission_override: permission_override_for_exec,
@@ -4336,6 +4416,30 @@ mod tests {
         }
     }
 
+    async fn sdk_gw_materialize_secrets(
+        State(sdk): State<Arc<crate::sdk::MorphzSdk>>,
+        AxumPath((node_id, job_id)): AxumPath<(String, String)>,
+        headers: HeaderMap,
+        Json(cmd): Json<MaterializeEdgeCommandSecretsCommand>,
+    ) -> Response {
+        let token = match bearer_from_headers(&headers) {
+            Ok(t) => t,
+            Err(r) => return r,
+        };
+        let mut response = match sdk
+            .materialize_edge_command_secrets(&node_id, &token, &job_id, cmd)
+            .await
+        {
+            Ok(res) => Json(res).into_response(),
+            Err(err) => sdk_error_response(err),
+        };
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+        response
+    }
+
     struct EdgeE2eClient {
         actions: Arc<std::sync::Mutex<HashMap<String, Vec<(String, String)>>>>,
         call_index: std::sync::Mutex<HashMap<String, usize>>,
@@ -4425,11 +4529,52 @@ mod tests {
         }
     }
 
+    struct EdgeInMemorySecretBackend {
+        values: std::sync::Mutex<HashMap<String, String>>,
+    }
+
+    impl EdgeInMemorySecretBackend {
+        fn new() -> Self {
+            Self {
+                values: std::sync::Mutex::new(HashMap::new()),
+            }
+        }
+    }
+
+    impl crate::secret_store::SecretValueBackend for EdgeInMemorySecretBackend {
+        fn backend_id(&self) -> &'static str {
+            "edge_test_memory"
+        }
+
+        fn storage_kind(&self) -> &'static str {
+            "memory"
+        }
+
+        fn put(&self, locator: &str, value: &str) -> Result<(), String> {
+            self.values
+                .lock()
+                .unwrap()
+                .insert(locator.to_string(), value.to_string());
+            Ok(())
+        }
+
+        fn get(&self, locator: &str) -> Result<Option<String>, String> {
+            Ok(self.values.lock().unwrap().get(locator).cloned())
+        }
+
+        fn delete(&self, locator: &str) -> Result<bool, String> {
+            Ok(self.values.lock().unwrap().remove(locator).is_some())
+        }
+    }
+
     struct EdgeE2eHarness {
         cloud_runtime: MorphzRuntime,
         _edge_runtime: MorphzRuntime,
+        sdk: Arc<crate::sdk::MorphzSdk>,
+        node_id: String,
         target_id: String,
         edge_workspace: PathBuf,
+        edge_artifact_dir: PathBuf,
         edge_credential_path: PathBuf,
         planned_calls: Arc<std::sync::Mutex<HashMap<String, Vec<(String, String)>>>>,
         shutdown_tx: tokio::sync::watch::Sender<bool>,
@@ -4450,6 +4595,14 @@ mod tests {
         cloud_mode: PermissionMode,
         lock_workspace: bool,
     ) -> EdgeE2eHarness {
+        spawn_edge_e2e_harness_with_secrets(cloud_mode, lock_workspace, None).await
+    }
+
+    async fn spawn_edge_e2e_harness_with_secrets(
+        cloud_mode: PermissionMode,
+        lock_workspace: bool,
+        cloud_secret_store: Option<Arc<crate::secret_store::SecretStore>>,
+    ) -> EdgeE2eHarness {
         let dir = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(dir.path()).unwrap();
         let cloud_root = base.join("cloud-workspace");
@@ -4469,7 +4622,7 @@ mod tests {
         cloud_config.edge_execution.node_stale_after = crate::config::HumanDuration::from_secs(10);
         cloud_config.background_task.artifact_dir =
             base.join("cloud-artifacts").to_string_lossy().into_owned();
-        let cloud_runtime = MorphzRuntime::builder(
+        let mut cloud_builder = MorphzRuntime::builder(
             cloud_config,
             Arc::new(EdgeE2eClient::new(Arc::clone(&planned_calls))),
         )
@@ -4477,10 +4630,11 @@ mod tests {
         .tool_policy(crate::runtime::RuntimeToolPolicy {
             context_only: false,
             coding_eval: true,
-        })
-        .build()
-        .await
-        .unwrap();
+        });
+        if let Some(secret_store) = cloud_secret_store {
+            cloud_builder = cloud_builder.secret_store(secret_store);
+        }
+        let cloud_runtime = cloud_builder.build().await.unwrap();
         cloud_runtime.start().await.unwrap();
 
         let sdk = Arc::new(crate::sdk::MorphzSdk::new(cloud_runtime.clone()));
@@ -4508,6 +4662,10 @@ mod tests {
             .route(
                 "/api/edge/nodes/:node_id/jobs/:job_id/escalate-approval",
                 post(sdk_gw_escalate),
+            )
+            .route(
+                "/api/edge/nodes/:node_id/jobs/:job_id/secrets/materialize",
+                post(sdk_gw_materialize_secrets),
             )
             .with_state(sdk.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4559,11 +4717,20 @@ mod tests {
             &edge_state_dir,
             [edge_credential_path.clone()],
         );
+        let edge_artifact_dir = PathBuf::from(&edge_config.background_task.artifact_dir);
+        let edge_empty_secrets = Arc::new(
+            crate::secret_store::SecretStore::new(
+                base.join("edge-empty-secrets.json"),
+                Arc::new(EdgeInMemorySecretBackend::new()),
+            )
+            .unwrap(),
+        );
         let edge_runtime = MorphzRuntime::builder(
             edge_config.clone(),
             Arc::new(crate::edge_app::EdgeOfflineClient),
         )
         .database_path(edge_config.storage.sqlite.path.clone())
+        .secret_store(edge_empty_secrets)
         .approval_provider(Arc::new(crate::edge_app::EdgeFailFastApprovalProvider))
         .build()
         .await
@@ -4608,11 +4775,15 @@ mod tests {
         let worker_task =
             tokio::spawn(async move { worker.run_until_shutdown(shutdown_rx).await.unwrap() });
 
+        let node_id = paired.node.id.clone();
         EdgeE2eHarness {
             cloud_runtime,
             _edge_runtime: edge_runtime,
+            sdk,
+            node_id,
             target_id,
             edge_workspace,
+            edge_artifact_dir,
             edge_credential_path,
             planned_calls,
             shutdown_tx,
@@ -5216,6 +5387,517 @@ mod tests {
         assert!(
             !text.contains("cannot evaluate models"),
             "unexpected offline model error: {text}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn e2e_cloud_full_access_materializes_runtime_secret_into_edge_exec_and_redacts_output() {
+        let secret_dir = tempfile::tempdir().unwrap();
+        let secret_store = Arc::new(
+            crate::secret_store::SecretStore::new(
+                secret_dir.path().join("cloud-secrets.json"),
+                Arc::new(EdgeInMemorySecretBackend::new()),
+            )
+            .unwrap(),
+        );
+        let secret_value = "fc-secret-edge-value-99182736";
+        secret_store
+            .put(
+                "FIRECRAWL_API_KEY",
+                secret_value,
+                crate::secret_store::SecretScopeKind::Runtime,
+                None,
+            )
+            .unwrap();
+        let harness = spawn_edge_e2e_harness_with_secrets(
+            PermissionMode::FullAccess,
+            false,
+            Some(secret_store),
+        )
+        .await;
+
+        let out_file = harness.edge_workspace.join("secret-proof.txt");
+        let session_id = "sess-edge-secret-full";
+        harness.planned_calls.lock().unwrap().insert(
+            session_id.to_string(),
+            vec![(
+                "exec".to_string(),
+                serde_json::json!({
+                    "command": format!(
+                        "printf '%s' \"$FIRECRAWL_API_KEY\" > {} && printf 'LEAK:%s\\n' \"$FIRECRAWL_API_KEY\"",
+                        out_file.display()
+                    ),
+                    "sandbox_permissions": "require_escalated",
+                    "requested_permissions": {
+                        "secret_env": ["FIRECRAWL_API_KEY"]
+                    },
+                    "justification": "run firecrawl command with managed secret"
+                })
+                .to_string(),
+            )],
+        );
+        let principal_id = harness.cloud_runtime.identity().principal_id.clone();
+        let session = create_e2e_session(
+            &harness.cloud_runtime,
+            session_id,
+            Some(PermissionMode::FullAccess),
+        )
+        .await;
+        let receipt = session
+            .send_as_principal_with_options(
+                "use firecrawl secret on edge",
+                "Test-Human",
+                principal_id,
+                None,
+                crate::runtime::SessionMessageOptions {
+                    target_id: Some(harness.target_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let reply = wait_reply_or_dump(
+            &harness.cloud_runtime,
+            session_id,
+            &receipt.event_id,
+            std::time::Duration::from_secs(15),
+        )
+        .await;
+        let reply_text = reply.payload["text"].as_str().unwrap_or("");
+        assert_eq!(std::fs::read_to_string(&out_file).unwrap(), secret_value);
+        assert!(
+            reply_text.contains("LEAK:[INJECTED_SECRET_BLOCKED]"),
+            "expected redacted echo in tool output: {reply_text}"
+        );
+        assert!(
+            !reply_text.contains(secret_value),
+            "plaintext secret leaked in reply: {reply_text}"
+        );
+
+        let jobs = harness
+            .cloud_runtime
+            .list_execution_jobs(crate::memory::ExecutionJobFilter {
+                session_id: Some(session_id.to_string()),
+                include_terminal: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(!jobs.is_empty());
+        for job in &jobs {
+            if let Some(cmd) = harness
+                .cloud_runtime
+                .get_edge_command(&job.id)
+                .await
+                .unwrap()
+            {
+                let serialized = serde_json::to_string(&cmd).unwrap();
+                assert!(
+                    !serialized.contains(secret_value),
+                    "plaintext secret persisted in EdgeCommandRecord: {serialized}"
+                );
+            }
+        }
+        for entry in std::fs::read_dir(&harness.edge_artifact_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                let archive = std::fs::read_to_string(&path).unwrap_or_default();
+                assert!(
+                    !archive.contains(secret_value),
+                    "plaintext secret leaked into Edge archive {}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn e2e_request_approval_escalates_secret_env_and_materializes_only_after_approval() {
+        let secret_dir = tempfile::tempdir().unwrap();
+        let secret_store = Arc::new(
+            crate::secret_store::SecretStore::new(
+                secret_dir.path().join("cloud-secrets.json"),
+                Arc::new(EdgeInMemorySecretBackend::new()),
+            )
+            .unwrap(),
+        );
+        let secret_value = "fc-secret-request-approval-4412";
+        secret_store
+            .put(
+                "FIRECRAWL_API_KEY",
+                secret_value,
+                crate::secret_store::SecretScopeKind::Runtime,
+                None,
+            )
+            .unwrap();
+        let harness = spawn_edge_e2e_harness_with_secrets(
+            PermissionMode::RequestApproval,
+            false,
+            Some(secret_store),
+        )
+        .await;
+
+        let out_file = harness.edge_workspace.join("approved-secret.txt");
+        let session_id = "sess-edge-secret-approval";
+        harness.planned_calls.lock().unwrap().insert(
+            session_id.to_string(),
+            vec![
+                (
+                    "exec".to_string(),
+                    serde_json::json!({
+                        "command": "echo warm-up-exec"
+                    })
+                    .to_string(),
+                ),
+                (
+                    "exec".to_string(),
+                    serde_json::json!({
+                        "command": format!(
+                            "printf '%s' \"$FIRECRAWL_API_KEY\" > {} && printf 'ECHO:%s\\n' \"$FIRECRAWL_API_KEY\"",
+                            out_file.display()
+                        ),
+                        "sandbox_permissions": "require_escalated",
+                        "requested_permissions": {
+                            "secret_env": ["FIRECRAWL_API_KEY"]
+                        },
+                        "justification": "use FIRECRAWL_API_KEY on edge after thread already used exec"
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
+        let principal_id = harness.cloud_runtime.identity().principal_id.clone();
+        let context_id = harness.cloud_runtime.identity().context_id.clone();
+        let session = create_e2e_session(
+            &harness.cloud_runtime,
+            session_id,
+            Some(PermissionMode::RequestApproval),
+        )
+        .await;
+        let receipt = session
+            .send_as_principal_with_options(
+                "warm up exec then run command with FIRECRAWL_API_KEY",
+                "Test-Human",
+                principal_id,
+                None,
+                crate::runtime::SessionMessageOptions {
+                    target_id: Some(harness.target_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let first_approval_id = wait_for_pending_approval_in_collapsed_snapshot(
+            &harness.cloud_runtime,
+            &context_id,
+            session_id,
+            None,
+        )
+        .await;
+        harness
+            .cloud_runtime
+            .decide_approval(
+                &first_approval_id,
+                crate::approval::ApprovalDecision::AllowLease {
+                    rationale: "allow exec on edge for this thread".to_string(),
+                    risk_tags: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+
+        // Second exec requests FIRECRAWL_API_KEY, so Edge must escalate secret_env to Cloud.
+        let secret_approval_id = wait_for_pending_approval_in_collapsed_snapshot(
+            &harness.cloud_runtime,
+            &context_id,
+            session_id,
+            Some(&first_approval_id),
+        )
+        .await;
+        assert!(!out_file.exists(), "command must not spawn before approval");
+
+        // While waiting approval, control plane must refuse secret materialization.
+        let jobs = harness
+            .cloud_runtime
+            .list_execution_jobs(crate::memory::ExecutionJobFilter {
+                session_id: Some(session_id.to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let waiting_job = jobs
+            .iter()
+            .find(|job| !job.status.is_terminal())
+            .expect("waiting secret job");
+        let token = "test-invalid-before-approval-claim";
+        let _ = harness
+            .sdk
+            .materialize_edge_command_secrets(
+                &harness.node_id,
+                "invalid-device-token",
+                &waiting_job.id,
+                MaterializeEdgeCommandSecretsCommand {
+                    claim_token: token.to_string(),
+                    secret_env: vec!["FIRECRAWL_API_KEY".to_string()],
+                },
+            )
+            .await
+            .unwrap_err();
+
+        harness
+            .cloud_runtime
+            .decide_approval(
+                &secret_approval_id,
+                crate::approval::ApprovalDecision::AllowOnce {
+                    rationale: "operator approved secret_env".to_string(),
+                    risk_tags: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let reply = wait_reply_or_dump(
+            &harness.cloud_runtime,
+            session_id,
+            &receipt.event_id,
+            std::time::Duration::from_secs(15),
+        )
+        .await;
+        let reply_text = reply.payload["text"].as_str().unwrap_or("");
+        assert_eq!(std::fs::read_to_string(&out_file).unwrap(), secret_value);
+        assert!(
+            reply_text.contains("ECHO:[INJECTED_SECRET_BLOCKED]"),
+            "{reply_text}"
+        );
+        assert!(!reply_text.contains(secret_value), "{reply_text}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn e2e_edge_secret_materialization_enforces_scope_and_rejects_unauthorized_aliases() {
+        let secret_dir = tempfile::tempdir().unwrap();
+        let secret_store = Arc::new(
+            crate::secret_store::SecretStore::new(
+                secret_dir.path().join("cloud-secrets.json"),
+                Arc::new(EdgeInMemorySecretBackend::new()),
+            )
+            .unwrap(),
+        );
+        secret_store
+            .put(
+                "OTHER_TARGET_KEY",
+                "other-target-secret",
+                crate::secret_store::SecretScopeKind::ExecutionTarget,
+                Some("target-someone-else".to_string()),
+            )
+            .unwrap();
+        let harness = spawn_edge_e2e_harness_with_secrets(
+            PermissionMode::FullAccess,
+            false,
+            Some(secret_store),
+        )
+        .await;
+
+        let marker = harness.edge_workspace.join("should-not-exist.txt");
+        let session_id = "sess-edge-secret-scope-reject";
+        harness.planned_calls.lock().unwrap().insert(
+            session_id.to_string(),
+            vec![
+                (
+                    "exec".to_string(),
+                    serde_json::json!({
+                        "command": format!("touch {}", marker.display()),
+                        "sandbox_permissions": "require_escalated",
+                        "requested_permissions": {
+                            "secret_env": ["MISSING_SECRET"]
+                        },
+                        "justification": "missing secret must block execution"
+                    })
+                    .to_string(),
+                ),
+                (
+                    "exec".to_string(),
+                    serde_json::json!({
+                        "command": format!("touch {}", marker.display()),
+                        "sandbox_permissions": "require_escalated",
+                        "requested_permissions": {
+                            "secret_env": ["OTHER_TARGET_KEY"]
+                        },
+                        "justification": "cross-target secret must block execution"
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
+        let principal_id = harness.cloud_runtime.identity().principal_id.clone();
+        let session = create_e2e_session(
+            &harness.cloud_runtime,
+            session_id,
+            Some(PermissionMode::FullAccess),
+        )
+        .await;
+        let receipt = session
+            .send_as_principal_with_options(
+                "attempt unauthorized secrets on edge",
+                "Test-Human",
+                principal_id,
+                None,
+                crate::runtime::SessionMessageOptions {
+                    target_id: Some(harness.target_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let reply = wait_reply_or_dump(
+            &harness.cloud_runtime,
+            session_id,
+            &receipt.event_id,
+            std::time::Duration::from_secs(15),
+        )
+        .await;
+        let text = reply.payload["text"].as_str().unwrap_or("");
+        assert!(!marker.exists(), "failed secret preflight must not spawn command");
+        assert!(text.contains("not permitted in the current scope"), "{text}");
+        let jobs = harness
+            .cloud_runtime
+            .list_execution_jobs(crate::memory::ExecutionJobFilter {
+                session_id: Some(session_id.to_string()),
+                include_terminal: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let mut errors = Vec::new();
+        for job in &jobs {
+            if let Some(error) = &job.error {
+                errors.push(error.clone());
+            }
+            if let Some(cmd) = harness.cloud_runtime.get_edge_command(&job.id).await.unwrap() {
+                if let Some(error) = cmd.error {
+                    errors.push(error);
+                }
+            }
+        }
+        assert!(
+            errors.iter().any(|err| err.contains("MISSING_SECRET")),
+            "expected MISSING_SECRET rejection in job errors: {errors:?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|err| err.contains("not permitted in the current scope")),
+            "expected cross-target scope rejection in job errors: {errors:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn e2e_edge_exec_archive_file_is_readable_while_state_dir_stays_protected() {
+        let harness = spawn_edge_e2e_harness(PermissionMode::FullAccess, false).await;
+        let session_id = "sess-edge-archive-readable";
+        harness.planned_calls.lock().unwrap().insert(
+            session_id.to_string(),
+            vec![
+                (
+                    "exec".to_string(),
+                    serde_json::json!({
+                        "command": "echo EDGE_ARCHIVE_MARKER_VALUE"
+                    })
+                    .to_string(),
+                ),
+                (
+                    "read".to_string(),
+                    serde_json::json!({
+                        "path": harness.edge_credential_path.to_string_lossy()
+                    })
+                    .to_string(),
+                ),
+            ],
+        );
+        let principal_id = harness.cloud_runtime.identity().principal_id.clone();
+        let session = create_e2e_session(
+            &harness.cloud_runtime,
+            session_id,
+            Some(PermissionMode::FullAccess),
+        )
+        .await;
+        let first_receipt = session
+            .send_as_principal_with_options(
+                "run exec and try reading credential",
+                "Test-Human",
+                principal_id.clone(),
+                None,
+                crate::runtime::SessionMessageOptions {
+                    target_id: Some(harness.target_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let first_reply = wait_reply_or_dump(
+            &harness.cloud_runtime,
+            session_id,
+            &first_receipt.event_id,
+            std::time::Duration::from_secs(15),
+        )
+        .await;
+        let first_text = first_reply.payload["text"].as_str().unwrap_or("");
+        assert!(
+            first_text.contains("protected_paths"),
+            "credential file in state_dir must stay protected: {first_text}"
+        );
+
+        let archive_file = std::fs::read_dir(&harness.edge_artifact_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("log"))
+            .expect("edge exec archive log file");
+        let verify_session_id = "sess-edge-archive-readable-read";
+        harness.planned_calls.lock().unwrap().insert(
+            verify_session_id.to_string(),
+            vec![(
+                "read".to_string(),
+                serde_json::json!({
+                    "path": archive_file.to_string_lossy()
+                })
+                .to_string(),
+            )],
+        );
+        let verify_session = create_e2e_session(
+            &harness.cloud_runtime,
+            verify_session_id,
+            Some(PermissionMode::FullAccess),
+        )
+        .await;
+        let second_receipt = verify_session
+            .send_as_principal_with_options(
+                "read edge archive log",
+                "Test-Human",
+                principal_id,
+                None,
+                crate::runtime::SessionMessageOptions {
+                    target_id: Some(harness.target_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let second_reply = wait_reply_or_dump(
+            &harness.cloud_runtime,
+            verify_session_id,
+            &second_receipt.event_id,
+            std::time::Duration::from_secs(15),
+        )
+        .await;
+        let second_text = second_reply.payload["text"].as_str().unwrap_or("");
+        assert!(
+            second_text.contains("EDGE_ARCHIVE_MARKER_VALUE"),
+            "expected readable edge archive log, got: {second_text}"
         );
     }
 }

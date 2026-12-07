@@ -141,6 +141,12 @@ use std::sync::{Arc, RwLock, Weak};
 
 pub type RuntimeError = Box<dyn std::error::Error + Send + Sync>;
 
+pub(crate) enum EdgeSecretMaterializationError {
+    NotFound(String),
+    Forbidden(String),
+    Internal(RuntimeError),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ContextTokenBudgetUpdate {
     Updated(ContextTokenBudget),
@@ -4816,8 +4822,19 @@ impl MorphzRuntime {
             )
             .into());
         }
-        crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE
-            .sync_scope(permission_override, || tool.approval_requirement(&command.arguments))
+        let remote_secrets_delegated = serde_json::from_value::<
+            crate::execution_target::ExecutionRouteSnapshot,
+        >(command.route.clone())
+        .is_ok_and(|route| route.backend_kind == crate::memory::ExecutionTargetKind::EdgeNode);
+        crate::tool::CURRENT_EDGE_REMOTE_SECRETS_DELEGATED.sync_scope(
+            remote_secrets_delegated,
+            || {
+                crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE.sync_scope(
+                    permission_override,
+                    || tool.approval_requirement(&command.arguments),
+                )
+            },
+        )
     }
 
     /// Invoke the Node-local reviewer. The request is constructed from the
@@ -4882,6 +4899,26 @@ impl MorphzRuntime {
         delegated_grant: Option<crate::permission::DurableApprovalGrant>,
         output_sink: Option<tokio::sync::mpsc::Sender<crate::tool::ToolOutputChunk>>,
     ) -> Result<String, RuntimeError> {
+        self.execute_edge_tool_streaming_with_authority_and_secrets(
+            command,
+            provider_local_preauthorized,
+            permission_override,
+            delegated_grant,
+            None,
+            output_sink,
+        )
+        .await
+    }
+
+    pub(crate) async fn execute_edge_tool_streaming_with_authority_and_secrets(
+        &self,
+        command: &crate::memory::EdgeCommandRecord,
+        provider_local_preauthorized: bool,
+        permission_override: Option<crate::permission::EdgePermissionOverride>,
+        delegated_grant: Option<crate::permission::DurableApprovalGrant>,
+        materialized_secrets: Option<HashMap<String, zeroize::Zeroizing<String>>>,
+        output_sink: Option<tokio::sync::mpsc::Sender<crate::tool::ToolOutputChunk>>,
+    ) -> Result<String, RuntimeError> {
         let tool = self.inner.registry.get(&command.tool_name).ok_or_else(|| {
             format!(
                 "Edge Node has not registered physical tool '{}'",
@@ -4903,24 +4940,30 @@ impl MorphzRuntime {
         let artifact_transfer =
             tool.execution_routing() == crate::tool::ToolExecutionRouting::ArtifactTransfer;
         let runtime = self.clone();
+        let remote_secrets_delegated = materialized_secrets.is_some();
         let durable_grant = if provider_local_preauthorized {
-            crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE
-                .sync_scope(permission_override.clone(), || {
-                    tool.approval_requirement(&command.arguments)
-                })?
-                .map(|requirement| crate::permission::DurableApprovalGrant {
-                    approval_id: format!("edge-local-authority:{}", command.target_id),
-                    grant_id: format!(
-                        "edge-local-authority:{}:{}",
-                        command.target_id, command.job_id
-                    ),
-                    policy_digest: crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE
-                        .sync_scope(permission_override.clone(), || {
-                            self.inner.permissions.policy_digest()
-                        }),
-                    action: requirement.action,
-                    requested: requirement.requested,
-                })
+            crate::tool::CURRENT_EDGE_REMOTE_SECRETS_DELEGATED.sync_scope(
+                remote_secrets_delegated,
+                || {
+                    crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE.sync_scope(
+                        permission_override.clone(),
+                        || tool.approval_requirement(&command.arguments),
+                    )
+                },
+            )?
+            .map(|requirement| crate::permission::DurableApprovalGrant {
+                approval_id: format!("edge-local-authority:{}", command.target_id),
+                grant_id: format!(
+                    "edge-local-authority:{}:{}",
+                    command.target_id, command.job_id
+                ),
+                policy_digest: crate::permission::CURRENT_EDGE_PERMISSION_OVERRIDE
+                    .sync_scope(permission_override.clone(), || {
+                        self.inner.permissions.policy_digest()
+                    }),
+                action: requirement.action,
+                requested: requirement.requested,
+            })
         } else {
             delegated_grant
         };
@@ -4953,6 +4996,10 @@ impl MorphzRuntime {
                                                                                             .execute_edge_artifact_transfer(
                                                                                                 command,
                                                                                             )
+                                                                                            .await
+                                                                                    } else if let Some(secrets) = materialized_secrets {
+                                                                                        crate::tool::CURRENT_EDGE_MATERIALIZED_SECRETS
+                                                                                            .scope(secrets, tool.execute(&command.arguments))
                                                                                             .await
                                                                                     } else {
                                                                                         tool.execute(
@@ -5720,6 +5767,62 @@ impl MorphzRuntime {
                 serde_json::to_value(escalation)?,
             )
             .await
+    }
+
+    pub(crate) async fn materialize_edge_command_secrets_for_job(
+        &self,
+        job: &ExecutionJobRecord,
+        names: &[String],
+    ) -> Result<std::collections::BTreeMap<String, String>, EdgeSecretMaterializationError> {
+        let thread = self
+            .inner
+            .store
+            .get_thread(&job.thread_id)
+            .await
+            .map_err(EdgeSecretMaterializationError::Internal)?;
+        let objective_id = match thread {
+            Some(thread) => crate::orchestrator::orchestrator::active_objective_scope_id(
+                Some(self.inner.store.as_ref()),
+                &thread,
+            )
+            .await
+            .map_err(EdgeSecretMaterializationError::Internal)?,
+            None => None,
+        };
+        let secret_store = Arc::clone(&self.inner.secret_store);
+        let context_id = job.context_id.clone();
+        let session_id = job.session_id.clone();
+        let target_id = job.target_id.clone();
+        let names = names.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let mut materialized = std::collections::BTreeMap::new();
+            for name in names {
+                let value = secret_store
+                    .resolve(
+                        &name,
+                        crate::secret_store::SecretUseContext {
+                            context_id: Some(&context_id),
+                            session_id: Some(&session_id),
+                            objective_id: objective_id.as_deref(),
+                            target_id: Some(&target_id),
+                        },
+                    )
+                    .map_err(EdgeSecretMaterializationError::Forbidden)?
+                    .ok_or_else(|| {
+                        EdgeSecretMaterializationError::NotFound(format!(
+                            "secret_env '{name}' does not exist in the Runtime Secret Store"
+                        ))
+                    })?;
+                materialized.insert(name, value);
+            }
+            Ok(materialized)
+        })
+        .await
+        .map_err(|error| {
+            EdgeSecretMaterializationError::Internal(
+                format!("Secret Store blocking task terminated unexpectedly: {error}").into(),
+            )
+        })?
     }
 
     pub(crate) async fn reserve_edge_background_execution(
