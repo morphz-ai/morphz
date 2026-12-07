@@ -764,6 +764,25 @@ test('mobile shell follows the usable visual viewport without a scrollable root 
   assert.match(dashboardViewportSource, /viewport\.offsetTop/)
   assert.match(dashboardViewportSource, /target\.scrollTo\(0, 0\)/)
   assert.match(dashboardViewportSource, /focusout/)
+  assert.match(
+    indexCss,
+    /html,[\s\S]*?body,[\s\S]*?#root\s*\{[^}]*overscroll-behavior:\s*none/s,
+  )
+  assert.match(
+    appCss,
+    /\.view-frame\s*\{[^}]*overscroll-behavior:\s*contain/s,
+    'inner view pane must contain its own scroll chain',
+  )
+  assert.match(
+    appCss,
+    /@media \(pointer:\s*coarse\)\s*\{[\s\S]*?textarea,[\s\S]*?select[\s\S]*?font-size:\s*max\(16px,\s*1rem\)/s,
+    'coarse touch inputs and selects must stay >= 16px so mobile Safari does not auto-zoom on focus',
+  )
+  assert.match(
+    appSource,
+    /if \(wasSending\.current && !sending && shouldAutoFocusTextInput\(\)\) composerInputRef\.current\?\.focus\(\{\s*preventScroll:\s*true\s*\}\)/,
+    'post-send focus recovery must not reopen the touch keyboard on mobile devices',
+  )
 })
 
 test('composer activity dots cannot collapse under long task text', () => {

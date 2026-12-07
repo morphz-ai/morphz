@@ -183,6 +183,123 @@ test('installDashboardViewportGuard avoids redundant writes, scrollTo feedback l
   cleanup()
 })
 
+test('installDashboardViewportGuard restores origin when visualViewport retains non-zero offset after focusout or keyboard close', () => {
+  type Listener = () => void
+  const docListeners = new Map<string, Set<Listener>>()
+  const vpListeners = new Map<string, Set<Listener>>()
+  let rafId = 1
+  const pendingRafs = new Map<number, () => void>()
+  let timerId = 1
+  const pendingTimers = new Map<number, () => void>()
+  let scrollToCalls = 0
+  let activeTag = ''
+
+  const visualViewport = {
+    width: 390,
+    height: 844,
+    offsetTop: 0,
+    offsetLeft: 0,
+    addEventListener: (name: string, fn: Listener) => {
+      const set = vpListeners.get(name) ?? new Set()
+      set.add(fn)
+      vpListeners.set(name, set)
+    },
+    removeEventListener: (name: string, fn: Listener) => {
+      vpListeners.get(name)?.delete(fn)
+    },
+  }
+
+  const fakeWindow = {
+    innerWidth: 390,
+    innerHeight: 844,
+    scrollX: 0,
+    scrollY: 0,
+    visualViewport,
+    document: {
+      get activeElement() {
+        return activeTag ? { tagName: activeTag } : null
+      },
+      addEventListener: (name: string, fn: Listener) => {
+        const set = docListeners.get(name) ?? new Set()
+        set.add(fn)
+        docListeners.set(name, set)
+      },
+      removeEventListener: (name: string, fn: Listener) => {
+        docListeners.get(name)?.delete(fn)
+      },
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    requestAnimationFrame: (cb: () => void) => {
+      const id = rafId++
+      pendingRafs.set(id, cb)
+      return id
+    },
+    cancelAnimationFrame: (id: number) => {
+      pendingRafs.delete(id)
+    },
+    setTimeout: (cb: () => void) => {
+      const id = timerId++
+      pendingTimers.set(id, cb)
+      return id
+    },
+    clearTimeout: (id: number) => {
+      pendingTimers.delete(id)
+    },
+    scrollTo: () => {
+      scrollToCalls += 1
+      visualViewport.offsetTop = 0
+      visualViewport.offsetLeft = 0
+    },
+  } as unknown as Window
+
+  const fakeRoot = {
+    style: {
+      setProperty: () => {},
+      removeProperty: () => {},
+    },
+  } as unknown as HTMLElement
+
+  const flushPending = () => {
+    const rafBatch = [...pendingRafs.entries()]
+    pendingRafs.clear()
+    for (const [, fn] of rafBatch) fn()
+    const timerBatch = [...pendingTimers.entries()]
+    pendingTimers.clear()
+    for (const [, fn] of timerBatch) fn()
+  }
+
+  const cleanup = installDashboardViewportGuard(fakeWindow, fakeRoot)
+  flushPending()
+
+  // Simulate iOS leaving window.scrollY === 0 while visualViewport.offsetTop > 0 on blur.
+  activeTag = 'TEXTAREA'
+  visualViewport.offsetTop = 96
+  for (const fn of docListeners.get('focusin') ?? []) fn()
+  flushPending()
+  assert.equal(scrollToCalls, 0)
+
+  activeTag = ''
+  for (const fn of docListeners.get('focusout') ?? []) fn()
+  flushPending()
+  assert.equal(scrollToCalls, 1)
+
+  // Simulate keyboard opening (height shrinks by > 80px) then closing via resize without a second focusout.
+  visualViewport.height = 520
+  visualViewport.offsetTop = 44
+  for (const fn of vpListeners.get('resize') ?? []) fn()
+  flushPending()
+  assert.equal(scrollToCalls, 1)
+
+  visualViewport.height = 844
+  visualViewport.offsetTop = 44
+  for (const fn of vpListeners.get('resize') ?? []) fn()
+  flushPending()
+  assert.equal(scrollToCalls, 2)
+
+  cleanup()
+})
+
 test('shouldAutoFocusTextInput suppresses auto-focus on coarse touch screens and allows desktop', () => {
   assert.equal(
     shouldAutoFocusTextInput({ matchMedia: () => ({ matches: true }) } as unknown as Window),

@@ -2950,7 +2950,7 @@ export const Composer = memo(function Composer({
     setInputSelection(selectionRequest)
     setDraftClientMessageId(createDraftClientMessageId())
     onSelectionRequestHandled()
-    inputRef.current?.focus()
+    inputRef.current?.focus({ preventScroll: true })
   }, [inputRef, onSelectionRequestHandled, selectedSessionId, selectionRequest])
 
   useEffect(() => {
@@ -6739,8 +6739,9 @@ export default function App() {
   })()
 
   useEffect(() => {
-    // Restore composer focus once a send finishes so the user can keep typing.
-    if (wasSending.current && !sending) composerInputRef.current?.focus()
+    // Restore composer focus once a send finishes so desktop users can keep typing
+    // without popping the soft keyboard back open on touch devices.
+    if (wasSending.current && !sending && shouldAutoFocusTextInput()) composerInputRef.current?.focus({ preventScroll: true })
     wasSending.current = sending
   }, [sending])
 
@@ -10945,7 +10946,7 @@ export default function App() {
       {appDialog && <AppDialog key={appDialog.id} request={appDialog} onResolve={resolveAppDialog} />}
       <UserInputDialogHost key={`${activePrincipalId ?? ''}:${observingForeignPrincipal}`} ref={userInputDialogRef}
         container={questionComposerSlot} onEngage={() => setView('dialogue')}
-        onRelease={() => requestAnimationFrame(() => composerInputRef.current?.focus({preventScroll:true}))}
+        onRelease={() => { if (shouldAutoFocusTextInput()) requestAnimationFrame(() => composerInputRef.current?.focus({ preventScroll: true })) }}
         principalId={activePrincipalId ?? ''} readOnly={observingForeignPrincipal || !activePrincipalId}
         onAccepted={() => { if (selectedSessionId && selectedContextId) void loadSession(selectedSessionId, selectedContextId) }} />
     </main>
