@@ -1,20 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { existsSync, readFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
 import { build } from "esbuild";
 import { chromium, expect, type Page, type Frame } from "@playwright/test";
 import { appContentSecurityPolicy } from "../packages/core/src/resource-policy.js";
 import type { CognitiveAppViewUi } from "../packages/core/src/cognitive-app-view-api.js";
 import { withViewTransport } from "./fixtures/cognitive-app-view-transport-fixture.js";
+import type { DocumentViewAuthorReceipt } from "./fixtures/cognitive-document-view-mounted.js";
 
 // Protocol acknowledgments and SQL completion are independent of paint. The
 // default rAF poll can stop observing an already-delivered acknowledgment when
 // Chromium suppresses rendering. Keep the same 5s wall-clock deadline.
 const protocolObservation = { polling: 25 } as const;
+type ObservedAuthorReceipt = DocumentViewAuthorReceipt & { observedAt: number };
+type AuthorWaiter = {
+  check(receipt: ObservedAuthorReceipt): void;
+};
 const authorObservationReceipts = new WeakMap<
   Page,
-  Map<string, { resolve(): void; reject(error: unknown): void }>
+  { recent: ObservedAuthorReceipt[]; pending: Set<AuthorWaiter> }
 >();
 
 async function report(page: Page): Promise<any> {
@@ -28,71 +32,70 @@ async function action(
   value?: unknown,
 ): Promise<any> {
   return page.evaluate(
-    ({ method, value }) =>
-      Reflect.get(window, "documentViewFixture")[method](value),
+    ({ method, value }) => {
+      const run = Reflect.get(window.documentViewFixture, method);
+      if (typeof run !== "function") throw new Error("Unknown fixture action");
+      return run(value);
+    },
     { method, value },
   );
 }
 async function authorPhase(
   page: Page,
-  phase: string,
+  phase: DocumentViewAuthorReceipt["phase"],
   accent?: string,
-): Promise<number> {
-  const id = randomUUID();
+  owner = "owner-1",
+) {
   const started = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const receipts = authorObservationReceipts.get(page);
   assert.ok(receipts, "real parent event binding must be installed first");
-  const accepted = new Promise<void>((resolve, reject) => {
-    receipts.set(id, { resolve, reject });
+  let waiter!: AuthorWaiter;
+  const accepted = new Promise<ObservedAuthorReceipt>((resolve) => {
+    waiter = {
+      check(receipt) {
+        if (
+          receipt.owner === owner &&
+          receipt.phase === phase &&
+          (accent === undefined || receipt.accent === accent)
+        )
+          resolve(receipt);
+      },
+    };
+    // The parent has been pushing authenticated test observations since
+    // navigation. Subscribe before checking those already received by Node;
+    // don't enqueue another Runtime.evaluate on the observed renderer.
+    receipts.pending.add(waiter);
+    receipts.recent.forEach(waiter.check);
   });
   try {
-    // Subscribe in Node before arming the browser. The arm command returns
-    // immediately; actual accepted events use the native binding, independently
-    // of a delayed evaluation response, browser timers or paint.
-    void page
-      .evaluate(
-        ({ id, phase, accent }) =>
-          Reflect.get(window, "documentViewFixture").observeAuthor(
-            id,
-            phase,
-            accent,
-          ),
-        { id, phase, accent },
-      )
-      .catch((error) => receipts.get(id)?.reject(error));
-    await Promise.race([
+    const receipt = await Promise.race([
       accepted,
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(
           () =>
             reject(
               new Error(
-                `Document author ${phase} acknowledgment missed 5000ms wall deadline`,
+                `Document author ${phase} acknowledgment missed 5000ms wall deadline (${owner}; received ${receipts.recent.map((item) => `${item.owner}:${item.phase}`).join(", ")})`,
               ),
             ),
           5_000,
         );
       }),
     ]);
-    const elapsed = performance.now() - started;
+    const elapsed = Math.max(0, receipt.observedAt - started);
     assert.ok(
       elapsed <= 5_000,
       "Actual protocol observation must meet the original 5s wall deadline",
     );
-    return elapsed;
+    return { receipt, elapsed };
   } finally {
     clearTimeout(timer);
-    receipts.delete(id);
-    await page.evaluate(
-      (id) =>
-        Reflect.get(window, "documentViewFixture").cancelAuthorObservation(id),
-      id,
-    );
+    receipts.pending.delete(waiter);
   }
 }
-async function connected(page: Page): Promise<Frame> {
-  await authorPhase(page, "connected");
+async function connected(page: Page, owner = "owner-1"): Promise<Frame> {
+  const { receipt } = await authorPhase(page, "connected", undefined, owner);
   // Resolve the currently mounted native Frame from its actual iframe element,
   // not an index in asynchronously retiring StrictMode childFrames().
   const outerElement = await page
@@ -119,6 +122,8 @@ async function connected(page: Page): Promise<Frame> {
   assert.equal(actual.connected, true);
   const state = await report(page);
   const proof = new URL(state.frames[0].src).searchParams.get("documentProof");
+  assert.equal(receipt.proof, proof);
+  assert.equal(receipt.birth, actual.birth);
   assert.ok(
     state.authorEvents.some(
       (item: any) =>
@@ -223,20 +228,25 @@ test(
           ]);
           const page = await context.newPage();
           page.setDefaultTimeout(5_000);
-          const authorReceipts = new Map<
-            string,
-            { resolve(): void; reject(error: unknown): void }
-          >();
+          const authorReceipts = {
+            recent: [] as ObservedAuthorReceipt[],
+            pending: new Set<AuthorWaiter>(),
+          };
           authorObservationReceipts.set(page, authorReceipts);
           await page.exposeBinding(
             "documentViewAuthorObserved",
-            ({ frame }, id: string) => {
+            ({ frame }, event: DocumentViewAuthorReceipt) => {
               assert.equal(
                 frame,
                 page.mainFrame(),
                 "only the source-qualified parent may acknowledge an author phase",
               );
-              authorReceipts.get(id)?.resolve();
+              const receipt = { ...event, observedAt: performance.now() };
+              authorReceipts.recent.push(receipt);
+              if (authorReceipts.recent.length > 32)
+                authorReceipts.recent.shift();
+              for (const waiter of authorReceipts.pending)
+                waiter.check(receipt);
             },
           );
           const pending = new Map<string, AbortController>();
@@ -391,7 +401,7 @@ test(
               preferences: "原应用现场",
             });
             assert.deepEqual(errors, []);
-            assert.equal((await report(page)).authorObserverCount, 0);
+            assert.equal(authorReceipts.pending.size, 0);
           } finally {
             for (const controller of pending.values()) controller.abort();
             authorObservationReceipts.delete(page);
@@ -483,8 +493,40 @@ test(
             assert.equal((await report(page)).sameFrame, true);
             assert.equal((await report(page)).actions.close, 0);
             assert.equal((await report(page)).status, null);
-            await action(page, "replaceSource");
-            const nextGuest = await connected(page);
+            const owner = await action(page, "replaceSource");
+            assert.equal(owner, "owner-2");
+            const evaluate = page.evaluate;
+            let releaseLegacyArm!: () => void;
+            const heldLegacyArm = new Promise<void>(
+              (resolve) => (releaseLegacyArm = resolve),
+            );
+            Reflect.set(page, "evaluate", async (...args: unknown[]) => {
+              const value = args[1];
+              if (
+                value &&
+                typeof value === "object" &&
+                Reflect.get(value, "phase") === "connected"
+              )
+                await heldLegacyArm;
+              return Reflect.apply(evaluate, page, args);
+            });
+            let nextGuest: Frame;
+            try {
+              // The real replacement must not need a new automation command
+              // to arm its observer. Do not delay its actual HTTP/SDK/SQL path.
+              nextGuest = await connected(page, owner);
+              t.diagnostic(
+                JSON.stringify({
+                  backend,
+                  replacementOwner: owner,
+                  legacyObservationArmHeld: true,
+                  wallDeadlineMs: 5_000,
+                }),
+              );
+            } finally {
+              Reflect.set(page, "evaluate", evaluate);
+              releaseLegacyArm();
+            }
             assert.equal((await report(page)).sameFrame, false);
             assert.equal(
               await nextGuest.evaluate(
@@ -503,40 +545,36 @@ test(
       async () => {
         await run("sqlite", async (page) => {
           const guest = await connected(page);
-          const originalEvaluate = page.evaluate;
           let parked = false;
           let responseReturned = false;
           let releaseReply!: () => void;
           const heldReply = new Promise<void>((resolve) => {
             releaseReply = resolve;
           });
-          // Hold only the TEST observation driver's reply, after its real
-          // browser arm command has completed. The real document, native port,
-          // SDK, SQL save and accepted parent event are not intercepted.
-          Reflect.set(page, "evaluate", async (...args: unknown[]) => {
-            const result = await Reflect.apply(originalEvaluate, page, args);
-            const value = args[1];
-            if (
-              value &&
-              typeof value === "object" &&
-              Reflect.get(value, "phase") === "saved"
-            ) {
-              parked = true;
-              await heldReply;
-              responseReturned = true;
-            }
-            return result;
+          // This real evaluation asks the renderer to publish a diagnostic
+          // snapshot but deliberately holds its reply. Neither the browser
+          // operation nor the receipt witness may need that reply.
+          await page.exposeFunction("documentViewHoldReadReply", async () => {
+            parked = true;
+            await heldReply;
           });
-          const saved = authorPhase(page, "saved");
-          // Ensure a control-setup failure still disposes the pending observer;
-          // the assertion path below independently requires its actual success.
-          void saved.catch(() => undefined);
+          const observation = page
+            .evaluate(async () => {
+              const snapshot = window.documentViewFixture.report();
+              await Reflect.get(window, "documentViewHoldReadReply")();
+              return snapshot;
+            })
+            .then(() => (responseReturned = true));
+          void observation.catch(() => undefined);
           try {
             await expect.poll(() => parked, { timeout: 5_000 }).toBe(true);
-            await guest.evaluate(() =>
-              Reflect.get(window, "documentViewAuthor").save(),
-            );
-            const acknowledgmentMs = await saved;
+            const saved = authorPhase(page, "saved");
+            const [{ elapsed: acknowledgmentMs }] = await Promise.all([
+              saved,
+              guest.evaluate(() =>
+                Reflect.get(window, "documentViewAuthor").save(),
+              ),
+            ]);
             assert.ok(acknowledgmentMs <= 5_000);
             assert.equal(
               responseReturned,
@@ -561,8 +599,7 @@ test(
             );
           } finally {
             releaseReply();
-            Reflect.set(page, "evaluate", originalEvaluate);
-            await saved.catch(() => undefined);
+            await observation;
           }
         });
       },
@@ -725,7 +762,7 @@ test(
             await guest.evaluate(() =>
               Reflect.get(window, "documentViewAuthor").save(),
             );
-            const acknowledgmentMs = await actualSaved;
+            const { elapsed: acknowledgmentMs } = await actualSaved;
             assert.deepEqual(
               await guest.evaluate(
                 () => Reflect.get(window, "documentViewAuthor").outcomes.save,

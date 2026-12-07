@@ -1,4 +1,4 @@
-import React, { StrictMode, useLayoutEffect, useState } from "react";
+import { StrictMode, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { CognitiveDocumentView } from "../../apps/web/src/features/applications/CognitiveDocumentView.js";
@@ -9,6 +9,14 @@ import type { CognitiveDocumentPresentation } from "../../apps/web/src/host/cogn
 // Actual React StrictMode, accepted consumer, native Chromium ports, SDK and
 // authenticated fixed resource. Parent publication and owner invalidation are
 // controlled real React commits, not the production App's private owner.
+export type DocumentViewAuthorReceipt = {
+  owner: string;
+  proof: string;
+  phase: "connected" | "saved" | "context";
+  birth: string;
+  accent?: string;
+};
+
 declare global {
   interface Window {
     documentViewSource(): Promise<CognitiveAppViewUi>;
@@ -18,7 +26,9 @@ declare global {
       parameters: unknown,
     ): Promise<unknown>;
     documentViewAbort(id: string): Promise<void>;
-    documentViewAuthorObserved(id: string): Promise<void>;
+    documentViewAuthorObserved(
+      receipt: DocumentViewAuthorReceipt,
+    ): Promise<void>;
     documentViewSettings: { initiallyValid?: boolean; holdAuthorize?: boolean };
     documentViewFixture: ReturnType<typeof controls>;
   }
@@ -52,7 +62,6 @@ const authorEvents: Array<{
     [key: string]: unknown;
   };
 }> = [];
-const authorObservers = new Map<string, { check(): void; cancel(): void }>();
 window.addEventListener("message", (event) => {
   if (event.data?.kind !== "document-view-author-observation") return;
   const outer = document.querySelector<HTMLIFrameElement>(
@@ -61,12 +70,35 @@ window.addEventListener("message", (event) => {
   const guest = outer?.contentDocument?.querySelector("iframe");
   // Test observation only, never authority/RPC. Ignore a retiring Document's
   // notification; the current DOM Window relationship is the positive control.
-  if (!outer || !guest || event.source !== guest.contentWindow) return;
+  if (
+    !publishedOwner ||
+    !outer ||
+    outer.className !== "cognitive-application-frame" ||
+    !guest ||
+    event.source !== guest.contentWindow
+  )
+    return;
+  const { phase, birth, context } = event.data;
+  if (
+    (phase !== "connected" && phase !== "saved" && phase !== "context") ||
+    typeof birth !== "string"
+  )
+    return;
+  const proof = new URL(outer.src).searchParams.get("documentProof");
+  if (!proof) return;
   authorEvents.push({
-    proof: new URL(outer.src).searchParams.get("documentProof")!,
+    proof,
     event: structuredClone(event.data),
   });
-  for (const observer of authorObservers.values()) observer.check();
+  // Publish only receipts accepted from the actual guest of the current
+  // owner. No observation command, timer or paint is needed per phase.
+  void window.documentViewAuthorObserved({
+    owner: publishedOwner,
+    proof,
+    phase,
+    birth,
+    accent: context?.theme.accent,
+  });
 });
 const waiting: Array<() => void> = [];
 const actions = { retry: 0, close: 0, abort: 0 };
@@ -174,42 +206,6 @@ function Parent() {
 const root = createRoot(document.getElementById("mount")!);
 function controls() {
   return {
-    observeAuthor(id: string, phase: string, accent?: string) {
-      if (authorObservers.has(id)) throw new Error("Duplicate author observer");
-      const check = () => {
-        const outer = document.querySelector<HTMLIFrameElement>(
-          ".cognitive-document-container>iframe",
-        );
-        if (outer?.className !== "cognitive-application-frame") return;
-        const proof = new URL(outer.src).searchParams.get("documentProof");
-        if (
-          !authorEvents.some(
-            (item) =>
-              item.proof === proof &&
-              item.event.phase === phase &&
-              (accent === undefined ||
-                item.event.context!.theme.accent === accent),
-          )
-        )
-          return;
-        authorObservers.delete(id);
-        // A one-way Playwright binding carries the accepted event to Node.
-        // It must not wait for a long-lived Runtime.evaluate promise reply.
-        // The source/proof check above remains the actual positive control.
-        void window.documentViewAuthorObserved(id).catch(() => undefined);
-      };
-      authorObservers.set(id, {
-        check,
-        cancel() {
-          authorObservers.delete(id);
-        },
-      });
-      // Subscribe before checking already accepted, exact-proof receipts.
-      check();
-    },
-    cancelAuthorObservation(id: string) {
-      authorObservers.get(id)?.cancel();
-    },
     report() {
       const frames = [
         ...document.querySelectorAll<HTMLIFrameElement>(
@@ -221,7 +217,6 @@ function controls() {
         guards,
         publications,
         authorEvents,
-        authorObserverCount: authorObservers.size,
         actions,
         visible,
         frames: frames.map((frame) => ({
@@ -273,6 +268,7 @@ function controls() {
       flushSync(() =>
         changeConfig({ source: latest, owner, replaceGuard: false }),
       );
+      return owner;
     },
     status(status: Config["status"]) {
       flushSync(() =>
