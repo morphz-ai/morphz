@@ -85,14 +85,34 @@ export class ActualMountedClient {
   private constructor(
     readonly browser: Browser,
     readonly page: Page,
+    private readonly releaseBrowser: () => Promise<void>,
+    private readonly signal?: AbortSignal,
   ) {}
-  static async open(origin: string) {
+  static async open(origin: string, { signal }: { signal?: AbortSignal } = {}) {
+    signal?.throwIfAborted();
     const browser = await chromium.launch({
       headless: true,
       executablePath:
         process.env.MORPHZ_TEST_BROWSER_EXECUTABLE || chromium.executablePath(),
+      timeout: 15_000,
     });
+    let closing: Promise<void> | undefined;
+    const closeBrowser = () => (closing ??= browser.close());
+    const abort = () => {
+      // Interrupt Playwright directly; a stalled renderer cannot acknowledge
+      // the ordinary React cleanup. Its error is still observed on release.
+      void closeBrowser().catch(() => {});
+    };
+    const releaseBrowser = async () => {
+      try {
+        await closeBrowser();
+      } finally {
+        signal?.removeEventListener("abort", abort);
+      }
+    };
+    signal?.addEventListener("abort", abort, { once: true });
     try {
+      signal?.throwIfAborted();
       const page = await browser.newPage();
       const constructionRequests: string[] = [];
       page.on("request", (request) => {
@@ -104,7 +124,12 @@ export class ActualMountedClient {
       await page.waitForFunction(
         () => !!Reflect.get(window, "actualMountedClient"),
       );
-      const client = new ActualMountedClient(browser, page);
+      const client = new ActualMountedClient(
+        browser,
+        page,
+        releaseBrowser,
+        signal,
+      );
       const construction = await client.control("construction");
       assert.equal(construction.captured, true);
       assert.equal(construction.before, 0);
@@ -119,9 +144,11 @@ export class ActualMountedClient {
         "native network observer also proves construction sent no API request, including EventSource",
       );
       await client.control("mount");
+      signal?.throwIfAborted();
       return client;
     } catch (error) {
-      await browser.close();
+      await releaseBrowser();
+      signal?.throwIfAborted();
       throw error;
     }
   }
@@ -279,9 +306,14 @@ export class ActualMountedClient {
   }
   async close() {
     try {
+      this.signal?.throwIfAborted();
       await this.control("cleanup");
+    } catch (error) {
+      this.signal?.throwIfAborted();
+      throw error;
     } finally {
-      await this.browser.close();
+      await this.releaseBrowser();
     }
+    this.signal?.throwIfAborted();
   }
 }

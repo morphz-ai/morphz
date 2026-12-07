@@ -39,6 +39,7 @@ export type SavedBookmarkCommand = { commandId: string; operation: unknown };
 // real Application/Identity/Platform/Browser SQLite. No SSR business owner.
 export async function withBookmarkHttp(
   name: string,
+  signal: AbortSignal,
   run: (context: {
     readonly client: ActualMountedClient;
     reads(): Promise<BookmarkHttpRead[]>;
@@ -56,6 +57,7 @@ export async function withBookmarkHttp(
     };
   }) => Promise<void>,
 ) {
+  signal.throwIfAborted();
   const web = await mountedClientWebRoot();
   let fixture: Awaited<ReturnType<typeof agentDomainFixture>>;
   try {
@@ -111,10 +113,10 @@ export async function withBookmarkHttp(
     if (!server) return;
     const owned = server;
     server = undefined;
-    owned.closeAllConnections();
-    await new Promise<void>((done, reject) =>
-      owned.close((error) => (error ? reject(error) : done())),
-    );
+    await new Promise<void>((done, reject) => {
+      owned.close((error) => (error ? reject(error) : done()));
+      owned.closeAllConnections();
+    });
   };
   const login = async (other = false) => {
     assert(client);
@@ -124,6 +126,7 @@ export async function withBookmarkHttp(
     await client.waitReady(human.principalId);
   };
   try {
+    signal.throwIfAborted();
     const probe = probePort();
     await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
     port = (probe.address() as { port: number }).port;
@@ -133,7 +136,9 @@ export async function withBookmarkHttp(
     const address = server.address();
     assert(address && typeof address !== "string");
     port = address.port;
-    client = await ActualMountedClient.open("http://127.0.0.1:" + port);
+    client = await ActualMountedClient.open("http://127.0.0.1:" + port, {
+      signal,
+    });
     await login();
     const reads = async () =>
       client!.control("reads") as Promise<BookmarkHttpRead[]>;

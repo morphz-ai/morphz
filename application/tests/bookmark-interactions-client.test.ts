@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
+import type { Browser } from "@playwright/test";
 import {
   authenticatedHttp,
   type ActualMountedClient,
@@ -41,10 +42,70 @@ const status = (expected: number) => (error: unknown) =>
   error instanceof Error && (error as { status?: number }).status === expected;
 
 test(
+  "aborting after bookmark verification closes an unresponsive mounted browser and its owned HTTP listener",
+  { timeout: 30_000 },
+  async (t) => {
+    const abort = new AbortController();
+    const reason = new Error("test cancellation during bookmark cleanup");
+    const signal = AbortSignal.any([t.signal, abort.signal]);
+    let browser: Browser | undefined, origin: string | undefined;
+    let cleanupEntered = false,
+      fallbackUsed = false;
+    let fallback: ReturnType<typeof setTimeout> | undefined;
+    const closeOnTestTimeout = () => {
+      void browser?.close().catch(() => {});
+    };
+    t.signal.addEventListener("abort", closeOnTestTimeout, { once: true });
+    try {
+      await assert.rejects(
+        withBookmarkHttp("abort-cleanup", signal, async ({ client }) => {
+          browser = client.browser;
+          origin = new URL(client.page.url()).origin;
+          assert.ok(await client.snapshot());
+          await client.page.exposeFunction(
+            "beginStalledBookmarkCleanup",
+            () => {
+              cleanupEntered = true;
+              // Counterfactual guard: the old fixture would hang. Free only
+              // this test's browser so the regression fails and still exits.
+              fallback = setTimeout(() => {
+                fallbackUsed = true;
+                closeOnTestTimeout();
+              }, 5_000);
+              abort.abort(reason);
+            },
+          );
+          await client.page.evaluate(() => {
+            Reflect.get(window, "actualMountedClient").cleanup = () => {
+              void Reflect.get(window, "beginStalledBookmarkCleanup")();
+              return new Promise(() => {});
+            };
+          });
+        }),
+        (error) => error === reason,
+      );
+      assert.ok(cleanupEntered);
+      assert.equal(fallbackUsed, false);
+      assert.equal(browser?.isConnected(), false);
+      assert.ok(origin);
+      await assert.rejects(
+        fetch(origin, { signal: AbortSignal.timeout(1_000) }),
+        (error: Error & { cause?: { code?: string } }) =>
+          error.cause?.code === "ECONNREFUSED",
+        "the HTTP listener must be closed, not just detached from the page",
+      );
+    } finally {
+      clearTimeout(fallback);
+      t.signal.removeEventListener("abort", closeOnTestTimeout);
+    }
+  },
+);
+
+test(
   "actual mounted bookmark CRUD/off-head URL/filter/pagination/cold SQLite reopen; change hints preserve Boot and create no content",
   { timeout: 30000 },
-  async () => {
-    await withBookmarkHttp("crud", async (context) => {
+  async (t) => {
+    await withBookmarkHttp("crud", t.signal, async (context) => {
       const { reads, sql } = context;
       await context.client.snapshot("original");
       await context.client.control("clearReads");
@@ -195,8 +256,8 @@ test(
 test(
   "actual committed receipt loss survives same-window Client remount; whole retry one SQL receipt, new explicit ID and URL dedup",
   { timeout: 30000 },
-  async () => {
-    await withBookmarkHttp("retry", async (context) => {
+  async (t) => {
+    await withBookmarkHttp("retry", t.signal, async (context) => {
       const { reads, sql } = context;
       const operation = add("原始收藏", "stable-retry");
       const key = await keyOf(context.client, operation);
@@ -266,8 +327,8 @@ test(
 test(
   "actual two authenticated Humans keep personal ownership, cannot mutate each other's ID, and live revocation rejects",
   { timeout: 30000 },
-  async () => {
-    await withBookmarkHttp("privacy", async (context) => {
+  async (t) => {
+    await withBookmarkHttp("privacy", t.signal, async (context) => {
       const operation = add("A私有收藏", "private");
       const first = receipt(
         await context.client.call("bookmarkCommand", [operation]),
@@ -348,8 +409,8 @@ test(
 test(
   "actual 409/400 rejection clears exact pending; committed success-clear failure retains durable whole command",
   { timeout: 30000 },
-  async () => {
-    await withBookmarkHttp("errors", async (context) => {
+  async (t) => {
+    await withBookmarkHttp("errors", t.signal, async (context) => {
       const { reads, sql } = context;
       const first = receipt(
         await context.client.call("bookmarkCommand", [add("CAS原稿")]),
@@ -425,8 +486,8 @@ test(
 test(
   "actual held 200 late receipt is exact HTTP 408 after identity switch; original scope retry does not double-write",
   { timeout: 30000 },
-  async () => {
-    await withBookmarkHttp("late-identity", async (context) => {
+  async (t) => {
+    await withBookmarkHttp("late-identity", t.signal, async (context) => {
       const operation = add("旧身份真实已提交", "late");
       const originalKey = await keyOf(context.client, operation);
       const hold = await context.holdNext();

@@ -15,6 +15,7 @@ import {
   modalKeyboardChanges,
   modalInitialPositionChange,
 } from "./fixtures/modal-keyboard-boundary.js";
+import { mountedFixtureObservation } from "./fixtures/mounted-fixture-observation.js";
 
 const modalSource = readFileSync(resolve("apps/web/src/useModal.ts"), "utf8");
 const inspectorSource = readFileSync(
@@ -133,8 +134,23 @@ test(
       "run through npm test to prepare a real browser",
     );
     const cache = mkdtempSync(join(tmpdir(), "morphz-modal-keyboard-"));
+    const observation = mountedFixtureObservation(context, "modal-keyboard");
     let server: ViteDevServer | undefined, browser: Browser | undefined;
+    let closingBrowser: Promise<void> | undefined;
+    const closeBrowser = () =>
+      browser ? (closingBrowser ??= browser.close()) : undefined;
+    const onAbort = () => {
+      observation.report("test-aborted");
+      // Closing the owned Browser interrupts a stalled evaluate/navigation;
+      // don't ask the renderer to unmount before aborting it.
+      void closeBrowser()?.catch(() =>
+        observation.report("browser-close-failed"),
+      );
+    };
+    context.signal.addEventListener("abort", onAbort, { once: true });
     try {
+      context.signal.throwIfAborted();
+      observation.stage("start-vite");
       server = await createServer({
         configFile: false,
         root: resolve("apps/web"),
@@ -182,15 +198,26 @@ test(
       await server.listen();
       const address = server.httpServer!.address();
       assert.ok(address && typeof address !== "string");
+      context.signal.throwIfAborted();
+      observation.stage("launch-chromium");
       browser = await chromium.launch({
         headless: true,
         executablePath: executable || undefined,
+        // The pinned Playwright's startup default is longer than the entire
+        // Node test. Use its intrinsic deadline so a failed launch reaps its
+        // own child, rather than just timing out the promise waiting for it.
+        timeout: 15_000,
       });
+      context.signal.throwIfAborted();
+      observation.stage("create-browser-page");
       const page = await browser.newPage();
+      observation.observe(page, "modal");
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
+      observation.stage("mount-modal");
       await page.goto(`http://127.0.0.1:${address.port}/__modal-keyboard`);
       await page.waitForFunction(() => !!(window as any).modalKeyboard);
+      observation.stage("exercise-keyboard");
       const report = () =>
         page.evaluate(async () => {
           // Observe after the promised event-task cleanup, not in a competing
@@ -320,9 +347,18 @@ test(
       );
       assert.deepEqual(errors, []);
     } finally {
-      await browser?.close();
-      await server?.close();
-      rmSync(cache, { recursive: true, force: true });
+      context.signal.removeEventListener("abort", onAbort);
+      observation.stage("close-fixture");
+      try {
+        await closeBrowser();
+      } finally {
+        try {
+          await server?.close();
+        } finally {
+          rmSync(cache, { recursive: true, force: true });
+        }
+      }
     }
+    observation.complete();
   },
 );
