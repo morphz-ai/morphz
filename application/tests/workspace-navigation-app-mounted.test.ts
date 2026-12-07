@@ -120,6 +120,7 @@ import {spaceKind, initialWorkspace} from '${resolve("packages/core/src/model.ts
 import {scopedStorage, storageScope, draftKey} from '/src/local-preferences.ts';
 import {useModal} from '/src/useModal.ts';
 import {BrandMark} from '/src/BrandMark.tsx';
+import {Button, Input} from '/src/components/ui/index.ts';
 import {NavigationHostLifetime, NavigationOriginLifetime, useWorkspaceNavigationHost, useWorkspaceNavigationOrigin} from '/src/host/use-workspace-navigation-host.ts';
 import {isNavigationPreferenceChange, mergeNavigationPreferences} from '/src/host/use-workspace-navigation.ts';
 import {CreateDialog} from '/src/features/creation/CreateDialog.tsx';
