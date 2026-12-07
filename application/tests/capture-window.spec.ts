@@ -27,8 +27,7 @@ async function focusMain(app: ElectronApplication) {
     const main = BrowserWindow.getAllWindows().find(
       (window) => window.webContents.getURL() === "morphz://app/",
     );
-    if (!main?.isVisible())
-      throw new Error("截图操作前主窗口必须已恢复可见");
+    if (!main?.isVisible()) throw new Error("截图操作前主窗口必须已恢复可见");
     if (!main.isFocused()) {
       app.focus({ steal: true });
       main.focus();
