@@ -4,6 +4,7 @@ description: 理解谁在与智能体交互、谁可以授予权限，以及身�
 section: concepts
 order: 105
 status: current
+updated: 2026-09-04
 ---
 
 主体是进入 Morphz 运行时的稳定身份与授权来源。它可以代表一个人、一个组织、一项服务，或一个受委托的身份。

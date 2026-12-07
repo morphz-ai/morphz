@@ -4,6 +4,7 @@ description: Complete command index and top-level help generated from the curren
 section: reference
 order: 400
 status: current
+updated: 2026-12-07
 source: generated-cli-schema
 ---
 

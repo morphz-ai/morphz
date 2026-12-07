@@ -4,6 +4,7 @@ description: Understand how Morphz carries long-term memory through authoritativ
 section: concepts
 order: 110
 status: current
+updated: 2026-09-04
 ---
 
 A Cognitive Context is durable state owned by the Agent. For each Evaluation, the Runtime compiles a bounded Context Encoding that contains only the history, cognition, and Runtime state needed by that Evaluation.

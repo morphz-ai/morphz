@@ -4,6 +4,7 @@ description: Understand how one Agent maintains several Sessions over shared cog
 section: concepts
 order: 120
 status: current
+updated: 2026-09-04
 ---
 
 One Cognitive Context owns one shared Mind and multiple Sessions. Each Session records its own input, output, message order, delivery destination, and attention state, while all Sessions use the same Agent cognition.

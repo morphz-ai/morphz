@@ -4,6 +4,7 @@ description: Export portable causal state transitions from authoritative Events 
 section: concepts
 order: 150
 status: current
+updated: 2026-09-04
 ---
 
 An Agent Trajectory is a bounded projection of authoritative Events and state. It organizes inputs, decisions, Actions, admission, state transitions, and Outcomes into a portable causal graph for inspection, evaluation, or permission-checked training Episode derivation.

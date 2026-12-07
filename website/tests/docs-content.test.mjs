@@ -71,7 +71,7 @@ test("requires publication metadata and avoids legacy terminology", async () => 
   for (const locale of ["zh", "en"]) {
     for (const filename of await files(locale)) {
       const source = await readFile(new URL(`${locale}/${filename}`, contentRoot), "utf8");
-      for (const field of ["title", "description", "section", "order", "status"]) {
+      for (const field of ["title", "description", "section", "order", "status", "updated"]) {
         assert.match(source, new RegExp(`^${field}:\\s*.+$`, "m"), `${locale}/${filename} missing ${field}`);
       }
       assert.match(source, /^status:\s*(current|preview)$/m);

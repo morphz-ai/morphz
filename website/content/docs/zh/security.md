@@ -4,6 +4,7 @@ description: 理解不可信模型输出、密钥、执行节点、审批与审�
 section: operations
 order: 310
 status: current
+updated: 2026-09-04
 ---
 
 Morphz 把模型输出、工具返回、导入制品和远端数据都视为不可信候选。现实副作用必须经过运行时对结构、身份、因果、版本、执行节点和能力边界的联合校验。

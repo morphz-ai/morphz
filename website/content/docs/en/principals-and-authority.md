@@ -4,6 +4,7 @@ description: Understand who interacts with an Agent, who may grant authority, an
 section: concepts
 order: 105
 status: current
+updated: 2026-09-04
 ---
 
 A Principal is the stable identity and source of authority entering the Morphz Runtime. It may represent a person, organization, service, or delegated identity.

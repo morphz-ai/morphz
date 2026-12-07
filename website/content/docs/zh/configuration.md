@@ -4,6 +4,7 @@ description: 理解用户配置、项目偏好、环境覆盖与最终生效值�
 section: guides
 order: 220
 status: current
+updated: 2026-12-07
 ---
 
 Morphz 将宿主控制面配置与项目偏好分开。项目仓库不能重定向宿主凭证或修改管理面安全设置。

@@ -4,6 +4,7 @@ description: Replace the default Evaluation Loop with a versioned domain program
 section: concepts
 order: 140
 status: current
+updated: 2026-09-04
 ---
 
 A Cognitive Application gives reusable domain practice to an Agent that already exists. Agent identity, scheduling, authority, and Context transactions remain under the Morphz Runtime.

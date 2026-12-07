@@ -4,6 +4,7 @@ description: Understand how untrusted model output, secrets, Execution Targets, 
 section: operations
 order: 310
 status: current
+updated: 2026-09-04
 ---
 
 Morphz treats model output, tool results, imported artifacts, and remote data as untrusted candidates. A real-world effect must pass joint Runtime validation of structure, identity, causality, version, Execution Target, and capability boundaries.

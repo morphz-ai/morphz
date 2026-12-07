@@ -4,6 +4,7 @@ description: 从 Morphz 当前命令结构自动生成的完整命令索引与�
 section: reference
 order: 400
 status: current
+updated: 2026-12-07
 source: generated-cli-schema
 ---
 

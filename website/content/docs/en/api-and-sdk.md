@@ -4,6 +4,7 @@ description: Connect existing applications to Morphz using the HTTP/WS contract,
 section: guides
 order: 45
 status: current
+updated: 2026-12-07
 ---
 
 Morphz runs as a standalone native binary, a local HTTP/WebSocket daemon, or an embedded Rust library. All integration modes share the same Structured Context transactions, concurrent scheduling, and authorization boundaries.

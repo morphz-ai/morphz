@@ -4,6 +4,7 @@ description: 通过 HTTP/WS 契约、TypeScript 与 Rust SDK 以及宿主工具�
 section: guides
 order: 45
 status: current
+updated: 2026-12-07
 ---
 
 Morphz 既可以作为独立二进制在本地运行，也可以作为常驻服务或进程内库接入任意后端、终端硬件和桌面客户端。同一套认知上下文、多会话并发和权限治理语义在所有接入方式下保持一致。

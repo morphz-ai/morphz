@@ -4,6 +4,7 @@ description: Understand user configuration, project preferences, environment ove
 section: guides
 order: 220
 status: current
+updated: 2026-12-07
 ---
 
 Morphz separates host control-plane configuration from project preferences. An untrusted project must not redirect host credentials or weaken management security.

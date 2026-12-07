@@ -4,6 +4,7 @@ description: Configure a model request path and understand every name in the sel
 section: guides
 order: 200
 status: current
+updated: 2026-09-04
 ---
 
 Morphz models access through wire protocols, service adapters, provider instances, auth accounts, and model routes. Keeping them separate prevents the runtime from becoming coupled to one vendor.

@@ -4,6 +4,7 @@ description: 安装 Morphz、完成模型配置，并获得第一次真实响应
 section: start
 order: 10
 status: current
+updated: 2026-12-07
 ---
 
 Morphz 以预编译的原生二进制交付，控制台嵌入在主程序中。第一次使用将依次完成安装、模型配置和真实响应验证。

@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,12 +23,18 @@ function parseFrontMatter(source, filename) {
   return { metadata, body: match[2].trim() };
 }
 
-async function isoDateFromFile(filePath) {
-  const info = await stat(filePath);
-  return info.mtime.toISOString().slice(0, 10);
+function publicationDate(value, filename, field) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value ?? "")) {
+    throw new Error(`${filename}: ${field} must use YYYY-MM-DD`);
+  }
+  const date = new Date(`${value}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+    throw new Error(`${filename}: ${field} is not a calendar date`);
+  }
+  return value;
 }
 
-function parseDocument(source, locale, filename, updated) {
+function parseDocument(source, locale, filename) {
   const { metadata, body } = parseFrontMatter(source, filename);
   const slug = filename.replace(/\.md$/, "");
   const required = ["title", "description", "section", "order", "status"];
@@ -41,7 +47,7 @@ function parseDocument(source, locale, filename, updated) {
     section: metadata.section,
     order: Number(metadata.order),
     status: metadata.status,
-    updated,
+    updated: publicationDate(metadata.updated, filename, "updated"),
     body,
   };
 }
@@ -51,15 +57,12 @@ function parseBlogPost(source, locale, filename) {
   const slug = filename.replace(/\.md$/, "");
   const required = ["title", "description", "published", "author", "category"];
   for (const field of required) if (!metadata[field]) throw new Error(`${filename}: missing ${field}`);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(metadata.published)) {
-    throw new Error(`${filename}: published must use YYYY-MM-DD`);
-  }
   return {
     locale,
     slug,
     title: metadata.title,
     description: metadata.description,
-    published: metadata.published,
+    published: publicationDate(metadata.published, filename, "published"),
     author: metadata.author,
     category: metadata.category,
     body,
@@ -89,12 +92,15 @@ function extractStandardSummary(body, fallback) {
   return plain.length > 180 ? `${plain.slice(0, 177).trimEnd()}…` : plain;
 }
 
-function extractStandardUpdated(source, fallbackDate) {
-  const match = source.match(/(?:Last updated|最后更新)[：:]\s*(\d{4}-\d{2}-\d{2})/i);
-  return match ? match[1] : fallbackDate;
+function extractStandardUpdated(source, filename) {
+  // A dated specification is a source record. Neither git checkout nor an
+  // unpacked source archive owns its publication date.
+  const updated = source.match(/^>\s*(?:\*\*)?(?:Last updated|最后更新)[：:](?:\*\*)?\s*(\S+)/im);
+  const dated = source.match(/^>\s*(?:\*\*)?(?:Date|日期)[：:](?:\*\*)?\s*(\S+)/im);
+  return publicationDate(updated?.[1] ?? dated?.[1], filename, "standard date");
 }
 
-function parseStandard(source, locale, filename, fallbackDate) {
+function parseStandard(source, locale, filename) {
   const titleMatch = source.match(/^#\s+(.+)$/m);
   if (!titleMatch) throw new Error(`${filename}: missing level-one title`);
   const slug = filename.replace(/\.md$/, "");
@@ -107,7 +113,7 @@ function parseStandard(source, locale, filename, fallbackDate) {
     ? `${title}：Morphz 开放规范草案。`
     : `${title}: a Morphz Open Standards draft.`;
   const description = extractStandardSummary(body, fallbackDesc);
-  const updated = extractStandardUpdated(source, fallbackDate);
+  const updated = extractStandardUpdated(source, filename);
   return { locale, slug, title, description, updated, sourcePath, body };
 }
 
@@ -116,8 +122,7 @@ for (const locale of ["zh", "en"]) {
   const directory = path.join(contentRoot, locale);
   for (const filename of (await readdir(directory)).filter((name) => name.endsWith(".md")).sort()) {
     const filePath = path.join(directory, filename);
-    const updated = await isoDateFromFile(filePath);
-    documents.push(parseDocument(await readFile(filePath, "utf8"), locale, filename, updated));
+    documents.push(parseDocument(await readFile(filePath, "utf8"), locale, filename));
   }
 }
 
@@ -138,8 +143,7 @@ const standardDocuments = [];
 for (const [locale, directory] of [["en", standardsContentRoot], ["zh", path.join(standardsContentRoot, "zh-CN")]]) {
   for (const filename of (await readdir(directory)).filter((name) => name.endsWith(".md") && name !== "README.md" && name !== "IPR_STATUS.md").sort()) {
     const filePath = path.join(directory, filename);
-    const fallbackDate = await isoDateFromFile(filePath);
-    standardDocuments.push(parseStandard(await readFile(filePath, "utf8"), locale, filename, fallbackDate));
+    standardDocuments.push(parseStandard(await readFile(filePath, "utf8"), locale, filename));
   }
 }
 

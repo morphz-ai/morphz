@@ -4,6 +4,7 @@ description: Complete authorization over SSH, on headless servers, or through a 
 section: guides
 order: 210
 status: current
+updated: 2026-09-04
 ---
 
 When the browser and Morphz run on different machines, `localhost` in the browser refers to the client machine—not the Morphz server. The login flow must make that deployment fact explicit.

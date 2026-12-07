@@ -4,6 +4,7 @@ description: 配置模型请求路径，并理解选择器显示的模型究竟�
 section: guides
 order: 200
 status: current
+updated: 2026-09-04
 ---
 
 Morphz 的模型层由线协议、服务适配器、服务实例、认证账号和模型路由组成。它们分开存在，目的是让运行时不依赖任何一家厂商。

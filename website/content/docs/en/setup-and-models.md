@@ -4,6 +4,7 @@ description: Understand what the wizard persists and when a model becomes select
 section: start
 order: 20
 status: current
+updated: 2026-09-04
 ---
 
 Setup saves a Provider Instance, auth account, and model Route together to establish a complete request path.

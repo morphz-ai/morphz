@@ -4,6 +4,7 @@ description: Understand how Morphz lets one agent own cognition, advance concurr
 section: concepts
 order: 100
 status: current
+updated: 2026-09-04
 ---
 
 Morphz is an open-source agent for durable, concurrent work. Its execution core is an **S-Expression Cognitive Machine**: the language model supplies nondeterministic interpretation, judgment, and action proposals, while the Runtime owns deterministic identity, versions, causality, authority, scheduling, and persistence.

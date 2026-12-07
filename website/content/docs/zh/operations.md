@@ -4,6 +4,7 @@ description: 沿模型、认知、调度、执行和存储边界定位问题，�
 section: operations
 order: 300
 status: current
+updated: 2026-12-08
 ---
 
 排障应沿一次请求真实经过的边界进行。不断新建会话、重新登录或重复执行工具，可能掩盖原始因果路径并制造更多状态。

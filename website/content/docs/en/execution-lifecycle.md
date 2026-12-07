@@ -4,6 +4,7 @@ description: Understand how work receives execution, waits, resumes, produces an
 section: concepts
 order: 130
 status: current
+updated: 2026-09-04
 ---
 
 A task may span several model requests. A Thread owns continuity, an Activation provides one execution opportunity, model Attempts are replaceable, and an Objective supervises work that must converge over time.

@@ -4,6 +4,7 @@ description: Select where physical work occurs and constrain effects through Tar
 section: guides
 order: 230
 status: current
+updated: 2026-09-04
 ---
 
 The model may propose an Action, but only the Runtime can turn it into a physical effect. An Execution Target answers “where,” Target authorization answers “which work may use it,” and sandbox plus Capability Lease boundaries answer “what exactly is allowed.”

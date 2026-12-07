@@ -4,6 +4,7 @@ description: 理解 Morphz 如何让一个智能体持有认知、并发推进�
 section: concepts
 order: 100
 status: current
+updated: 2026-09-04
 ---
 
 Morphz 是一个面向长期、并发工作的开源智能体。它的运行核心是一台 **S 表达式认知机**：语言模型负责非确定性的理解、判断与行动提议，运行时负责确定性的身份、版本、因果、权限、调度和持久化。

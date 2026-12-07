@@ -4,6 +4,7 @@ description: Install Morphz, configure a model path, and receive the first real 
 section: start
 order: 10
 status: current
+updated: 2026-12-07
 ---
 
 Morphz ships as a prebuilt native binary with the Dashboard embedded. The first-run path covers installation, model configuration, and a live response check.

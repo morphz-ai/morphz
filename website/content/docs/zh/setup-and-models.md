@@ -4,6 +4,7 @@ description: 理解向导保存的对象，以及模型何时会出现在选择�
 section: start
 order: 20
 status: current
+updated: 2026-09-04
 ---
 
 设置向导同时保存模型服务实例、认证账号和模型路由，以建立一条完整的模型请求路径。

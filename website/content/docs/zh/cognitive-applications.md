@@ -4,6 +4,7 @@ description: 用带版本的领域程序替换默认求值循环，同时保留�
 section: concepts
 order: 140
 status: current
+updated: 2026-09-04
 ---
 
 认知应用把可复用的领域工作方法交给一个已经存在的智能体。智能体身份、调度、权限与认知事务继续由 Morphz 运行时统一管理。

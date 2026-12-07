@@ -4,6 +4,7 @@ description: 理解工作如何获得执行机会、进入等待、恢复、形�
 section: concepts
 order: 130
 status: current
+updated: 2026-09-04
 ---
 
 一项任务可以经历多次模型调用。线程持有工作连续性，激活提供一次执行机会，模型尝试可以替换，目标则监督需要长期收敛的工作。

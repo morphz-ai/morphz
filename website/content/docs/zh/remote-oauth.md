@@ -4,6 +4,7 @@ description: 在 SSH、无头服务器或远程控制台中完成账号授权。
 section: guides
 order: 210
 status: current
+updated: 2026-09-04
 ---
 
 当浏览器与 Morphz 不在同一台机器时，浏览器地址中的 `localhost` 指向访问端，而不是 Morphz 服务器。登录流程必须显式处理这个部署事实。

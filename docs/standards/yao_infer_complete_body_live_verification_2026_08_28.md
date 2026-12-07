@@ -1,5 +1,7 @@
 # Yao Complete-BODY `infer` Live Verification — 2026-08-28
 
+> Date: 2026-08-28
+
 ## Scope
 
 This record verifies the implementation in commit

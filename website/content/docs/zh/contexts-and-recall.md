@@ -4,6 +4,7 @@ description: 理解 Morphz 如何以权威事件、当前认知、显式事务�
 section: concepts
 order: 110
 status: current
+updated: 2026-09-04
 ---
 
 认知上下文是智能体拥有的持久状态。运行时针对每次求值编译一份有界的上下文编码，其中只包含本轮所需的历史、认知和运行状态。

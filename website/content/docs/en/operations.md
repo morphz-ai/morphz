@@ -4,6 +4,7 @@ description: Diagnose model, cognition, scheduling, execution, and storage bound
 section: operations
 order: 300
 status: current
+updated: 2026-12-07
 ---
 
 Troubleshoot along the boundaries a request actually crossed. Repeatedly creating Sessions, logging in again, or rerunning a tool can hide the original causal path and create additional state.
