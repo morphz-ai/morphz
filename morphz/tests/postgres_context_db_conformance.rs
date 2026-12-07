@@ -1108,6 +1108,11 @@ async fn postgres_batch2_startup_renames_experimental_contextdb_and_retires_lega
     ))
     .execute(&administration)
     .await?;
+    sqlx::query(&format!(
+        "CREATE TABLE {peer_schema}.contextdb_nodes AS SELECT 'peer-node'::text AS node_id"
+    ))
+    .execute(&administration)
+    .await?;
     let separator = if database_url.contains('?') { '&' } else { '?' };
     let search_url = format!(
         "{database_url}{separator}options=-csearch_path%3D{schema}%2C{peer_schema}%2Cpublic"
@@ -1183,9 +1188,18 @@ async fn postgres_batch2_startup_renames_experimental_contextdb_and_retires_lega
         "{refusal}"
     );
     let mut check = sqlx::PgConnection::connect(&search_url).await?;
+    // The CI database also holds a separate Runtime in public. The migrator
+    // owns only its current schema; absence must not resolve through search_path.
     let tables: (bool, bool, bool, bool) = sqlx::query_as(
-        "SELECT to_regclass('mind_projections') IS NOT NULL, to_regclass('experimental_contextdb_nodes') IS NOT NULL, to_regclass('contextdb_nodes') IS NOT NULL, to_regclass('morphz_session_io_guard') IS NOT NULL",
-    ).fetch_one(&mut check).await?;
+        "SELECT
+           to_regclass(format('%I.mind_projections', $1::text)) IS NOT NULL,
+           to_regclass(format('%I.experimental_contextdb_nodes', $1::text)) IS NOT NULL,
+           to_regclass(format('%I.contextdb_nodes', $1::text)) IS NOT NULL,
+           to_regclass(format('%I.morphz_session_io_guard', $1::text)) IS NOT NULL",
+    )
+    .bind(&schema)
+    .fetch_one(&mut check)
+    .await?;
     assert_eq!(tables, (true, true, false, false));
     check.close().await?;
 
@@ -1232,6 +1246,12 @@ async fn postgres_batch2_startup_renames_experimental_contextdb_and_retires_lega
             peer_idx_preserved,
             "upgrading one schema must never drop idx_experimental_contextdb_nodes_parent from peer schema"
         );
+        let peer_node: String = sqlx::query_scalar(&format!(
+            "SELECT node_id FROM {peer_schema}.contextdb_nodes"
+        ))
+        .fetch_one(&administration)
+        .await?;
+        assert_eq!(peer_node, "peer-node");
         for gone in [
             "experimental_contextdb_contexts",
             "experimental_contextdb_runtime_heads",

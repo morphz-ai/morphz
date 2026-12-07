@@ -62,7 +62,9 @@ fn event_payload_str<'a>(event: &'a Event, key: &str) -> Result<&'a str, Approva
         .get(key)
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| format!("Approval request Event 缺少非空字符串字段 '{key}'").into())
+        .ok_or_else(|| {
+            format!("Approval request Event requires a nonempty string field '{key}'").into()
+        })
 }
 
 pub(crate) fn validate_approval_request_event(
@@ -71,11 +73,11 @@ pub(crate) fn validate_approval_request_event(
     approval: &NewApprovalRequest,
 ) -> Result<(), ApprovalEventError> {
     if event.id.trim().is_empty() || event.actor.trim().is_empty() {
-        return Err("Approval request Event id/actor 不能为空".into());
+        return Err("Approval request Event id and actor must be nonempty".into());
     }
     if event.event_type != "approval_requested" || event.topic != "runtime/approval_requested" {
         return Err(
-            "Approval request Event 必须使用 approval_requested/runtime/approval_requested".into(),
+            "Approval request Event must use approval_requested/runtime/approval_requested".into(),
         );
     }
     for (key, expected) in [
@@ -90,7 +92,10 @@ pub(crate) fn validate_approval_request_event(
         ("tool_call_id", job.tool_call_id),
     ] {
         if event_payload_str(event, key)? != expected {
-            return Err(format!("Approval request Event 字段 '{key}' 与权威记录不一致").into());
+            return Err(format!(
+                "Approval request Event field '{key}' does not match its authoritative record"
+            )
+            .into());
         }
     }
     if event.payload.get("action") != Some(&approval.action)
@@ -98,7 +103,9 @@ pub(crate) fn validate_approval_request_event(
         || event.payload.get("justification").and_then(Value::as_str)
             != Some(approval.justification.as_str())
     {
-        return Err("Approval request Event 的 action/requested/justification 与请求不一致".into());
+        return Err(
+            "Approval request Event action/requested/justification do not match the request".into(),
+        );
     }
     Ok(())
 }
