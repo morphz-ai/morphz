@@ -38,6 +38,82 @@ pub(crate) const PROTECTED_NODE_ID: &str = "morphz/protected";
 pub(crate) const CHECKPOINTS_NODE_ID: &str = "morphz/checkpoints";
 pub(crate) const ROOT_BODY: &str = "(context (schema morphz-runtime-mind-v2))";
 const INTERNAL_ACTOR_ID: &str = "morphz-runtime-context-adapter";
+pub(crate) const HEAD_BACKFILL_PAGE_ROWS: i64 = 128;
+pub(crate) const NEEDS_RUNTIME_HEAD_BACKFILL: &str =
+    "SELECT EXISTS(SELECT 1 FROM contextdb_contexts c \
+       WHERE (SELECT 1 FROM contextdb_runtime_heads h WHERE h.context_id = c.context_id LIMIT 1) IS NULL \
+         AND (SELECT 1 FROM contextdb_nodes n WHERE n.context_id = c.context_id AND n.node_id = $1 LIMIT 1) = 1)";
+
+// Drive the cursor from the Context primary key, not the metadata/heads join.
+// A page of Contexts with existing heads must still advance the cursor.
+pub(crate) fn runtime_head_backfill_page_sql(after: bool) -> String {
+    let (seek, limit) = if after {
+        ("WHERE context_id > $1", "$2")
+    } else {
+        ("", "$1")
+    };
+    format!(
+        "WITH page AS MATERIALIZED ( \
+           SELECT context_id FROM contextdb_contexts {seek} ORDER BY context_id LIMIT {limit} \
+         ) SELECT p.context_id, \
+                  COALESCE((SELECT TRUE FROM contextdb_runtime_heads h WHERE h.context_id = p.context_id LIMIT 1), FALSE) \
+           FROM page p ORDER BY p.context_id"
+    )
+}
+
+macro_rules! backfill_runtime_heads {
+    ($transaction:ident, $length:literal) => {{
+        let first_page = crate::context_db_runtime::runtime_head_backfill_page_sql(false);
+        let next_page = crate::context_db_runtime::runtime_head_backfill_page_sql(true);
+        let meta_point = concat!(
+            "SELECT CASE WHEN ", $length, " <= $3 THEN body_sexpr END ",
+            "FROM contextdb_nodes WHERE context_id = $1 AND node_id = $2"
+        );
+        let mut cursor: Option<String> = None;
+        loop {
+            let contexts: Vec<(String, bool)> = match cursor.as_deref() {
+                Some(after) => sqlx::query_as(&next_page)
+                    .bind(after)
+                    .bind(crate::context_db_runtime::HEAD_BACKFILL_PAGE_ROWS)
+                    .fetch_all(&mut **$transaction)
+                    .await?,
+                None => sqlx::query_as(&first_page)
+                    .bind(crate::context_db_runtime::HEAD_BACKFILL_PAGE_ROWS)
+                    .fetch_all(&mut **$transaction)
+                    .await?,
+            };
+            let last = contexts.len() < crate::context_db_runtime::HEAD_BACKFILL_PAGE_ROWS as usize;
+            for (context, has_head) in contexts {
+                if !has_head {
+                    // Standalone ContextDB trees without a Runtime meta Node
+                    // do not have (or need) a Runtime head.
+                    let meta: Option<Option<String>> = sqlx::query_scalar(meta_point)
+                        .bind(&context)
+                        .bind(crate::context_db_runtime::META_NODE_ID)
+                        .bind(crate::context_db::MAX_TRANSACTION_BODY_BYTES as i64)
+                        .fetch_optional(&mut **$transaction)
+                        .await?;
+                    if let Some(meta) = meta {
+                        let body = meta.ok_or_else(|| ContextDbError::Corrupt(format!(
+                            "Runtime Context '{context}' metadata exceeds the Node byte budget"
+                        )))?;
+                        let head = crate::context_ast::decode_context_head(&body)
+                            .map_err(ContextDbError::Corrupt)?;
+                        persist_runtime_head(
+                            $transaction, &context, head.revision, &head.state_hash,
+                            head.head_event_id.as_deref(), head.updated_at,
+                        ).await?;
+                    }
+                }
+                cursor = Some(context);
+            }
+            if last {
+                break;
+            }
+        }
+    }};
+}
+pub(crate) use backfill_runtime_heads;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ContextDbRuntimeAdapter {
@@ -119,7 +195,7 @@ pub(crate) async fn ensure_schema_in_transaction(
 }
 
 async fn initialize_runtime_heads(pool: &SqlitePool) -> ContextDbResult<()> {
-    let mut transaction = pool.begin().await?;
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
     initialize_runtime_heads_in_transaction(&mut transaction).await?;
     transaction.commit().await?;
     Ok(())
@@ -142,35 +218,14 @@ async fn initialize_runtime_heads_in_transaction(
     )
     .execute(&mut **transaction)
     .await?;
-    // One-time, idempotent upgrade for ContextDB files created before the
-    // explicit Runtime Mind head existed. Only the small metadata Node is read;
-    // the full AST never has to be reconstructed during startup migration.
-    let missing_heads = sqlx::query(
-        r#"SELECT context_db.context_id, meta.body_sexpr
-           FROM contextdb_contexts context_db
-           JOIN contextdb_nodes meta
-             ON meta.context_id = context_db.context_id
-            AND meta.node_id = ?
-           LEFT JOIN contextdb_runtime_heads head
-             ON head.context_id = context_db.context_id
-           WHERE head.context_id IS NULL"#,
-    )
-    .bind(META_NODE_ID)
-    .fetch_all(&mut **transaction)
-    .await?;
-    for row in missing_heads {
-        let context_id = row.get::<String, _>("context_id");
-        let meta = decode_context_head(&row.get::<String, _>("body_sexpr"))
-            .map_err(ContextDbError::Corrupt)?;
-        persist_runtime_head(
-            transaction,
-            &context_id,
-            meta.revision,
-            &meta.state_hash,
-            meta.head_event_id.as_deref(),
-            meta.updated_at,
-        )
+    // Materialize bounded key pages and one metadata body only when backfill
+    // is necessary. The table-coverage predicate does not read any bodies.
+    let needs_backfill: bool = sqlx::query_scalar(NEEDS_RUNTIME_HEAD_BACKFILL)
+        .bind(META_NODE_ID)
+        .fetch_one(&mut **transaction)
         .await?;
+    if needs_backfill {
+        backfill_runtime_heads!(transaction, "length(CAST(body_sexpr AS BLOB))");
     }
     Ok(())
 }
@@ -2921,6 +2976,87 @@ mod tests {
         ContextFrame, ContextMutationClocks, ContextRelation, FrameIdentityProvenance,
         FrameProvenanceState, FrameRetirement, MindCheckpoint,
     };
+
+    #[tokio::test]
+    async fn batch2_runtime_head_backfill_crosses_existing_pages_and_rolls_back_invalid_meta() {
+        let pool = &sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let _store = SqliteContextDb::attach(pool.clone()).await.unwrap();
+        let mut setup = pool.begin().await.unwrap();
+        initialize_runtime_heads_in_transaction(&mut setup)
+            .await
+            .unwrap();
+        let expected = ContextAstHead {
+            revision: 7,
+            state_hash: "state-before-upgrade".into(),
+            head_event_id: Some("event-final".into()),
+            updated_at: DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+        };
+        let meta = encode_context_head(&expected).unwrap();
+        sqlx::query(
+            r#"WITH RECURSIVE sequence(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sequence WHERE i<260)
+               INSERT INTO contextdb_contexts (context_id,tenant_id,agent_id,revision,root_node_id,root_hash,schema_version,created_at,updated_at)
+               SELECT printf('context-%04d', i),'tenant','agent',1,'morphz/root','root',1,'now','now' FROM sequence"#,
+        )
+        .execute(&mut *setup).await.unwrap();
+        sqlx::query(
+            r#"INSERT INTO contextdb_nodes (context_id,node_id,parent_id,order_key,owner_domain,node_revision,body_sexpr,content_hash,subtree_hash)
+               SELECT context_id,'morphz/meta','morphz/root',0,'runtime',1,$1,'body-hash','node-hash'
+               FROM contextdb_contexts WHERE context_id != 'context-0256'"#,
+        )
+        .bind(&meta).execute(&mut *setup).await.unwrap();
+        sqlx::query(
+            r#"INSERT INTO contextdb_runtime_heads (context_id,revision,state_hash,head_event_id,updated_at)
+               SELECT context_id,3,'existing-authoritative-hash',NULL,'now'
+               FROM contextdb_contexts WHERE context_id < 'context-0256'"#,
+        )
+        .execute(&mut *setup).await.unwrap();
+        sqlx::query(
+            "UPDATE contextdb_nodes SET body_sexpr = 'broken' WHERE context_id = 'context-0260'",
+        )
+        .execute(&mut *setup)
+        .await
+        .unwrap();
+        setup.commit().await.unwrap();
+
+        let mut bad = pool.begin().await.unwrap();
+        assert!(initialize_runtime_heads_in_transaction(&mut bad)
+            .await
+            .is_err());
+        bad.rollback().await.unwrap();
+        let head_count =
+            || sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM contextdb_runtime_heads");
+        assert_eq!(head_count().fetch_one(pool).await.unwrap(), 256);
+        sqlx::query("UPDATE contextdb_nodes SET body_sexpr = $1 WHERE context_id = 'context-0260'")
+            .bind(&meta)
+            .execute(pool)
+            .await
+            .unwrap();
+        initialize_runtime_heads(pool).await.unwrap();
+        let last: (i64, String, Option<String>) = sqlx::query_as(
+            "SELECT revision, state_hash, head_event_id FROM contextdb_runtime_heads WHERE context_id = 'context-0260'",
+        )
+        .fetch_one(pool).await.unwrap();
+        assert_eq!(
+            last,
+            (
+                expected.revision as i64,
+                expected.state_hash,
+                expected.head_event_id
+            )
+        );
+        assert_eq!(head_count().fetch_one(pool).await.unwrap(), 260);
+        let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM contextdb_runtime_heads WHERE revision = 3 AND state_hash = 'existing-authoritative-hash'")
+            .fetch_one(pool).await.unwrap();
+        assert_eq!(existing, 256);
+        initialize_runtime_heads(pool).await.unwrap();
+        assert_eq!(head_count().fetch_one(pool).await.unwrap(), 260);
+    }
 
     fn sample_state() -> MindState {
         MindState {

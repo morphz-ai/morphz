@@ -19,6 +19,18 @@ use sqlx::{Postgres, Row, Sqlite, Transaction};
 type AuditError = Box<dyn std::error::Error + Send + Sync>;
 type Descriptor = (i64, String);
 
+pub(super) type EquivalenceRow = (
+    String,
+    i64,
+    String,
+    Option<String>,
+    i64,
+    String,
+    Option<String>,
+);
+
+pub(super) type RuntimeHead<'a> = (i64, &'a str, Option<&'a str>);
+
 const CHILD_PAGE_ROWS: i64 = 128;
 pub(super) const MAX_LEGACY_STATE_BYTES: i64 = 128 * 1024 * 1024;
 const COLLECTIONS: [(i64, &str, &str, ContextCollection, bool); 6] = [

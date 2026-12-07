@@ -2257,10 +2257,9 @@ async fn verify_sqlite_contextdb_ast_for_batch2(
     prefix: &str,
     table_label: &str,
     context_id: &str,
-    head_revision: i64,
-    head_state_hash: &str,
-    head_event_id: Option<&str>,
+    head: super::batch2_ast_audit::RuntimeHead<'_>,
 ) -> Result<crate::context_ast::ContextAstHead, Box<dyn std::error::Error + Send + Sync>> {
+    let (head_revision, head_state_hash, head_event_id) = head;
     let head_rev_u64 = u64::try_from(head_revision).map_err(|_| {
         format!(
             "SQLite ContextDB runtime head '{context_id}' has negative revision {head_revision}; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
@@ -2381,33 +2380,26 @@ pub(crate) async fn validate_sqlite_batch2_legacy_equivalence(
                 let next_sql =
                     sqlite_batch2_equivalence_page_sql(mp_table, "state_hash", heads, false, true);
                 let point_state_sql = super::batch2_ast_audit::legacy_state_sql(
-                    &mp_table,
+                    mp_table,
                     "length(CAST(state_json AS BLOB))",
                     "state_json",
                 );
                 let mut last_context_id: Option<String> = None;
                 loop {
-                    let candidates: Vec<(
-                        String,
-                        i64,
-                        String,
-                        Option<String>,
-                        i64,
-                        String,
-                        Option<String>,
-                    )> = if let Some(after) = last_context_id.as_deref() {
-                        sqlx::query_as(&next_sql)
-                            .bind(after)
-                            .bind(after)
-                            .bind(LEGACY_EQUIVALENCE_BATCH)
-                            .fetch_all(&mut **tx)
-                            .await?
-                    } else {
-                        sqlx::query_as(&first_sql)
-                            .bind(LEGACY_EQUIVALENCE_BATCH)
-                            .fetch_all(&mut **tx)
-                            .await?
-                    };
+                    let candidates: Vec<super::batch2_ast_audit::EquivalenceRow> =
+                        if let Some(after) = last_context_id.as_deref() {
+                            sqlx::query_as(&next_sql)
+                                .bind(after)
+                                .bind(after)
+                                .bind(LEGACY_EQUIVALENCE_BATCH)
+                                .fetch_all(&mut **tx)
+                                .await?
+                        } else {
+                            sqlx::query_as(&first_sql)
+                                .bind(LEGACY_EQUIVALENCE_BATCH)
+                                .fetch_all(&mut **tx)
+                                .await?
+                        };
                     if candidates.is_empty() {
                         break;
                     }
@@ -2433,9 +2425,7 @@ pub(crate) async fn validate_sqlite_batch2_legacy_equivalence(
                             prefix,
                             "mind_projections",
                             &context_id,
-                            head_revision,
-                            &head_state_hash,
-                            head_event_id.as_deref(),
+                            (head_revision, &head_state_hash, head_event_id.as_deref()),
                         )
                         .await?;
                         if rev_u64 > cdb.revision {
@@ -2535,27 +2525,20 @@ pub(crate) async fn validate_sqlite_batch2_legacy_equivalence(
                 );
                 let mut last_context_id: Option<String> = None;
                 loop {
-                    let candidates: Vec<(
-                        String,
-                        i64,
-                        String,
-                        Option<String>,
-                        i64,
-                        String,
-                        Option<String>,
-                    )> = if let Some(after) = last_context_id.as_deref() {
-                        sqlx::query_as(&next_sql)
-                            .bind(after)
-                            .bind(after)
-                            .bind(LEGACY_EQUIVALENCE_BATCH)
-                            .fetch_all(&mut **tx)
-                            .await?
-                    } else {
-                        sqlx::query_as(&first_sql)
-                            .bind(LEGACY_EQUIVALENCE_BATCH)
-                            .fetch_all(&mut **tx)
-                            .await?
-                    };
+                    let candidates: Vec<super::batch2_ast_audit::EquivalenceRow> =
+                        if let Some(after) = last_context_id.as_deref() {
+                            sqlx::query_as(&next_sql)
+                                .bind(after)
+                                .bind(after)
+                                .bind(LEGACY_EQUIVALENCE_BATCH)
+                                .fetch_all(&mut **tx)
+                                .await?
+                        } else {
+                            sqlx::query_as(&first_sql)
+                                .bind(LEGACY_EQUIVALENCE_BATCH)
+                                .fetch_all(&mut **tx)
+                                .await?
+                        };
                     if candidates.is_empty() {
                         break;
                     }
@@ -2581,9 +2564,7 @@ pub(crate) async fn validate_sqlite_batch2_legacy_equivalence(
                             prefix,
                             "context_heads",
                             &context_id,
-                            head_revision,
-                            &head_state_hash,
-                            head_event_id.as_deref(),
+                            (head_revision, &head_state_hash, head_event_id.as_deref()),
                         )
                         .await?;
                         if rev_u64 > cdb.revision {
@@ -48126,6 +48107,22 @@ mod lane_query_tests {
         assert!(
             plan.contains("SEARCH m USING INDEX") && plan.contains("SEARCH h USING INDEX"),
             "expected index SEARCH on both m and h, got:\n{plan}"
+        );
+        let backfill = crate::context_db_runtime::runtime_head_backfill_page_sql(true);
+        let backfill_plan = sqlx::query(&format!("EXPLAIN QUERY PLAN {backfill}"))
+            .bind("ctx-eqp-0500")
+            .bind(128_i64)
+            .fetch_all(&store.pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            backfill_plan.contains("SEARCH contextdb_contexts USING COVERING INDEX")
+                && backfill_plan.contains("SEARCH h USING COVERING INDEX"),
+            "runtime-head backfill must seek both key indexes, got:\n{backfill_plan}"
         );
 
         // 2. Verify byte-bounded recall rebuild and terminal delivery observation backfill admit

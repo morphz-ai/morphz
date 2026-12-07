@@ -248,13 +248,13 @@ async fn rewrite_sqlite_triggers_to_version(
 pub(crate) async fn ensure_sqlite_v2_in_transaction(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
 ) -> Result<(), Error> {
-    let status = sqlite_inspect_allowing(&mut **transaction, true).await?;
+    let status = sqlite_inspect_allowing(transaction, true).await?;
     if !status.installed {
-        let tables = sqlite_tables(&mut **transaction).await?;
+        let tables = sqlite_tables(transaction).await?;
         require_runtime(&tables)?;
         sqlx::query(&format!("CREATE TABLE {GUARD} (singleton INTEGER PRIMARY KEY CHECK(singleton=1), min_writer_version INTEGER NOT NULL, manifest TEXT NOT NULL)"))
             .execute(&mut **transaction).await?;
-        let tables = sqlite_tables(&mut **transaction).await?;
+        let tables = sqlite_tables(transaction).await?;
         sqlx::query(&format!("INSERT INTO {GUARD} VALUES (1, ?, ?)"))
             .bind(VERSION)
             .bind(serde_json::to_string(&tables)?)
@@ -268,10 +268,10 @@ pub(crate) async fn ensure_sqlite_v2_in_transaction(
             }
         }
     } else if status.min_writer_version == Some(LEGACY_V1_VERSION) {
-        let tables = sqlite_tables(&mut **transaction).await?;
+        let tables = sqlite_tables(transaction).await?;
         rewrite_sqlite_triggers_to_version(transaction, &tables, &[], VERSION).await?;
     }
-    sqlite_inspect(&mut **transaction).await?;
+    sqlite_inspect(transaction).await?;
     Ok(())
 }
 pub(crate) async fn drop_sqlite_table_triggers_in_transaction(
@@ -449,13 +449,13 @@ async fn upgrade_postgres_guard_to_version(
 pub(crate) async fn ensure_postgres_v2_in_transaction(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<(), Error> {
-    let status = postgres_inspect_allowing(&mut **transaction, true).await?;
+    let status = postgres_inspect_allowing(transaction, true).await?;
     let schema: String = sqlx::query_scalar("SELECT current_schema()::text")
         .fetch_one(&mut **transaction)
         .await?;
     let function = format!("{}.{}", quoted(&schema), quoted(FUNCTION));
     if !status.installed {
-        let tables = postgres_tables(&mut **transaction, &schema).await?;
+        let tables = postgres_tables(transaction, &schema).await?;
         require_runtime(&tables)?;
         let qualified = tables
             .iter()
@@ -467,7 +467,7 @@ pub(crate) async fn ensure_postgres_v2_in_transaction(
             .await?;
         sqlx::query(&format!("CREATE TABLE {}.{GUARD} (singleton BIGINT PRIMARY KEY CHECK(singleton=1), min_writer_version BIGINT NOT NULL, manifest TEXT NOT NULL)", quoted(&schema)))
             .execute(&mut **transaction).await?;
-        let tables = postgres_tables(&mut **transaction, &schema).await?;
+        let tables = postgres_tables(transaction, &schema).await?;
         sqlx::query(&format!(
             "INSERT INTO {}.{GUARD} VALUES (1, $1, $2)",
             quoted(&schema)
@@ -482,11 +482,11 @@ pub(crate) async fn ensure_postgres_v2_in_transaction(
             install_postgres_table_trigger(transaction, &schema, &function, &table).await?;
         }
     } else if status.min_writer_version == Some(LEGACY_V1_VERSION) {
-        let tables = postgres_tables(&mut **transaction, &schema).await?;
+        let tables = postgres_tables(transaction, &schema).await?;
         upgrade_postgres_guard_to_version(transaction, &schema, &function, &tables, VERSION, true)
             .await?;
     }
-    postgres_inspect(&mut **transaction).await?;
+    postgres_inspect(transaction).await?;
     Ok(())
 }
 pub(crate) async fn drop_postgres_table_triggers_in_transaction(
@@ -657,7 +657,7 @@ pub(crate) async fn reconcile_sqlite_migration(
     }
     let old_manifest: Vec<String> = serde_json::from_str(row.try_get::<&str, _>(1)?)?;
     let expected_manifest = compute_reconciled_manifest(old_manifest, renamed, dropped, created)?;
-    let current_tables = sqlite_tables(&mut **transaction).await?;
+    let current_tables = sqlite_tables(transaction).await?;
     if expected_manifest != current_tables {
         return Err(
             "Session IO guard table coverage mismatch during schema migration; explicit migration required"
@@ -710,7 +710,7 @@ pub(crate) async fn reconcile_sqlite_migration(
                 .await?;
         }
     }
-    sqlite_inspect(&mut **transaction).await?;
+    sqlite_inspect(transaction).await?;
     Ok(())
 }
 
@@ -749,7 +749,7 @@ pub(crate) async fn reconcile_postgres_migration(
     }
     let old_manifest: Vec<String> = serde_json::from_str(row.try_get::<&str, _>(1)?)?;
     let expected_manifest = compute_reconciled_manifest(old_manifest, renamed, dropped, created)?;
-    let current_tables = postgres_tables(&mut **transaction, &schema).await?;
+    let current_tables = postgres_tables(transaction, &schema).await?;
     if expected_manifest != current_tables {
         return Err(
             "Session IO guard table coverage mismatch during schema migration; explicit migration required"
@@ -778,7 +778,7 @@ pub(crate) async fn reconcile_postgres_migration(
     for table in created {
         install_postgres_table_trigger(transaction, &schema, &function, table).await?;
     }
-    postgres_inspect(&mut **transaction).await?;
+    postgres_inspect(transaction).await?;
     Ok(())
 }
 
@@ -896,7 +896,7 @@ pub(crate) async fn install_legacy_v1_postgres_for_test(url: &str) -> Result<Fen
     let schema: String = sqlx::query_scalar("SELECT current_schema()::text")
         .fetch_one(&mut *transaction)
         .await?;
-    let tables = postgres_tables(&mut *transaction, &schema).await?;
+    let tables = postgres_tables(&mut transaction, &schema).await?;
     require_runtime(&tables)?;
     let qualified = tables
         .iter()
@@ -912,7 +912,7 @@ pub(crate) async fn install_legacy_v1_postgres_for_test(url: &str) -> Result<Fen
     ))
     .execute(&mut *transaction)
     .await?;
-    let tables = postgres_tables(&mut *transaction, &schema).await?;
+    let tables = postgres_tables(&mut transaction, &schema).await?;
     sqlx::query(&format!(
         "INSERT INTO {}.{GUARD} VALUES (1, $1, $2)",
         quoted(&schema)

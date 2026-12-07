@@ -35,6 +35,7 @@ pub use objective_approval_wait::{
 pub use session_timeline::{SessionTimelineCursor, SessionTimelineItem};
 mod batch2_ast_audit;
 pub mod batch2_offline_migration;
+mod batch2_shadow_refresh;
 pub mod lexical;
 pub mod postgres;
 mod recall_migration;

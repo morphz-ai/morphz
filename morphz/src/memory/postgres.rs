@@ -8773,10 +8773,9 @@ async fn verify_postgres_contextdb_ast_for_batch2(
     prefix: &str,
     table_label: &str,
     context_id: &str,
-    head_revision: i64,
-    head_state_hash: &str,
-    head_event_id: Option<&str>,
+    head: super::batch2_ast_audit::RuntimeHead<'_>,
 ) -> Result<crate::context_ast::ContextAstHead, StoreError> {
+    let (head_revision, head_state_hash, head_event_id) = head;
     let head_rev_u64 = u64::try_from(head_revision).map_err(|_| {
         format!(
             "PostgreSQL ContextDB runtime head '{context_id}' has negative revision {head_revision}; migrate offline via morphz-migrate-legacy-contextdb before starting Morphz"
@@ -8914,26 +8913,19 @@ pub(crate) async fn validate_postgres_batch2_legacy_equivalence(
                 );
                 let mut last_context_id: Option<String> = None;
                 loop {
-                    let candidates: Vec<(
-                        String,
-                        i64,
-                        String,
-                        Option<String>,
-                        i64,
-                        String,
-                        Option<String>,
-                    )> = if let Some(after) = last_context_id.as_deref() {
-                        sqlx::query_as(&next_sql)
-                            .bind(after)
-                            .bind(LEGACY_EQUIVALENCE_BATCH)
-                            .fetch_all(&mut **tx)
-                            .await?
-                    } else {
-                        sqlx::query_as(&first_sql)
-                            .bind(LEGACY_EQUIVALENCE_BATCH)
-                            .fetch_all(&mut **tx)
-                            .await?
-                    };
+                    let candidates: Vec<super::batch2_ast_audit::EquivalenceRow> =
+                        if let Some(after) = last_context_id.as_deref() {
+                            sqlx::query_as(&next_sql)
+                                .bind(after)
+                                .bind(LEGACY_EQUIVALENCE_BATCH)
+                                .fetch_all(&mut **tx)
+                                .await?
+                        } else {
+                            sqlx::query_as(&first_sql)
+                                .bind(LEGACY_EQUIVALENCE_BATCH)
+                                .fetch_all(&mut **tx)
+                                .await?
+                        };
                     if candidates.is_empty() {
                         break;
                     }
@@ -8960,9 +8952,7 @@ pub(crate) async fn validate_postgres_batch2_legacy_equivalence(
                             prefix,
                             "mind_projections",
                             &context_id,
-                            head_revision,
-                            &head_state_hash,
-                            head_event_id.as_deref(),
+                            (head_revision, &head_state_hash, head_event_id.as_deref()),
                         )
                         .await?;
                         if rev_u64 > cdb.revision {
@@ -9059,26 +9049,19 @@ pub(crate) async fn validate_postgres_batch2_legacy_equivalence(
                 );
                 let mut last_context_id: Option<String> = None;
                 loop {
-                    let candidates: Vec<(
-                        String,
-                        i64,
-                        String,
-                        Option<String>,
-                        i64,
-                        String,
-                        Option<String>,
-                    )> = if let Some(after) = last_context_id.as_deref() {
-                        sqlx::query_as(&next_sql)
-                            .bind(after)
-                            .bind(LEGACY_EQUIVALENCE_BATCH)
-                            .fetch_all(&mut **tx)
-                            .await?
-                    } else {
-                        sqlx::query_as(&first_sql)
-                            .bind(LEGACY_EQUIVALENCE_BATCH)
-                            .fetch_all(&mut **tx)
-                            .await?
-                    };
+                    let candidates: Vec<super::batch2_ast_audit::EquivalenceRow> =
+                        if let Some(after) = last_context_id.as_deref() {
+                            sqlx::query_as(&next_sql)
+                                .bind(after)
+                                .bind(LEGACY_EQUIVALENCE_BATCH)
+                                .fetch_all(&mut **tx)
+                                .await?
+                        } else {
+                            sqlx::query_as(&first_sql)
+                                .bind(LEGACY_EQUIVALENCE_BATCH)
+                                .fetch_all(&mut **tx)
+                                .await?
+                        };
                     if candidates.is_empty() {
                         break;
                     }
@@ -9105,9 +9088,7 @@ pub(crate) async fn validate_postgres_batch2_legacy_equivalence(
                             prefix,
                             "context_heads",
                             &context_id,
-                            head_revision,
-                            &head_state_hash,
-                            head_event_id.as_deref(),
+                            (head_revision, &head_state_hash, head_event_id.as_deref()),
                         )
                         .await?;
                         if rev_u64 > cdb.revision {
@@ -11297,6 +11278,16 @@ mod discussion_query_tests {
         }
         assert_no_seq_scan_and_bounded(&plan[0]["Plan"]);
         assert_eq!(plan[0]["Plan"]["Actual Rows"], 128);
+        let page = crate::context_db_runtime::runtime_head_backfill_page_sql(true);
+        let backfill_plan: serde_json::Value =
+            sqlx::query_scalar(&format!("EXPLAIN (ANALYZE, FORMAT JSON) {page}"))
+                .bind("ctx-45000")
+                .bind(128_i64)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert_no_seq_scan_and_bounded(&backfill_plan[0]["Plan"]);
+        assert_eq!(backfill_plan[0]["Plan"]["Actual Rows"], 128);
         tx.rollback().await.unwrap();
 
         store.pool.close().await;

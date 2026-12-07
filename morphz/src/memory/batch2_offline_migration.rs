@@ -104,7 +104,7 @@ pub async fn migrate_sqlite_legacy_to_contextdb(
     crate::session_io::fence::sqlite_check(&mut *pool.acquire().await?, true).await?;
 
     let mut tx = begin_immediate_sqlite_transaction(&pool).await?;
-    crate::session_io::fence::sqlite_check(&mut *tx, true).await?;
+    crate::session_io::fence::sqlite_check(&mut tx, true).await?;
 
     let has_guard = sqlite_table_exists(&mut *tx, "morphz_session_io_guard").await?;
     let previous_fence_version = if has_guard {
@@ -369,7 +369,7 @@ pub async fn migrate_sqlite_legacy_to_contextdb(
                             .await?;
                         migrated_contexts += 1;
                     }
-                    Some((cdb_rev, _, _)) => {
+                    Some((cdb_rev, cdb_hash, cdb_event)) => {
                         let cdb_rev_u64 = u64::try_from(cdb_rev).map_err(|_| {
                             format!("SQLite ContextDB context '{context_id}' has negative revision {cdb_rev}")
                         })?;
@@ -380,16 +380,38 @@ pub async fn migrate_sqlite_legacy_to_contextdb(
                                 )
                                 .into());
                             }
-                            adapter
-                                .sync_context_state_in_transaction(
-                                    &mut tx,
-                                    &context_id,
-                                    &state,
-                                    &commitment,
-                                    head_event_id.as_deref(),
-                                    updated_at,
-                                )
-                                .await?;
+                            let old = super::batch2_ast_audit::sqlite(
+                                &mut tx,
+                                "contextdb_",
+                                &context_id,
+                            )
+                            .await?
+                            .ok_or_else(|| {
+                                format!("ContextDB is missing the shadow AST for '{context_id}'")
+                            })?;
+                            if old.revision != cdb_rev_u64
+                                || old.state_hash != cdb_hash
+                                || old.head_event_id != cdb_event
+                            {
+                                return Err(format!("ContextDB shadow AST for '{context_id}' diverges from its runtime head").into());
+                            }
+                            let new_head = crate::context_ast::ContextAstHead {
+                                revision: rev_u64,
+                                state_hash: commitment.state_hash().to_owned(),
+                                head_event_id,
+                                updated_at,
+                            };
+                            super::batch2_shadow_refresh::sqlite(
+                                &mut tx,
+                                "",
+                                super::batch2_shadow_refresh::Refresh {
+                                    context: &context_id,
+                                    state: &state,
+                                    commitment: &commitment,
+                                    head: &new_head,
+                                },
+                            )
+                            .await?;
                             migrated_contexts += 1;
                         // The final equivalence pass verifies same-revision ASTs
                         // without replacing divergent data or deleting receipts.
@@ -504,7 +526,7 @@ pub async fn migrate_postgres_legacy_to_contextdb(
         .await?;
     let qschema = quote_pg_ident(&schema);
     lock_postgres_batch2_tables(&mut tx, &schema).await?;
-    crate::session_io::fence::postgres_check(&mut *tx, true).await?;
+    crate::session_io::fence::postgres_check(&mut tx, true).await?;
 
     let has_guard = postgres_table_exists(&mut *tx, &schema, "morphz_session_io_guard").await?;
     let previous_fence_version = if has_guard {
@@ -775,7 +797,7 @@ pub async fn migrate_postgres_legacy_to_contextdb(
                             .await?;
                         migrated_contexts += 1;
                     }
-                    Some((cdb_rev, _, _)) => {
+                    Some((cdb_rev, cdb_hash, cdb_event)) => {
                         let cdb_rev_u64 = u64::try_from(cdb_rev).map_err(|_| {
                             format!("PostgreSQL ContextDB context '{context_id}' has negative revision {cdb_rev}")
                         })?;
@@ -786,16 +808,39 @@ pub async fn migrate_postgres_legacy_to_contextdb(
                                 )
                                 .into());
                             }
-                            adapter
-                                .sync_context_state_in_transaction(
-                                    &mut tx,
-                                    &context_id,
-                                    &state,
-                                    &commitment,
-                                    head_event_id.as_deref(),
-                                    updated_at,
-                                )
-                                .await?;
+                            let old = super::batch2_ast_audit::postgres(
+                                &mut tx,
+                                &schema,
+                                "contextdb_",
+                                &context_id,
+                            )
+                            .await?
+                            .ok_or_else(|| {
+                                format!("ContextDB is missing the shadow AST for '{context_id}'")
+                            })?;
+                            if old.revision != cdb_rev_u64
+                                || old.state_hash != cdb_hash
+                                || old.head_event_id != cdb_event
+                            {
+                                return Err(format!("ContextDB shadow AST for '{context_id}' diverges from its runtime head").into());
+                            }
+                            let new_head = crate::context_ast::ContextAstHead {
+                                revision: rev_u64,
+                                state_hash: commitment.state_hash().to_owned(),
+                                head_event_id,
+                                updated_at,
+                            };
+                            super::batch2_shadow_refresh::postgres(
+                                &mut tx,
+                                &format!("{qschema}."),
+                                super::batch2_shadow_refresh::Refresh {
+                                    context: &context_id,
+                                    state: &state,
+                                    commitment: &commitment,
+                                    head: &new_head,
+                                },
+                            )
+                            .await?;
                             migrated_contexts += 1;
                         } else if cdb_rev_u64 > rev_u64
                             && previous_active_store.as_deref() == Some("legacy")
@@ -907,6 +952,22 @@ mod tests {
         )
     }
 
+    fn stale_shadow() -> MindState {
+        MindState {
+            version: 1,
+            frames: vec![ContextFrame {
+                id: "stale-shadow-only".into(),
+                body: "(fact stale-shadow)".into(),
+                sources: vec![],
+                provenance: FrameIdentityProvenance::default(),
+                revision: 1,
+                created_version: 1,
+                updated_version: 1,
+            }],
+            ..Default::default()
+        }
+    }
+
     async fn create_sqlite_fenced_legacy_fixture(
         db_path: &Path,
         unresolved_outbox: bool,
@@ -944,6 +1005,19 @@ mod tests {
             .append(head_event("evt-legacy-2", "ctx-legacy-off"))
             .await
             .unwrap();
+        let shadow = stale_shadow();
+        store
+            .initialize_context_state(
+                "ctx-legacy-off",
+                &shadow,
+                &context_state_commitment(&shadow).unwrap(),
+                None,
+                &[],
+            )
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO contextdb_receipts (context_id,idempotency_key,request_hash,receipt_json,committed_at) VALUES ('ctx-legacy-off','old-shadow-receipt','old-request','{}','2026-01-01T00:00:00Z')")
+            .execute(store.pool()).await.unwrap();
         store.pool().close().await;
 
         let legacy_state = MindState {
@@ -1098,6 +1172,9 @@ mod tests {
         assert_eq!(loaded.revision, 2);
         assert_eq!(loaded.head_event_id.as_deref(), Some("evt-legacy-2"));
         assert_eq!(loaded.state, expected_state);
+        let old_receipt: String = sqlx::query_scalar("SELECT request_hash FROM contextdb_receipts WHERE context_id = 'ctx-legacy-off' AND idempotency_key = 'old-shadow-receipt'")
+            .fetch_one(runtime.pool()).await.unwrap();
+        assert_eq!(old_receipt, "old-request");
         runtime.pool().close().await;
 
         // Legacy v1 rollback writer is rejected before DDL.
@@ -1253,6 +1330,19 @@ mod tests {
             .append(head_event("evt-pg-2", "pg-off-ctx"))
             .await
             .unwrap();
+        let shadow = stale_shadow();
+        store
+            .initialize_context_state(
+                "pg-off-ctx",
+                &shadow,
+                &context_state_commitment(&shadow).unwrap(),
+                None,
+                &[],
+            )
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO contextdb_receipts (context_id,idempotency_key,request_hash,receipt_json,committed_at) VALUES ('pg-off-ctx','old-shadow-receipt','old-request','{}'::jsonb,'2026-01-01T00:00:00Z')")
+            .execute(store.pool()).await.unwrap();
         store.pool().close().await;
 
         let legacy_state = MindState {
@@ -1364,6 +1454,9 @@ mod tests {
         assert_eq!(loaded.revision, 2);
         assert_eq!(loaded.head_event_id.as_deref(), Some("evt-pg-2"));
         assert_eq!(loaded.state, legacy_state);
+        let old_receipt: String = sqlx::query_scalar("SELECT request_hash FROM contextdb_receipts WHERE context_id = 'pg-off-ctx' AND idempotency_key = 'old-shadow-receipt'")
+            .fetch_one(runtime.pool()).await.unwrap();
+        assert_eq!(old_receipt, "old-request");
         runtime.pool().close().await;
 
         let mut legacy_conn = sqlx::PgConnection::connect(&scoped_url).await.unwrap();

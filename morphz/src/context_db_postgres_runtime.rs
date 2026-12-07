@@ -6,11 +6,12 @@
 
 use super::context_db::{AuthorityDomain, ContextDbError, ContextDbResult, ContextNodeRecord};
 use super::context_db_runtime::{
-    apply_runtime_operations_to_basis, compile_runtime_operations, decode_context_state,
-    decode_retired_event_id, diff_nodes, expected_runtime_root_hash_from_commitment,
-    materialize_context_state_snapshot, runtime_collection_spec, runtime_node_id,
-    validate_runtime_snapshot, ProjectionMeta, RuntimeContextSnapshot, RuntimeMutationBasis,
-    RuntimeStoragePatch, FRAMES_NODE_ID, META_NODE_ID, RELATIONS_NODE_ID, RETIRED_NODE_ID,
+    apply_runtime_operations_to_basis, backfill_runtime_heads, compile_runtime_operations,
+    decode_context_state, decode_retired_event_id, diff_nodes,
+    expected_runtime_root_hash_from_commitment, materialize_context_state_snapshot,
+    runtime_collection_spec, runtime_node_id, validate_runtime_snapshot, ProjectionMeta,
+    RuntimeContextSnapshot, RuntimeMutationBasis, RuntimeStoragePatch, FRAMES_NODE_ID,
+    META_NODE_ID, NEEDS_RUNTIME_HEAD_BACKFILL, RELATIONS_NODE_ID, RETIRED_NODE_ID,
     RETIRING_NODE_ID, ROOT_NODE_ID,
 };
 use crate::context_ast::{decode_context_head, decode_context_value};
@@ -122,31 +123,12 @@ impl PostgresContextDbRuntimeAdapter {
         )
         .execute(&mut **transaction)
         .await?;
-        let missing_heads = sqlx::query(
-            r#"SELECT context_db.context_id, meta.body_sexpr
-               FROM contextdb_contexts context_db
-               JOIN contextdb_nodes meta
-                 ON meta.context_id = context_db.context_id
-                AND meta.node_id = $1
-               LEFT JOIN contextdb_runtime_heads head
-                 ON head.context_id = context_db.context_id
-               WHERE head.context_id IS NULL"#,
-        )
-        .bind(META_NODE_ID)
-        .fetch_all(&mut **transaction)
-        .await?;
-        for row in missing_heads {
-            let context_id = row.get::<String, _>("context_id");
-            let meta = decode_projection_meta(&row.get::<String, _>("body_sexpr"))?;
-            persist_runtime_head(
-                transaction,
-                &context_id,
-                meta.revision,
-                &meta.state_hash,
-                meta.head_event_id.as_deref(),
-                meta.updated_at,
-            )
+        let needs_backfill: bool = sqlx::query_scalar(NEEDS_RUNTIME_HEAD_BACKFILL)
+            .bind(META_NODE_ID)
+            .fetch_one(&mut **transaction)
             .await?;
+        if needs_backfill {
+            backfill_runtime_heads!(transaction, "octet_length(body_sexpr)");
         }
         // Bounded idempotency receipts contain transaction identity and a
         // digest only. They are neither Agent Trajectory nor replay history.
