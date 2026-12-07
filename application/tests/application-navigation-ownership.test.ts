@@ -281,7 +281,25 @@ function fixture(mode: Mode, scenario: Scenario = {}) {
       kind === "desk"
         ? personalDesk()
         : state.projects.find((p) => p.kind === kind),
-    prefer,
+    prefer(change) {
+      // Compare the archived owner with just the accepted 9e00ca19 change:
+      // activate a non-Script-Studio surface without retaining scriptLocation.
+      const id = project && change.applications?.[project.id];
+      const activation =
+        change.artifactId === null &&
+        change.artifactRevision === null &&
+        change.readingTarget === null;
+      if (
+        activation &&
+        typeof id === "string" &&
+        state.applicationInstances.find((entry) => entry.id === id)
+          ?.applicationId !== scriptStudioApplication.id
+      ) {
+        prefer({ ...change, scriptLocation: null });
+      } else {
+        prefer(change);
+      }
+    },
     setWebsiteIntent: (value) => owner.setExplicitWebsiteIntent(value),
     setCreating: clearCreation,
     setExecutions: dismissExecutions,
@@ -575,9 +593,9 @@ test("fixed cb7246a2 oracle bodies are genuine original App/Host functions, not 
   }
 });
 
-test("activation keeps raw captured applications and only null clears script location; history-visible alone changes interaction", async () => {
+test("activation keeps captured applications and clears script location outside Script Studio; history alone changes interaction", async () => {
   for (const visible of [false, true])
-    for (const id of [null, "reader", "unloaded-instance"])
+    for (const id of [null, "reader", "unloaded-instance", "script"])
       await compare(
         async (f) => {
           f.replacePreferences({
@@ -593,7 +611,7 @@ test("activation keeps raw captured applications and only null clears script loc
             ...f.capturedPrefs.applications,
             "first-project": id,
           });
-          assert.equal("scriptLocation" in patch, id === null);
+          assert.equal("scriptLocation" in patch, id !== "script");
           assert.equal("interactions" in patch, visible);
           assert.equal(patch.readerMode, id === "reader");
           assert.equal(
@@ -617,7 +635,14 @@ test("activation keeps raw captured applications and only null clears script loc
           );
           return patch;
         },
-        { historyVisible: visible },
+        {
+          historyVisible: visible,
+          instances: [
+            instance("previous-instance"),
+            instance("reader", readerApplication.id),
+            instance("script", scriptStudioApplication.id),
+          ],
+        },
       );
 });
 

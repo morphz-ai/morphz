@@ -11,6 +11,7 @@ import {
   beforeReviewedInspectorKeyboardChange,
   beforeReviewedModalChanges,
   inspectorModalKeyboardGuard,
+  nestedInspectorModalKeyboardGuard,
   modalKeyboardChanges,
   modalInitialPositionChange,
 } from "./fixtures/modal-keyboard-boundary.js";
@@ -54,7 +55,9 @@ test("modal evolution permits only reviewed event-order and initial-position spa
   const inspector = beforeReviewedInspectorKeyboardChange(inspectorSource);
   assert.throws(() =>
     beforeReviewedInspectorKeyboardChange(
-      inspectorSource.replace(inspectorModalKeyboardGuard, ""),
+      inspectorSource
+        .replace("\n" + inspectorModalKeyboardGuard, "\n")
+        .replace("\n" + nestedInspectorModalKeyboardGuard, "\n"),
     ),
   );
   assert.throws(() =>

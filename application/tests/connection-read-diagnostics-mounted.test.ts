@@ -7,7 +7,10 @@ import { Script } from "node:vm";
 import react from "@vitejs/plugin-react";
 import { chromium, expect, type Browser, type Page } from "@playwright/test";
 import { createServer, transformWithOxc, type ViteDevServer } from "vite";
-import { currentAppCSSImports } from "./fixtures/current-app-css.js";
+import {
+  currentAppCSSImports,
+  mountedAppPostcss,
+} from "./fixtures/current-app-css.js";
 
 // setViewportSize acknowledges the browser command, not delivery of the
 // renderer's resize event or useModal's layout update. Arm the actual event
@@ -134,6 +137,7 @@ createRoot(document.getElementById('root')).render(<div className="app" data-col
     try {
       server = await createServer({
         configFile: false,
+        css: { postcss: mountedAppPostcss() },
         root: resolve("apps/web"),
         cacheDir: cache,
         logLevel: "error",

@@ -6,7 +6,10 @@ import test from "node:test";
 import react from "@vitejs/plugin-react";
 import { chromium, type Browser } from "@playwright/test";
 import { createServer, transformWithOxc, type ViteDevServer } from "vite";
-import { currentAppCSSImports } from "./fixtures/current-app-css.js";
+import {
+  currentAppCSSImports,
+  mountedAppPostcss,
+} from "./fixtures/current-app-css.js";
 
 // Real useModal through its actual application-picker consumer and current CSS.
 // Only ResizeObserver delivery is held. A synchronous React commit must already
@@ -95,6 +98,7 @@ test(
     try {
       server = await createServer({
         configFile: false,
+        css: { postcss: mountedAppPostcss() },
         root: resolve("apps/web"),
         cacheDir: cache,
         logLevel: "error",

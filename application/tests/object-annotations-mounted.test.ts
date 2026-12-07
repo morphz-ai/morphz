@@ -30,7 +30,10 @@ import {
   transformWithOxc,
   type ViteDevServer,
 } from "vite";
-import { currentAppCSSImports } from "./fixtures/current-app-css.js";
+import {
+  currentAppCSSImports,
+  mountedAppPostcss,
+} from "./fixtures/current-app-css.js";
 import { fixedObjectAnnotationBaseline as fixed } from "./fixtures/object-annotations-9c6b8dd1.js";
 import {
   readObjectInteractionOwner,
@@ -437,6 +440,7 @@ test(
     const logger = createLogger();
     server = await createServer({
       configFile: false,
+      css: { postcss: mountedAppPostcss() },
       root: resolve("apps/web"),
       cacheDir: cache,
       customLogger: {

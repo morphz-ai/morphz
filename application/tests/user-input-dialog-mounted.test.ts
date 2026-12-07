@@ -6,7 +6,10 @@ import test from "node:test";
 import react from "@vitejs/plugin-react";
 import { chromium, expect, type Browser } from "@playwright/test";
 import { createServer, transformWithOxc, type ViteDevServer } from "vite";
-import { currentAppCSSImports } from "./fixtures/current-app-css.js";
+import {
+  currentAppCSSImports,
+  mountedAppPostcss,
+} from "./fixtures/current-app-css.js";
 
 function contrastRatio(first: string, second: string): number {
   const luminance = (color: string) => {
@@ -146,6 +149,7 @@ test(
     try {
       server = await createServer({
         configFile: false,
+        css: { postcss: mountedAppPostcss() },
         root: resolve("apps/web"),
         cacheDir: cache,
         logLevel: "error",

@@ -6,7 +6,10 @@ import { join, resolve } from "node:path";
 import { chromium, expect, type Browser } from "@playwright/test";
 import { createServer, transformWithOxc, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
-import { currentAppCSSImports } from "./fixtures/current-app-css.js";
+import {
+  currentAppCSSImports,
+  mountedAppPostcss,
+} from "./fixtures/current-app-css.js";
 
 test("actual memoized message footer skips unrelated streams but updates all actions and share inputs", async (context) => {
   const cacheDir = await mkdtemp(join(tmpdir(), "morphz-message-actions-"));
@@ -44,6 +47,7 @@ Reflect.set(window,'actionsFixture',{snapshot:()=>({renders,copied:[...copied],c
 `;
   server = await createServer({
     configFile: false,
+    css: { postcss: mountedAppPostcss() },
     root: resolve("apps/web"),
     cacheDir,
     optimizeDeps: {

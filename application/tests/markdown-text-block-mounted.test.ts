@@ -6,7 +6,10 @@ import { join, resolve } from "node:path";
 import { chromium, expect, type Browser } from "@playwright/test";
 import { createServer, transformWithOxc, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
-import { currentAppCSSImports } from "./fixtures/current-app-css.js";
+import {
+  currentAppCSSImports,
+  mountedAppPostcss,
+} from "./fixtures/current-app-css.js";
 
 test("actual SafeMarkdown wraps literal blocks and copies only their text with stable in-place feedback", async (context) => {
   const cacheDir = await mkdtemp(join(tmpdir(), "morphz-markdown-block-"));
@@ -37,6 +40,7 @@ createRoot(document.getElementById('root')).render(<App/>);Reflect.set(window,'b
 `;
   server = await createServer({
     configFile: false,
+    css: { postcss: mountedAppPostcss() },
     root: resolve("apps/web"),
     cacheDir,
     optimizeDeps: {
@@ -99,18 +103,31 @@ createRoot(document.getElementById('root')).render(<App/>);Reflect.set(window,'b
       scrollWidth: node.scrollWidth,
       whiteSpace: getComputedStyle(node).whiteSpace,
       height: node.getBoundingClientRect().height,
-      top: getComputedStyle(node).paddingTop,
-      bottom: getComputedStyle(node).paddingBottom,
+      top: Number.parseFloat(getComputedStyle(node).paddingTop),
+      bottom: Number.parseFloat(getComputedStyle(node).paddingBottom),
     }));
     assert.ok(
       geometry.scrollWidth <= geometry.width + 1,
       JSON.stringify(geometry),
     );
     assert.equal(geometry.whiteSpace, "pre-wrap");
-    assert.equal(
-      geometry.top,
-      geometry.bottom,
-      "copy button adds no extra header whitespace",
+    const copyPlacement = await block
+      .locator(".markdown-code-copy")
+      .evaluate((button) => {
+        const bounds = button.getBoundingClientRect();
+        const pre = button.parentElement!.querySelector("pre")!;
+        const padding = Number.parseFloat(getComputedStyle(pre).paddingRight);
+        return {
+          positioning: getComputedStyle(button).position,
+          textRight: pre.getBoundingClientRect().right - padding,
+          buttonLeft: bounds.left,
+        };
+      });
+    assert.ok(
+      geometry.top - geometry.bottom <= 2 &&
+        copyPlacement.positioning === "absolute" &&
+        copyPlacement.buttonLeft >= copyPlacement.textRight,
+      "copy stays in the side gutter without adding a header row or covering text",
     );
     assert.equal(await block.locator("pre").textContent(), original + "\n");
   }

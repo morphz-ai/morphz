@@ -4,6 +4,13 @@ import { resolve } from "node:path";
 import { API } from "typescript/unstable/sync";
 import { createVirtualFileSystem } from "typescript/unstable/fs";
 import { isImportDeclaration, isStringLiteral } from "typescript/unstable/ast";
+import tailwindcss from "@tailwindcss/postcss";
+
+/** Isolated Vite servers disable vite.config.ts, but still compile the real
+ * stylesheet with the same PostCSS plugin as the application build. */
+export function mountedAppPostcss() {
+  return { plugins: [tailwindcss()] };
+}
 
 // Current component/algorithm fixtures share today's main CSS declarations.
 // This does not execute main/App or replace any explicitly frozen CSS oracle.

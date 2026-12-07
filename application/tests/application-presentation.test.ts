@@ -5,6 +5,7 @@ import {
   terminalApplication,
   readerApplication,
   scriptStudioApplication,
+  writingApplication,
   objectsApplication,
 } from "../packages/core/src/applications.js";
 import {
@@ -97,19 +98,22 @@ test("shared presentation preserves actual bundled and legacy entries without ma
     cognitiveCatalog: { versions: [version()], connections: [connection()] },
   });
   assert.deepEqual(
-    result.entries.slice(0, 4).map(presentationKey),
+    result.entries
+      .filter((entry) => entry.kind === "builtin")
+      .map(presentationKey),
     [
       browserApplication,
       readerApplication,
       scriptStudioApplication,
+      writingApplication,
       terminalApplication,
     ].map((a) => `${a.id}@${a.version}`),
   );
-  const legacy = result.entries[4];
+  const legacy = result.entries[5];
   assert(legacy?.kind === "ui-only");
   assert.equal(legacy.application, uiOnly);
-  assert.equal(result.entries.length, 6);
-  const cognitive = result.entries[5];
+  assert.equal(result.entries.length, 7);
+  const cognitive = result.entries[6];
   assert(cognitive?.kind === "cognitive");
   assert.equal(Object.hasOwn(cognitive, "application"), false);
   assert.equal(cognitive.metadata.ui, null);
@@ -346,7 +350,7 @@ test("exact cognitive declaration suppresses its real UI-package legacy launch, 
   assert.equal(actual.gui, "host-not-accepted");
   assert.equal(
     result.entries.filter((entry) => entry.kind === "builtin").length,
-    4,
+    5,
   );
 });
 

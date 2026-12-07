@@ -1739,7 +1739,7 @@ function exchangeInputToolContract(
     const toolsSymbol = app.symbols.get(tools.name);
     assert.ok(toolsSymbol !== undefined);
     const consumed = new Set<Node>();
-    const tags = new Map<string, Node>();
+    const tags = new Map<string, Node[]>();
     for (const tag of [
       "MessageAttachments",
       "AgentDirectories",
@@ -1753,13 +1753,36 @@ function exchangeInputToolContract(
           isIdentifier(node.tagName) &&
           app.symbols.get(node.tagName) === symbol,
       );
-      assert.equal(actual.length, 1, `real imported ${tag} consumer`);
-      tags.set(tag, actual[0]!);
+      if (current && tag === "AgentDirectories") {
+        assert.equal(
+          actual.length,
+          2,
+          "one directory consumer per authorized slot",
+        );
+        assert.deepEqual(
+          actual.map((node) => {
+            for (let parent = node.parent; parent; parent = parent.parent) {
+              if (isJsxAttribute(parent)) return parent.name.getText();
+            }
+            return null;
+          }),
+          ["permissionControls", "directoryManager"],
+        );
+      } else {
+        assert.equal(actual.length, 1, `real imported ${tag} consumer`);
+      }
+      tags.set(tag, actual);
     }
+    const button = current
+      ? imported(app, "./components/ui/index.js", "Button")
+      : undefined;
     const microphone = app.nodes.filter(
       (node) =>
         isJsxOpeningElement(node) &&
-        node.tagName.getText() === "button" &&
+        isIdentifier(node.tagName) &&
+        (current
+          ? app.symbols.get(node.tagName) === button
+          : node.tagName.text === "button") &&
         node.attributes.properties.some(
           (attribute) =>
             isJsxAttribute(attribute) &&
@@ -1768,7 +1791,7 @@ function exchangeInputToolContract(
         ),
     );
     assert.equal(microphone.length, 1);
-    tags.set("button", microphone[0]!);
+    tags.set("button", microphone);
     const attribute = (tag: Node, name: string) => {
       assert.ok(isJsxOpeningElement(tag) || isJsxSelfClosingElement(tag));
       const found = tag.attributes.properties
@@ -1800,32 +1823,34 @@ function exchangeInputToolContract(
       ["CaptureDialog", "onAttach", "captureAttached"],
       ["CaptureDialog", "onSaved", "captureSaved"],
     ] as const) {
-      const actual = attribute(tags.get(tag)!, name);
-      assert.ok(actual.initializer && isJsxExpression(actual.initializer));
-      const expression = actual.initializer.expression!;
-      assert.equal(
-        expression.getText().replace(/\s+/g, ""),
-        name === "onTranscript"
-          ? `speech.modal?undefined:inputTools.${command}`
-          : `inputTools.${command}`,
-        `${tag}.${name}: exact originating input command and optional-transcript condition`,
-      );
-      walk(expression, (node) => {
-        if (isIdentifier(node) && node.text === "inputTools") {
-          assert.equal(
-            app.symbols.get(node),
-            toolsSymbol,
-            "actual factory result, not shadowed input commands",
-          );
-          consumed.add(node);
-        }
-      });
-      contract.attributes.set(
-        actual,
-        syntax(attribute(originalTag(tag), name)),
-      );
+      for (const consumer of tags.get(tag)!) {
+        const actual = attribute(consumer, name);
+        assert.ok(actual.initializer && isJsxExpression(actual.initializer));
+        const expression = actual.initializer.expression!;
+        assert.equal(
+          expression.getText().replace(/\s+/g, ""),
+          name === "onTranscript"
+            ? `speech.modal?undefined:inputTools.${command}`
+            : `inputTools.${command}`,
+          `${tag}.${name}: exact originating input command and optional-transcript condition`,
+        );
+        walk(expression, (node) => {
+          if (isIdentifier(node) && node.text === "inputTools") {
+            assert.equal(
+              app.symbols.get(node),
+              toolsSymbol,
+              "actual factory result, not shadowed input commands",
+            );
+            consumed.add(node);
+          }
+        });
+        contract.attributes.set(
+          actual,
+          syntax(attribute(originalTag(tag), name)),
+        );
+      }
     }
-    const capture = attribute(tags.get("MessageAttachments")!, "capture");
+    const capture = attribute(tags.get("MessageAttachments")![0]!, "capture");
     const properties: Node[] = [];
     walk(capture, (node) => {
       if (isPropertyAssignment(node) && node.name.getText() === "onSelect")
@@ -1852,7 +1877,7 @@ function exchangeInputToolContract(
     });
     assert.equal(fixedSelectors.length, 1);
     contract.attributes.set(selector, syntax(fixedSelectors[0]!));
-    assert.equal(consumed.size, 12);
+    assert.equal(consumed.size, current ? 14 : 12);
     assert.equal(
       app.identifiers.filter((node) => app.symbols.get(node) === toolsSymbol)
         .length,
@@ -2444,13 +2469,17 @@ function currentConsumptionCore(
     owner = parsed.get("Owner")!,
     adapter = parsed.get("Adapter")!;
   withRule("navigation-host-owner-seams", () => {
-    // The browser port now reads the post-launch, identity-bound projection.
-    // Keep the historical archive intact; adapt only this renamed port in
-    // the current contract. Its actual consumer is checked below.
+    // The browser port reads the post-launch identity-bound projection.
+    // Since 9e00ca19, leaving Script Studio also clears active script location
+    // when the next application is non-null. The archived owner stays intact.
     const original = parse({
-      Original: historicalNavigationSource("owner").replace(
-        "readCapturedInstance",
-        "readCurrentInstance",
+      Original: changed(
+        historicalNavigationSource("owner").replace(
+          "readCapturedInstance",
+          "readCurrentInstance",
+        ),
+        "...(id === null ? { scriptLocation: null } : {}),",
+        "...(id === null || capturedInstance?.applicationId !== scriptStudioApplication.id ? { scriptLocation: null } : {}),",
       ),
     }).get("Original")!;
     for (const name of [

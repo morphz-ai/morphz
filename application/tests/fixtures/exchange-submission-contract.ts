@@ -398,7 +398,18 @@ export function verifySubmissionCommands(
     // Pin that reviewed current algorithm separately; historical operands still
     // compare to their complete immutable Git9122 algorithm. The mutation matrix
     // and owner/route/draft behavior tests still reject any unreviewed change.
-    if (algorithms && name === "supplement" && profile === "cognitive")
+    if (algorithms && name === "supplement" && profile === "cognitive") {
+      // c9917472 closes the temporary overlay on this one local refusal path
+      // so the retained draft and its error are reachable. Owners, guards and
+      // all other statements still compare to the original reviewed algorithm.
+      const refused =
+        'if (!original && !source) {\n      if (rightInspector.mode === "overlay") closeInspector();';
+      assert.equal(
+        source.split(refused).length,
+        2,
+        "exact overlay refusal transition",
+      );
+      source = source.replace(refused, "if (!original && !source) {");
       assert.equal(
         createHash("sha256")
           .update(
@@ -410,7 +421,7 @@ export function verifySubmissionCommands(
         "f2b8e0ccfa251f3d4c9396fca70529e0f0bf596cc593681024b3f87961b44857",
         "reviewed Thread supplement algorithm 2026-10-27",
       );
-    else if (algorithms)
+    } else if (algorithms)
       assert.deepEqual(
         submissionSyntax(oneFunction(parseSubmission(source), name)),
         submissionSyntax(oneFunction(parseSubmission(old[name]), name)),

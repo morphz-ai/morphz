@@ -6,7 +6,10 @@ import { join, resolve } from "node:path";
 import { chromium, expect } from "@playwright/test";
 import react from "@vitejs/plugin-react";
 import { createServer, transformWithOxc } from "vite";
-import { currentAppCSSImports } from "./fixtures/current-app-css.js";
+import {
+  currentAppCSSImports,
+  mountedAppPostcss,
+} from "./fixtures/current-app-css.js";
 
 test(
   "relative file labels stay clickable; click resolves the original authorized Session workspace without navigation, replay or remote-path confusion",
@@ -31,6 +34,7 @@ createRoot(document.getElementById('root')).render(<main className="app" style={
 `;
     const server = await createServer({
       configFile: false,
+      css: { postcss: mountedAppPostcss() },
       root: resolve("apps/web"),
       cacheDir,
       optimizeDeps: {

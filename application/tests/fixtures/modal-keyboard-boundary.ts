@@ -91,6 +91,17 @@ export function beforeReviewedModalChanges(source: string) {
   return source;
 }
 
+// The Studio shell wraps the same aside in another element. Verify the exact
+// keyboard guard at either recorded indentation, not an arbitrary substring.
+export const nestedInspectorModalKeyboardGuard =
+  inspectorModalKeyboardGuard.replace(/^(?= +\S)/gm, "  ");
+
 export function beforeReviewedInspectorKeyboardChange(source: string) {
-  return replaceExactlyOnce(source, inspectorModalKeyboardGuard, "");
+  const candidates = [
+    "\n" + inspectorModalKeyboardGuard,
+    "\n" + nestedInspectorModalKeyboardGuard,
+  ].filter((guard) => source.includes(guard));
+  if (candidates.length !== 1)
+    throw new Error("Unreviewed modal keyboard boundary change");
+  return replaceExactlyOnce(source, candidates[0]!, "\n");
 }

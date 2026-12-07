@@ -6,7 +6,10 @@ import { join, resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { chromium, expect } from "@playwright/test";
 import { createServer, transformWithOxc } from "vite";
-import { currentAppCSSImports } from "./fixtures/current-app-css.js";
+import {
+  currentAppCSSImports,
+  mountedAppPostcss,
+} from "./fixtures/current-app-css.js";
 
 const source = `
 import React,{StrictMode,useState} from 'react';import {createRoot} from 'react-dom/client';
@@ -48,6 +51,7 @@ test("mounted Terminal uses one Agent composer, compact stable copy feedback and
   t.after(() => rmSync(cache, { recursive: true, force: true }));
   const server = await createServer({
     configFile: false,
+    css: { postcss: mountedAppPostcss() },
     root: resolve("apps/web"),
     cacheDir: cache,
     plugins: [

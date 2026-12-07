@@ -8,7 +8,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import react from "@vitejs/plugin-react";
 import { chromium, type Page, type BrowserContext } from "@playwright/test";
 import { createServer, transformWithOxc } from "vite";
-import { currentAppCSSImports } from "./fixtures/current-app-css.js";
+import {
+  currentAppCSSImports,
+  mountedAppPostcss,
+} from "./fixtures/current-app-css.js";
 import { initialWorkspace } from "../packages/core/src/model.js";
 import { FixedToolMessage } from "./fixtures/job-presentation-08215636-behavior.js";
 import type { LiveMessage } from "../packages/core/src/live-conversation.js";
@@ -79,6 +82,7 @@ test(
     context.after(() => rmSync(cache, { recursive: true, force: true }));
     const server = await createServer({
       configFile: false,
+      css: { postcss: mountedAppPostcss() },
       root: resolve("apps/web"),
       cacheDir: cache,
       plugins: [

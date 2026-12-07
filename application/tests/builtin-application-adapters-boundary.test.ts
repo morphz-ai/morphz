@@ -369,6 +369,28 @@ function verify(values: typeof sources) {
       "import {ScriptStudio}",
       "import {Terminal} from '/src/features/terminal/Terminal.tsx';\nimport {ScriptStudio}",
     )
+    // The writing surface borrows the current project and exact instance. The
+    // Browser home reset retains the same revision check as navigation.
+    .replace(
+      "):view==='browser'?",
+      "):view==='writing'?(<WritingWorkspace client={client} projectId={workspaceId} viewId={instance.id} active={activeView} />):view==='browser'?",
+    )
+    .replace(
+      "import {BrowserHost}",
+      "import {WritingWorkspace} from '/src/features/writing/WritingWorkspace.tsx';\nimport {BrowserHost}",
+    )
+    .replace(
+      "}}\n              />):view==='reader'?",
+      `}} onResetHome={() => {
+        onBrowserPage?.(null);
+        if (instance.state.url) {
+          void client.execute({
+            type: "set-application-state", instanceId: instance.id,
+            expectedRevision: instance.revision, state: { ...instance.state, url: "" },
+          }).catch((e) => onNotice(e.message));
+        }
+      }} />):view==='reader'?`,
+    )
     .replaceAll("'/src/", "'../")
     .replaceAll(".tsx'", ".js'")
     .replaceAll(".ts'", ".js'");
@@ -396,6 +418,7 @@ function verify(values: typeof sources) {
     called.map((n) => origin(owner, n.tagName)),
     [
       "../features/terminal/Terminal.js:Terminal",
+      "../features/writing/WritingWorkspace.js:WritingWorkspace",
       "../BrowserHost.js:BrowserHost",
       "../Reader.js:Reader",
       "../ScriptStudio.js:ScriptStudio",
@@ -683,6 +706,20 @@ test("actual builtin adapter recipes, captured ports, stable Host and App consum
   verify(sources));
 test("finite owner recipe/source counterfactuals reject their specified rules", () => {
   const cases: [string, keyof typeof sources, string, string, RegExp][] = [
+    [
+      "writing loses the exact window identity",
+      "Owner",
+      "viewId={instance.id}",
+      "viewId={workspaceId}",
+      /builtin-complete-render-recipes/,
+    ],
+    [
+      "Browser home reset loses its revision",
+      "Owner",
+      'expectedRevision: instance.revision,\n                state: { ...instance.state, url: "" }',
+      'expectedRevision: 1,\n                state: { ...instance.state, url: "" }',
+      /builtin-complete-render-recipes/,
+    ],
     [
       "foreign Reader",
       "Owner",

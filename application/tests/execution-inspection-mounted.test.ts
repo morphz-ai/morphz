@@ -6,7 +6,10 @@ import test from "node:test";
 import react from "@vitejs/plugin-react";
 import { chromium, type BrowserContext, type Page } from "@playwright/test";
 import { createServer, transformWithOxc } from "vite";
-import { currentAppCSSImports } from "./fixtures/current-app-css.js";
+import {
+  currentAppCSSImports,
+  mountedAppPostcss,
+} from "./fixtures/current-app-css.js";
 import type { ExecutionSnapshot } from "../packages/core/src/execution.js";
 
 // Real React/StrictMode, original observation and modal hooks; controlled Client
@@ -114,6 +117,7 @@ test(
     );
     const server = await createServer({
       configFile: false,
+      css: { postcss: mountedAppPostcss() },
       root: resolve("apps/web"),
       cacheDir: cache,
       optimizeDeps: {

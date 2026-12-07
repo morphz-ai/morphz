@@ -7,6 +7,7 @@ import test from "node:test";
 import react from "@vitejs/plugin-react";
 import { chromium, type Page } from "@playwright/test";
 import { build, createServer, transformWithOxc } from "vite";
+import { mountedAppPostcss } from "./fixtures/current-app-css.js";
 import {
   dialogFrameBrowserFixture,
   dialogFrameConsumers,
@@ -111,6 +112,7 @@ test(
     // It determines final CSS order; static discovery order is not substituted.
     const compilation = await build({
       configFile: false,
+      css: { postcss: mountedAppPostcss() },
       root: resolve("apps/web"),
       cacheDir: cache,
       plugins: [react()],

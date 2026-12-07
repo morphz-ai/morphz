@@ -2,9 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 // Load the lookup before its model dependency to exercise ESM initialization.
-import { contentEntry, contentRefSchema } from "../packages/core/src/content.js";
-import { initialWorkspace, operationSchema } from "../packages/core/src/model.js";
-import { localAccess, commandSchema } from "../packages/core/src/model.js";
+import {
+  contentEntry,
+  contentRefSchema,
+} from "../packages/core/src/content.js";
+import {
+  commandSchema,
+  initialWorkspace,
+  localAccess,
+  operationSchema,
+} from "../packages/core/src/model.js";
 import { emptyScriptDraft } from "../packages/core/src/script-studio.js";
 import { agentDomainFixture } from "./agent-domain-fixture.js";
 import {
@@ -31,10 +38,15 @@ test("content lookup can load first and shares the strict operation target schem
   assert.deepEqual(contentRefSchema.parse(valid), valid);
   assert.ok(operationSchema.safeParse(command).success);
   assert.equal(
-    operationSchema.safeParse({ ...command, target: { ...valid, unrelated: true } }).success,
+    operationSchema.safeParse({
+      ...command,
+      target: { ...valid, unrelated: true },
+    }).success,
     false,
   );
-  assert.throws(() => contentEntry(initialWorkspace(), valid), { code: "not_found" });
+  assert.throws(() => contentEntry(initialWorkspace(), valid), {
+    code: "not_found",
+  });
 });
 
 function draft(title: string, text = ""): LiveScriptDraft {

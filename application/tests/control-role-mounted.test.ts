@@ -8,6 +8,7 @@ import test from "node:test";
 import react from "@vitejs/plugin-react";
 import { chromium, type Page } from "@playwright/test";
 import { build, createServer, transformWithOxc } from "vite";
+import { mountedAppPostcss } from "./fixtures/current-app-css.js";
 import { controlRoleBrowserFixture } from "./fixtures/control-role-57e7d4ce.js";
 import { compareExchangePaint } from "./exchange-paint-comparison.js";
 import { captureControlRolePaint } from "./fixtures/control-role-capture.js";
@@ -143,6 +144,7 @@ test(
     else {
       const result = await build({
         configFile: false,
+        css: { postcss: mountedAppPostcss() },
         root: resolve("apps/web"),
         cacheDir: cache,
         plugins: [react()],
