@@ -223,7 +223,6 @@ import {
 import {
   buildExecutionTargetLabelMap,
   buildToolTimeline,
-  executionTargetIds,
   executionTargetLabel,
   filterRevokedEdgeTargets,
   isCloudSandboxTarget,
@@ -231,6 +230,7 @@ import {
   nextCloudSandboxSleepCheckAtMs,
   resolveCloudSandboxPhase,
   resolveExecutionTargetStatus,
+  toolCallTargetIds,
   type ExecutionTargetPresentationStatus,
   type ToolTimelineItem,
 } from './app/executionTools'
@@ -1739,7 +1739,7 @@ export const ExecutionToolCalls = memo(function ExecutionToolCalls({
           const summary = summarizeToolCall(call.name, call.arguments, t)
           const tone = toolCallTone(call.status)
           const expanded = expandedCallId === call.id
-          const targetIds = executionTargetIds(call.arguments)
+          const targetIds = toolCallTargetIds(call)
           const targetLabel = targetIds
             .map(targetId => targetLabels.get(targetId) ?? (targetId.startsWith('target-ssh-') ? 'SSH' : shortId(targetId, 22)))
             .join(' → ')
@@ -6322,7 +6322,7 @@ export default function App() {
   useEffect(() => {
     const knownTargetIds = new Set(executionTargets.map(target => target.id))
     const missingTargetIds = [...new Set(
-      toolTimeline.flatMap(call => executionTargetIds(call.arguments))
+      toolTimeline.flatMap(call => toolCallTargetIds(call))
         .filter(targetId => !knownTargetIds.has(targetId)),
     )].sort()
     if (missingTargetIds.length === 0) {

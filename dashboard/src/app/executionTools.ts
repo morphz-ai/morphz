@@ -217,6 +217,36 @@ function toolArgumentsQuality(call: PresentedToolCall): number {
   return call.truncated === true ? 1 : 2
 }
 
+function mergeTargetIds(...lists: Array<readonly string[] | undefined>): string[] | undefined {
+  const merged: string[] = []
+  const seen = new Set<string>()
+  for (const list of lists) {
+    if (!list) continue
+    for (const item of list) {
+      const normalized = item.trim()
+      if (!normalized || normalized === 'target-default' || seen.has(normalized)) continue
+      seen.add(normalized)
+      merged.push(normalized)
+    }
+  }
+  return merged.length > 0 ? merged : undefined
+}
+
+function executionTargetIdsFromPayload(payload: Record<string, unknown>): string[] {
+  const raw: unknown[] = []
+  for (const endpoint of [payload.source, payload.destination]) {
+    if (typeof endpoint === 'object' && endpoint != null && !Array.isArray(endpoint)) {
+      raw.push((endpoint as Record<string, unknown>).target_id)
+    }
+  }
+  raw.push(payload.source_target_id, payload.destination_target_id)
+  if (Array.isArray(payload.target_ids)) raw.push(...payload.target_ids)
+  raw.push(payload.target_id, payload.execution_target_id)
+  return mergeTargetIds(
+    raw.filter((item): item is string => typeof item === 'string'),
+  ) ?? []
+}
+
 /** Runtime-owned target identities carried by a physical tool invocation. */
 export function executionTargetIds(argumentsText: string): string[] {
   let value: unknown
@@ -233,10 +263,14 @@ export function executionTargetIds(argumentsText: string): string[] {
       ids.push((endpoint as Record<string, unknown>).target_id)
     }
   }
-  return [...new Set(ids
-    .filter((item): item is string => typeof item === 'string')
-    .map(item => item.trim())
-    .filter(item => item.length > 0 && item !== 'target-default'))]
+  return mergeTargetIds(
+    ids.filter((item): item is string => typeof item === 'string'),
+  ) ?? []
+}
+
+/** Resolved non-local Execution Target identities for a tool call card. */
+export function toolCallTargetIds(call: Pick<ToolTimelineItem, 'arguments' | 'targetIds'>): string[] {
+  return mergeTargetIds(executionTargetIds(call.arguments), call.targetIds) ?? []
 }
 
 function rejectionRoute(payload: Record<string, unknown>): string | undefined {
@@ -289,8 +323,10 @@ export function buildToolTimeline(events: ReadonlyArray<ToolTimelineEvent>): Too
         const argumentsSource = previous && toolArgumentsQuality(previous) > toolArgumentsQuality(call)
           ? previous
           : call
+        const mergedTargetIds = mergeTargetIds(previous?.targetIds, call.targetIds)
         calls.set(call.id, {
           ...argumentsSource,
+          ...(mergedTargetIds ? { targetIds: mergedTargetIds } : {}),
           timestamp: previous?.timestamp ?? event.timestamp,
           status: previous?.status ?? 'running',
           result: previous?.result,
@@ -350,8 +386,10 @@ export function buildToolTimeline(events: ReadonlyArray<ToolTimelineEvent>): Too
       const ownerCallId = backgroundTaskOwners.get(taskId)
       const owner = ownerCallId ? calls.get(ownerCallId) : undefined
       if (owner) {
+        const mergedTargetIds = mergeTargetIds(owner.targetIds, executionTargetIdsFromPayload(event.payload))
         calls.set(owner.id, {
           ...owner,
+          ...(mergedTargetIds ? { targetIds: mergedTargetIds } : {}),
           status: taskStatus ?? nonEmptyString(event.payload.tool_status) ?? owner.status,
           result: typeof event.payload.text === 'string' ? event.payload.text : owner.result,
           backgroundTaskId: taskId,
@@ -364,12 +402,14 @@ export function buildToolTimeline(events: ReadonlyArray<ToolTimelineEvent>): Too
       ? taskId
       : previous?.backgroundTaskId
     if (backgroundTaskId && isBackgroundLaunch) backgroundTaskOwners.set(backgroundTaskId, id)
+    const mergedTargetIds = mergeTargetIds(previous?.targetIds, executionTargetIdsFromPayload(event.payload))
     calls.set(id, {
       id,
       name: typeof event.payload.tool_name === 'string' ? event.payload.tool_name : previous?.name ?? 'tool',
       arguments: previous?.arguments ?? '{}',
       arguments_chars: previous?.arguments_chars,
       truncated: previous?.truncated,
+      ...(mergedTargetIds ? { targetIds: mergedTargetIds } : {}),
       timestamp: previous?.timestamp ?? event.timestamp,
       status: backgroundTaskId && taskStatus
         ? taskStatus

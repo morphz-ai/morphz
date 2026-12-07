@@ -575,6 +575,11 @@ test('execution targets share the tool heading row instead of competing with com
     /title=\{`\$\{t\('conversation\.toolCalls\.target'\)\}: \$\{targetLabel\} \(\$\{targetIds/,
     'execution target tooltips must not expose internal target ids',
   )
+  assert.match(
+    appSource,
+    /const targetIds = toolCallTargetIds\(call\)/,
+    'ExecutionToolCalls must resolve target badges from both explicit arguments and runtime-resolved targetIds',
+  )
 })
 
 test('System Prompt and Mind Frames use the shared S-expression reader', () => {

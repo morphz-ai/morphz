@@ -1386,6 +1386,53 @@ async fn edge_session_routes_list_skills_by_target_and_keeps_recall_inline() {
         "expected list_skills ExecutionJobs routed to edge-skill-1 and edge-skill-2"
     );
 
+    let events = runtime.query_events(QueryFilter::default()).await.unwrap();
+    let selected_calls = events
+        .iter()
+        .filter(|event| event.topic == "runtime/tool_calls_selected")
+        .flat_map(|event| {
+            event
+                .payload
+                .get("calls")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+        .collect::<Vec<_>>();
+    let default_edge_selected = selected_calls
+        .iter()
+        .find(|call| call.get("id").and_then(Value::as_str) == Some("call-list-default-edge"))
+        .expect("runtime/tool_calls_selected must include call-list-default-edge");
+    assert_eq!(
+        default_edge_selected.get("target_id").and_then(Value::as_str),
+        Some("edge-skill-1"),
+        "running preview for implicit physical tool call must project resolved thread target"
+    );
+    let inline_recall_selected = selected_calls
+        .iter()
+        .find(|call| call.get("id").and_then(Value::as_str) == Some("call-inline-recall"))
+        .expect("runtime/tool_calls_selected must include call-inline-recall");
+    assert!(
+        inline_recall_selected.get("target_id").is_none(),
+        "LogicalInline recall must not carry a physical target_id in runtime/tool_calls_selected"
+    );
+    let default_edge_output = events
+        .iter()
+        .find(|event| {
+            event.topic == "chat/tool_output"
+                && event.payload.get("tool_call_id").and_then(Value::as_str)
+                    == Some("call-list-default-edge")
+        })
+        .expect("chat/tool_output must exist for call-list-default-edge");
+    assert_eq!(
+        default_edge_output
+            .payload
+            .get("target_id")
+            .and_then(Value::as_str),
+        Some("edge-skill-1"),
+        "chat/tool_output for implicit physical tool call must persist resolved target_id"
+    );
+
     // Stop Worker 2 and wait until edge-skill-2 transitions to offline.
     worker2_shutdown.unwrap().send(true).unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {

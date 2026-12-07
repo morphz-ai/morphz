@@ -20589,6 +20589,9 @@ impl Orchestrator {
                     action_group_id,
                     error.as_ref(),
                 );
+                output
+                    .payload
+                    .insert("target_id".to_string(), json!(effective_target_id));
                 self.stamp_objective_activation_route(attempt_id, &mut output.payload);
                 return Ok(PreparedPhysicalExecution::Rejected(output));
             }
@@ -20610,6 +20613,9 @@ impl Orchestrator {
                 action_group_id,
                 &rejection,
             );
+            output
+                .payload
+                .insert("target_id".to_string(), json!(effective_target_id));
             self.stamp_objective_activation_route(attempt_id, &mut output.payload);
             return Ok(PreparedPhysicalExecution::Rejected(output));
         }
@@ -20882,6 +20888,9 @@ impl Orchestrator {
                         let mut output = approval_denied_tool_output(
                             output_id, context_id, session_id, attempt_id, call, route, &approval,
                         );
+                        output
+                            .payload
+                            .insert("target_id".to_string(), json!(job.target_id));
                         if let Some(group_id) = action_group_id {
                             output
                                 .payload
@@ -21451,10 +21460,14 @@ impl Orchestrator {
             });
         }
         let requested_count = mapped_tool_calls.len();
-        let selected_call_previews = selected_tool_calls
-            .iter()
-            .map(tool_call_activity_preview)
-            .collect::<Vec<_>>();
+        let selected_call_previews = self
+            .selected_tool_call_activity_previews(
+                session_id,
+                activation_route.as_ref(),
+                &selected_tool_calls,
+                &invalid_tool_arguments,
+            )
+            .await?;
         let deduplicated_count =
             deduplicated_context_tx_ids.len() + deduplicated_delegate_ids.len();
         let unavailable_call_ids = unavailable_tool_calls
@@ -26509,6 +26522,122 @@ fn tool_call_activity_preview(call: &crate::llm::ToolCallRepr) -> serde_json::Va
         "arguments_chars": original_chars,
         "truncated": truncated,
     })
+}
+
+fn resolve_preview_physical_target(
+    tool: &Arc<dyn Tool>,
+    arguments: &str,
+    thread_target_id: Option<&str>,
+    session_default_target_id: Option<&str>,
+) -> Option<(String, Option<String>, Option<String>)> {
+    let invocation = crate::execution_target::split_target_argument(arguments).ok()?;
+    let routing = tool.execution_routing();
+    if routing == crate::tool::ToolExecutionRouting::ArtifactTransfer {
+        let transfer = crate::artifact::transfer_request_from_tool_arguments(
+            &invocation.tool_arguments,
+            "preview",
+        )
+        .ok()?;
+        return Some((
+            transfer.destination.target_id.clone(),
+            Some(transfer.source.target_id),
+            Some(transfer.destination.target_id),
+        ));
+    }
+    let effective_target_id = if invocation.explicit_target {
+        invocation.target_id
+    } else if let Some(bound_target_id) = thread_target_id {
+        bound_target_id.to_string()
+    } else if routing == crate::tool::ToolExecutionRouting::TargetInspection {
+        session_default_target_id
+            .unwrap_or(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
+            .to_string()
+    } else {
+        crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string()
+    };
+    Some((effective_target_id, None, None))
+}
+
+impl Orchestrator {
+    async fn selected_tool_call_activity_previews<E>(
+        &self,
+        session_id: &str,
+        activation_route: Option<&ActivationRoute>,
+        selected_tool_calls: &[crate::llm::ToolCallRepr],
+        invalid_tool_arguments: &HashMap<String, E>,
+    ) -> Result<Vec<serde_json::Value>, DynError> {
+        let has_valid_jobs = self.execution_jobs.is_some();
+        let mut resolved_tools = Vec::with_capacity(selected_tool_calls.len());
+        let mut has_physical = false;
+        let mut needs_session_default = false;
+        for call in selected_tool_calls {
+            let physical_tool = if has_valid_jobs && !invalid_tool_arguments.contains_key(&call.id)
+            {
+                self.registry
+                    .get(&call.func_name)
+                    .filter(|tool| tool.execution_class() == crate::tool::ToolExecutionClass::PhysicalJob)
+            } else {
+                None
+            };
+            if let Some(tool) = physical_tool.as_ref() {
+                has_physical = true;
+                if tool.execution_routing() == crate::tool::ToolExecutionRouting::TargetInspection {
+                    needs_session_default = true;
+                }
+            }
+            resolved_tools.push((call, physical_tool));
+        }
+
+        let (thread_target_id, session_default_target_id) = if has_physical {
+            if let Some(session_store) = self.context_engine.session_store() {
+                let thread_target_id = match activation_route {
+                    Some(route) => session_store
+                        .get_thread(&route.thread_id)
+                        .await?
+                        .and_then(|thread| thread.target_id),
+                    None => None,
+                };
+                let session_default_target_id = if thread_target_id.is_none() && needs_session_default {
+                    session_store
+                        .get_session(session_id)
+                        .await?
+                        .and_then(|session| session.default_target_id)
+                } else {
+                    None
+                };
+                (thread_target_id, session_default_target_id)
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+
+        let mut previews = Vec::with_capacity(resolved_tools.len());
+        for (call, physical_tool) in resolved_tools {
+            let mut preview = tool_call_activity_preview(call);
+            if let (Some(tool), Some(object)) = (physical_tool.as_ref(), preview.as_object_mut()) {
+                if let Some((target_id, source_target_id, destination_target_id)) =
+                    resolve_preview_physical_target(
+                        tool,
+                        &call.arguments,
+                        thread_target_id.as_deref(),
+                        session_default_target_id.as_deref(),
+                    )
+                {
+                    object.insert("target_id".to_string(), json!(target_id));
+                    if let Some(source) = source_target_id {
+                        object.insert("source_target_id".to_string(), json!(source));
+                    }
+                    if let Some(destination) = destination_target_id {
+                        object.insert("destination_target_id".to_string(), json!(destination));
+                    }
+                }
+            }
+            previews.push(preview);
+        }
+        Ok(previews)
+    }
 }
 
 fn redact_sensitive_tool_arguments(value: &mut serde_json::Value) {

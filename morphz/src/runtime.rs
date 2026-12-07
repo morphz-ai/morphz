@@ -6474,6 +6474,7 @@ impl MorphzRuntime {
             ("activation_id".to_string(), json!(job.activation_id)),
             ("tool_call_id".to_string(), json!(job.tool_call_id)),
             ("tool_name".to_string(), json!(job.tool_name)),
+            ("target_id".to_string(), json!(job.target_id)),
             ("job_id".to_string(), json!(job.id)),
             ("transfer_id".to_string(), json!(request.transfer_id)),
             ("source".to_string(), json!(request.source)),
