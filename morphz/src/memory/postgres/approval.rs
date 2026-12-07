@@ -10,9 +10,9 @@ use crate::memory::{
     ApprovalAuditCommit, ApprovalFilter, ApprovalMutation, ApprovalRecord, ApprovalResolution,
     ApprovalStatus, ApprovalStore, CapabilityLeaseFilter, CapabilityLeaseMutation,
     CapabilityLeaseRecord, CapabilityLeaseRestriction, CapabilityLeaseScope, CapabilityLeaseStatus,
-    CapabilityLeaseStore, ExecutionApprovalMutation, ExecutionApprovalStore,
-    ExecutionJobMutation, ExecutionJobRecord, ExecutionJobStatus, ExecutionJobStore,
-    ExecutionTargetStore, NewApprovalRequest, NewCapabilityLease, NewExecutionJob,
+    CapabilityLeaseStore, ExecutionApprovalMutation, ExecutionApprovalStore, ExecutionJobMutation,
+    ExecutionJobRecord, ExecutionJobStatus, ExecutionJobStore, ExecutionTargetStore,
+    NewApprovalRequest, NewCapabilityLease, NewExecutionJob,
 };
 use chrono::{DateTime, Utc};
 use serde_json::Value as JsonValue;
@@ -1639,11 +1639,10 @@ impl ExecutionApprovalStore for PostgresStore {
         }
         validate_new_request(&approval)?;
         let mut tx = self.pool.begin().await?;
-        let Some(job_row) =
-            sqlx::query("SELECT * FROM execution_jobs WHERE id = $1 FOR UPDATE")
-                .bind(job_id)
-                .fetch_optional(&mut *tx)
-                .await?
+        let Some(job_row) = sqlx::query("SELECT * FROM execution_jobs WHERE id = $1 FOR UPDATE")
+            .bind(job_id)
+            .fetch_optional(&mut *tx)
+            .await?
         else {
             tx.commit().await?;
             return Ok(ExecutionApprovalMutation::NotFound);
@@ -1743,30 +1742,31 @@ impl ExecutionApprovalStore for PostgresStore {
             });
         }
 
-        let (approval_record, approval_created) = match ensure_approval_in_tx(&mut tx, &approval).await? {
-            ApprovalMutation::Created(record) => (record, true),
-            ApprovalMutation::Existing(record) => (record, false),
-            ApprovalMutation::Conflict { current, reason } => {
-                tx.rollback().await?;
-                return Ok(ExecutionApprovalMutation::Conflict {
-                    job: self.get_execution_job(job_id).await?,
-                    approval: Some(current),
-                    reason,
-                });
-            }
-            ApprovalMutation::Rejected { current, reason } => {
-                tx.rollback().await?;
-                return Ok(ExecutionApprovalMutation::Rejected {
-                    job: self.get_execution_job(job_id).await?,
-                    approval: Some(current),
-                    reason,
-                });
-            }
-            ApprovalMutation::Updated(_) | ApprovalMutation::NotFound => {
-                tx.rollback().await?;
-                return Err("Approval ensure 返回了不可能的状态".into());
-            }
-        };
+        let (approval_record, approval_created) =
+            match ensure_approval_in_tx(&mut tx, &approval).await? {
+                ApprovalMutation::Created(record) => (record, true),
+                ApprovalMutation::Existing(record) => (record, false),
+                ApprovalMutation::Conflict { current, reason } => {
+                    tx.rollback().await?;
+                    return Ok(ExecutionApprovalMutation::Conflict {
+                        job: self.get_execution_job(job_id).await?,
+                        approval: Some(current),
+                        reason,
+                    });
+                }
+                ApprovalMutation::Rejected { current, reason } => {
+                    tx.rollback().await?;
+                    return Ok(ExecutionApprovalMutation::Rejected {
+                        job: self.get_execution_job(job_id).await?,
+                        approval: Some(current),
+                        reason,
+                    });
+                }
+                ApprovalMutation::Updated(_) | ApprovalMutation::NotFound => {
+                    tx.rollback().await?;
+                    return Err("Approval ensure 返回了不可能的状态".into());
+                }
+            };
         let event_created = append_event_in_tx(&mut tx, request_event).await?;
         let updated_job = execution_job_from_row(
             &sqlx::query("SELECT * FROM execution_jobs WHERE id = $1")

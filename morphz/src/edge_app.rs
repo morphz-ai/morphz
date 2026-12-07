@@ -435,7 +435,10 @@ pub fn standalone_edge_artifact_dir(state_dir: &Path) -> PathBuf {
         .filter(|name| !name.is_empty())
         .map(|name| format!("{name}-artifacts"))
         .unwrap_or_else(|| "morphz-edge-artifacts".to_string());
-    match state_dir.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+    match state_dir
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         Some(parent) => parent.join(&dir_name),
         None => std::env::temp_dir().join(&dir_name),
     }
@@ -719,7 +722,8 @@ mod tests {
         config.permissions.workspace_root = workspace.to_string_lossy().into_owned();
         let state_dir = directory.path().join("edge-state");
         std::fs::create_dir_all(&state_dir).unwrap();
-        let edge_config = standalone_edge_config(&config, &state_dir, std::iter::empty::<PathBuf>());
+        let edge_config =
+            standalone_edge_config(&config, &state_dir, std::iter::empty::<PathBuf>());
 
         let runtime = MorphzRuntime::builder(edge_config.clone(), Arc::new(EdgeOfflineClient))
             .database_path(edge_config.storage.sqlite.path.clone())
@@ -728,7 +732,10 @@ mod tests {
             .await
             .unwrap();
         let profile = &runtime.config().permissions;
-        assert_eq!(profile.mode, crate::permission::PermissionMode::RequestApproval);
+        assert_eq!(
+            profile.mode,
+            crate::permission::PermissionMode::RequestApproval
+        );
         assert_eq!(profile.reviewer, crate::permission::ReviewerKind::User);
 
         let request = crate::approval::ApprovalRequest {

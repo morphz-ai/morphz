@@ -34,8 +34,8 @@ pub use snapshot::{
     job_snapshot, thread_phase, SchedulerActivationSnapshot, SchedulerAdmissionSnapshot,
     SchedulerDeliverySnapshot, SchedulerDetailBounds, SchedulerExternalOutboxSnapshot,
     SchedulerJobSnapshot, SchedulerObjectiveSnapshot, SchedulerPendingApprovalSnapshot,
-    SchedulerQuery, SchedulerResultSnapshot, SchedulerSnapshot, SchedulerSource,
-    SchedulerSummary, SchedulerThreadGroupSnapshot, SchedulerThreadSnapshot,
+    SchedulerQuery, SchedulerResultSnapshot, SchedulerSnapshot, SchedulerSource, SchedulerSummary,
+    SchedulerThreadGroupSnapshot, SchedulerThreadSnapshot,
 };
 pub use store::{
     NewSchedulerDependency, SchedulerDependencyMutation, SchedulerDependencyStore,

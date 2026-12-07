@@ -51,9 +51,8 @@ use crate::sdk::{
     ExecutionNodeHeartbeatCommand, ExecutionNodeIdentityChallenge,
     FinishEdgeBackgroundExecutionCommand, FinishEdgeCommand,
     HeartbeatEdgeBackgroundExecutionCommand, HeartbeatEdgeCommand,
-    MaterializeEdgeCommandSecretsCommand, MaterializedEdgeCommandSecrets,
-    PairExecutionNodeCommand, PairedExecutionNode, ReserveEdgeBackgroundExecutionCommand,
-    RotateExecutionNodeKeyCommand,
+    MaterializeEdgeCommandSecretsCommand, MaterializedEdgeCommandSecrets, PairExecutionNodeCommand,
+    PairedExecutionNode, ReserveEdgeBackgroundExecutionCommand, RotateExecutionNodeKeyCommand,
 };
 
 pub type EdgeNodeError = Box<dyn Error + Send + Sync>;
@@ -2216,7 +2215,8 @@ impl EdgeNodeWorker {
         let route: ExecutionRouteSnapshot = serde_json::from_value(command.route.clone())?;
         let capability = requirement.action.lease_capability();
         let capabilities = reusable_capabilities(&requirement.action, &requirement.requested);
-        let policy_digest = capability_lease_policy_digest(&edge_policy_digest, &route.policy_digest);
+        let policy_digest =
+            capability_lease_policy_digest(&edge_policy_digest, &route.policy_digest);
         let secrets_covered_by_authority = requirement.requested.secret_env.is_empty()
             || authority.as_ref().is_some_and(|auth| {
                 auth.full_access
@@ -4154,9 +4154,7 @@ mod tests {
             requested_scope: crate::approval::ApprovalScope::Thread,
         };
         assert!(!cloud_authority_covers_requirement(
-            &authority,
-            &write_req,
-            &workspace
+            &authority, &write_req, &workspace
         ));
 
         let net_req = ApprovalRequirement {
@@ -4168,9 +4166,7 @@ mod tests {
             ..matching_req.clone()
         };
         assert!(!cloud_authority_covers_requirement(
-            &authority,
-            &net_req,
-            &workspace
+            &authority, &net_req, &workspace
         ));
 
         let secret_env_req = ApprovalRequirement {
@@ -4570,10 +4566,13 @@ mod tests {
     struct EdgeE2eHarness {
         cloud_runtime: MorphzRuntime,
         _edge_runtime: MorphzRuntime,
+        #[cfg(unix)]
         sdk: Arc<crate::sdk::MorphzSdk>,
+        #[cfg(unix)]
         node_id: String,
         target_id: String,
         edge_workspace: PathBuf,
+        #[cfg(unix)]
         edge_artifact_dir: PathBuf,
         edge_credential_path: PathBuf,
         planned_calls: Arc<std::sync::Mutex<HashMap<String, Vec<(String, String)>>>>,
@@ -4717,6 +4716,7 @@ mod tests {
             &edge_state_dir,
             [edge_credential_path.clone()],
         );
+        #[cfg(unix)]
         let edge_artifact_dir = PathBuf::from(&edge_config.background_task.artifact_dir);
         let edge_empty_secrets = Arc::new(
             crate::secret_store::SecretStore::new(
@@ -4775,14 +4775,16 @@ mod tests {
         let worker_task =
             tokio::spawn(async move { worker.run_until_shutdown(shutdown_rx).await.unwrap() });
 
-        let node_id = paired.node.id.clone();
         EdgeE2eHarness {
             cloud_runtime,
             _edge_runtime: edge_runtime,
+            #[cfg(unix)]
             sdk,
-            node_id,
+            #[cfg(unix)]
+            node_id: paired.node.id,
             target_id,
             edge_workspace,
+            #[cfg(unix)]
             edge_artifact_dir,
             edge_credential_path,
             planned_calls,
@@ -4850,9 +4852,7 @@ mod tests {
                     })
                     .await
                     .unwrap_or_default();
-                panic!(
-                    "wait_for_turn_reply failed: {error}\njobs: {jobs:#?}\nevents: {events:#?}"
-                );
+                panic!("wait_for_turn_reply failed: {error}\njobs: {jobs:#?}\nevents: {events:#?}");
             }
         }
     }
@@ -4860,7 +4860,11 @@ mod tests {
     #[tokio::test]
     async fn e2e_cloud_full_access_grants_out_of_workspace_while_enforcing_edge_protected_paths() {
         let harness = spawn_edge_e2e_harness(PermissionMode::RequestApproval, false).await;
-        let outside = harness.edge_workspace.parent().unwrap().join("outside-full");
+        let outside = harness
+            .edge_workspace
+            .parent()
+            .unwrap()
+            .join("outside-full");
         std::fs::create_dir_all(&outside).unwrap();
         let outside_file = outside.join("shared.txt");
         std::fs::write(&outside_file, "outside-full-content").unwrap();
@@ -4998,7 +5002,11 @@ mod tests {
     #[tokio::test]
     async fn e2e_edge_lock_workspace_refuses_cloud_full_access_out_of_workspace() {
         let harness = spawn_edge_e2e_harness(PermissionMode::FullAccess, true).await;
-        let outside = harness.edge_workspace.parent().unwrap().join("outside-lock");
+        let outside = harness
+            .edge_workspace
+            .parent()
+            .unwrap()
+            .join("outside-lock");
         std::fs::create_dir_all(&outside).unwrap();
         let outside_file = outside.join("locked.txt");
 
@@ -5043,10 +5051,14 @@ mod tests {
         )
         .await;
         let text = reply.payload["text"].as_str().unwrap_or("");
-        assert!(!outside_file.exists(), "locked outside file must not be written");
+        assert!(
+            !outside_file.exists(),
+            "locked outside file must not be written"
+        );
         assert!(text.contains("lock-workspace"), "{text}");
     }
 
+    #[cfg(unix)]
     async fn wait_for_pending_approval_in_collapsed_snapshot(
         runtime: &MorphzRuntime,
         context_id: &str,
@@ -5240,7 +5252,11 @@ mod tests {
     #[tokio::test]
     async fn e2e_request_approval_escalation_denied_cancels_cleanly_without_deadlock() {
         let harness = spawn_edge_e2e_harness(PermissionMode::RequestApproval, false).await;
-        let outside = harness.edge_workspace.parent().unwrap().join("outside-deny");
+        let outside = harness
+            .edge_workspace
+            .parent()
+            .unwrap()
+            .join("outside-deny");
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, harness.edge_workspace.join("escape-dir")).unwrap();
         let denied_file = outside.join("denied.txt");
@@ -5334,7 +5350,11 @@ mod tests {
     #[tokio::test]
     async fn e2e_cloud_auto_review_approves_edge_escalation_without_offline_model_error() {
         let harness = spawn_edge_e2e_harness(PermissionMode::AutoReview, false).await;
-        let outside = harness.edge_workspace.parent().unwrap().join("outside-auto");
+        let outside = harness
+            .edge_workspace
+            .parent()
+            .unwrap()
+            .join("outside-auto");
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, harness.edge_workspace.join("escape-dir")).unwrap();
         let auto_file = outside.join("auto.txt");
@@ -5760,8 +5780,14 @@ mod tests {
         )
         .await;
         let text = reply.payload["text"].as_str().unwrap_or("");
-        assert!(!marker.exists(), "failed secret preflight must not spawn command");
-        assert!(text.contains("not permitted in the current scope"), "{text}");
+        assert!(
+            !marker.exists(),
+            "failed secret preflight must not spawn command"
+        );
+        assert!(
+            text.contains("not permitted in the current scope"),
+            "{text}"
+        );
         let jobs = harness
             .cloud_runtime
             .list_execution_jobs(crate::memory::ExecutionJobFilter {
@@ -5776,7 +5802,12 @@ mod tests {
             if let Some(error) = &job.error {
                 errors.push(error.clone());
             }
-            if let Some(cmd) = harness.cloud_runtime.get_edge_command(&job.id).await.unwrap() {
+            if let Some(cmd) = harness
+                .cloud_runtime
+                .get_edge_command(&job.id)
+                .await
+                .unwrap()
+            {
                 if let Some(error) = cmd.error {
                     errors.push(error);
                 }
