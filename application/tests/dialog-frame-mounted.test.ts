@@ -419,17 +419,39 @@ test(
             const footer = snapshot.parts.find(
               (part) => part.tag === "FOOTER",
             )!;
-            assert.equal(footer.style.gap, "14px");
-            assert.equal(footer.style["justify-content"], "space-between");
+            assert.equal(footer.style.gap, migration ? "14px" : "8px");
+            assert.equal(
+              footer.style["justify-content"],
+              migration ? "space-between" : "flex-end",
+            );
+            if (!migration) {
+              const main = pages[0]!.getByRole("dialog", {
+                name: "确认安装应用",
+              });
+              const cancel = await main
+                .getByRole("button", { name: "取消", exact: true })
+                .boundingBox();
+              const install = await main
+                .getByRole("button", { name: "允许并安装", exact: true })
+                .boundingBox();
+              assert.ok(cancel && install);
+              close(
+                cancel.y,
+                install.y,
+                "both install actions stay on one row",
+              );
+              assert.ok(cancel.x + cancel.width <= install.x);
+            }
           }
           if (name === "connection")
             close(
               root.rect.width,
-              460,
-              "Connection carrier retains shared final width",
+              migration ? 460 : 520,
+              "Connection carrier uses its dedicated width",
             );
           if (name === "search") {
-            assert.ok(!root.classes.includes("create-dialog"));
+            assert.ok(root.classes.split(/\s+/).includes("search-dialog"));
+            if (migration) assert.ok(!root.classes.includes("create-dialog"));
             close(
               root.rect.width,
               640,
@@ -457,8 +479,11 @@ test(
         }
         const library = await open("library-role");
         const footer = library.parts.find((part) => part.tag === "FOOTER")!;
-        assert.equal(footer.style.gap, "16px");
-        assert.equal(footer.style["justify-content"], "space-between");
+        assert.equal(footer.style.gap, migration ? "16px" : "8px");
+        assert.equal(
+          footer.style["justify-content"],
+          migration ? "space-between" : "flex-end",
+        );
         // Current Execution has no footer: this supplemental native role probe
         // covers the retained dormant carrier, not a claimed 17th product consumer.
         await rpc("close");
@@ -542,7 +567,7 @@ test(
         );
         if (migration) assert.deepEqual(headings[1], headings[0]);
         close(headings[0]!.height, 32, "document shared actual header");
-        assert.equal(headings[0]!.title, "14px");
+        assert.equal(headings[0]!.title, migration ? "14px" : "15px");
         await rpc("close");
         const embedded = await open("execution-embedded");
         assert.equal(embedded.native, false);
@@ -561,7 +586,10 @@ test(
             const snapshot = await open("project-create");
             // Original dialog-surface role (actual Git c525), not the UI
             // standard's approximate 12px panel guidance.
-            assert.equal(snapshot.root!.style["border-radius"], "14px");
+            assert.equal(
+              snapshot.root!.style["border-radius"],
+              migration ? "14px" : "16px",
+            );
             assert.notEqual(
               snapshot.root!.style["background-color"],
               "rgba(0, 0, 0, 0)",
