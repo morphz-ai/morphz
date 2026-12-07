@@ -124,9 +124,9 @@ morphz update rollback
 
 ### 升级旧版认知存储
 
-启动新版前，先停止所有写入进程，做一份可恢复的数据库备份。SQLite 可使用备份 API 或 `VACUUM INTO`，PostgreSQL 可使用 `pg_dump`。回到旧版结算尚未处理的 Signal Outbox，再移除 `storage.cognitive_store = "legacy"`、`MORPHZ_COGNITIVE_STORE=legacy`，以及 `experimental.enabled` 或 `MORPHZ_EXPERIMENTAL_FEATURES` 中已退役的 `session-io` 条目；Session IO 已内置。
+启动新版前，先停止所有写入进程，做一份可恢复的数据库备份。SQLite 可使用备份 API 或 `VACUUM INTO`，PostgreSQL 可使用 `pg_dump`。回到旧版处理完信号发件箱中的待发送记录，再移除 `storage.cognitive_store = "legacy"`、`MORPHZ_COGNITIVE_STORE=legacy`，以及 `experimental.enabled` 或 `MORPHZ_EXPERIMENTAL_FEATURES` 中已退役的 `session-io` 条目；会话输入输出功能已内置。
 
-如果旧库已经以 ContextDB 为准，直接启动新版。如果还在使用 `legacy`，从**与目标 Runtime 同版本、已校验 SHA-256 的发行压缩包**解出 `morphz-migrate-legacy-contextdb`（Windows 为 `.exe`）。常规安装器和更新器不会安装这个一次性工具。按数据库类型执行其中一条：
+如果旧库已经以 ContextDB 为准，直接启动新版。如果还在使用 `legacy`，从**与目标运行时同版本、已校验 SHA-256 的发行压缩包**解出 `morphz-migrate-legacy-contextdb`（Windows 为 `.exe`）。常规安装器和更新器不会安装这个一次性工具。按数据库类型执行其中一条：
 
 ```bash
 ./morphz-migrate-legacy-contextdb --sqlite /path/to/morphz.db

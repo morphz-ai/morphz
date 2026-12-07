@@ -104,15 +104,15 @@ This bundle covers production npm dependencies used to build the Dashboard embed
 | `react-dom 19.2.7` | `MIT` | L027 |
 | `react-i18next 17.0.10` | `MIT` | L018 |
 | `react-markdown 10.1.0` | `MIT` | L020 |
-| `react-router 7.18.3` | `MIT` | L014 |
-| `react-router-dom 7.18.3` | `MIT` | L014 |
+| `react-router 7.18.7` | `MIT` | L014 |
+| `react-router-dom 7.18.7` | `MIT` | L014 |
 | `remark-breaks 4.0.0` | `MIT` | L026 |
 | `remark-gfm 4.0.1` | `MIT` | L037 |
 | `remark-parse 11.0.0` | `MIT` | L039 |
 | `remark-rehype 11.1.2` | `MIT` | L037 |
 | `remark-stringify 11.0.0` | `MIT` | L039 |
 | `scheduler 0.27.0` | `MIT` | L027 |
-| `set-cookie-parser 2.7.2` | `MIT` | L003 |
+| `set-cookie-parser 2.7.3` | `MIT` | L003 |
 | `space-separated-tokens 2.0.2` | `MIT` | L030 |
 | `stringify-entities 4.0.4` | `MIT` | L008 |
 | `style-to-js 1.1.21` | `MIT` | L023 |
@@ -181,7 +181,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### L003
 
-Applies to: `set-cookie-parser 2.7.2`
+Applies to: `set-cookie-parser 2.7.3`
 
 ~~~~text
 The MIT License (MIT)
@@ -485,7 +485,7 @@ SOFTWARE.
 
 ### L014
 
-Applies to: `react-router 7.18.3`, `react-router-dom 7.18.3`
+Applies to: `react-router 7.18.7`, `react-router-dom 7.18.7`
 
 ~~~~text
 MIT License

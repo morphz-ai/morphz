@@ -138,7 +138,7 @@ interface RuntimePageProps {
   onCancelJob: (jobId: string, revision: number) => void
   onGeneratePairingCode: () => Promise<EdgePairingCommandReceipt>
   cloudSandbox: CloudSandboxStatus | null
-  cloudSandboxNowMs?: number
+  cloudSandboxNowMs: number
   cloudSandboxBusy: boolean
   cloudSandboxError: string
   onControlCloudSandbox: (action: 'enable' | 'wake' | 'checkpoint' | 'disable', instanceType?: string) => Promise<void>
@@ -272,16 +272,9 @@ export function RuntimePage(props: RuntimePageProps) {
   const [renamingNodeBusy, setRenamingNodeBusy] = useState(false)
   const [deviceActionError, setDeviceActionError] = useState('')
   const renameInputRef = useRef<HTMLInputElement>(null)
-  const [sandboxInstance, setSandboxInstance] = useState<'lite' | 'basic' | 'standard-1' | 'standard-2'>(
-    props.cloudSandbox?.instanceType ?? 'basic',
-  )
-  const [sandboxInstanceTouched, setSandboxInstanceTouched] = useState(false)
-
-  useEffect(() => {
-    if (!sandboxInstanceTouched && props.cloudSandbox?.instanceType) {
-      setSandboxInstance(props.cloudSandbox.instanceType)
-    }
-  }, [props.cloudSandbox?.instanceType, sandboxInstanceTouched])
+  const [sandboxInstanceChoice, setSandboxInstanceChoice] =
+    useState<NonNullable<CloudSandboxStatus['instanceType']> | null>(null)
+  const sandboxInstance = sandboxInstanceChoice ?? props.cloudSandbox?.instanceType ?? 'basic'
 
   useEffect(() => {
     if (!editingNodeId) return
@@ -319,7 +312,7 @@ export function RuntimePage(props: RuntimePageProps) {
   }
 
   const sandbox = props.cloudSandbox
-  const sandboxNowMs = props.cloudSandboxNowMs ?? Date.now()
+  const sandboxNowMs = props.cloudSandboxNowMs
   const sandboxPhase = resolveCloudSandboxPhase(sandbox, sandboxNowMs)
   const sandboxIdleMinutes = Math.max(1, Math.round((sandbox?.idleSleepMs ?? 600_000) / 60_000))
   const activeSandboxInstance = sandbox?.enabled && sandbox.instanceType ? sandbox.instanceType : sandboxInstance
@@ -760,8 +753,7 @@ export function RuntimePage(props: RuntimePageProps) {
                         className={sandboxInstance === opt.id ? 'is-active' : undefined}
                         disabled={props.cloudSandboxBusy}
                         onClick={() => {
-                          setSandboxInstanceTouched(true)
-                          setSandboxInstance(opt.id)
+                          setSandboxInstanceChoice(opt.id)
                         }}
                       >
                         <strong>{opt.label}</strong>

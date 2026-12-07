@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import "@fontsource-variable/geist";
+import "@fontsource-variable/geist-mono";
 import "./globals.css";
 import "./clean-theme.css";
 import "./motion.css";
@@ -7,16 +8,6 @@ import "./brand-motion.css";
 import { LocaleLangSync } from "./components/LocaleLangSync";
 import { SiteMotion } from "./components/SiteMotion";
 import { DEFAULT_OG_IMAGE, SITE_ORIGIN } from "@/lib/seo";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
 
 const canonicalOrigin = new URL(SITE_ORIGIN);
 const themeInitScript = `try{const t=localStorage.getItem("morphz-theme");if(t==="light"||t==="dark"){document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t}const p=location.pathname;if(p==="/en"||p.startsWith("/en/"))document.documentElement.lang="en"}catch{}`;
@@ -60,9 +51,7 @@ export default function RootLayout({
         <link rel="alternate" type="text/plain" href="/llms.txt" title="LLMs.txt" />
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
-      <body
-        className={`${geistSans.variable} ${geistMono.variable}`}
-      >
+      <body>
         <LocaleLangSync />
         <SiteMotion />
         {children}

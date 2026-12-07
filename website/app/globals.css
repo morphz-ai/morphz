@@ -23,6 +23,8 @@ button, input, select, textarea { font: inherit; color: inherit; background: tra
   --green: #2f7453;
   --max: 1340px;
   --reading: 760px;
+  --font-geist-sans: "Geist Variable";
+  --font-geist-mono: "Geist Mono Variable", monospace;
   --font-editorial: "Iowan Old Style", "Baskerville", "Times New Roman", "Songti SC", "Noto Serif SC", serif;
 }
 

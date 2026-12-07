@@ -4342,7 +4342,7 @@ export default function App() {
       )
     } catch (reason) {
       if (reason instanceof DashboardApiError && (reason.status === 405 || reason.status === 501)) {
-        throw new Error(t('runtime.deviceRenameUnsupported'))
+        throw new Error(t('runtime.deviceRenameUnsupported'), { cause: reason })
       }
       throw reason
     }
@@ -6789,8 +6789,6 @@ export default function App() {
   useEffect(() => {
     if (view !== 'dialogue') {
       conversationPinnedToEnd.current = true
-      setShowJumpToLatestConversation(false)
-      setShowJumpToLatestExecution(false)
       return
     }
     if (!conversationPinnedToEnd.current) return
@@ -6843,9 +6841,9 @@ export default function App() {
     // either lane independently.
     conversationPinnedToEnd.current = true
     executionOutputPinnedToEnd.current = true
-    setShowJumpToLatestConversation(false)
-    setShowJumpToLatestExecution(false)
     const frame = window.requestAnimationFrame(() => {
+      setShowJumpToLatestConversation(false)
+      setShowJumpToLatestExecution(false)
       const conversationContainer = conversationLayout === 'split'
         ? conversationLaneRef.current
         : viewFrameRef.current
