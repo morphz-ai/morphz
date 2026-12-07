@@ -1,0 +1,1454 @@
+use super::*;
+
+impl ContextEngine {
+    /// Resolve a small, exact set of durable Event identities in one Store
+    /// snapshot. Runtime recovery uses physical IDs, not model-facing @e
+    /// references. An empty set must never become an unconstrained query.
+    pub(crate) async fn find_events_by_ids(
+        &self,
+        context_id: &str,
+        event_ids: &[&str],
+    ) -> Result<HashMap<String, Event>, DynError> {
+        if event_ids.len() > 16
+            || event_ids
+                .iter()
+                .any(|id| id.is_empty() || id.starts_with(EVENT_REFERENCE_PREFIX))
+        {
+            return Err("Event boundary lookup requires at most 16 physical Event IDs".into());
+        }
+        if event_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut ids = event_ids
+            .iter()
+            .map(|id| (*id).to_owned())
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids.dedup();
+        let events = self
+            .store
+            .query(QueryFilter {
+                context_id: Some(context_id.to_owned()),
+                top_k: Some(ids.len()),
+                event_ids: ids,
+                ..Default::default()
+            })
+            .await?;
+        Ok(events
+            .into_iter()
+            .map(|event| (event.id.clone(), event))
+            .collect())
+    }
+
+    pub async fn find_event(
+        &self,
+        context_id: &str,
+        event_id: &str,
+    ) -> Result<Option<Event>, DynError> {
+        self.find_event_through_sequence(context_id, event_id, None, None)
+            .await
+    }
+
+    pub(crate) async fn find_event_through_sequence(
+        &self,
+        context_id: &str,
+        event_id: &str,
+        through_sequence: Option<u64>,
+        event_visibility_snapshot: Option<String>,
+    ) -> Result<Option<Event>, DynError> {
+        let by_reference = event_id.strip_prefix(EVENT_REFERENCE_PREFIX);
+        let filter = match by_reference {
+            Some(sequence) => QueryFilter {
+                context_id: Some(context_id.to_string()),
+                sequence: Some(sequence.parse::<u64>().map_err(|_| {
+                    format!("Context short reference '{event_id}' is not a valid Event sequence")
+                })?),
+                through_sequence,
+                event_visibility_snapshot,
+                top_k: Some(1),
+                ..Default::default()
+            },
+            None => QueryFilter {
+                event_id: Some(event_id.to_string()),
+                context_id: Some(context_id.to_string()),
+                through_sequence,
+                event_visibility_snapshot,
+                top_k: Some(1),
+                ..Default::default()
+            },
+        };
+        let event = self.store.query(filter).await?.into_iter().next();
+        if by_reference.is_some() && event.as_ref().is_some_and(|event| !is_observation(event)) {
+            return Err(format!(
+                "Context short reference '{event_id}' does not identify a visible observation; control-plane Events must not be guessed"
+            )
+            .into());
+        }
+        Ok(event)
+    }
+
+    pub fn event_reference(&self, event: &Event) -> String {
+        if !is_observation(event) {
+            return event.id.clone();
+        }
+        event
+            .sequence
+            .map(|sequence| format!("{EVENT_REFERENCE_PREFIX}{sequence}"))
+            .unwrap_or_else(|| event.id.clone())
+    }
+
+    pub async fn find_frame(
+        &self,
+        context_id: &str,
+        frame_id: &str,
+    ) -> Result<Option<ContextFrame>, DynError> {
+        Ok(self
+            .load_current_mind(context_id, None)
+            .await?
+            .frames
+            .into_iter()
+            .find(|frame| frame.id == frame_id))
+    }
+
+    pub async fn recall_frame_graph(
+        &self,
+        mut request: FrameRecallRequest,
+    ) -> Result<FrameRecallPage, DynError> {
+        let started = std::time::Instant::now();
+        request.depth = request.depth.min(4);
+        request.max_nodes = request.max_nodes.clamp(1, 128);
+        let state = self.load_current_mind(&request.context_id, None).await?;
+        if let Some(manifest) = request.view_manifest.as_ref() {
+            manifest.validate_for_context(&request.context_id)?;
+            if state.version != manifest.mind_version {
+                return Err(
+                    "Mind changed after the physical Context View was built; retry Frame Recall from a fresh Evaluation"
+                        .into(),
+                );
+            }
+        }
+        let offset = if let Some(cursor) = &request.cursor {
+            let cursor = self.decode_frame_recall_cursor(cursor)?;
+            if cursor.context_id != request.context_id
+                || cursor.frame_id != request.frame_id
+                || cursor.depth != request.depth
+                || cursor.direction != request.direction
+                || cursor.include_bodies != request.include_bodies
+                || cursor.include_events != request.include_events
+                || cursor.max_nodes != request.max_nodes
+            {
+                return Err("Recall cursor does not match the current query parameters".into());
+            }
+            if cursor.mind_version != state.version {
+                return Err(
+                    "the Mind revision associated with the Recall cursor has changed; restart from the first page"
+                        .into(),
+                );
+            }
+            cursor.offset
+        } else {
+            0
+        };
+
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        enum NodeKey {
+            Frame(String),
+            Event(String),
+        }
+
+        let frames = state
+            .frames
+            .iter()
+            .map(|frame| (frame.id.as_str(), frame))
+            .collect::<HashMap<_, _>>();
+        if !frames.contains_key(request.frame_id.as_str()) {
+            return Err(format!("frame '{}' does not exist", request.frame_id).into());
+        }
+        let mut queue = VecDeque::from([(NodeKey::Frame(request.frame_id.clone()), 0_usize)]);
+        let mut visited = HashSet::new();
+        let mut ordered = Vec::new();
+        let mut edges = BTreeSet::new();
+        while let Some((node, node_depth)) = queue.pop_front() {
+            if node_depth > request.depth || !visited.insert(node.clone()) {
+                continue;
+            }
+            ordered.push((node.clone(), node_depth));
+            let NodeKey::Frame(frame_id) = node else {
+                continue;
+            };
+            let Some(frame) = frames.get(frame_id.as_str()) else {
+                continue;
+            };
+            let mut neighbors = BTreeSet::new();
+            if matches!(
+                request.direction,
+                FrameRecallDirection::Ancestors | FrameRecallDirection::Both
+            ) {
+                for source in &frame.sources {
+                    let key = if frames.contains_key(source.as_str()) {
+                        NodeKey::Frame(source.clone())
+                    } else {
+                        NodeKey::Event(source.clone())
+                    };
+                    neighbors.insert(key);
+                    edges.insert(FrameRecallEdge {
+                        subject: frame_id.clone(),
+                        relation: "source".to_string(),
+                        object: source.clone(),
+                    });
+                }
+                for relation in state
+                    .relations
+                    .iter()
+                    .filter(|relation| relation.subject == frame_id)
+                {
+                    if frames.contains_key(relation.object.as_str()) {
+                        neighbors.insert(NodeKey::Frame(relation.object.clone()));
+                        edges.insert(FrameRecallEdge {
+                            subject: relation.subject.clone(),
+                            relation: relation.relation.clone(),
+                            object: relation.object.clone(),
+                        });
+                    }
+                }
+            }
+            if matches!(
+                request.direction,
+                FrameRecallDirection::Descendants | FrameRecallDirection::Both
+            ) {
+                for descendant in state
+                    .frames
+                    .iter()
+                    .filter(|candidate| candidate.sources.iter().any(|source| source == &frame_id))
+                {
+                    neighbors.insert(NodeKey::Frame(descendant.id.clone()));
+                    edges.insert(FrameRecallEdge {
+                        subject: descendant.id.clone(),
+                        relation: "source".to_string(),
+                        object: frame_id.clone(),
+                    });
+                }
+                for relation in state
+                    .relations
+                    .iter()
+                    .filter(|relation| relation.object == frame_id)
+                {
+                    if frames.contains_key(relation.subject.as_str()) {
+                        neighbors.insert(NodeKey::Frame(relation.subject.clone()));
+                        edges.insert(FrameRecallEdge {
+                            subject: relation.subject.clone(),
+                            relation: relation.relation.clone(),
+                            object: relation.object.clone(),
+                        });
+                    }
+                }
+            }
+            if node_depth < request.depth {
+                queue.extend(
+                    neighbors
+                        .into_iter()
+                        .map(|neighbor| (neighbor, node_depth.saturating_add(1))),
+                );
+            }
+        }
+
+        if offset > ordered.len() {
+            return Err("Recall cursor offset exceeds the stable traversal result".into());
+        }
+        let hard_end = offset.saturating_add(request.max_nodes).min(ordered.len());
+        let mut nodes = Vec::with_capacity(hard_end.saturating_sub(offset));
+        let mut rendered_chars = 0_usize;
+        let mut end = offset;
+        for (key, depth) in &ordered[offset..hard_end] {
+            let node = match key {
+                NodeKey::Frame(id) => {
+                    let frame = frames
+                        .get(id.as_str())
+                        .ok_or_else(|| format!("frame '{id}' disappeared during traversal"))?;
+                    FrameRecallNode::Frame {
+                        id: id.clone(),
+                        revision: frame.revision,
+                        lifecycle: if state.retired.contains(id) {
+                            "retired".to_string()
+                        } else if state.retiring.contains_key(id) {
+                            "retiring".to_string()
+                        } else {
+                            "active".to_string()
+                        },
+                        depth: *depth,
+                        sources: frame.sources.clone(),
+                        provenance: frame.provenance.clone(),
+                        body: request.include_bodies.then(|| frame.body.clone()),
+                    }
+                }
+                NodeKey::Event(id) => {
+                    let event = self
+                        .find_event_through_sequence(
+                            &request.context_id,
+                            id,
+                            request
+                                .view_manifest
+                                .as_ref()
+                                .map(|manifest| manifest.event_sequence_upper_bound),
+                            request
+                                .view_manifest
+                                .as_ref()
+                                .and_then(|manifest| manifest.event_visibility_snapshot.clone()),
+                        )
+                        .await?
+                        .ok_or_else(|| {
+                            format!("frame source event '{id}' does not exist or is unauthorized")
+                        })?;
+                    let body = event_text(&event);
+                    FrameRecallNode::Event {
+                        id: id.clone(),
+                        reference: self.event_reference(&event),
+                        depth: *depth,
+                        preview: body.chars().take(500).collect(),
+                        body: request.include_events.then_some(body),
+                    }
+                }
+            };
+            let node_chars = serde_json::to_string(&node)?.chars().count();
+            if !nodes.is_empty()
+                && rendered_chars.saturating_add(node_chars) > FRAME_RECALL_PAGE_CHAR_BUDGET
+            {
+                break;
+            }
+            rendered_chars = rendered_chars.saturating_add(node_chars);
+            nodes.push(node);
+            end = end.saturating_add(1);
+        }
+        let selected_ids = nodes
+            .iter()
+            .map(|node| match node {
+                FrameRecallNode::Frame { id, .. } | FrameRecallNode::Event { id, .. } => id.clone(),
+            })
+            .collect::<HashSet<_>>();
+        let edges = edges
+            .into_iter()
+            .filter(|edge| {
+                selected_ids.contains(&edge.subject) || selected_ids.contains(&edge.object)
+            })
+            .collect();
+        let truncated = end < ordered.len();
+        let next_cursor = if truncated {
+            Some(self.encode_frame_recall_cursor(&FrameRecallCursor {
+                context_id: request.context_id.clone(),
+                frame_id: request.frame_id.clone(),
+                mind_version: state.version,
+                depth: request.depth,
+                direction: request.direction,
+                include_bodies: request.include_bodies,
+                include_events: request.include_events,
+                max_nodes: request.max_nodes,
+                offset: end,
+            })?)
+        } else {
+            None
+        };
+        let page = FrameRecallPage {
+            root_frame_id: request.frame_id,
+            mind_version: state.version,
+            nodes,
+            edges,
+            truncated,
+            next_cursor,
+        };
+        tracing::debug!(
+            context_id = request.context_id,
+            root_frame_id = page.root_frame_id,
+            depth = request.depth,
+            direction = ?request.direction,
+            visited_nodes = visited.len(),
+            returned_nodes = page.nodes.len(),
+            returned_edges = page.edges.len(),
+            truncated = page.truncated,
+            latency_micros = started.elapsed().as_micros() as u64,
+            event_code = "context.frame_recall.completed",
+            "Frame Recall traversal completed"
+        );
+        Ok(page)
+    }
+
+    pub(in crate::orchestrator::context) fn encode_frame_recall_cursor(
+        &self,
+        cursor: &FrameRecallCursor,
+    ) -> Result<String, DynError> {
+        let payload = serde_json::to_vec(cursor)?;
+        let signature = recall_cursor_integrity(FRAME_RECALL_CURSOR_DOMAIN, &payload);
+        Ok(format!(
+            "{}.{}",
+            hex_encode(&payload),
+            hex_encode(&signature)
+        ))
+    }
+
+    pub(in crate::orchestrator::context) fn decode_frame_recall_cursor(
+        &self,
+        cursor: &str,
+    ) -> Result<FrameRecallCursor, DynError> {
+        let (payload, signature) = cursor
+            .split_once('.')
+            .ok_or("invalid Recall cursor format")?;
+        let payload = hex_decode(payload)?;
+        let signature = hex_decode(signature)?;
+        if signature.as_slice()
+            != recall_cursor_integrity(FRAME_RECALL_CURSOR_DOMAIN, &payload).as_slice()
+        {
+            return Err("invalid Recall cursor signature".into());
+        }
+        Ok(serde_json::from_slice(&payload)?)
+    }
+
+    pub(in crate::orchestrator::context) fn encode_recall_search_cursor(
+        &self,
+        cursor: &RecallSearchCursor,
+    ) -> Result<String, DynError> {
+        let payload = serde_json::to_vec(cursor)?;
+        let signature = recall_cursor_integrity(SEARCH_RECALL_CURSOR_DOMAIN, &payload);
+        Ok(format!(
+            "{}.{}",
+            hex_encode(&payload),
+            hex_encode(&signature)
+        ))
+    }
+
+    pub(in crate::orchestrator::context) fn decode_recall_search_cursor(
+        &self,
+        cursor: &str,
+    ) -> Result<RecallSearchCursor, DynError> {
+        let (payload, signature) = cursor
+            .split_once('.')
+            .ok_or("invalid Recall search cursor format")?;
+        let payload = hex_decode(payload)?;
+        let signature = hex_decode(signature)?;
+        if signature.as_slice()
+            != recall_cursor_integrity(SEARCH_RECALL_CURSOR_DOMAIN, &payload).as_slice()
+        {
+            return Err("invalid Recall search cursor signature".into());
+        }
+        Ok(serde_json::from_slice(&payload)?)
+    }
+
+    pub async fn mind_version(&self, context_id: &str) -> Result<u64, DynError> {
+        Ok(self.load_current_mind(context_id, None).await?.version)
+    }
+
+    /// Explicit integrity audit: replay immutable Events and compare the result
+    /// with the online Projection. This never runs on the Context hot path.
+    pub async fn audit_mind_projection(
+        &self,
+        context_id: &str,
+    ) -> Result<MindProjectionAudit, DynError> {
+        const MAX_STABLE_VIEW_RETRIES: usize = 8;
+
+        let projection_store = self
+            .context_store
+            .as_ref()
+            .ok_or("ContextEngine has no ContextStore and cannot audit the Projection")?;
+        for attempt in 0..=MAX_STABLE_VIEW_RETRIES {
+            let events = self.context_events(context_id).await?;
+            // An old database may not have a materialized row yet. Audit is
+            // also a safe explicit migration boundary, but never repairs a
+            // corrupt row.
+            let _ = self.load_current_mind(context_id, Some(&events)).await?;
+            let full_replay_started = std::time::Instant::now();
+            let replayed_state = load_mind_from_events(&events)?;
+            let full_replay_micros = full_replay_started.elapsed().as_micros() as u64;
+            let replayed_state_hash = mind_state_hash(&replayed_state)?;
+            let projection_validation_started = std::time::Instant::now();
+            let projection = projection_store.get_context_state(context_id).await?;
+            let (projection_revision, projection_hash, valid_projection) = match projection {
+                Some(projection) => {
+                    let revision = projection.revision;
+                    let stored_hash = projection.state_hash.clone();
+                    let valid = Self::validate_context_state_record(context_id, projection)
+                        .map(|state| state == replayed_state)
+                        .unwrap_or(false);
+                    (Some(revision), Some(stored_hash), valid)
+                }
+                None => (None, None, false),
+            };
+            let projection_validation_micros =
+                projection_validation_started.elapsed().as_micros() as u64;
+
+            // Events and Projection are committed atomically, but the audit
+            // reads them through independent Store capabilities. A writer may
+            // commit after the Event snapshot and before the Projection
+            // read. That is a moving observation boundary, not corruption.
+            if projection_revision.is_some_and(|revision| revision > replayed_state.version) {
+                if attempt == MAX_STABLE_VIEW_RETRIES {
+                    return Err(format!(
+                        "Mind Projection audit could not obtain a stable view during continuous writes: Event replay revision {}, Projection revision {:?}",
+                        replayed_state.version, projection_revision
+                    )
+                    .into());
+                }
+                tokio::task::yield_now().await;
+                continue;
+            }
+
+            let incremental_replay_started = std::time::Instant::now();
+            let incremental = self.recover_mind_from_latest_snapshot(context_id).await?;
+            let incremental_replay_micros = incremental
+                .as_ref()
+                .map(|_| incremental_replay_started.elapsed().as_micros() as u64);
+            if incremental
+                .as_ref()
+                .is_some_and(|recovery| recovery.state.version > replayed_state.version)
+            {
+                if attempt == MAX_STABLE_VIEW_RETRIES {
+                    return Err(format!(
+                        "Mind Projection audit could not obtain a stable Snapshot view during continuous writes: Event replay revision {}, Snapshot recovery revision {:?}",
+                        replayed_state.version,
+                        incremental.as_ref().map(|recovery| recovery.state.version)
+                    )
+                    .into());
+                }
+                tokio::task::yield_now().await;
+                continue;
+            }
+            let (snapshot_revision, incremental_transactions_scanned, incremental_matches) =
+                match incremental {
+                    Some(recovery) => (
+                        Some(recovery.snapshot_revision),
+                        Some(recovery.transactions_replayed),
+                        Some(recovery.state == replayed_state),
+                    ),
+                    None => (None, None, None),
+                };
+            return Ok(MindProjectionAudit {
+                context_id: context_id.to_string(),
+                replayed_event_revision: replayed_state.version,
+                projection_revision,
+                snapshot_revision,
+                replayed_state_hash: replayed_state_hash.clone(),
+                projection_hash: projection_hash.clone(),
+                events_scanned: events.len(),
+                incremental_transactions_scanned,
+                incremental_matches,
+                full_replay_micros,
+                incremental_replay_micros,
+                projection_validation_micros,
+                // A Projection written before a hash-schema extension can
+                // have a different stored digest while still decoding to the
+                // identical Mind. Validation already required one of the
+                // explicitly supported hash schemas.
+                matches: valid_projection && incremental_matches.unwrap_or(true),
+            });
+        }
+        unreachable!("bounded Mind Projection audit loop must return")
+    }
+
+    pub async fn search_events(
+        &self,
+        context_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<Event>, DynError> {
+        let normalized = crate::memory::normalize_recall_text(query.trim());
+        if normalized.is_empty() {
+            return Ok(Vec::new());
+        }
+        if let Some(recall_store) = &self.recall_projection_store {
+            let event_ids = recall_store
+                .search_recall_documents(context_id, &normalized, limit.clamp(1, 100))
+                .await?
+                .into_iter()
+                .filter(|hit| hit.document_kind == RecallDocumentKind::Event)
+                .map(|hit| hit.document_id)
+                .collect::<Vec<_>>();
+            if event_ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            return self
+                .store
+                .query(QueryFilter {
+                    context_id: Some(context_id.to_string()),
+                    event_ids,
+                    excluded_topics: vec!["chat/context_inspect".to_string()],
+                    latest_k: Some(limit.clamp(1, 100)),
+                    ..Default::default()
+                })
+                .await;
+        }
+
+        // In-memory test stores do not always install the rebuildable Recall
+        // projection. Keep their compatibility behavior bounded and in Rust;
+        // production storage must never run a payload LIKE scan on the Event
+        // persisted Events.
+        let candidates = self
+            .store
+            .query(QueryFilter {
+                context_id: Some(context_id.to_string()),
+                excluded_topics: vec!["chat/context_inspect".to_string()],
+                latest_k: Some(2_048),
+                ..Default::default()
+            })
+            .await?;
+        Ok(candidates
+            .into_iter()
+            .filter(|event| {
+                crate::memory::normalize_recall_text(&event_text(event)).contains(&normalized)
+            })
+            .take(limit)
+            .collect())
+    }
+
+    pub async fn search_recall_documents(
+        &self,
+        context_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<RecallSearchHit>, DynError> {
+        let started = std::time::Instant::now();
+        let normalized = crate::memory::normalize_recall_text(query.trim());
+        if normalized.is_empty() {
+            return Ok(Vec::new());
+        }
+        if let Some(store) = &self.recall_projection_store {
+            let capability = store.recall_index_capability().await?;
+            let matches = store
+                .search_recall_documents(context_id, &normalized, limit.clamp(1, 100))
+                .await?;
+            tracing::debug!(
+                context_id,
+                backend = ?capability.mode,
+                indexed = capability.indexed,
+                query_chars = normalized.chars().count(),
+                candidate_count = matches.len(),
+                returned_count = matches.len(),
+                requested_limit = limit,
+                latency_micros = started.elapsed().as_micros() as u64,
+                event_code = "context.lexical_recall.completed",
+                "Lexical Recall query completed"
+            );
+            return Ok(matches);
+        }
+        // In-memory/legacy test stores retain a bounded compatibility path;
+        // production Runtime always wires RecallProjectionStore.
+        let events = self.search_events(context_id, query, limit).await?;
+        let matches = events
+            .into_iter()
+            .map(|event| {
+                let preview = event_text(&event).chars().take(500).collect();
+                RecallSearchHit {
+                    document_kind: RecallDocumentKind::Event,
+                    document_id: event.id,
+                    revision: 0,
+                    retired: false,
+                    score: 1.0,
+                    preview,
+                    updated_sequence: event.sequence.unwrap_or_default(),
+                    occurred_at: Some(event.timestamp),
+                }
+            })
+            .collect::<Vec<_>>();
+        tracing::debug!(
+            context_id,
+            backend = "legacy-event-query",
+            indexed = false,
+            query_chars = normalized.chars().count(),
+            candidate_count = matches.len(),
+            returned_count = matches.len(),
+            requested_limit = limit,
+            latency_micros = started.elapsed().as_micros() as u64,
+            event_code = "context.lexical_recall.compatibility_fallback_completed",
+            "Lexical Recall query completed through compatibility fallback"
+        );
+        Ok(matches)
+    }
+
+    pub async fn inspect_recall_index(
+        &self,
+        context_id: &str,
+    ) -> Result<RecallIndexAudit, DynError> {
+        self.recall_projection_store
+            .as_ref()
+            .ok_or("ContextEngine has no RecallProjectionStore")?
+            .inspect_recall_index(context_id)
+            .await
+    }
+
+    pub async fn rebuild_recall_index(
+        &self,
+        context_id: &str,
+    ) -> Result<RecallIndexAudit, DynError> {
+        let store = self
+            .recall_projection_store
+            .as_ref()
+            .ok_or("ContextEngine has no RecallProjectionStore")?;
+        let state = self.load_current_mind(context_id, None).await?;
+        let events = self.context_events(context_id).await?;
+        let mut documents = all_frame_recall_documents(context_id, &state)
+            .into_iter()
+            .map(crate::memory::canonicalize_recall_document)
+            .collect::<Vec<_>>();
+        documents.extend(
+            events
+                .iter()
+                .filter(|event| crate::memory::event_has_recall_value(event))
+                .map(|event| {
+                    crate::memory::event_recall_document_with_retired(
+                        event,
+                        context_id,
+                        event.sequence.unwrap_or_default(),
+                        state.retired.contains(&event.id),
+                    )
+                }),
+        );
+        store.replace_recall_documents(context_id, &documents).await
+    }
+
+    pub(in crate::orchestrator::context) fn context_lock(
+        &self,
+        context_id: &str,
+    ) -> Arc<Mutex<()>> {
+        match self.context_locks.entry(context_id.to_string()) {
+            dashmap::mapref::entry::Entry::Occupied(mut entry) => {
+                if let Some(lock) = entry.get().upgrade() {
+                    lock
+                } else {
+                    let lock = Arc::new(Mutex::new(()));
+                    entry.insert(Arc::downgrade(&lock));
+                    lock
+                }
+            }
+            dashmap::mapref::entry::Entry::Vacant(entry) => {
+                let lock = Arc::new(Mutex::new(()));
+                entry.insert(Arc::downgrade(&lock));
+                lock
+            }
+        }
+    }
+
+    pub(in crate::orchestrator::context) async fn lock_context(
+        &self,
+        context_id: &str,
+    ) -> ContextLockGuard<'_> {
+        let lock = self.context_lock(context_id);
+        let guard = Arc::clone(&lock).lock_owned().await;
+        ContextLockGuard {
+            registry: &self.context_locks,
+            context_id: context_id.to_string(),
+            lock,
+            guard: Some(guard),
+        }
+    }
+
+    /// Bounded online Event read for Context Encoding. Shared Mind state is
+    /// read from the Projection; only the selected Session working set and
+    /// Context-wide observations are materialized here.
+    pub(in crate::orchestrator::context) async fn context_encoding_events(
+        &self,
+        context_id: &str,
+        session_ids: &[String],
+    ) -> Result<Vec<Event>, DynError> {
+        let mut events = if let Some(store) = &self.session_projection_store {
+            store
+                .query_session_projections(context_id, session_ids, true)
+                .await?
+        } else {
+            let mut events = self
+                .store
+                .query(QueryFilter {
+                    context_id: Some(context_id.to_string()),
+                    session_ids: session_ids.to_vec(),
+                    include_context_wide: true,
+                    topic: Some("chat/*".into()),
+                    excluded_topics: vec![
+                        "chat/context_inspect".to_string(),
+                        "chat/context_tx_committed".to_string(),
+                    ],
+                    ..Default::default()
+                })
+                .await?;
+            events.extend(
+                self.store
+                    .query(QueryFilter {
+                        context_id: Some(context_id.to_string()),
+                        session_ids: session_ids.to_vec(),
+                        include_context_wide: true,
+                        topics: vec![
+                            "context/projected_observation".into(),
+                            "session/io_output".into(),
+                            "session/io_state".into(),
+                        ],
+                        ..Default::default()
+                    })
+                    .await?,
+            );
+            events
+        };
+        events.sort_by_key(|event| event.sequence);
+        events.dedup_by(|left, right| left.id == right.id);
+        self.capacity_metrics.record_encoding(events.len());
+        Ok(events)
+    }
+
+    /// Full Context Event read reserved for lazy Projection migration,
+    /// integrity audit, seed export and explicit historical operations.
+    pub(in crate::orchestrator::context) async fn context_events(
+        &self,
+        context_id: &str,
+    ) -> Result<Vec<Event>, DynError> {
+        let mut events = self
+            .store
+            .query(QueryFilter {
+                context_id: Some(context_id.to_string()),
+                topic: Some("chat/*".into()),
+                // Context inspection is a diagnostic artifact containing a
+                // rendered snapshot, not cognitive input. Loading it here used
+                // to recursively materialize hundreds of historical prompts.
+                excluded_topics: vec!["chat/context_inspect".to_string()],
+                ..Default::default()
+            })
+            .await?;
+        events.extend(
+            self.store
+                .query(QueryFilter {
+                    context_id: Some(context_id.to_string()),
+                    topic: Some("runtime/context_seeded".to_string()),
+                    ..Default::default()
+                })
+                .await?,
+        );
+        events.extend(
+            self.store
+                .query(QueryFilter {
+                    context_id: Some(context_id.to_string()),
+                    topics: vec![
+                        "context/projected_observation".into(),
+                        "session/io_output".into(),
+                        "session/io_state".into(),
+                    ],
+                    ..Default::default()
+                })
+                .await?,
+        );
+        events.sort_by_key(|event| event.sequence);
+        Ok(events)
+    }
+
+    pub(in crate::orchestrator::context) async fn context_sessions(
+        &self,
+        context_id: &str,
+        events: &[Event],
+    ) -> Result<Vec<SessionRecord>, DynError> {
+        if let Some(store) = &self.session_store {
+            return store.list_context_sessions(context_id, true).await;
+        }
+        let mut ids = BTreeSet::new();
+        for event in events {
+            if let Some(id) = event_session(event) {
+                ids.insert(id.to_string());
+            }
+        }
+        Ok(ids
+            .into_iter()
+            .map(|id| SessionRecord {
+                context_id: context_id.to_string(),
+                agent_id: "unknown".to_string(),
+                parent_session_id: None,
+                title: id.clone(),
+                status: crate::memory::SessionStatus::Active,
+                model_alias: None,
+                reasoning_effort: None,
+                permission_mode: None,
+                sandbox_mode: None,
+                default_target_id: None,
+                context_sharing: crate::memory::SessionContextSharing::Shared,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+                last_activity_at: Utc::now(),
+                attention_state: crate::memory::SessionAttentionState::Active,
+                attention_revision: 0,
+                attention_reason: None,
+                attention_changed_at: None,
+                attention_event_id: None,
+                id,
+            })
+            .collect())
+    }
+
+    /// Only already-selected Inbox sources participate. Never fetch missing or
+    /// retired Events to complete this optional metadata projection. The exact
+    /// Activation batch validates immutable source ownership; it is not a new
+    /// scheduler/cancellation authority or an atomic multi-row snapshot.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::orchestrator::context) async fn visible_annotation_receipts(
+        &self,
+        context_id: &str,
+        session_id: &str,
+        current: Option<&ThreadActivationRecord>,
+        thread: Option<&ThreadRecord>,
+        events: &[Event],
+        state: &MindState,
+        excluded: &HashSet<String>,
+        frontier: Option<(&ThreadActivationRecord, u64)>,
+    ) -> HashMap<String, crate::response_annotations::AnnotationReceipt> {
+        use crate::response_annotations::{
+            receipt_from_authorized_event, AnnotationReceipt, ExecutionScope,
+        };
+        let (Some(current), Some(thread)) = (current, thread) else {
+            return HashMap::new();
+        };
+        if thread.response_annotations.is_off()
+            || thread.context_id != context_id
+            || thread.session_id != session_id
+            || !annotation_receipt_owner_matches(thread, current)
+        {
+            return HashMap::new();
+        }
+        let mut sources = events
+            .iter()
+            .filter(|event| {
+                event.topic == "chat/assistant_call"
+                    && event.event_type == crate::event::TYPE_AGENT_CALL
+                    && is_observation(event)
+                    && !state.retired.contains(&event.id)
+                    && !excluded.contains(&event.id)
+                    && event_session(event) == Some(thread.session_id.as_str())
+                    && event
+                        .payload
+                        .get("context_id")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(thread.context_id.as_str())
+                    && event
+                        .payload
+                        .get("root_turn_id")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(thread.root_turn_id.as_str())
+                    && event
+                        .payload
+                        .get("thread_id")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(thread.id.as_str())
+                    && event
+                        .payload
+                        .get("thread_generation")
+                        .is_none_or(|generation| generation.as_u64() == Some(thread.generation))
+                    && frontier.is_none_or(|(activation, root)| {
+                        event_visible_at_causal_frontier(event, activation, root)
+                    })
+            })
+            .collect::<Vec<_>>();
+        sources.sort_by(|a, b| b.sequence.cmp(&a.sequence).then_with(|| a.id.cmp(&b.id)));
+        const MAX_RECEIPT_SOURCES: usize = 32;
+        let source_ids = sources
+            .iter()
+            .take(MAX_RECEIPT_SOURCES)
+            .filter_map(|event| {
+                event
+                    .payload
+                    .get("activation_id")
+                    .and_then(serde_json::Value::as_str)
+            })
+            .filter(|id| *id != current.id)
+            .map(ToOwned::to_owned)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let mut source_activations = HashMap::from([(current.id.clone(), current.clone())]);
+        if !source_ids.is_empty() {
+            if let Some(store) = &self.session_store {
+                match store.list_thread_activations_by_ids(context_id, &source_ids).await {
+                    Ok(rows) => source_activations.extend(rows.into_iter().map(|row| (row.id.clone(), row))),
+                    Err(_) => tracing::warn!(event_code="context.annotation_receipts.owner_unverified", source_count=source_ids.len(), "Annotation receipt source owners could not be verified; metadata remains unknown"),
+                }
+            }
+        }
+        let scope = ExecutionScope {
+            execution_id: thread.id.clone(),
+            generation: thread.generation,
+        };
+        let mut receipts = HashMap::new();
+        for (index, event) in sources.into_iter().enumerate() {
+            if index >= MAX_RECEIPT_SOURCES {
+                receipts.insert(
+                    event.id.clone(),
+                    AnnotationReceipt::unknown(thread.response_annotations, event, true),
+                );
+                continue;
+            }
+            let activation_id = event
+                .payload
+                .get("activation_id")
+                .and_then(serde_json::Value::as_str);
+            let source = activation_id.and_then(|id| source_activations.get(id));
+            let Some(source) = source else {
+                receipts.insert(
+                    event.id.clone(),
+                    AnnotationReceipt::unknown(thread.response_annotations, event, false),
+                );
+                continue;
+            };
+            if !annotation_receipt_owner_matches(thread, source) {
+                // A visible foreign source never becomes this Execution's metadata.
+                continue;
+            }
+            if !annotation_receipt_source_matches(event, thread, source) {
+                receipts.insert(
+                    event.id.clone(),
+                    AnnotationReceipt::unknown(thread.response_annotations, event, false),
+                );
+                continue;
+            }
+            let model_attempt = event
+                .payload
+                .get("model_attempt_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap();
+            if let Some(receipt) = receipt_from_authorized_event(
+                event,
+                &scope,
+                thread.response_annotations,
+                &source.id,
+                model_attempt,
+            ) {
+                receipts.insert(event.id.clone(), receipt);
+            }
+        }
+        receipts
+    }
+
+    /// Provider tool receipts and Context observations share the same physical
+    /// disclosure bound. Full Events remain recallable; only an explicit,
+    /// already-bounded recall page is exempt. A typed tool result is not an
+    /// excuse to put its complete body back into the Provider envelope.
+    pub(crate) fn tool_result_preview(&self, event: &Event, text: &str) -> (String, bool) {
+        if is_full_recall_chunk(event, text) {
+            (text.to_owned(), false)
+        } else {
+            preview_text(text, self.config.observation_preview_chars)
+        }
+    }
+
+    pub(in crate::orchestrator::context) fn to_observation(
+        &self,
+        event: &Event,
+        state: &MindState,
+        metadata: ObservationMetadata,
+    ) -> ContextObservation {
+        let text = event_text(event);
+        let total_chars = text.chars().count();
+        let full_recall_chunk = is_full_recall_chunk(event, &text);
+        let recalled = full_recall_chunk
+            .then(|| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .flatten();
+        let standard_chat = self
+            .typed_chat
+            .then(|| crate::session_io::standard_chat_event(event))
+            .flatten();
+        let standard_binding = standard_chat.as_ref().and_then(|message| {
+            crate::session_io::Registry::default()
+                .resolve(&message.format, message.content.encoding(), "registered")
+                .ok()
+        });
+        let (preview, truncated) = if event.event_type != TYPE_TOOL_OUTPUT
+            && crate::session_io::event_message(event).is_some()
+        {
+            // Typed input/delivery content has its own structural projection
+            // and paging contract; never turn its value into sliced JSON.
+            (text.clone(), false)
+        } else {
+            self.tool_result_preview(event, &text)
+        };
+        let visible_chars = preview.chars().count();
+        let representation = if full_recall_chunk {
+            "recalled-chunk"
+        } else if truncated {
+            "preview"
+        } else {
+            "full"
+        };
+        ContextObservation {
+            response_annotation_receipt: None,
+            io_resources: if self.typed_chat {
+                crate::session_io::resources::context_resources(event)
+            } else {
+                Vec::new()
+            },
+            io_page: recalled
+                .as_ref()
+                .and_then(|value| value.get("typed_page"))
+                .cloned()
+                .and_then(|value| serde_json::from_value(value).ok()),
+            io_limits: event
+                .payload
+                .get("io_limits")
+                .cloned()
+                .and_then(|value| serde_json::from_value(value).ok()),
+            io_message: event
+                .payload
+                .get("io_message")
+                .or_else(|| {
+                    recalled
+                        .as_ref()
+                        .and_then(|value| value.get("typed_message"))
+                        .filter(|value| !value.is_null())
+                })
+                .cloned()
+                .and_then(|value| serde_json::from_value(value).ok())
+                .or(standard_chat),
+            io_format_binding: event
+                .payload
+                .get("io_format_binding")
+                .or_else(|| {
+                    recalled
+                        .as_ref()
+                        .and_then(|value| value.get("format_binding"))
+                        .filter(|value| !value.is_null())
+                })
+                .cloned()
+                .and_then(|value| serde_json::from_value(value).ok())
+                .or(standard_binding),
+            session_io: event
+                .payload
+                .get("session_io")
+                .cloned()
+                .and_then(|value| serde_json::from_value(value).ok()),
+            id: event.id.clone(),
+            reference: self.event_reference(event),
+            session_id: if event.event_type == TYPE_SESSION_SIGNAL {
+                event_session(event).map(ToOwned::to_owned)
+            } else {
+                event
+                    .payload
+                    .get("source_session_id")
+                    .and_then(|value| value.as_str())
+                    .or_else(|| event_session(event))
+                    .map(ToOwned::to_owned)
+            },
+            principal_id: event_principal(event).map(ToOwned::to_owned),
+            dispatch_mode: crate::event::is_input_event(event)
+                .then(|| event.payload.get("dispatch_mode").cloned())
+                .flatten()
+                .and_then(|value| serde_json::from_value(value).ok()),
+            input_destination: crate::event::is_input_event(event)
+                .then(|| crate::steering::destination(event).ok().flatten())
+                .flatten(),
+            response_disposition: crate::event::terminal_delivery_state(event)
+                .or_else(|| {
+                    (event.topic == "chat/progress")
+                        .then(|| event.payload.get("disposition").and_then(|v| v.as_str()))
+                        .flatten()
+                })
+                .map(ToOwned::to_owned),
+            sequence: metadata.sequence,
+            turn: metadata.turn,
+            attempt: metadata.attempt,
+            caused_by: metadata.caused_by,
+            kind: event.event_type.clone(),
+            topic: event.topic.clone(),
+            actor: event.actor.clone(),
+            timestamp: event.timestamp.to_rfc3339(),
+            preview,
+            truncated,
+            representation: representation.to_string(),
+            visible_chars,
+            total_chars,
+            retrievable: true,
+            protected: state.protected.contains(&event.id),
+            tool_name: event
+                .payload
+                .get("tool_name")
+                .and_then(|value| value.as_str())
+                .map(ToOwned::to_owned),
+            tool_status: event
+                .payload
+                .get("tool_status")
+                .and_then(|value| value.as_str())
+                .map(ToOwned::to_owned),
+            output_empty: event
+                .payload
+                .get("output_empty")
+                .and_then(|value| value.as_bool()),
+            resource: metadata.resource,
+            freshness: metadata.freshness,
+            usage: metadata.usage,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ContextRecallService for ContextEngine {
+    async fn search_recall(
+        &self,
+        request: RecallSearchRequest,
+    ) -> Result<RecallSearchPage, DynError> {
+        let query = request.query.trim().to_string();
+        if query.is_empty() && request.start_time.is_none() && request.end_time.is_none() {
+            return Err("Recall search requires a query or time range".into());
+        }
+        if request
+            .start_time
+            .zip(request.end_time)
+            .is_some_and(|(start, end)| start >= end)
+        {
+            return Err("Recall start_time must be earlier than end_time".into());
+        }
+        let normalized_query = crate::memory::normalize_recall_text(&query);
+        let expected_visibility_fingerprint =
+            recall_context_visibility_fingerprint(&request.context_id);
+        let (
+            excluded_event_ids,
+            excluded_frame_ids,
+            visibility_fingerprint,
+            mut through_sequence,
+            mut through_mind_version,
+            mut event_visibility_snapshot,
+        ) = request
+            .view_manifest
+            .as_ref()
+            .map(|manifest| {
+                manifest.validate_for_context(&request.context_id)?;
+                Ok::<_, DynError>((
+                    manifest.resident_event_ids.clone(),
+                    manifest.resident_frame_ids.clone(),
+                    manifest.visibility_fingerprint.clone(),
+                    Some(manifest.event_sequence_upper_bound),
+                    Some(manifest.mind_version),
+                    manifest.event_visibility_snapshot.clone(),
+                ))
+            })
+            .transpose()?
+            .unwrap_or_else(|| {
+                (
+                    Vec::new(),
+                    Vec::new(),
+                    expected_visibility_fingerprint.clone(),
+                    None,
+                    None,
+                    None,
+                )
+            });
+        let excluded_event_id_set = excluded_event_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        let mut before_sequence = None;
+        if let Some(cursor) = request.cursor.as_deref() {
+            let cursor = self.decode_recall_search_cursor(cursor)?;
+            if cursor.context_id != request.context_id
+                || cursor.normalized_query != normalized_query
+                || cursor.start_time != request.start_time
+                || cursor.end_time != request.end_time
+                || cursor.visibility_fingerprint != visibility_fingerprint
+            {
+                return Err(
+                    "Recall search cursor does not match the current query parameters".into(),
+                );
+            }
+            if let Some(manifest_sequence) = through_sequence {
+                let cursor_sequence = cursor.through_sequence.ok_or(
+                    "Recall search cursor predates physical View fencing; restart the search",
+                )?;
+                if cursor_sequence > manifest_sequence {
+                    return Err(
+                        "Recall search cursor belongs to a later Context View; restart the search"
+                            .into(),
+                    );
+                }
+            }
+            if let Some(manifest_version) = through_mind_version {
+                let cursor_version = cursor
+                    .through_mind_version
+                    .ok_or("Recall search cursor predates Mind View fencing; restart the search")?;
+                if cursor_version > manifest_version {
+                    return Err(
+                        "Recall search cursor belongs to a later Mind View; restart the search"
+                            .into(),
+                    );
+                }
+            }
+            if event_visibility_snapshot.is_some() && cursor.event_visibility_snapshot.is_none() {
+                return Err(
+                    "Recall search cursor predates transactional View fencing; restart the search"
+                        .into(),
+                );
+            }
+            through_sequence = cursor.through_sequence;
+            through_mind_version = cursor.through_mind_version;
+            event_visibility_snapshot = cursor.event_visibility_snapshot;
+            before_sequence = Some(cursor.before_sequence);
+        }
+        let limit = request.limit.clamp(1, 100);
+        let chronological = request.start_time.is_some()
+            || request.end_time.is_some()
+            || request.cursor.is_some()
+            || normalized_query.is_empty();
+        let matches = if normalized_query.is_empty() {
+            let events = self
+                .store
+                .query(QueryFilter {
+                    context_id: Some(request.context_id.clone()),
+                    start_time: request.start_time,
+                    end_time: request.end_time,
+                    before_sequence,
+                    through_sequence,
+                    event_visibility_snapshot: event_visibility_snapshot.clone(),
+                    excluded_event_ids: excluded_event_ids.clone(),
+                    topics: vec![
+                        "chat/user_message".to_string(),
+                        "chat/reply".to_string(),
+                        "chat/tool_output".to_string(),
+                        "chat/file_change".to_string(),
+                        "chat/outbound_message".to_string(),
+                        "chat/session_signal".to_string(),
+                        "chat/context_tx_committed".to_string(),
+                        "runtime/thread_result".to_string(),
+                        "runtime/delegation_result".to_string(),
+                    ],
+                    latest_k: Some(limit),
+                    ..Default::default()
+                })
+                .await?;
+            events
+                .into_iter()
+                .rev()
+                .filter(|event| !excluded_event_id_set.contains(event.id.as_str()))
+                .take(limit)
+                .map(|event| {
+                    let preview = event_text(&event).chars().take(500).collect();
+                    RecallSearchHit {
+                        document_kind: RecallDocumentKind::Event,
+                        document_id: event.id,
+                        revision: 0,
+                        retired: false,
+                        score: 1.0,
+                        preview,
+                        updated_sequence: event.sequence.unwrap_or_default(),
+                        occurred_at: Some(event.timestamp),
+                    }
+                })
+                .collect()
+        } else if let Some(store) = &self.recall_projection_store {
+            store
+                .query_recall_documents(RecallDocumentSearchRequest {
+                    context_id: request.context_id.clone(),
+                    normalized_query: Some(normalized_query.clone()),
+                    start_time: request.start_time,
+                    end_time: request.end_time,
+                    before_sequence,
+                    through_sequence,
+                    through_mind_version,
+                    event_visibility_snapshot: event_visibility_snapshot.clone(),
+                    excluded_event_ids: excluded_event_ids.clone(),
+                    excluded_frame_ids: excluded_frame_ids.clone(),
+                    limit,
+                })
+                .await?
+        } else {
+            let candidates = self
+                .store
+                .query(QueryFilter {
+                    context_id: Some(request.context_id.clone()),
+                    start_time: request.start_time,
+                    end_time: request.end_time,
+                    before_sequence,
+                    through_sequence,
+                    event_visibility_snapshot: event_visibility_snapshot.clone(),
+                    excluded_event_ids: excluded_event_ids.clone(),
+                    excluded_topics: vec!["chat/context_inspect".to_string()],
+                    latest_k: Some(limit.saturating_mul(8).clamp(limit, 8_192)),
+                    ..Default::default()
+                })
+                .await?;
+            let mut matches = candidates
+                .into_iter()
+                .rev()
+                .filter(|event| {
+                    !excluded_event_id_set.contains(event.id.as_str())
+                        && crate::memory::event_has_recall_value(event)
+                        && (normalized_query.is_empty()
+                            || crate::memory::normalize_recall_text(&event_text(event))
+                                .contains(&normalized_query))
+                })
+                .take(limit)
+                .map(|event| {
+                    let preview = event_text(&event).chars().take(500).collect();
+                    RecallSearchHit {
+                        document_kind: RecallDocumentKind::Event,
+                        document_id: event.id,
+                        revision: 0,
+                        retired: false,
+                        score: 1.0,
+                        preview,
+                        updated_sequence: event.sequence.unwrap_or_default(),
+                        occurred_at: Some(event.timestamp),
+                    }
+                })
+                .collect::<Vec<_>>();
+            matches.sort_by_key(|hit| std::cmp::Reverse(hit.updated_sequence));
+            matches
+        };
+        let next_cursor = if chronological && matches.len() == limit {
+            matches
+                .last()
+                .map(|hit| hit.updated_sequence)
+                .filter(|sequence| *sequence > 0)
+                .map(|before_sequence| {
+                    self.encode_recall_search_cursor(&RecallSearchCursor {
+                        context_id: request.context_id.clone(),
+                        normalized_query: normalized_query.clone(),
+                        start_time: request.start_time,
+                        end_time: request.end_time,
+                        visibility_fingerprint: visibility_fingerprint.clone(),
+                        through_sequence,
+                        through_mind_version,
+                        event_visibility_snapshot,
+                        before_sequence,
+                    })
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let event_ids = matches
+            .iter()
+            .filter(|hit| hit.document_kind == RecallDocumentKind::Event)
+            .map(|hit| hit.document_id.clone())
+            .collect::<Vec<_>>();
+        let event_references = if event_ids.is_empty() {
+            BTreeMap::new()
+        } else {
+            self.store
+                .query(QueryFilter {
+                    context_id: Some(request.context_id.clone()),
+                    event_ids: event_ids.clone(),
+                    top_k: Some(event_ids.len()),
+                    ..Default::default()
+                })
+                .await?
+                .into_iter()
+                .map(|event| {
+                    let reference = self.event_reference(&event);
+                    (event.id, reference)
+                })
+                .collect()
+        };
+        Ok(RecallSearchPage {
+            context_id: request.context_id,
+            query,
+            start_time: request.start_time,
+            end_time: request.end_time,
+            matches,
+            event_references,
+            next_cursor,
+        })
+    }
+
+    async fn recall_frame(&self, request: FrameRecallRequest) -> Result<FrameRecallPage, DynError> {
+        self.recall_frame_graph(request).await
+    }
+
+    async fn inspect_recall_index(&self, context_id: &str) -> Result<RecallIndexAudit, DynError> {
+        ContextEngine::inspect_recall_index(self, context_id).await
+    }
+
+    async fn rebuild_recall_index(&self, context_id: &str) -> Result<RecallIndexAudit, DynError> {
+        ContextEngine::rebuild_recall_index(self, context_id).await
+    }
+}

@@ -1,0 +1,1939 @@
+use super::*;
+
+impl ContextEngine {
+    pub async fn build_view(&self, session_id: &str) -> Result<ContextView, DynError> {
+        let context_id = self.context_id_for_session(session_id).await?;
+        self.build_context_encoding(&context_id, session_id, &HashSet::new())
+            .await
+    }
+
+    /// Compile the current Context while omitting observations that are being
+    /// delivered through the standard turn-local `role=tool` channel.
+    ///
+    /// The observations remain persisted as Events and active in Mind
+    /// lifecycle state. A later independent Context snapshot will include them
+    /// unless the Agent explicitly retires them.
+    pub async fn build_view_excluding(
+        &self,
+        session_id: &str,
+        excluded_observation_ids: &HashSet<String>,
+    ) -> Result<ContextView, DynError> {
+        let context_id = self.context_id_for_session(session_id).await?;
+        self.build_context_encoding(&context_id, session_id, excluded_observation_ids)
+            .await
+    }
+
+    pub async fn build_context_encoding(
+        &self,
+        context_id: &str,
+        active_session_id: &str,
+        excluded_observation_ids: &HashSet<String>,
+    ) -> Result<ContextView, DynError> {
+        self.build_context_encoding_for_session(
+            context_id,
+            active_session_id,
+            excluded_observation_ids,
+            ContextEncodingBuildOptions {
+                activation_record: None,
+                evaluation_model_alias: None,
+                objective_evaluation_binding: None,
+                include_encoding: true,
+                input_context: None,
+            },
+        )
+        .await
+    }
+
+    /// Build the structured Context projection used by operator surfaces
+    /// without rendering a second, potentially multi-megabyte S-expression.
+    /// The model-facing encoding remains available through
+    /// [`Self::build_context_encoding`] and is loaded explicitly by diagnostic
+    /// clients when needed.
+    pub async fn build_context_projection(
+        &self,
+        context_id: &str,
+        active_session_id: &str,
+        excluded_observation_ids: &HashSet<String>,
+    ) -> Result<ContextView, DynError> {
+        self.build_context_encoding_for_session(
+            context_id,
+            active_session_id,
+            excluded_observation_ids,
+            ContextEncodingBuildOptions {
+                activation_record: None,
+                evaluation_model_alias: None,
+                objective_evaluation_binding: None,
+                include_encoding: false,
+                input_context: None,
+            },
+        )
+        .await
+    }
+
+    pub async fn build_context_encoding_for_activation(
+        &self,
+        context_id: &str,
+        activation: &ThreadActivationRecord,
+        excluded_observation_ids: &HashSet<String>,
+    ) -> Result<ContextView, DynError> {
+        self.build_context_encoding_for_activation_with_model(
+            context_id,
+            activation,
+            excluded_observation_ids,
+            activation.model_alias.as_deref(),
+        )
+        .await
+    }
+
+    pub async fn build_context_encoding_for_activation_with_model(
+        &self,
+        context_id: &str,
+        activation: &ThreadActivationRecord,
+        excluded_observation_ids: &HashSet<String>,
+        model_alias: Option<&str>,
+    ) -> Result<ContextView, DynError> {
+        self.build_context_encoding_for_session(
+            context_id,
+            &activation.session_id,
+            excluded_observation_ids,
+            ContextEncodingBuildOptions {
+                activation_record: Some(activation),
+                evaluation_model_alias: model_alias,
+                objective_evaluation_binding: None,
+                include_encoding: true,
+                input_context: None,
+            },
+        )
+        .await
+    }
+
+    /// Build the model projection for an Activation whose Objective binding
+    /// was claimed from a routed Event rather than embedded in that immutable
+    /// Event. The durable Objective lease is authoritative; callers must pass
+    /// the exact binding held by the process-local evaluation registry.
+    pub async fn build_context_encoding_for_objective_activation_with_model(
+        &self,
+        context_id: &str,
+        activation: &ThreadActivationRecord,
+        excluded_observation_ids: &HashSet<String>,
+        model_alias: Option<&str>,
+        objective_id: &str,
+        objective_evaluation_id: &str,
+    ) -> Result<ContextView, DynError> {
+        self.build_context_encoding_for_session(
+            context_id,
+            &activation.session_id,
+            excluded_observation_ids,
+            ContextEncodingBuildOptions {
+                activation_record: Some(activation),
+                evaluation_model_alias: model_alias,
+                objective_evaluation_binding: Some((objective_id, objective_evaluation_id)),
+                include_encoding: true,
+                input_context: None,
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn build_context_encoding_for_selected_input(
+        &self,
+        context_id: &str,
+        activation: &ThreadActivationRecord,
+        excluded_observation_ids: &HashSet<String>,
+        model_alias: Option<&str>,
+        scope: &SelectedInputContext,
+    ) -> Result<ContextView, DynError> {
+        self.build_context_encoding_for_session(
+            context_id,
+            &activation.session_id,
+            excluded_observation_ids,
+            ContextEncodingBuildOptions {
+                activation_record: Some(activation),
+                evaluation_model_alias: model_alias,
+                objective_evaluation_binding: None,
+                include_encoding: true,
+                input_context: Some(scope),
+            },
+        )
+        .await
+    }
+
+    pub(in crate::orchestrator::context) async fn build_context_encoding_for_session(
+        &self,
+        context_id: &str,
+        active_session_id: &str,
+        excluded_observation_ids: &HashSet<String>,
+        options: ContextEncodingBuildOptions<'_>,
+    ) -> Result<ContextView, DynError> {
+        let activation_record = options.activation_record;
+        if let Some(activation) = activation_record {
+            self.observability.record_turn_stage_since_boundary(
+                &activation.root_turn_id,
+                Some(context_id),
+                Some(active_session_id),
+                "scheduler.activation_running",
+                "scheduler.await_context_build",
+                "ok",
+                Some("from=scheduler.activation_running,to=context.build"),
+            );
+        }
+        let started = Instant::now();
+        // Context construction intentionally carries several independently
+        // versioned snapshots. Keep that large future behind this API boundary
+        // so Runtime scheduling futures do not embed its full state machine on
+        // every call path.
+        let result = Box::pin(self.build_context_encoding_for_session_inner(
+            context_id,
+            active_session_id,
+            excluded_observation_ids,
+            options,
+        ))
+        .await;
+        let outcome = if result.is_ok() { "ok" } else { "error" };
+        let duration = started.elapsed();
+        self.observability
+            .record_operation("context", "build", duration, outcome);
+        if let Some(activation) = activation_record {
+            self.observability.record_turn_stage(
+                &activation.root_turn_id,
+                Some(context_id),
+                Some(active_session_id),
+                "context.build",
+                duration,
+                outcome,
+                result.as_ref().err().map(|_| "context_build_failed"),
+            );
+            if result.is_ok() {
+                self.observability
+                    .mark_turn_boundary(&activation.root_turn_id, "context.build.completed");
+            }
+        }
+        result
+    }
+
+    pub(in crate::orchestrator::context) async fn build_context_encoding_for_session_inner(
+        &self,
+        context_id: &str,
+        active_session_id: &str,
+        excluded_observation_ids: &HashSet<String>,
+        options: ContextEncodingBuildOptions<'_>,
+    ) -> Result<ContextView, DynError> {
+        let ContextEncodingBuildOptions {
+            activation_record,
+            evaluation_model_alias,
+            objective_evaluation_binding,
+            include_encoding,
+            input_context,
+        } = options;
+        let include_working_set = input_context.is_none();
+        let mut phase_started = Instant::now();
+        let evaluation_started_at = Utc::now();
+        let active_window_seconds =
+            i64::try_from(self.config.session_working_set.active_window.as_secs())
+                .unwrap_or(i64::MAX);
+        let mut resident_mind_state = self.resident_context_state(context_id);
+        // Coalesce only the first full-state load for a Context. Without this
+        // short critical section, a burst arriving immediately after process
+        // startup can make every Activation observe an empty resident cache
+        // and independently fetch/rebuild the complete ContextDB AST. Once
+        // one reader publishes the validated state, followers still take
+        // their own session-specific directory snapshots, but those snapshots
+        // carry a revision fence and omit the large Mind payload.
+        //
+        // Reuse the Context mutation mutex so a local writer cannot race this
+        // initial publication. The guard is deliberately released before
+        // retirement finalization and the rest of Context construction; normal
+        // parallel model evaluation remains concurrent.
+        let cold_state_guard = if include_working_set && resident_mind_state.is_none() {
+            Some(self.lock_context(context_id).await)
+        } else {
+            None
+        };
+        if cold_state_guard.is_some() {
+            resident_mind_state = self.resident_context_state(context_id);
+        }
+        let directory_request = ContextRuntimeDirectoryRequest {
+            context_id: context_id.to_string(),
+            active_session_id: active_session_id.to_string(),
+            active_after: evaluation_started_at - chrono::Duration::seconds(active_window_seconds),
+            max_full_sessions: self.config.session_working_set.max_sessions,
+            // Running work outside the conversational window remains visible
+            // as compact control metadata, but that exception must itself be
+            // bounded rather than reintroducing an unbounded Session registry.
+            max_metadata_sessions: self.config.session_working_set.max_sessions,
+            known_context_state_revision: resident_mind_state.as_ref().map(|state| state.version),
+            // Principal/tenant visibility is an explicit Store predicate. The
+            // current product policy shares all Sessions mounted to the
+            // Context; a future caller can supply Runtime-verified Principals
+            // without changing the query contract or filtering in memory.
+            session_filter: ContextRuntimeSessionFilter::default(),
+        }
+        .normalized();
+        let model_alias = evaluation_model_alias
+            .or_else(|| activation_record.and_then(|activation| activation.model_alias.as_deref()));
+        let mut directory_snapshot = match (&self.runtime_snapshot_store, include_working_set) {
+            (Some(store), true) => {
+                let command_started = Instant::now();
+                let result = store
+                    .read_context_runtime_directory_snapshot(&directory_request)
+                    .await;
+                self.observability.record_storage_command(
+                    store.storage_backend_name(),
+                    "read_runtime_directory_snapshot",
+                    command_started.elapsed(),
+                    if result.is_ok() { "ok" } else { "error" },
+                );
+                Some(result?.ok_or_else(|| format!("Context '{context_id}' does not exist"))?)
+            }
+            _ => None,
+        };
+        let mut directory_mind_state = match &directory_snapshot {
+            Some(snapshot) => self.resolve_directory_context_state(
+                context_id,
+                snapshot,
+                resident_mind_state.as_ref(),
+            )?,
+            None if !include_working_set => resident_mind_state.take(),
+            None => None,
+        };
+        if include_working_set {
+            resident_mind_state = directory_mind_state.clone();
+        }
+        drop(cold_state_guard);
+        let initial_retirement_state = directory_snapshot
+            .as_ref()
+            .zip(directory_mind_state.as_ref())
+            .map(|(snapshot, state)| (snapshot.cognitive_clock.clone(), state.clone()));
+        let finalized_retirements = self
+            .finalize_due_frame_retirements(context_id, active_session_id, initial_retirement_state)
+            .await?;
+        if finalized_retirements && include_working_set {
+            if let Some(store) = &self.runtime_snapshot_store {
+                let command_started = Instant::now();
+                let result = store
+                    .read_context_runtime_directory_snapshot(&directory_request)
+                    .await;
+                self.observability.record_storage_command(
+                    store.storage_backend_name(),
+                    "read_runtime_directory_snapshot",
+                    command_started.elapsed(),
+                    if result.is_ok() { "ok" } else { "error" },
+                );
+                directory_snapshot =
+                    Some(result?.ok_or_else(|| format!("Context '{context_id}' does not exist"))?);
+                // A retirement commit may have advanced the local cache. The
+                // request still carries the older revision, so a changed Store
+                // head returns its full payload; an unchanged head can safely
+                // reuse either resident copy.
+                resident_mind_state = self
+                    .resident_context_state(context_id)
+                    .or(resident_mind_state);
+                directory_mind_state = directory_snapshot
+                    .as_ref()
+                    .map(|snapshot| {
+                        self.resolve_directory_context_state(
+                            context_id,
+                            snapshot,
+                            resident_mind_state.as_ref(),
+                        )
+                    })
+                    .transpose()?
+                    .flatten();
+            }
+        }
+        let (budget_config, token_budget_policy) = if let Some(snapshot) = &directory_snapshot {
+            let budget = self.resolve_context_token_budget(
+                context_id,
+                model_alias,
+                snapshot.context.requested_hard_token_limit,
+                snapshot.context.token_budget_revision,
+            );
+            let mut config = self.config.clone();
+            config.context_hard_token_limit = budget.effective_hard_token_limit;
+            config.context_soft_token_limit = budget.soft_token_limit;
+            config.context_maintenance_reserve_tokens = budget.maintenance_reserve_tokens;
+            (config, budget)
+        } else {
+            self.effective_budget_config(context_id, model_alias)
+                .await?
+        };
+        let cognitive_clock = match (&directory_snapshot, &self.cognitive_clock_store) {
+            (Some(snapshot), _) => snapshot.cognitive_clock.clone(),
+            (None, Some(store)) => store.get_context_cognitive_clock(context_id).await?,
+            (None, None) => ContextCognitiveClock {
+                context_id: context_id.to_string(),
+                tick: 0,
+                last_signal_batch_id: None,
+                revision: 0,
+            },
+        };
+        let legacy_events = if self.session_store.is_none() && input_context.is_none() {
+            Some(self.context_events(context_id).await?)
+        } else {
+            None
+        };
+        let registry_sessions = match (&directory_snapshot, &self.session_store) {
+            (Some(snapshot), _) => snapshot.sessions.clone(),
+            (None, Some(store)) if !include_working_set => {
+                let current = store
+                    .get_session(active_session_id)
+                    .await?
+                    .filter(|session| session.context_id == context_id)
+                    .ok_or("Selected input Session is missing from its Context")?;
+                vec![current]
+            }
+            (None, Some(store)) => store.list_context_sessions(context_id, true).await?,
+            (None, None) => {
+                self.context_sessions(context_id, legacy_events.as_deref().unwrap_or_default())
+                    .await?
+            }
+        };
+        let objectives = match (&directory_snapshot, &self.objective_store) {
+            (Some(snapshot), _) => snapshot.objectives.clone(),
+            _ if !include_working_set => Vec::new(),
+            (None, Some(store)) => store.list_context_objectives(context_id, false).await?,
+            (None, None) => Vec::new(),
+        };
+        let work_assignments = match (&directory_snapshot, &self.work_assignment_store) {
+            (Some(snapshot), _) => snapshot.work_assignments.clone(),
+            _ if !include_working_set => Vec::new(),
+            (None, Some(store)) => {
+                store
+                    .list_context_work_assignments(context_id, None, false, 32)
+                    .await?
+            }
+            (None, None) => Vec::new(),
+        };
+        let capability_bindings = match (&directory_snapshot, &self.capability_binding_store) {
+            (Some(snapshot), _) => snapshot.capability_bindings.clone(),
+            _ if !include_working_set => Vec::new(),
+            (None, Some(store)) => store.list_context_capability_bindings(context_id).await?,
+            (None, None) => Vec::new(),
+        };
+        let active_activations = match (&directory_snapshot, &self.session_store) {
+            (Some(snapshot), _) => snapshot.active_activations.clone(),
+            _ if !include_working_set => activation_record.cloned().into_iter().collect(),
+            (None, Some(store)) => {
+                store
+                    .list_context_thread_activations(context_id, false)
+                    .await?
+            }
+            (None, None) => Vec::new(),
+        };
+        self.record_context_build_phase(
+            activation_record,
+            context_id,
+            active_session_id,
+            "context.directory_load",
+            "directory_load",
+            phase_started.elapsed(),
+        );
+        phase_started = Instant::now();
+        let current_session_ids = [active_session_id.to_string()];
+        let (mut sessions, mut session_working_set) = select_session_working_set(
+            &registry_sessions,
+            &current_session_ids,
+            evaluation_started_at,
+            &self.config.session_working_set,
+            &objectives,
+            &active_activations,
+        );
+        if let Some(snapshot) = &directory_snapshot {
+            session_working_set.excluded.archived = snapshot.session_exclusions.archived;
+            session_working_set.excluded.retired = snapshot.session_exclusions.retired;
+            session_working_set.excluded.isolated = snapshot.session_exclusions.isolated;
+            session_working_set.excluded.outside_window =
+                snapshot.session_exclusions.outside_window;
+            session_working_set.excluded.over_count = snapshot
+                .session_exclusions
+                .over_count
+                .saturating_add(snapshot.session_exclusions.metadata_over_count);
+        }
+        let principal_bindings = match (&directory_snapshot, &self.session_store) {
+            (Some(snapshot), _) => snapshot.principal_bindings.clone(),
+            _ if !include_working_set => Vec::new(),
+            (None, Some(store)) => store.list_context_principal_bindings(context_id).await?,
+            (None, None) => Vec::new(),
+        };
+        let mut principals_by_session = HashMap::<String, Vec<String>>::new();
+        for binding in principal_bindings {
+            principals_by_session
+                .entry(binding.session_id)
+                .or_default()
+                .push(binding.principal_id);
+        }
+        for principal_ids in principals_by_session.values_mut() {
+            principal_ids.sort();
+            principal_ids.dedup();
+        }
+        for projected in &mut sessions {
+            projected.principal_ids = principals_by_session
+                .get(&projected.session.id)
+                .cloned()
+                .unwrap_or_default();
+        }
+        let full_session_ids = sessions
+            .iter()
+            .filter(|entry| entry.projection == SessionProjection::Full)
+            .map(|entry| entry.session.id.clone())
+            .collect::<Vec<_>>();
+        self.record_context_build_phase(
+            activation_record,
+            context_id,
+            active_session_id,
+            "context.session_working_set",
+            "session_working_set",
+            phase_started.elapsed(),
+        );
+        phase_started = Instant::now();
+        let (mut state, mut events, event_sequence_upper_bound, event_visibility_snapshot) =
+            match legacy_events {
+                Some(events) => {
+                    let state = self.load_current_mind(context_id, Some(&events)).await?;
+                    let event_sequence_upper_bound = events
+                        .iter()
+                        .filter_map(|event| event.sequence)
+                        .max()
+                        .unwrap_or(0);
+                    (state, events, event_sequence_upper_bound, None)
+                }
+                None => {
+                    if let (Some(projection_store), Some(_)) =
+                        (&self.session_projection_store, &self.context_store)
+                    {
+                        let (history_sessions, include_context_wide) = if input_context.is_some() {
+                            (&[][..], false)
+                        } else {
+                            (full_session_ids.as_slice(), true)
+                        };
+                        let mut snapshot = projection_store
+                            .read_context_encoding_state_snapshot(
+                                context_id,
+                                history_sessions,
+                                include_context_wide,
+                                directory_mind_state.as_ref().map(|state| state.version),
+                            )
+                            .await?;
+                        if snapshot.context_state.is_none() && snapshot.context_state_head.is_none()
+                        {
+                            // Lazily migrate legacy persisted Events, then take a fresh
+                            // atomic snapshot. The steady-state path performs only
+                            // the single snapshot read above.
+                            directory_mind_state =
+                                Some(self.load_current_mind(context_id, None).await?);
+                            snapshot = projection_store
+                                .read_context_encoding_state_snapshot(
+                                    context_id,
+                                    history_sessions,
+                                    include_context_wide,
+                                    directory_mind_state.as_ref().map(|state| state.version),
+                                )
+                                .await?;
+                        }
+                        let event_sequence_upper_bound = snapshot.event_sequence_upper_bound;
+                        let event_visibility_snapshot = snapshot.event_visibility_snapshot.clone();
+                        let state = match snapshot.context_state {
+                            Some(record) => {
+                                let state =
+                                    Self::validate_context_state_record(context_id, record)?;
+                                self.cache_context_state(context_id, state.clone());
+                                state
+                            }
+                            None => {
+                                let head = snapshot.context_state_head.ok_or_else(|| {
+                                    format!(
+                                        "consistent encoding snapshot for Context '{context_id}' is missing a Mind head"
+                                    )
+                                })?;
+                                let resident =
+                                    directory_mind_state.as_ref().ok_or_else(|| {
+                                        format!(
+                                            "Context Encoding omitted Mind payload for Context '{context_id}' without a resident revision"
+                                        )
+                                    })?;
+                                if head.context_id != context_id
+                                    || head.revision != resident.version
+                                {
+                                    return Err(format!(
+                                        "Context Encoding Mind fence mismatch for Context '{context_id}': resident revision {}, snapshot head {}@{}",
+                                        resident.version, head.context_id, head.revision
+                                    )
+                                    .into());
+                                }
+                                resident.clone()
+                            }
+                        };
+                        (
+                            state,
+                            snapshot.events,
+                            event_sequence_upper_bound,
+                            event_visibility_snapshot,
+                        )
+                    } else {
+                        // Lightweight/legacy configurations must provide both
+                        // materialized projections before they can use the atomic
+                        // snapshot path. Otherwise Mind still comes from Event replay
+                        // replay while active observations come from the optional
+                        // Session Projection compatibility path.
+                        let state = self.load_current_mind(context_id, None).await?;
+                        let events = if input_context.is_some() {
+                            Vec::new()
+                        } else {
+                            self.context_encoding_events(context_id, &full_session_ids)
+                                .await?
+                        };
+                        // Lightweight compatibility stores do not expose the
+                        // atomic Projection snapshot contract. Fence Recall at a
+                        // later Context-wide Event read and never below an Event
+                        // which was already included in this View.
+                        let latest = self
+                            .store
+                            .query(QueryFilter {
+                                context_id: Some(context_id.to_string()),
+                                latest_k: Some(1),
+                                ..Default::default()
+                            })
+                            .await?
+                            .into_iter()
+                            .filter_map(|event| event.sequence)
+                            .max()
+                            .unwrap_or(0);
+                        let event_sequence_upper_bound = events
+                            .iter()
+                            .filter_map(|event| event.sequence)
+                            .max()
+                            .unwrap_or(0)
+                            .max(latest);
+                        (state, events, event_sequence_upper_bound, None)
+                    }
+                }
+            };
+        if let Some(scope) = input_context {
+            scope.select_mind(&mut state)?;
+            events.clone_from(&scope.events);
+        }
+        self.record_context_build_phase(
+            activation_record,
+            context_id,
+            active_session_id,
+            "context.projection_load",
+            "projection_load",
+            phase_started.elapsed(),
+        );
+        phase_started = Instant::now();
+        let delivery_snapshot_ids = activation_record
+            .filter(|activation| activation.trigger_kind == "chat/thread_completion_ready")
+            .and_then(|activation| {
+                events
+                    .iter()
+                    .find(|event| event.id == activation.trigger_event_id)
+            })
+            .and_then(|event| event.payload.get("completed_thread_ids"))
+            .and_then(serde_json::Value::as_array)
+            .map(|ids| {
+                let mut ids = ids
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect::<Vec<_>>();
+                ids.sort();
+                ids.dedup();
+                ids
+            })
+            .unwrap_or_default();
+        let references = ContextReferences::from_events(&events);
+        let metadata = observation_metadata(&events, &state);
+        let active_principal_id = match activation_record {
+            Some(activation) => activation
+                .initiating_principal_id
+                .as_deref()
+                .or_else(|| {
+                    events
+                        .iter()
+                        .find(|event| event.id == activation.trigger_event_id)
+                        .and_then(event_principal)
+                })
+                .or_else(|| {
+                    events
+                        .iter()
+                        .find(|event| event.id == activation.root_turn_id)
+                        .and_then(event_principal)
+                })
+                .map(ToOwned::to_owned),
+            None => events
+                .iter()
+                .rev()
+                .find(|event| {
+                    crate::event::is_input_event(event)
+                        && event_session(event) == Some(active_session_id)
+                })
+                .and_then(event_principal)
+                .map(ToOwned::to_owned)
+                .or_else(|| {
+                    principals_by_session
+                        .get(active_session_id)
+                        .filter(|principals| principals.len() == 1)
+                        .and_then(|principals| principals.first().cloned())
+                }),
+        };
+        let (
+            runtime_scheduler_snapshot,
+            mut runtime_causality_snapshot,
+            mut execution_resources_snapshot,
+        ) = if let Some(store) = &self.runtime_snapshot_store {
+            // Keep the three SQLx futures off the Context builder's stack. The
+            // concrete query futures are deliberately large; embedding all of
+            // them in `join!` made this already-large async state machine exceed
+            // the default test-thread stack even though there was no recursion.
+            let scheduler_read = Box::pin(async {
+                // Recent terminal Threads can contain complete results from
+                // unrelated inputs, even when the observation history is empty.
+                if !include_working_set {
+                    return Ok(None);
+                }
+                let command_started = Instant::now();
+                let result = store
+                    .read_context_runtime_scheduler_snapshot(
+                        context_id,
+                        &delivery_snapshot_ids,
+                        20,
+                        32,
+                    )
+                    .await;
+                self.observability.record_storage_command(
+                    store.storage_backend_name(),
+                    "read_runtime_scheduler_snapshot",
+                    command_started.elapsed(),
+                    if result.is_ok() { "ok" } else { "error" },
+                );
+                result.map(Some)
+            });
+            let causality_read = Box::pin(async {
+                let Some(current) = activation_record else {
+                    return Ok(None);
+                };
+                let command_started = Instant::now();
+                let result = store
+                    .read_context_activation_causality_snapshot(
+                        context_id,
+                        &current.id,
+                        &current.root_turn_id,
+                        &current.trigger_event_id,
+                    )
+                    .await;
+                self.observability.record_storage_command(
+                    store.storage_backend_name(),
+                    "read_activation_causality_snapshot",
+                    command_started.elapsed(),
+                    if result.is_ok() { "ok" } else { "error" },
+                );
+                result.map(Some)
+            });
+            let resources_read = Box::pin(async {
+                if !include_working_set {
+                    return Ok(None);
+                }
+                let command_started = Instant::now();
+                let result = store
+                    .read_context_execution_resources_snapshot(
+                        context_id,
+                        active_principal_id.as_deref(),
+                        16,
+                        1_000,
+                    )
+                    .await;
+                self.observability.record_storage_command(
+                    store.storage_backend_name(),
+                    "read_execution_resources_snapshot",
+                    command_started.elapsed(),
+                    if result.is_ok() { "ok" } else { "error" },
+                );
+                result.map(Some)
+            });
+            let (scheduler, causality, resources) =
+                tokio::join!(scheduler_read, causality_read, resources_read);
+            (scheduler?, causality?, resources?)
+        } else {
+            (None, None, None)
+        };
+        let (
+            mut threads,
+            thread_groups,
+            thread_group_members,
+            thread_outcomes,
+            schedules,
+            thread_signals,
+        ) = match runtime_scheduler_snapshot {
+            Some(snapshot) => (
+                snapshot.threads,
+                snapshot.thread_groups,
+                snapshot.thread_group_members,
+                snapshot.thread_outcomes,
+                snapshot.schedules,
+                snapshot.thread_signals,
+            ),
+            None if !include_working_set => Default::default(),
+            None => match &self.session_store {
+                Some(store) => {
+                    let active_threads = store.list_context_threads(context_id, false).await?;
+                    let context_thread_ids = active_threads
+                        .iter()
+                        .map(|thread| thread.id.clone())
+                        .collect::<Vec<_>>();
+                    let scheduled = store
+                        .list_thread_schedules(context_id, &context_thread_ids)
+                        .await?
+                        .into_iter()
+                        .filter(|intent| intent.status == ScheduleStatus::Queued)
+                        .collect::<Vec<_>>();
+                    let mut projected = active_threads;
+                    // Delivery snapshots name their terminal Threads exactly, so
+                    // retrieve those rows by primary key rather than scanning all
+                    // terminal history to rediscover a handful of IDs.
+                    if !delivery_snapshot_ids.is_empty() {
+                        for thread_id in &delivery_snapshot_ids {
+                            if let Some(thread) = store.get_thread(thread_id).await? {
+                                if thread.context_id == context_id
+                                    && matches!(
+                                        thread.delivery_status,
+                                        DeliveryStatus::Pending | DeliveryStatus::Deferred
+                                    )
+                                    && !projected.iter().any(|current| current.id == thread.id)
+                                {
+                                    projected.push(thread);
+                                }
+                            }
+                        }
+                    }
+                    let mut recent_terminal = store
+                        .list_recent_terminal_threads(context_id, 20)
+                        .await?
+                        .into_iter()
+                        .filter(|thread| {
+                            !matches!(
+                                thread.delivery_status,
+                                DeliveryStatus::Pending | DeliveryStatus::Deferred
+                            ) && !projected.iter().any(|current| current.id == thread.id)
+                        })
+                        .collect::<Vec<_>>();
+                    // The Store returns newest first; the Context projection uses
+                    // chronological order for deterministic encoding.
+                    recent_terminal.reverse();
+                    projected.extend(recent_terminal);
+                    // Context Encoding only needs supervision barriers referenced
+                    // by the bounded Thread projection above. Loading every open
+                    // group in a long-lived Context would make both Prompt size
+                    // and database work grow with historical concurrency.
+                    let mut projected_group_ids = projected
+                        .iter()
+                        .filter_map(|thread| thread.supervision.thread_group_id.clone())
+                        .collect::<Vec<_>>();
+                    projected_group_ids.sort();
+                    projected_group_ids.dedup();
+                    projected_group_ids.truncate(32);
+                    let groups = store
+                        .list_thread_groups_by_ids(context_id, &projected_group_ids)
+                        .await?;
+                    let members = store
+                        .list_thread_group_members_for_groups(&projected_group_ids)
+                        .await?
+                        .into_iter()
+                        .map(|(_, member)| member)
+                        .collect::<Vec<_>>();
+                    let outcomes = store
+                        .list_thread_group_outcomes_for_groups(&projected_group_ids)
+                        .await?
+                        .into_iter()
+                        .map(|(_, outcome)| outcome)
+                        .collect::<Vec<_>>();
+                    let projected_thread_ids = projected
+                        .iter()
+                        .map(|thread| thread.id.clone())
+                        .collect::<Vec<_>>();
+                    let pending_signals = store
+                        .list_context_thread_signals_for_threads(
+                            context_id,
+                            &projected_thread_ids,
+                            Some(ThreadSignalStatus::Pending),
+                        )
+                        .await?;
+                    (
+                        projected,
+                        groups,
+                        members,
+                        outcomes,
+                        scheduled,
+                        pending_signals,
+                    )
+                }
+                None => (
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            },
+        };
+        self.record_context_build_phase(
+            activation_record,
+            context_id,
+            active_session_id,
+            "context.scheduler_graph_load",
+            "scheduler_graph_load",
+            phase_started.elapsed(),
+        );
+        phase_started = Instant::now();
+        // Activation causality is a durable route, not a best-effort Context
+        // projection. In particular, scheduled Threads have a synthetic
+        // `root_turn_id`, while their immutable task lives on the first
+        // Activation's trigger Event. Resolve the current trigger and original
+        // task by exact IDs so retire/projection boundaries cannot erase the
+        // work that a continuation is responsible for.
+        let (
+            activation_signals,
+            activation_thread,
+            activation_root_event,
+            activation_trigger_event,
+            activation_root_sequence,
+        ) = if let Some(current) = activation_record {
+            if let Some(snapshot) = runtime_causality_snapshot.take() {
+                (
+                    snapshot.activation_signals,
+                    snapshot.thread,
+                    snapshot.root_event,
+                    snapshot.trigger_event,
+                    snapshot.root_sequence,
+                )
+            } else {
+                let activation_signals = match &self.session_store {
+                    Some(store) => store.list_activation_signals(&current.id).await?,
+                    None => Vec::new(),
+                };
+                let mut activation_thread = threads
+                    .iter()
+                    .find(|thread| thread.root_turn_id == current.root_turn_id)
+                    .cloned();
+                if activation_thread.is_none() {
+                    if let Some(store) = &self.session_store {
+                        activation_thread = store.get_thread_by_root(&current.root_turn_id).await?;
+                    }
+                }
+
+                let mut activation_trigger_event = events
+                    .iter()
+                    .find(|event| event.id == current.trigger_event_id)
+                    .cloned();
+                if activation_trigger_event.is_none() {
+                    activation_trigger_event = self
+                        .find_event(context_id, &current.trigger_event_id)
+                        .await?;
+                }
+
+                let mut activation_root_event = events
+                    .iter()
+                    .find(|event| event.id == current.root_turn_id)
+                    .cloned();
+                if activation_root_event.is_none() {
+                    activation_root_event =
+                        self.find_event(context_id, &current.root_turn_id).await?;
+                }
+                let mut activation_root_sequence = activation_root_event
+                    .as_ref()
+                    .and_then(|event| event.sequence);
+                if activation_root_event.is_none() || activation_root_sequence.is_none() {
+                    if let Some(store) = &self.session_store {
+                        if let Some(first) = store
+                            .get_first_thread_activation_by_root(context_id, &current.root_turn_id)
+                            .await?
+                        {
+                            activation_root_sequence.get_or_insert(first.trigger_sequence);
+                            if activation_root_event.is_none() {
+                                activation_root_event =
+                                    if first.trigger_event_id == current.trigger_event_id {
+                                        activation_trigger_event.clone()
+                                    } else {
+                                        events
+                                            .iter()
+                                            .find(|event| event.id == first.trigger_event_id)
+                                            .cloned()
+                                            .or(self
+                                                .find_event(context_id, &first.trigger_event_id)
+                                                .await?)
+                                    };
+                            }
+                        }
+                    }
+                }
+                (
+                    activation_signals,
+                    activation_thread,
+                    activation_root_event,
+                    activation_trigger_event,
+                    activation_root_sequence,
+                )
+            }
+        } else {
+            (Vec::new(), None, None, None, None)
+        };
+        if !include_working_set {
+            threads.extend(activation_thread.iter().cloned());
+        }
+        let mut activation = activation_record.map(|current| {
+            let mut focus = activation_focus(
+                current,
+                &activation_signals,
+                &events,
+                activation_thread.as_ref(),
+                activation_root_event.as_ref(),
+                activation_trigger_event.as_ref(),
+            );
+            if let Some(bound_model) = evaluation_model_alias
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+            {
+                focus.model_alias = Some(bound_model.to_string());
+            }
+            if !self.principal_first_seen_cues {
+                focus.principal_first_seen_in_context = false;
+                focus.principal_encounter_id = None;
+            }
+            focus
+        });
+        if let Some((objective_id, objective_evaluation_id)) = objective_evaluation_binding {
+            let objective = objectives
+                .iter()
+                .find(|objective| objective.id == objective_id)
+                .ok_or_else(|| {
+                    format!(
+                        "Objective-bound Activation '{}' references Objective '{}' outside the current Context projection",
+                        activation_record.map_or("unknown", |activation| activation.id.as_str()),
+                        objective_id
+                    )
+                })?;
+            if objective.coordinator_session_id != active_session_id
+                || objective.active_evaluation_id.as_deref() != Some(objective_evaluation_id)
+            {
+                return Err(format!(
+                    "Objective-bound Activation '{}' has stale Evaluation binding '{}/{}'",
+                    activation_record.map_or("unknown", |activation| activation.id.as_str()),
+                    objective_id,
+                    objective_evaluation_id
+                )
+                .into());
+            }
+            let focus = activation
+                .as_mut()
+                .ok_or("Objective Evaluation binding requires a concrete Thread Activation")?;
+            focus.objective_id = Some(objective_id.to_string());
+            focus.objective_evaluation_id = Some(objective_evaluation_id.to_string());
+            // A routed user input may have created a DialogueTurn before the
+            // Supervisor adopted it. Once the durable Objective claim wins,
+            // its model-facing responsibility is an Objective Execution slice.
+            focus.thread_kind = "execution".to_string();
+        }
+        let concurrent_activations = active_activations
+            .iter()
+            .filter(|item| !item.status.is_terminal())
+            .filter(|item| activation_record.is_none_or(|current| current.id != item.id))
+            .map(|item| concurrent_activation_view(item, &events))
+            .collect::<Vec<_>>();
+        self.record_context_build_phase(
+            activation_record,
+            context_id,
+            active_session_id,
+            "context.activation_causality_load",
+            "activation_causality_load",
+            phase_started.elapsed(),
+        );
+        phase_started = Instant::now();
+        let now = Utc::now();
+        let background_tasks = if !include_working_set {
+            Vec::new()
+        } else if let Some(snapshot) = execution_resources_snapshot.as_ref() {
+            snapshot
+                .background_jobs
+                .iter()
+                .map(|job| {
+                    let live = get_tasks_map().get(&job.id);
+                    background_task_view_from_job(job, live.as_deref(), &threads, now)
+                })
+                .collect::<Vec<_>>()
+        } else if let Some(store) = self.execution_job_store.as_ref() {
+            store
+                .list_execution_jobs(ExecutionJobFilter {
+                    context_id: Some(context_id.to_string()),
+                    tool_name: Some("exec/background".to_string()),
+                    include_terminal: false,
+                    ..ExecutionJobFilter::default()
+                })
+                .await?
+                .into_iter()
+                .map(|job| {
+                    let live = get_tasks_map().get(&job.id);
+                    background_task_view_from_job(&job, live.as_deref(), &threads, now)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            get_tasks_map()
+                .iter()
+                .filter(|task| task.context_id == context_id && !task.status.is_terminal())
+                .map(|task| background_task_view_from_live(&task, now))
+                .collect::<Vec<_>>()
+        };
+        self.record_context_build_phase(
+            activation_record,
+            context_id,
+            active_session_id,
+            "context.background_tasks_load",
+            "background_tasks_load",
+            phase_started.elapsed(),
+        );
+        phase_started = Instant::now();
+        let thread_phases = threads
+            .iter()
+            .map(|thread| {
+                (
+                    thread.id.clone(),
+                    derive_thread_phase(
+                        thread,
+                        &active_activations,
+                        &thread_signals,
+                        &schedules,
+                        &background_tasks,
+                    ),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let parent_session_id = registry_sessions
+            .iter()
+            .find(|session| session.id == active_session_id)
+            .and_then(|session| session.parent_session_id.clone())
+            .or_else(|| {
+                events.iter().find_map(|event| {
+                    (event_session(event) == Some(active_session_id))
+                        .then(|| {
+                            event
+                                .payload
+                                .get("parent_session_id")
+                                .and_then(|value| value.as_str())
+                                .filter(|parent| *parent != active_session_id)
+                                .map(ToOwned::to_owned)
+                        })
+                        .flatten()
+                })
+            });
+
+        let active_frames = state
+            .frames
+            .iter()
+            .filter(|frame| !state.retired.contains(&frame.id))
+            .collect::<Vec<_>>();
+        let causal_frontier = activation_record.map(|activation| {
+            (
+                activation,
+                activation_root_sequence.unwrap_or(activation.trigger_sequence),
+            )
+        });
+        let ready_set = current_session_ids.iter().cloned().collect::<HashSet<_>>();
+        let annotation_receipts = self
+            .visible_annotation_receipts(
+                context_id,
+                active_session_id,
+                activation_record,
+                activation_thread.as_ref(),
+                &events,
+                &state,
+                excluded_observation_ids,
+                causal_frontier,
+            )
+            .await;
+        let (observations, estimated_tokens) = loop {
+            let full_set = sessions
+                .iter()
+                .filter(|entry| entry.projection == SessionProjection::Full)
+                .map(|entry| entry.session.id.as_str())
+                .collect::<HashSet<_>>();
+            let candidate_observations = events
+                .iter()
+                .filter(|event| is_observation(event))
+                .filter(|event| !state.retired.contains(&event.id))
+                .filter(|event| !excluded_observation_ids.contains(&event.id))
+                .filter(|event| match event_session(event) {
+                    Some(session_id) => full_set.contains(session_id),
+                    None => context_wide_observation_allowed(event),
+                })
+                // An Activation evaluates one causal snapshot of the whole shared Context,
+                // not a live merge of every Session. Session-bound Observations that existed
+                // when the root was accepted remain visible; later Observations are admitted
+                // only when they belong to this Activation's causal route. Context-wide
+                // Observations remain live broadcast signals by explicit contract.
+                .filter(|event| {
+                    if event_session(event).is_none() {
+                        return true;
+                    }
+                    let Some((activation, root_sequence)) = causal_frontier else {
+                        return true;
+                    };
+                    event_visible_at_causal_frontier(event, activation, root_sequence)
+                })
+                .map(|event| {
+                    let mut observation = self.to_observation(
+                        event,
+                        &state,
+                        metadata.get(&event.id).cloned().unwrap_or_default(),
+                    );
+                    observation.response_annotation_receipt =
+                        annotation_receipts.get(&event.id).cloned();
+                    observation
+                })
+                .collect::<Vec<_>>();
+            let candidate_tokens = active_frames
+                .iter()
+                .map(|frame| estimate_text_tokens(&frame.body) + 32)
+                .sum::<usize>()
+                + candidate_observations
+                    .iter()
+                    .map(|observation| {
+                        if observation.session_io.is_some()
+                            || observation.io_message.is_some()
+                            || observation.response_annotation_receipt.is_some()
+                        {
+                            estimate_text_tokens(&render_inbox_observation(observation).to_string())
+                        } else {
+                            estimate_text_tokens(&observation.preview) + 128
+                        }
+                    })
+                    .sum::<usize>()
+                + render_session_io_definitions(&candidate_observations)
+                    .map(|definitions| estimate_text_tokens(&definitions.to_string()))
+                    .unwrap_or_default()
+                + 1_000;
+            let work_budget = budget_config
+                .context_hard_token_limit
+                .saturating_sub(budget_config.context_maintenance_reserve_tokens)
+                .max(1);
+            if candidate_tokens <= work_budget {
+                break (candidate_observations, candidate_tokens);
+            }
+            let Some(index) = sessions.iter().rposition(|entry| {
+                entry.projection == SessionProjection::Full
+                    && !ready_set.contains(&entry.session.id)
+            }) else {
+                break (candidate_observations, candidate_tokens);
+            };
+            let session_id = sessions[index].session.id.clone();
+            sessions[index].projection = SessionProjection::MetadataOnly;
+            session_working_set
+                .full_session_ids
+                .retain(|candidate| candidate != &session_id);
+            if !session_working_set
+                .metadata_only_session_ids
+                .contains(&session_id)
+            {
+                session_working_set
+                    .metadata_only_session_ids
+                    .push(session_id);
+            }
+            session_working_set.excluded.token_budget += 1;
+        };
+        let pressure = pressure_for(
+            estimated_tokens,
+            active_frames.len(),
+            observations.len(),
+            &budget_config,
+        );
+        let session_events = events
+            .iter()
+            .filter(|event| event_session(event) == Some(active_session_id))
+            .cloned()
+            .collect::<Vec<_>>();
+        let causal_events = activation_record.map(|activation| {
+            session_events
+                .iter()
+                .filter(|event| {
+                    event.id == activation.root_turn_id
+                        || event.id == activation.trigger_event_id
+                        || event
+                            .payload
+                            .get("root_turn_id")
+                            .and_then(|value| value.as_str())
+                            == Some(activation.root_turn_id.as_str())
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        let wake = activation_record
+            .and_then(|activation| {
+                session_events
+                    .iter()
+                    .find(|event| event.id == activation.trigger_event_id)
+            })
+            .map(wake_for_event)
+            .unwrap_or_else(|| wake_for(&session_events));
+        let turn_budget = turn_budget_for(
+            causal_events.as_deref().unwrap_or(&session_events),
+            &self.config,
+        );
+        self.record_context_build_phase(
+            activation_record,
+            context_id,
+            active_session_id,
+            "context.materialize_view",
+            "materialize_view",
+            phase_started.elapsed(),
+        );
+        phase_started = Instant::now();
+        let (mut execution_targets, target_authorizations) =
+            match execution_resources_snapshot.take() {
+                Some(snapshot) => (snapshot.execution_targets, snapshot.target_authorizations),
+                None if !include_working_set => Default::default(),
+                None => {
+                    let targets = match &self.execution_target_store {
+                        Some(store) => {
+                            store
+                                .list_execution_targets(ExecutionTargetFilter {
+                                    visible_to_principal_id: active_principal_id.clone(),
+                                    owner_principal_is_null: active_principal_id.is_none(),
+                                    limit: Some(16),
+                                    ..Default::default()
+                                })
+                                .await?
+                        }
+                        None => Vec::new(),
+                    };
+                    let authorizations = match (
+                        &self.execution_target_authorization_store,
+                        active_principal_id.as_deref(),
+                    ) {
+                        (Some(store), Some(principal_id)) => {
+                            store
+                                .list_execution_target_authorizations(
+                                    ExecutionTargetAuthorizationFilter {
+                                        owner_principal_id: Some(principal_id.to_string()),
+                                        limit: Some(1_000),
+                                        ..Default::default()
+                                    },
+                                )
+                                .await?
+                        }
+                        _ => Vec::new(),
+                    };
+                    (targets, authorizations)
+                }
+            };
+        let current_thread_id = activation_signals
+            .first()
+            .map(|signal| signal.thread_id.as_str())
+            .or_else(|| {
+                activation_record.and_then(|activation| {
+                    threads
+                        .iter()
+                        .find(|thread| {
+                            thread.root_turn_id == activation.root_turn_id
+                                && thread.session_id == activation.session_id
+                        })
+                        .map(|thread| thread.id.as_str())
+                })
+            });
+        let current_agent_id = activation_record.map(|activation| activation.agent_id.as_str());
+        let mut execution_target_access = execution_targets
+            .iter()
+            .map(|target| {
+                execution_target_access_view(
+                    target,
+                    &target_authorizations,
+                    current_agent_id,
+                    context_id,
+                    current_thread_id,
+                )
+            })
+            .collect::<Vec<_>>();
+        if activation_record.is_some() {
+            let allowed = execution_target_access
+                .iter()
+                .filter(|access| access.authorization_mode != "scoped_denied")
+                .map(|access| access.target_id.clone())
+                .collect::<HashSet<_>>();
+            execution_targets.retain(|target| allowed.contains(target.id.as_str()));
+            execution_target_access.retain(|access| access.authorization_mode != "scoped_denied");
+        }
+        self.record_context_build_phase(
+            activation_record,
+            context_id,
+            active_session_id,
+            "context.execution_targets_load",
+            "execution_targets_load",
+            phase_started.elapsed(),
+        );
+        phase_started = Instant::now();
+        let evaluation_model_policy = self
+            .evaluation_model_policy
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        // The Projection snapshot supplies the normal frontier. A Context
+        // build also joins bounded scheduler/causality snapshots which may
+        // contain a later already-committed Signal. Never publish a manifest
+        // whose boundary is below an Event identity physically encoded in the
+        // same request.
+        let event_sequence_upper_bound = events
+            .iter()
+            .filter_map(|event| event.sequence)
+            .chain(
+                active_activations
+                    .iter()
+                    .map(|activation| activation.trigger_sequence),
+            )
+            .chain(thread_signals.iter().map(|signal| signal.sequence))
+            .chain(
+                activation
+                    .iter()
+                    .flat_map(|focus| focus.signal_batch.iter().map(|signal| signal.sequence)),
+            )
+            .fold(event_sequence_upper_bound, u64::max);
+        let sexpr = if include_encoding {
+            {
+                render_context(ContextRenderInput {
+                    local_clock: (self.capture_local_time)(),
+                    custom: None,
+                    context_id,
+                    active_session_id,
+                    active_principal_id: active_principal_id.as_deref(),
+                    parent_session_id: parent_session_id.as_deref(),
+                    sessions: &sessions,
+                    session_working_set: &session_working_set,
+                    active_activations: &active_activations,
+                    threads: &threads,
+                    thread_groups: &thread_groups,
+                    thread_group_members: &thread_group_members,
+                    thread_outcomes: &thread_outcomes,
+                    thread_signals: &thread_signals,
+                    schedules: &schedules,
+                    activation: activation.as_ref(),
+                    concurrent_activations: &concurrent_activations,
+                    background_tasks: &background_tasks,
+                    objectives: &objectives,
+                    work_assignments: &work_assignments,
+                    execution_targets: &execution_targets,
+                    execution_target_access: &execution_target_access,
+                    evaluation_model_policy: &evaluation_model_policy,
+                    capability_bindings: &capability_bindings,
+                    cognitive_clock: &cognitive_clock,
+                    frame_retirement_cooling_ticks: self.config.frame_retirement.cooling_ticks,
+                    state: &state,
+                    observations: &observations,
+                    pressure: &pressure,
+                    turn_budget: &turn_budget,
+                    wake: &wake,
+                    references: &references,
+                })
+            }
+        } else {
+            Default::default()
+        };
+        self.record_context_build_phase(
+            activation_record,
+            context_id,
+            active_session_id,
+            "context.render",
+            "render",
+            phase_started.elapsed(),
+        );
+
+        Ok(ContextView {
+            custom: None,
+            compiled_custom: None,
+            context_id: context_id.to_string(),
+            event_sequence_upper_bound,
+            event_visibility_snapshot,
+            token_budget_policy,
+            active_session_id: active_session_id.to_string(),
+            active_principal_id,
+            parent_session_id,
+            sessions,
+            session_working_set,
+            active_activations,
+            threads,
+            thread_groups,
+            thread_group_members,
+            thread_outcomes,
+            thread_signals,
+            thread_phases,
+            schedules,
+            activation,
+            concurrent_activations,
+            background_tasks,
+            objectives,
+            work_assignments,
+            execution_targets,
+            execution_target_access,
+            evaluation_model_policy,
+            capability_bindings,
+            cognitive_clock,
+            state,
+            observations,
+            pressure,
+            attribution: ContextAttribution::default(),
+            turn_budget,
+            wake,
+            sexpr,
+            references,
+        })
+    }
+
+    pub(in crate::orchestrator::context) fn record_context_build_phase(
+        &self,
+        activation_record: Option<&ThreadActivationRecord>,
+        context_id: &str,
+        active_session_id: &str,
+        stage: &'static str,
+        operation: &'static str,
+        duration: std::time::Duration,
+    ) {
+        self.observability
+            .record_operation("context", operation, duration, "ok");
+        if let Some(activation) = activation_record {
+            self.observability.record_turn_stage(
+                &activation.root_turn_id,
+                Some(context_id),
+                Some(active_session_id),
+                stage,
+                duration,
+                "ok",
+                None,
+            );
+        }
+    }
+
+    pub(in crate::orchestrator::context) async fn finalize_due_frame_retirements(
+        &self,
+        context_id: &str,
+        acting_session_id: &str,
+        mut initial: Option<(ContextCognitiveClock, MindState)>,
+    ) -> Result<bool, DynError> {
+        let Some(clock_store) = &self.cognitive_clock_store else {
+            return Ok(false);
+        };
+        const MAX_FINALIZATION_RETRIES: usize = 16;
+
+        for attempt in 0..MAX_FINALIZATION_RETRIES {
+            let (clock, state) = if attempt == 0 {
+                match initial.take() {
+                    Some(snapshot) => snapshot,
+                    None => (
+                        clock_store.get_context_cognitive_clock(context_id).await?,
+                        self.load_current_mind(context_id, None).await?,
+                    ),
+                }
+            } else {
+                (
+                    clock_store.get_context_cognitive_clock(context_id).await?,
+                    self.load_current_mind(context_id, None).await?,
+                )
+            };
+            let due = state
+                .retiring
+                .values()
+                .filter(|retirement| retirement.eligible_at_tick <= clock.tick)
+                .cloned()
+                .collect::<Vec<_>>();
+            if due.is_empty() {
+                return Ok(false);
+            }
+            let mut items = vec![
+                atom("context-tx"),
+                list("base-version", vec![atom(state.version.to_string())]),
+                list(
+                    "reason",
+                    vec![atom(
+                        "the cognitive-organizing window expired and the Runtime finalized it after fencing",
+                    )],
+                ),
+            ];
+            items.extend(due.iter().map(|retirement| {
+                list(
+                    "finalize-retirement",
+                    vec![
+                        atom(&retirement.frame_id),
+                        atom(retirement.generation.to_string()),
+                        atom(retirement.requested_frame_revision.to_string()),
+                        atom(retirement.eligible_at_tick.to_string()),
+                    ],
+                )
+            }));
+            let transaction = SExpr::List(items).to_string();
+            match self
+                .apply_context_transaction_authorized(
+                    context_id,
+                    acting_session_id,
+                    &transaction,
+                    ContextTransactionAuthority {
+                        acting_principal_id: None,
+                        allow_runtime_lifecycle_ops: true,
+                        require_exact_base_version: true,
+                        causally_protected_ids: &BTreeSet::new(),
+                        transaction_id: None,
+                        attribution: None,
+                    },
+                )
+                .await
+            {
+                Ok(commit) => {
+                    tracing::info!(
+                        context_id,
+                        cognitive_tick = clock.tick,
+                        transaction_id = %commit.transaction_id,
+                        finalized = due.len(),
+                        event_code = "context.frame_retirement.window_effective",
+                        "Frame retirement cognitive window became effective"
+                    );
+                    return Ok(true);
+                }
+                Err(error)
+                    if error
+                        .downcast_ref::<RuntimeContextVersionConflict>()
+                        .is_some()
+                        || error
+                            .to_string()
+                            .starts_with("Context transaction CAS conflict") =>
+                {
+                    let delay_millis = 1_u64 << attempt.min(4);
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_millis)).await;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        // Finalization is derived lifecycle maintenance. Continuous writers
+        // must not make Context compilation fail; the fenced intent remains
+        // durable and the next compilation/clock pass will retry it.
+        tracing::warn!(
+            context_id,
+            retries = MAX_FINALIZATION_RETRIES,
+            event_code = "context.frame_retirement.finalization_deferred",
+            "Frame retirement finalization was deferred because the Context remained busy"
+        );
+        Ok(false)
+    }
+
+    /// Replaces the Context-local character estimate with the model client's complete-Prompt
+    /// measurement and re-encodes Context so the agent sees the actual pressure level this turn.
+    pub async fn apply_prompt_token_count(
+        &self,
+        view: &mut ContextView,
+        count: &crate::llm::PromptTokenCount,
+    ) -> Result<(), DynError> {
+        let active_frames = view
+            .state
+            .frames
+            .iter()
+            .filter(|frame| !view.state.retired.contains(&frame.id))
+            .count();
+        let mut budget_config = self.config.clone();
+        budget_config.context_soft_token_limit = view.pressure.soft_limit;
+        budget_config.context_hard_token_limit = view.pressure.hard_limit;
+        budget_config.context_maintenance_reserve_tokens = view.pressure.maintenance_reserve;
+        let mut pressure = pressure_for(
+            count.tokens,
+            active_frames,
+            view.observations.len(),
+            &budget_config,
+        );
+        pressure.token_source = count.source.clone();
+        pressure.token_accuracy = count.accuracy.as_str().to_string();
+        pressure.token_scope = "full-work-prompt".to_string();
+        pressure.token_model = Some(count.model.clone());
+        view.pressure = pressure;
+        if view.sexpr.is_empty() {
+            return Ok(());
+        }
+        view.sexpr = render_context(ContextRenderInput {
+            local_clock: (self.capture_local_time)(),
+            custom: view.compiled_custom.as_ref(),
+            context_id: &view.context_id,
+            active_session_id: &view.active_session_id,
+            active_principal_id: view.active_principal_id.as_deref(),
+            parent_session_id: view.parent_session_id.as_deref(),
+            sessions: &view.sessions,
+            session_working_set: &view.session_working_set,
+            active_activations: &view.active_activations,
+            threads: &view.threads,
+            thread_groups: &view.thread_groups,
+            thread_group_members: &view.thread_group_members,
+            thread_outcomes: &view.thread_outcomes,
+            thread_signals: &view.thread_signals,
+            schedules: &view.schedules,
+            activation: view.activation.as_ref(),
+            concurrent_activations: &view.concurrent_activations,
+            background_tasks: &view.background_tasks,
+            objectives: &view.objectives,
+            work_assignments: &view.work_assignments,
+            execution_targets: &view.execution_targets,
+            execution_target_access: &view.execution_target_access,
+            evaluation_model_policy: &view.evaluation_model_policy,
+            capability_bindings: &view.capability_bindings,
+            cognitive_clock: &view.cognitive_clock,
+            frame_retirement_cooling_ticks: self.config.frame_retirement.cooling_ticks,
+            state: &view.state,
+            observations: &view.observations,
+            pressure: &view.pressure,
+            turn_budget: &view.turn_budget,
+            wake: &view.wake,
+            references: &view.references,
+        });
+        Ok(())
+    }
+
+    /// Replace an over-limit Inbox with a bounded semantic-maintenance slice.
+    ///
+    /// This is a projection only: omitted observations remain active in the
+    /// immutable Events and in Session Projection. The current causal root is
+    /// always retained, while the remaining capacity is filled with the
+    /// oldest unprotected observations so the model can summarize/retire them
+    /// in deterministic batches. Runtime never decides their semantic value.
+    pub fn apply_critical_maintenance_projection(
+        &self,
+        view: &mut ContextView,
+        max_observations: usize,
+        max_preview_chars: usize,
+    ) -> (usize, usize) {
+        let total = view.observations.len();
+        let mut required_ids = HashSet::<String>::new();
+        if let Some(activation) = &mut view.activation {
+            required_ids.insert(activation.root_event_id.clone());
+            required_ids.insert(activation.trigger_event_id.clone());
+            required_ids.extend(
+                activation
+                    .signal_batch
+                    .iter()
+                    .map(|signal| signal.event_id.clone()),
+            );
+            if let Some(fallback) = activation.trigger_fallback_preview.take() {
+                activation.trigger_preview = fallback;
+            }
+        }
+
+        let limit = max_observations.max(required_ids.len()).max(1);
+        let mut selected_ids = view
+            .observations
+            .iter()
+            .filter(|observation| required_ids.contains(observation.id.as_str()))
+            .map(|observation| observation.id.clone())
+            .collect::<HashSet<_>>();
+        let mut candidates = view
+            .observations
+            .iter()
+            .filter(|observation| {
+                !observation.protected && !selected_ids.contains(observation.id.as_str())
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by_key(|observation| observation.sequence);
+        for observation in candidates {
+            if selected_ids.len() >= limit {
+                break;
+            }
+            selected_ids.insert(observation.id.clone());
+        }
+
+        let preview_limit = max_preview_chars.max(128);
+        let mut projected = view
+            .observations
+            .iter()
+            .filter(|observation| selected_ids.contains(observation.id.as_str()))
+            .cloned()
+            .collect::<Vec<_>>();
+        projected.sort_by_key(|observation| observation.sequence);
+        for observation in &mut projected {
+            let (preview, truncated) =
+                bounded_maintenance_preview(&observation.preview, preview_limit);
+            if truncated {
+                observation.preview = preview;
+                observation.truncated = true;
+                observation.representation = "preview".to_string();
+                observation.visible_chars = observation.preview.chars().count();
+                observation.retrievable = true;
+            }
+        }
+        let visible = projected.len();
+        view.observations = projected;
+        self.rerender_context_view(view);
+        (total, visible)
+    }
+
+    /// Replace the Inbox after an explicit Provider safety refusal with a
+    /// request-local recent-evidence slice.
+    ///
+    /// Replaying the identical historical Inbox cannot recover from that
+    /// prompt-specific terminal. This projection
+    /// always retains the current causal root and signals, fills the remaining
+    /// capacity with the newest observations, and leaves durable Context state
+    /// untouched. Unlike critical maintenance, the current causal observations
+    /// keep their complete preview because they are the task being evaluated.
+    pub fn apply_safety_refusal_recovery_projection(
+        &self,
+        view: &mut ContextView,
+        max_observations: usize,
+        max_preview_chars: usize,
+    ) -> (usize, usize) {
+        let total = view.observations.len();
+        let mut required_ids = HashSet::<String>::new();
+        if let Some(activation) = &view.activation {
+            required_ids.insert(activation.root_event_id.clone());
+            required_ids.insert(activation.trigger_event_id.clone());
+            required_ids.extend(
+                activation
+                    .signal_batch
+                    .iter()
+                    .map(|signal| signal.event_id.clone()),
+            );
+        }
+
+        let limit = max_observations.max(required_ids.len()).max(1);
+        let mut selected_ids = view
+            .observations
+            .iter()
+            .filter(|observation| required_ids.contains(observation.id.as_str()))
+            .map(|observation| observation.id.clone())
+            .collect::<HashSet<_>>();
+        let mut candidates = view
+            .observations
+            .iter()
+            .filter(|observation| !selected_ids.contains(observation.id.as_str()))
+            .collect::<Vec<_>>();
+        candidates.sort_by_key(|observation| std::cmp::Reverse(observation.sequence));
+        for observation in candidates {
+            if selected_ids.len() >= limit {
+                break;
+            }
+            selected_ids.insert(observation.id.clone());
+        }
+
+        let preview_limit = max_preview_chars.max(128);
+        let mut projected = view
+            .observations
+            .iter()
+            .filter(|observation| selected_ids.contains(observation.id.as_str()))
+            .cloned()
+            .collect::<Vec<_>>();
+        projected.sort_by_key(|observation| observation.sequence);
+        for observation in &mut projected {
+            if required_ids.contains(observation.id.as_str()) {
+                continue;
+            }
+            let (preview, truncated) =
+                bounded_maintenance_preview(&observation.preview, preview_limit);
+            if truncated {
+                observation.preview = preview;
+                observation.truncated = true;
+                observation.representation = "preview".to_string();
+                observation.visible_chars = observation.preview.chars().count();
+                observation.retrievable = true;
+            }
+        }
+        let visible = projected.len();
+        view.observations = projected;
+        self.rerender_context_view(view);
+        (total, visible)
+    }
+
+    pub(crate) async fn mount_thread_custom(
+        &self,
+        view: &mut ContextView,
+        manifest: crate::context::ThreadCustomManifest,
+    ) -> Result<(), DynError> {
+        // Defend even an embedded caller's hand-built manifest: authoring state
+        // must not enter ContextView's serialized or model-facing projection.
+        let manifest = manifest.without_authoring_state();
+        let compiled = manifest.context_custom()?;
+        if compiled.is_none() {
+            return Ok(());
+        }
+        let focus = view
+            .activation
+            .as_ref()
+            .ok_or("Custom may only be mounted in its bound Thread's Evaluation Context")?;
+        let store = self
+            .session_store
+            .as_ref()
+            .ok_or("Custom mount requires a persistent SessionStore")?;
+        // Scheduled Threads have explicit durable IDs that are not hashes of
+        // their synthetic roots. Neither a root-derived guess nor the bounded
+        // model-facing Thread directory is an authorization source. Resolve
+        // the exact immutable identity and its current generation instead.
+        let (thread, activation) = tokio::try_join!(
+            store.get_thread_by_root(&focus.root_turn_id),
+            store.get_thread_activation(&focus.activation_id),
+        )?;
+        let thread = thread.ok_or("Custom mount Thread does not exist")?;
+        let activation = activation.ok_or("Custom mount Activation does not exist")?;
+        if manifest.thread_id != thread.id
+            || manifest.agent_id != thread.agent_id
+            || manifest.initiating_principal_id != thread.initiating_principal_id
+            || activation.agent_id != thread.agent_id
+            || activation.context_id != thread.context_id
+            || activation.session_id != thread.session_id
+            || activation.initiating_principal_id != thread.initiating_principal_id
+            || activation.root_turn_id != thread.root_turn_id
+            || activation.generation != thread.generation
+            || view.context_id != thread.context_id
+            || view.active_session_id != thread.session_id
+            || focus.session_id != activation.session_id
+            || focus.trigger_event_id != activation.trigger_event_id
+            || focus.trigger_kind != activation.trigger_kind
+            // A known persisted Principal is authoritative. Legacy unknown
+            // bindings may have model-visible Event attribution fallback, but
+            // that fallback never adds scoped Custom to the durable manifest.
+            || activation.initiating_principal_id.as_ref().is_some_and(|principal| {
+                focus.principal_id.as_ref() != Some(principal)
+                    || view.active_principal_id.as_ref() != Some(principal)
+            })
+        {
+            return Err(
+                "Custom may only be mounted in its bound Thread's Evaluation Context".into(),
+            );
+        }
+        view.compiled_custom = compiled;
+        view.custom = Some(manifest);
+        self.rerender_context_view(view);
+        Ok(())
+    }
+
+    pub(in crate::orchestrator::context) fn rerender_context_view(&self, view: &mut ContextView) {
+        view.sexpr = render_context(ContextRenderInput {
+            local_clock: (self.capture_local_time)(),
+            custom: view.compiled_custom.as_ref(),
+            context_id: &view.context_id,
+            active_session_id: &view.active_session_id,
+            active_principal_id: view.active_principal_id.as_deref(),
+            parent_session_id: view.parent_session_id.as_deref(),
+            sessions: &view.sessions,
+            session_working_set: &view.session_working_set,
+            active_activations: &view.active_activations,
+            threads: &view.threads,
+            thread_groups: &view.thread_groups,
+            thread_group_members: &view.thread_group_members,
+            thread_outcomes: &view.thread_outcomes,
+            thread_signals: &view.thread_signals,
+            schedules: &view.schedules,
+            activation: view.activation.as_ref(),
+            concurrent_activations: &view.concurrent_activations,
+            background_tasks: &view.background_tasks,
+            objectives: &view.objectives,
+            work_assignments: &view.work_assignments,
+            execution_targets: &view.execution_targets,
+            execution_target_access: &view.execution_target_access,
+            evaluation_model_policy: &view.evaluation_model_policy,
+            capability_bindings: &view.capability_bindings,
+            cognitive_clock: &view.cognitive_clock,
+            frame_retirement_cooling_ticks: self.config.frame_retirement.cooling_ticks,
+            state: &view.state,
+            observations: &view.observations,
+            pressure: &view.pressure,
+            turn_budget: &view.turn_budget,
+            wake: &view.wake,
+            references: &view.references,
+        });
+    }
+}

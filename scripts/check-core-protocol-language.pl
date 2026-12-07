@@ -12,6 +12,7 @@ my $repo_root = File::Spec->rel2abs(File::Spec->catdir($Bin, '..'));
 my @relative_paths = (
     glob(File::Spec->catfile($repo_root, 'yao', 'src', '*.rs')),
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'web', '*.rs')),
+    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'context', '*.rs')),
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'orchestrator', '*.rs')),
     map { File::Spec->catfile($repo_root, 'morphz', 'src', $_) } (
         'approval.rs',
@@ -92,6 +93,7 @@ for my $path (@relative_paths) {
 # Chinese diagnostic prefixes there unless a compatibility reader is clearly
 # annotated; new producers must use the canonical English prefixes.
 my @model_visible_paths = (
+    glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'context', '*.rs')),
     glob(File::Spec->catfile($repo_root, 'morphz', 'src', 'orchestrator', 'orchestrator', '*.rs')),
     map { File::Spec->catfile($repo_root, 'morphz', 'src', $_) } (
         'event.rs',
