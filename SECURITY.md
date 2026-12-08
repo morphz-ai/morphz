@@ -25,5 +25,5 @@ allow a reasonable remediation window before public disclosure.
 Morphz executes model-proposed actions only through explicitly granted capabilities and platform
 sandboxing. A model response, project file, Harness, tool result, or retrieved document is untrusted
 input; it does not grant authority by itself. See the
-[security and permission boundaries documentation](https://morphz.ai/en/docs/security) for the
+[security and permission boundaries documentation](https://morphz.dev/en/docs/security) for the
 runtime model and deployment responsibilities.

@@ -125,13 +125,13 @@ test("both READMEs link to the localized homepage film with its matching poster"
   for (const [file, href, labels, posterPattern] of [
     [
       "README.md",
-      "https://morphz.ai/en/#demo",
+      "https://morphz.dev/en/#demo",
       ["Watch the technical explainer · 3:04", "Watch the runtime film · 1:17"],
       /website\/public\/video\/morphz-structured-context-en-20261026-v6\.jpg/,
     ],
     [
       "README.zh-CN.md",
-      "https://morphz.ai/#demo",
+      "https://morphz.dev/#demo",
       ["观看技术原理解析 · 3:04", "观看真实运行实录 · 1:17"],
       /website\/public\/video\/morphz-structured-context-zh-20261026-v6\.jpg/,
     ],

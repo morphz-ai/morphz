@@ -17,7 +17,7 @@
   <a href="https://github.com/morphz-ai/morphz/releases/latest"><img src="https://img.shields.io/github/v/release/morphz-ai/morphz?label=release&color=0ea5e9" alt="Latest Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="Apache-2.0 License"></a>
   <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/rust-1.97%2B-orange.svg" alt="Rust 1.97+"></a>
-  <a href="https://morphz.ai/paper"><img src="https://img.shields.io/badge/paper-%E5%8F%8C%E8%AF%AD%E9%A2%84%E5%8D%B0%E6%9C%AC-0f766e.svg" alt="双语研究预印本"></a>
+  <a href="https://morphz.dev/paper"><img src="https://img.shields.io/badge/paper-%E5%8F%8C%E8%AF%AD%E9%A2%84%E5%8D%B0%E6%9C%AC-0f766e.svg" alt="双语研究预印本"></a>
 </p>
 
 <p align="center">
@@ -25,24 +25,25 @@
 </p>
 
 <p align="center">
-  <a href="https://morphz.ai">项目官网</a> ·
-  <a href="https://morphz.ai/docs">产品文档</a> ·
-  <a href="https://morphz.ai/paper">研究论文</a> ·
-  <a href="https://morphz.ai/standards">开放规范</a> ·
-  <a href="https://github.com/morphz-ai/morphz/releases">版本发布</a> ·
-  <a href="https://newvar.ai">由新变元创建</a>
+  <a href="https://morphz.dev">开源官网</a> ·
+  <a href="https://morphz.dev/docs">技术文档</a> ·
+  <a href="https://morphz.dev/paper">研究论文</a> ·
+  <a href="https://morphz.dev/standards">开放规范</a> ·
+  <a href="https://morphz.ai">个人应用 (morphz.ai)</a> ·
+  <a href="https://morphz.cloud">云服务 (morphz.cloud)</a> ·
+  <a href="https://newvar.ai">新变元</a>
 </p>
 
 <p align="center">
-  <a href="https://morphz.ai/#demo">
+  <a href="https://morphz.dev/#demo">
     <img src="website/public/video/morphz-structured-context-zh-20261026-v6.jpg" alt="Morphz 技术原理片：从对话补全，到结构化上下文求值" width="920">
   </a>
 </p>
 
 <p align="center">
-  <a href="https://morphz.ai/#demo"><strong>观看技术原理解析 · 3:04 →</strong></a>
+  <a href="https://morphz.dev/#demo"><strong>观看技术原理解析 · 3:04 →</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://morphz.ai/#demo">观看真实运行实录 · 1:17 →</a>
+  <a href="https://morphz.dev/#demo">观看真实运行实录 · 1:17 →</a>
 </p>
 
 ---
@@ -152,12 +153,12 @@ Morphz 将四个一等运行时原语清晰分层，让后台长耗时任务永�
 
 ```bash
 # macOS（Apple Silicon & Intel）与 Linux（x86_64 & ARM64）
-curl -fsSL https://morphz.ai/install.sh | sh -s -- setup
+curl -fsSL https://morphz.dev/install.sh | sh -s -- setup
 ```
 
 ```powershell
 # Windows（x86_64 PowerShell）
-irm https://morphz.ai/install.ps1 | iex
+irm https://morphz.dev/install.ps1 | iex
 morphz setup
 ```
 
@@ -171,7 +172,7 @@ morphz doctor                      # 诊断模型路由、凭据库与原生系�
 morphz update                      # 升级至最新校验版 Release（支持 `morphz update rollback` 回滚）
 ```
 
-> 如需指定工作目录而非当前终端路径，请显式传入 `--cwd <目录>`。完整指引见[快速开始文档](https://morphz.ai/docs/getting-started)。
+> 如需指定工作目录而非当前终端路径，请显式传入 `--cwd <目录>`。完整指引见[快速开始文档](https://morphz.dev/docs/getting-started)。
 
 ### 2. 服务化与云端部署（Docker · PostgreSQL · 多租户网关）
 
@@ -197,7 +198,7 @@ docker run -d --name morphz \
 - **管理面与网关面令牌分离**：非环回监听强制启用令牌鉴权；同时启用网关与运维控制面时，`MORPHZ_API_TOKEN` 与 `MORPHZ_DASHBOARD_TOKEN` 必须为不同凭据，并在前置网关配置 TLS 与访问控制。
 - **远端设备执行节点**：[GitHub Releases](https://github.com/morphz-ai/morphz/releases) 已为 macOS / Linux / Windows 5 个平台同步提供 `morphz-edge` 预编译二进制，可主动出站接入中心服务。
 
-多实例运维、诊断与备份详见[运维与部署文档](https://morphz.ai/docs/operations)。
+多实例运维、诊断与备份详见[运维与部署文档](https://morphz.dev/docs/operations)。
 
 ---
 
@@ -265,7 +266,7 @@ curl -fsS "$BASE/api/sessions/$SESSION_ID/events?after_sequence=0" -H "$AUTH" -H
 
 - **Rust 进程内嵌入**：直接嵌入 [`MorphzSdk`](morphz/src/sdk.rs)，零网络跳数调用同时完整保留主体权限与 Context 持久语义。
 - **Host Tool 宿主工具清单**：通过 `MORPHZ_HOST_TOOLS_FILE` 以本机 HTTP 或 IPC 接入内网业务 API，凭据与权限留在宿主。
-- **完整接口文档**：[HTTP / WS 与 SDK 集成指南](https://morphz.ai/docs/api-and-sdk)。
+- **完整接口文档**：[HTTP / WS 与 SDK 集成指南](https://morphz.dev/docs/api-and-sdk)。
 
 ---
 
@@ -298,7 +299,7 @@ Morphz 对文件、Shell、本机与远端执行使用统一的权限模型。�
 - **分级授权与能力租约**：支持一次性审批，或绑定主体身份的 **Thread / Objective / Session** 三级能力租约；`full_access` 会移除沙箱边界，仅应在受控隔离环境使用。
 - **凭据隔离**：密钥存于系统钥匙串或作用域隔离的 Secret Store 中，绝不进入模型上下文或运行日志。
 
-详见 [SECURITY.md](SECURITY.md)、[安全与权限文档](https://morphz.ai/docs/security) 以及[统一沙箱与审批架构](docs/morphz_sandbox_execution_and_approval_architecture.md)。
+详见 [SECURITY.md](SECURITY.md)、[安全与权限文档](https://morphz.dev/docs/security) 以及[统一沙箱与审批架构](docs/morphz_sandbox_execution_and_approval_architecture.md)。
 
 ---
 
@@ -308,6 +309,9 @@ Morphz 对文件、Shell、本机与远端执行使用统一的权限模型。�
 [`docs/standards/`](docs/standards/zh-CN/README.md) 公开维护由新变元管理的 **4 个规范族（共 12 份草案）**，覆盖 **Structured Context**、**Agent Trajectory**、**Mind Frame Exchange (MFX)** 以及 **Harness / `.hns` 与 Yao**。Draft 规范定义跨实现的评审目标，不单独构成运行时已全部满足的声明。
 
 ### 周边生态
+- **[`morphz.dev`](https://morphz.dev)** — Morphz 开源运行时官网、技术文档、双语论文与开放规范中心。
+- **[`morphz.ai`](https://morphz.ai)** — 面向个人用户的 Morphz 智能体产品（网页版邀请内测中，Mac 桌面端即将开放下载）。
+- **[`morphz.cloud`](https://morphz.cloud)** — 面向开发者与企业团队的 Morphz Cloud 托管云服务。
 - **[`morphz-ai/morphlink`](https://github.com/morphz-ai/morphlink)** — 多渠道消息应用到 Morphz 运行时的桥接项目。
 - **[`application/`](application/README.md)** — 基于 Morphz Runtime 构建的面向终端用户的对象化共享工作空间（Desktop 与 Web）。
 

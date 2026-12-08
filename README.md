@@ -17,7 +17,7 @@
   <a href="https://github.com/morphz-ai/morphz/releases/latest"><img src="https://img.shields.io/github/v/release/morphz-ai/morphz?label=release&color=0ea5e9" alt="Latest Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="Apache-2.0 License"></a>
   <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/rust-1.97%2B-orange.svg" alt="Rust 1.97+"></a>
-  <a href="https://morphz.ai/en/paper"><img src="https://img.shields.io/badge/paper-bilingual%20preprint-0f766e.svg" alt="Research Preprint"></a>
+  <a href="https://morphz.dev/en/paper"><img src="https://img.shields.io/badge/paper-bilingual%20preprint-0f766e.svg" alt="Research Preprint"></a>
 </p>
 
 <p align="center">
@@ -25,24 +25,25 @@
 </p>
 
 <p align="center">
-  <a href="https://morphz.ai/en">Website</a> ·
-  <a href="https://morphz.ai/en/docs">Docs</a> ·
-  <a href="https://morphz.ai/en/paper">Paper</a> ·
-  <a href="https://morphz.ai/en/standards">Open Standards</a> ·
-  <a href="https://github.com/morphz-ai/morphz/releases">Releases</a> ·
-  <a href="https://newvar.ai">Built by Newvar</a>
+  <a href="https://morphz.dev/en">Open-Source Site</a> ·
+  <a href="https://morphz.dev/en/docs">Docs</a> ·
+  <a href="https://morphz.dev/en/paper">Paper</a> ·
+  <a href="https://morphz.dev/en/standards">Standards</a> ·
+  <a href="https://morphz.ai/en">Morphz App</a> ·
+  <a href="https://morphz.cloud">Morphz Cloud</a> ·
+  <a href="https://newvar.ai">Newvar</a>
 </p>
 
 <p align="center">
-  <a href="https://morphz.ai/en/#demo">
+  <a href="https://morphz.dev/en/#demo">
     <img src="website/public/video/morphz-structured-context-en-20261026-v6.jpg" alt="Morphz technical explainer: From Chat Completion to Structured Context Evaluation" width="920">
   </a>
 </p>
 
 <p align="center">
-  <a href="https://morphz.ai/en/#demo"><strong>Watch the technical explainer · 3:04 →</strong></a>
+  <a href="https://morphz.dev/en/#demo"><strong>Watch the technical explainer · 3:04 →</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://morphz.ai/en/#demo">Watch the runtime film · 1:17 →</a>
+  <a href="https://morphz.dev/en/#demo">Watch the runtime film · 1:17 →</a>
 </p>
 
 ---
@@ -152,12 +153,12 @@ Install a checksum-verified release binary and launch Setup (opens the embedded 
 
 ```bash
 # macOS (Apple Silicon & Intel) and Linux (x86_64 & ARM64)
-curl -fsSL https://morphz.ai/install.sh | sh -s -- setup
+curl -fsSL https://morphz.dev/install.sh | sh -s -- setup
 ```
 
 ```powershell
 # Windows (x86_64 PowerShell)
-irm https://morphz.ai/install.ps1 | iex
+irm https://morphz.dev/install.ps1 | iex
 morphz setup
 ```
 
@@ -171,7 +172,7 @@ morphz doctor                 # Verify model routes, Secret Store, and native OS
 morphz update                 # Upgrade to the latest verified GitHub Release (or `update rollback`)
 ```
 
-> Use `--cwd <path>` when you want to bind an explicit workspace directory instead of the current shell directory. For the full walkthrough, see [Getting Started](https://morphz.ai/en/docs/getting-started).
+> Use `--cwd <path>` when you want to bind an explicit workspace directory instead of the current shell directory. For the full walkthrough, see [Getting Started](https://morphz.dev/en/docs/getting-started).
 
 ### 2. Deploy as a Service (Docker, PostgreSQL & Cloud-Ready)
 
@@ -197,7 +198,7 @@ docker run -d --name morphz \
 - **Separate credentials**: non-loopback `morphz serve` enforces token auth; when both gateway and operator planes are enabled, `MORPHZ_API_TOKEN` and `MORPHZ_DASHBOARD_TOKEN` must be distinct credentials. Put TLS termination and ingress access control in front of the service.
 - **Remote execution nodes**: prebuilt `morphz-edge` binaries for macOS, Linux, and Windows ship alongside `morphz` in [GitHub Releases](https://github.com/morphz-ai/morphz/releases) so remote machines can join a central service via outbound connections.
 
-See [Operations & Deployment](https://morphz.ai/en/docs/operations) for multi-instance configuration, diagnostics, and backup guidance.
+See [Operations & Deployment](https://morphz.dev/en/docs/operations) for multi-instance configuration, diagnostics, and backup guidance.
 
 ---
 
@@ -265,7 +266,7 @@ curl -fsS "$BASE/api/sessions/$SESSION_ID/events?after_sequence=0" -H "$AUTH" -H
 
 - **In-Process Rust SDK**: embed [`MorphzSdk`](morphz/src/sdk.rs) directly with zero network hop while preserving Principal authorization and Context durability.
 - **Host Tool Bridge**: expose internal business APIs to Morphz over loopback HTTP or local IPC via `MORPHZ_HOST_TOOLS_FILE`—credentials and permissions remain host-owned.
-- **Full Reference**: [HTTP / WS & SDK Integration Guide](https://morphz.ai/en/docs/api-and-sdk).
+- **Full Reference**: [HTTP / WS & SDK Integration Guide](https://morphz.dev/en/docs/api-and-sdk).
 
 ---
 
@@ -298,7 +299,7 @@ Morphz applies one unified permission profile across file, shell, local executio
 - **Scoped authorization**: grant allow-once approvals or bounded **Thread / Objective / Session** capability leases bound to a Principal identity. `full_access` removes sandbox boundaries and should only be used in isolated, trusted environments.
 - **Secret isolation**: credentials live in the OS keychain or scoped Secret Store and never enter model Context or logs.
 
-See [SECURITY.md](SECURITY.md), the [Security Documentation](https://morphz.ai/en/docs/security), and the [Sandbox & Approval Architecture](docs/morphz_sandbox_execution_and_approval_architecture.md) for deployment responsibilities and vulnerability reporting.
+See [SECURITY.md](SECURITY.md), the [Security Documentation](https://morphz.dev/en/docs/security), and the [Sandbox & Approval Architecture](docs/morphz_sandbox_execution_and_approval_architecture.md) for deployment responsibilities and vulnerability reporting.
 
 ---
 
@@ -308,6 +309,9 @@ See [SECURITY.md](SECURITY.md), the [Security Documentation](https://morphz.ai/e
 The [`docs/standards/`](docs/standards/README.md) workspace publishes **4 standards families (12 drafts)** stewarded by Newvar—covering **Structured Context**, **Agent Trajectory**, **Mind Frame Exchange (MFX)**, and **Harness / `.hns` & Yao**. Draft specifications define implementation-independent review targets and do not by themselves assert complete runtime conformance.
 
 ### Companion Ecosystem
+- **[`morphz.dev`](https://morphz.dev/en)** — Open-source runtime documentation, bilingual preprint, and open specifications.
+- **[`morphz.ai`](https://morphz.ai/en)** — Personal AI agent product (Web App in closed beta; standalone macOS Desktop coming soon).
+- **[`morphz.cloud`](https://morphz.cloud)** — Developer cloud service for hosting Morphz agent runtimes and managed infrastructure.
 - **[`morphz-ai/morphlink`](https://github.com/morphz-ai/morphlink)** — Multi-channel bridge connecting messaging applications to a Morphz runtime.
 - **[`application/`](application/README.md)** — Object-centric shared workspace application (Desktop & Web) built on Morphz Runtime.
 
