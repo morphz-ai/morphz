@@ -392,12 +392,9 @@ function WorkspaceConnection({
           style={{ "--inspector-width": "320px" } as CSSProperties}
         >
           <div className="workspace-canvas">
-            <header className="topbar">
-              <div
-                className="startup-skeleton-block startup-skeleton-topbar"
-                aria-hidden="true"
-              />
-            </header>
+            <div className="topbar" aria-hidden="true">
+              <div className="startup-skeleton-block startup-skeleton-topbar" />
+            </div>
             <div className="workspace-body">
               <div className="primary-panel startup-primary-panel">
                 <div className="startup-conversation-status">

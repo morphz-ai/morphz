@@ -323,11 +323,15 @@ async function openViewTransport(
       remoteCsrf,
       q,
       origin,
-      // The mounted test alone may attach one nonce-scoped route to this
-      // disposable service. Every other request still reaches the real app.
-      mountFixtureEndpoint(
+      // The mounted test may attach its three finite, nonce-scoped routes to
+      // this disposable service. Every other request reaches the real app.
+      mountFixtureEndpoints(
         path: string,
-        handle: (request: IncomingMessage, response: ServerResponse) => void,
+        handle: (
+          endpoint: "parent" | "script" | "local",
+          request: IncomingMessage,
+          response: ServerResponse,
+        ) => void,
       ) {
         assert.match(path, /^\/__morphz-test-document\/[0-9a-f-]{36}$/);
         assert.equal(installedFixtureEndpoint, false);
@@ -337,9 +341,15 @@ async function openViewTransport(
         assert.equal(ownedServer.listenerCount("request"), 1);
         assert.ok(appRequest);
         installedFixtureEndpoint = true;
+        const paths = new Map([
+          [path, "parent"],
+          [`${path}/host.js`, "script"],
+          [`${path}/local`, "local"],
+        ] as const);
         ownedServer.removeListener("request", appRequest);
         ownedServer.on("request", (request, response) => {
-          if (request.url === path) handle(request, response);
+          const endpoint = paths.get(request.url ?? "");
+          if (endpoint) handle(endpoint, request, response);
           else Reflect.apply(appRequest, ownedServer, [request, response]);
         });
       },

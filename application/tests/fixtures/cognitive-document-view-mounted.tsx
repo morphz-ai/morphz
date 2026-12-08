@@ -19,7 +19,7 @@ export type DocumentViewAuthorReceipt = {
 
 declare global {
   interface Window {
-    documentViewSource(): Promise<CognitiveAppViewUi>;
+    documentViewSource: CognitiveAppViewUi;
     documentViewLocalEndpoint: string;
     documentViewAuthorObserved(
       receipt: DocumentViewAuthorReceipt,
@@ -32,7 +32,7 @@ declare global {
 const records = { draft: "原草稿 😀", preferences: "原应用现场" };
 for (const [key, value] of Object.entries(records))
   localStorage.setItem("document-view-" + key, value);
-const initialSource = await window.documentViewSource();
+const initialSource = window.documentViewSource;
 async function localCall(
   method: string,
   parameters: unknown,

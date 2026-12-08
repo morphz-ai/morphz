@@ -471,14 +471,19 @@ for (const backend of ["sqlite", "postgres"] as const) {
         assert.deepEqual(await app.stored(), storedBefore);
         const readUiStart = app.readUiSources.length;
         const catalogResponse = app.page.waitForResponse(async (response) => {
+          const path = new URL(response.url()).pathname;
+          if (response.status() !== 200) return false;
           if (
-            new URL(response.url()).pathname !==
-              "/api/platform/cognitive-apps/list" ||
-            response.status() !== 200
-          )
-            return false;
-          const catalog = await response.json();
-          return catalog.versions.some(
+            path !== "/api/platform/cognitive-apps/list" &&
+            path !== "/api/platform/bootstrap"
+          ) return false;
+          const payload = await response.json();
+          // Recovery may receive the exact new grant in the authorized
+          // bootstrap page. Do not require an extra list request afterwards.
+          const catalog = path === "/api/platform/bootstrap"
+            ? payload.startup?.cognitiveApps
+            : payload;
+          return catalog?.versions?.some(
             (value: {
               appId: string;
               version: string;
@@ -488,7 +493,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
               value.version === f.target.version &&
               value.grant?.revision === 3 &&
               value.grant.state === "active",
-          );
+          ) === true;
         });
         // If an earlier assertion fails, cleanup closes the actual page. Keep
         // that pending listener's rejection observed without replacing the

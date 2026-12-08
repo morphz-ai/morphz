@@ -37,7 +37,13 @@ test("原编辑器的普通记录增改删发局部命令，保留缺失/null/0/
     { type: "insert", row: next.rows[0], beforeRowId: "y" },
   ]);
   const calls: unknown[] = [];
+  const route = {
+    centerId: "fixture-center",
+    principalId: "fixture-principal",
+    csrfToken: "fixture-csrf",
+  };
   const source = {
+    boot: route,
     patchInteractiveRows: async (input: unknown) => {
       calls.push(input);
     },
@@ -46,6 +52,7 @@ test("原编辑器的普通记录增改删发局部命令，保留缺失/null/0/
     },
   } as unknown as PlatformClient;
   const identity = {
+    ...route,
     workspace: {
       revision: 4,
       artifacts: [

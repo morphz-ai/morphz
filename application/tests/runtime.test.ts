@@ -119,16 +119,20 @@ test("Runtime 真实 HTTP 协议：丢回执后幂等重试、版本固定、重
       const item = [...received.values()].find(
         (value) => value.sessionId === id,
       );
-      const replies = item
+      // Delay the read projection until the duplicate receipt: this scenario
+      // covers recovery when the first lost POST cannot yet be reconciled
+      // by an authoritative timeline. The live-timeline scenario is separate.
+      const visible = attempts >= 2 ? item : undefined;
+      const replies = visible
         ? [
             {
-              id: "reply-" + item.root,
+              id: "reply-" + visible.root,
               sequence: 2,
-              timestamp: item.event.timestamp,
+              timestamp: visible.event.timestamp,
               topic: "chat/reply",
               payload: {
                 session_id: id,
-                root_turn_id: item.root,
+                root_turn_id: visible.root,
                 text: "真实接口返回的测试回复",
               },
             },
@@ -136,7 +140,7 @@ test("Runtime 真实 HTTP 协议：丢回执后幂等重试、版本固定、重
         : [];
       if (path.endsWith("/timeline"))
         return send(200, {
-          entries: item ? runtimeTimeline(item.event, replies) : [],
+          entries: visible ? runtimeTimeline(visible.event, replies) : [],
           next_before: null,
         });
       const after = Number(

@@ -273,14 +273,14 @@ test(
               resourceRequests.push(request.url());
           });
           page.on("pageerror", (error) => errors.push(error.message));
-          await page.exposeFunction("documentViewSource", () => source);
-          const localEndpoint = `/__morphz-test-document/${randomUUID()}`;
+          const fixture = `/__morphz-test-document/${randomUUID()}`;
+          const localEndpoint = `${fixture}/local`;
           // The browser must not go through an automation evaluation to execute
           // each service call. This test-only loopback carrier still invokes the
           // actual Local connection, including session, parsing, authorization,
           // cancellation, transaction/CAS, and receipt. The Document and SDK
           // retain their real iframe and MessagePort protocol.
-          f.mountFixtureEndpoint(localEndpoint, (request, response) => {
+          f.mountFixtureEndpoints(fixture, (endpoint, request, response) => {
             response.setHeader("Cache-Control", "no-store");
             response.setHeader("Content-Type", "application/json");
             const send = (status: number, value: unknown) => {
@@ -289,11 +289,31 @@ test(
               response.end(JSON.stringify(value));
             };
             if (
-              request.method !== "POST" ||
               request.headers.host !== new URL(f.origin).host ||
-              request.headers.origin !== f.origin ||
-              request.headers["content-type"] !== "application/json" ||
               !request.headers.cookie?.split(/;\s*/).includes(cookie)
+            ) {
+              send(403, { ok: false, code: "forbidden" });
+              return;
+            }
+            if (endpoint !== "local") {
+              if (request.method !== "GET") {
+                send(405, { ok: false, code: "invalid" });
+                return;
+              }
+              if (endpoint === "script") {
+                response.setHeader("Content-Type", "text/javascript; charset=utf-8");
+                response.end(host);
+              } else {
+                response.setHeader("Content-Type", "text/html; charset=utf-8");
+                response.setHeader("Content-Security-Policy", appContentSecurityPolicy);
+                response.end(`<!doctype html><div id="mount"></div><script type="module" src="${fixture}/host.js"></script>`);
+              }
+              return;
+            }
+            if (
+              request.method !== "POST" ||
+              request.headers.origin !== f.origin ||
+              request.headers["content-type"] !== "application/json"
             ) {
               send(403, { ok: false, code: "forbidden" });
               return;
@@ -372,28 +392,23 @@ test(
               });
           });
           await page.addInitScript(
-            ({ settings, localEndpoint }) => {
+            ({ settings, localEndpoint, source, fixture }) => {
+              if (window !== window.top || location.pathname !== fixture) return;
               Reflect.set(window, "documentViewSettings", settings);
               Reflect.set(window, "documentViewLocalEndpoint", localEndpoint);
+              Reflect.set(window, "documentViewSource", source);
               if (settings.pausePaint) window.requestAnimationFrame = () => 0;
             },
-            { settings, localEndpoint },
+            { settings, localEndpoint, source, fixture },
           );
           // Only the controlled React parent is served by the fixture; fixed
-          // Document bytes/security headers remain the actual authenticated service.
-          await page.route(f.origin + "/", (route) =>
-            route.fulfill({
-              contentType: "text/html",
-              headers: { "Content-Security-Policy": appContentSecurityPolicy },
-              body: '<!doctype html><div id="mount"></div><script type="module" src="/document-view-host.js"></script>',
-            }),
-          );
-          await page.route(f.origin + "/document-view-host.js", (route) =>
-            route.fulfill({ contentType: "text/javascript", body: host }),
-          );
+          // Document bytes/security headers stay the actual authenticated service.
+          // Serve even the inert parent directly: neither navigation nor its
+          // initial source needs the browser automation route/binding scheduler.
           try {
             if (settings.pollingProbe) await page.clock.install();
-            await page.goto(f.origin + "/");
+            const parent = await page.goto(f.origin + fixture);
+            assert.ok(parent?.ok(), "nonce-scoped document fixture parent");
             await page.waitForFunction(
               () => Reflect.get(window, "documentViewFixture"),
               undefined,

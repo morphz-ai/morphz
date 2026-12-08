@@ -11,12 +11,7 @@ import {
   type BrowserContext,
   type Page,
 } from "@playwright/test";
-import {
-  createLogger,
-  createServer,
-  transformWithOxc,
-  type ViteDevServer,
-} from "vite";
+import { build, transformWithOxc } from "vite";
 import {
   currentAppCSSImports,
   mountedAppPostcss,
@@ -29,7 +24,7 @@ const source = `
 import React,{StrictMode,useState,useRef,useEffect} from 'react';
 import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';
 import {createExchangeReferenceCommands,useExchangeQuoteRevealState,useExchangeQuoteRevealCommit} from '/src/host/exchange-reference-commands.ts';
-import {createFixedExchangeReferencePreparations,useFixedExchangeQuoteRevealState,useFixedExchangeQuoteRevealCommit} from '/@fs/${resolve("tests/fixtures/exchange-reference-preparation-75ba44c0.tsx")}';
+import {createFixedExchangeReferencePreparations,useFixedExchangeQuoteRevealState,useFixedExchangeQuoteRevealCommit} from ${JSON.stringify(resolve("tests/fixtures/exchange-reference-preparation-75ba44c0.tsx"))};
 import {useExchangeInputDraftState,useExchangeConversationDraftState,useExchangeDiscardedDraftState,createExchangeDraftCommands} from '/src/host/exchange-drafts.ts';
 import {scopedStorage,storageScope,draftKey} from '/src/local-preferences.ts';
 import {replaceComposerSurface,updateComposerDraft} from '/src/composer-drafts.ts';
@@ -164,46 +159,33 @@ test(
     const cache = mkdtempSync(
       join(tmpdir(), "morphz-reference-preparation-cache-"),
     );
-    let server: ViteDevServer | undefined, browser: Browser | undefined;
+    let browser: Browser | undefined;
     context.after(async () => {
       try {
         await browser?.close();
       } finally {
-        try {
-          await server?.close();
-        } finally {
-          rmSync(cache, { recursive: true, force: true });
-        }
+        rmSync(cache, { recursive: true, force: true });
       }
     });
-    const compileErrors: string[] = [];
-    const logger = createLogger();
-    server = await createServer({
+    // The fixture compares mounted React clients and real app CSS, not Vite's
+    // dependency optimizer or HMR. Both lanes see the same immutable bundle.
+    const built = await build({
       configFile: false,
       css: { postcss: mountedAppPostcss() },
       root: resolve("apps/web"),
       cacheDir: cache,
-      customLogger: {
-        ...logger,
-        error(message, options) {
-          compileErrors.push(message);
-          logger.error(message, options);
+      mode: "development",
+      define: { "process.env.NODE_ENV": JSON.stringify("development") },
+      build: {
+        write: false,
+        minify: false,
+        cssMinify: false,
+        lib: {
+          entry: "/__reference.tsx",
+          name: "ExchangeReferenceFixture",
+          formats: ["iife"],
+          cssFileName: "reference",
         },
-      },
-      optimizeDeps: {
-        entries: [
-          resolve("apps/web/src/TextQuotes.tsx"),
-          resolve("apps/web/src/LibraryDialogs.tsx"),
-          resolve("apps/web/src/ArtifactEditor.tsx"),
-          resolve("apps/web/src/host/exchange-reference-commands.ts"),
-          resolve("tests/fixtures/exchange-reference-preparation-75ba44c0.tsx"),
-        ],
-        include: [
-          "react",
-          "react-dom",
-          "react-dom/client",
-          "react/jsx-runtime",
-        ],
       },
       plugins: [
         react(),
@@ -216,34 +198,24 @@ test(
             if (id === "\0/__reference.tsx")
               return transformWithOxc(source, "reference.tsx");
           },
-          configureServer(vite) {
-            vite.middlewares.use(async (request, response, next) => {
-              if (request.url?.split("?")[0] !== "/__reference") return next();
-              response.setHeader("Content-Type", "text/html");
-              response.end(
-                await vite.transformIndexHtml(
-                  request.url,
-                  '<!doctype html><html><head><link rel="icon" href="data:,"></head><body><div id="root"></div><script type="module" src="/__reference.tsx"></script></body></html>',
-                ),
-              );
-            });
-          },
         },
       ],
-      server: { host: "127.0.0.1", port: 0, fs: { allow: [resolve(".")] } },
     });
-    await server.listen();
-    const client = server.environments.client!;
-    assert.ok(await client.transformRequest("/__reference.tsx"));
-    await client.waitForRequestsIdle();
-    assert.deepEqual(
-      compileErrors,
-      [],
-      "Reference preparation fixture compilation failed",
+    const builds = Array.isArray(built) ? built : [built];
+    assert.equal(builds.length, 1);
+    const compiled = builds[0]!;
+    assert.ok("output" in compiled);
+    const chunks = compiled.output.filter((item) => item.type === "chunk");
+    assert.equal(chunks.length, 1, "no runtime module graph");
+    const css = compiled.output.find(
+      (item) => item.type === "asset" && item.fileName === "reference.css",
     );
-    const address = server.httpServer!.address();
-    assert.ok(address && typeof address !== "string");
-    const url = `http://127.0.0.1:${address.port}/__reference`;
+    assert.ok(css?.type === "asset" && typeof css.source === "string");
+    const assets = new Map([
+      ["/__reference.js", { contentType: "text/javascript", body: chunks[0]!.code }],
+      ["/__reference.css", { contentType: "text/css", body: css.source }],
+    ]);
+    const url = "http://127.0.0.1/__reference";
     browser = await chromium.launch({
       headless: true,
       executablePath: executable || undefined,
@@ -280,6 +252,7 @@ test(
       for (const lane of ["fixed", "actual"]) {
         const isolated = await browser!.newContext({
           viewport: { width: 1440, height: 900 },
+          offline: true,
         });
         contexts.push(isolated);
         await isolated.addInitScript(
@@ -289,15 +262,26 @@ test(
         page.setDefaultTimeout(10000);
         page.on("pageerror", (error) => errors.push(error.message));
         page.on("request", (request) => {
-          if (
-            ["fetch", "xhr"].includes(request.resourceType()) &&
-            !request.url().includes("/@vite/")
-          )
+          if (["fetch", "xhr"].includes(request.resourceType()))
             businessReads.push(request.url());
         });
-        await page.goto(url + "?lane=" + lane);
-        await page.waitForFunction(
-          () => !!Reflect.get(window, "referenceFixture"),
+        const entry = url + "?lane=" + lane;
+        await page.route("**/*", (route) => {
+          const request = new URL(route.request().url());
+          if (request.href === entry)
+            return route.fulfill({
+              contentType: "text/html; charset=utf-8",
+              body: '<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><link rel="stylesheet" href="/__reference.css"></head><body><div id="root"></div><script src="/__reference.js"></script></body></html>',
+            });
+          const asset = assets.get(request.pathname);
+          if (request.origin === new URL(url).origin && asset)
+            return route.fulfill(asset);
+          return route.abort();
+        });
+        await page.goto(entry);
+        assert.ok(
+          await page.evaluate(() => !!Reflect.get(window, "referenceFixture")),
+          `immutable ${lane} fixture did not start: ${errors.join("; ")}`,
         );
         await page.evaluate(() =>
           Reflect.get(window, "referenceFixture").settle(),

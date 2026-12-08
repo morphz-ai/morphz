@@ -189,7 +189,7 @@ function configuredUI(hot: boolean, center: string) {
   );
   const context = createContext({
     hot,
-    connection: { mode: "remote", url: center },
+    argsConnection: { mode: "remote", url: center },
     app: { isPackaged: false },
     developmentBundle: false,
     rendererURL,

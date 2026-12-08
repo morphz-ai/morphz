@@ -566,14 +566,14 @@ test("actual App consumes the imported topbar once with direct original state-se
     [
       "parent remount key",
       text.replace(
-        'className="workspace"',
+        /className="workspace"(?=[\s\S]*<WorkspaceTopbar\b)(?![\s\S]*className="workspace"[\s\S]*<WorkspaceTopbar\b)/,
         'key={contextKey} className="workspace"',
       ),
     ],
     [
       "canvas remount key",
       text.replace(
-        'className="workspace-canvas"',
+        /className="workspace-canvas"(?=\s*>\s*<WorkspaceTopbar\b)/,
         'key={contextKey} className="workspace-canvas"',
       ),
     ],

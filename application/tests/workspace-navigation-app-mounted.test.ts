@@ -115,7 +115,7 @@ const source = `
 import React, {act, StrictMode, Suspense, startTransition, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {createPortal, flushSync} from 'react-dom';
-import {X} from 'lucide-react';
+import {LoaderCircle, X} from 'lucide-react';
 import {spaceKind, initialWorkspace} from '${resolve("packages/core/src/model.ts")}';
 import {scopedStorage, storageScope, draftKey} from '/src/local-preferences.ts';
 import {useModal} from '/src/useModal.ts';
@@ -131,7 +131,7 @@ function boot(label='A', session=label, includeProject=false) {
  if(includeProject)workspace.projects.push({...workspace.projects[0],id:'created-project',title:'Created',kind:'project'});
  return {centerId:'center-'+label,principalId:'local-owner',csrfToken:'session-'+session,workspace,capabilities:{teamAuthentication:false},scriptLibrary:[]};
 }
-let currentBoot=boot(), auth=false, suspend=false, publish;
+let currentBoot=boot(), auth=false, startupError='', suspend=false, publish;
 let latest, oldPrivate, pending=[], suspendedRenders=0;
 const hostIds=new WeakMap();let nextHost=0;
 const events={commands:[],writes:[],liveCreated:[],privateCleanup:0,privateEffects:[],refresh:0,childLayouts:0};
@@ -140,7 +140,7 @@ Storage.prototype.setItem=function(key,value){if(key.startsWith('morphz:')&&key.
 const client={getSnapshot:()=>currentBoot,refresh:async()=>{events.refresh++;},login:async()=>{},execute(operation){
  events.commands.push(operation);return new Promise((resolve,reject)=>pending.push({resolve,reject}));
 }};
-function useWorkspace(){const [snapshot,setSnapshot]=useState({...client,boot:currentBoot,authenticationRequired:auth});publish=()=>setSnapshot({...client,boot:currentBoot,authenticationRequired:auth});return snapshot;}
+function useWorkspace(){const [snapshot,setSnapshot]=useState({...client,boot:currentBoot,authenticationRequired:auth,error:startupError});publish=()=>setSnapshot({...client,boot:currentBoot,authenticationRequired:auth,error:startupError});return snapshot;}
 ${functions.get("App")}
 ${functions.get("WorkspaceNavigationHost")}
 ${functions.get("PrivateNavigationBoundary")}
@@ -194,7 +194,7 @@ async function completeReactWork(complete) {
 }
 window.appNavigationFixture={
  report(){return {host:latest&&hostIds.get(latest.host.navigation.navigationGeneration),generation:latest?.host.navigation.navigationGeneration.current,
-  prefs:latest?.host.prefs,notice:document.querySelector('.workspace')?.getAttribute('data-notice')??'',private:!!document.querySelector('#private'),connection:!!document.querySelector('.connection-screen'),
+  prefs:latest?.host.prefs,notice:document.querySelector('.workspace')?.getAttribute('data-notice')??'',private:!!document.querySelector('#private'),connection:!!document.querySelector('.connection-screen'),startup:!!document.querySelector('.startup-workspace-shell'),
   dialog:!!document.querySelector('dialog[open]'),alert:document.querySelector('[role=alert]')?.textContent??'',
   heading:document.querySelector('.connection-screen h1')?.textContent??'',events,suspendedRenders,
   schedulerHeld:window.navigationReactScheduler.held(),heldReactTasks:window.navigationReactScheduler.pending()};},
@@ -202,8 +202,9 @@ window.appNavigationFixture={
   if(action==='scheduler-hold')window.navigationReactScheduler.hold();
   if(action==='scheduler-release')window.navigationReactScheduler.release();
   if(action==='create')flushSync(()=>latest.setCreating(value??'project'));
-  if(action==='clear')render(null);
-  if(action==='restore')render(boot('A','A',value!==false));
+  if(action==='clear'){startupError='';render(null);}
+  if(action==='offline'){startupError='connection failed';render(null);}
+  if(action==='restore'){startupError='';render(boot('A','A',value!==false));}
   if(action==='revoke')render(boot('A'));
   if(action==='identity')render(boot(value,value,true));
   if(action==='session')render(boot('A','rotated',true));
@@ -233,6 +234,7 @@ type Report = {
   };
   private: boolean;
   connection: boolean;
+  startup: boolean;
   dialog: boolean;
   alert: string;
   heading: string;
@@ -487,9 +489,13 @@ test(
           const hidden = await action("clear");
           assert.equal(hidden.private, false);
           assert.equal(hidden.dialog, false);
-          assert.equal(hidden.connection, true);
-          assert.equal(hidden.heading, "Morphz");
+          assert.equal(hidden.startup, true);
+          assert.equal(hidden.connection, false);
           assert.equal(hidden.host, first.host);
+          const offline = await action("offline");
+          assert.equal(offline.connection, true);
+          assert.equal(offline.heading, "Morphz");
+          assert.equal(offline.private, false);
           await action("retry");
           assert.equal((await report()).events.refresh, 1);
           const restored = await action("restore");
