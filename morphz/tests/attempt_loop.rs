@@ -9904,13 +9904,17 @@ async fn thread_promotes_to_execution_as_soon_as_physical_tool_starts() {
         .unwrap();
     assert_eq!(selected_events.len(), 1);
     assert_eq!(
-        selected_events[0].payload.get("thread_kind").and_then(|v| v.as_str()),
+        selected_events[0]
+            .payload
+            .get("thread_kind")
+            .and_then(|v| v.as_str()),
         Some("execution"),
         "runtime/tool_calls_selected must carry the promoted execution thread_kind"
     );
 
     completion_gate.notify_one();
-    let replies = wait_for_topic_count(&store, "chat/reply", "immediate-execution-promotion", 1).await;
+    let replies =
+        wait_for_topic_count(&store, "chat/reply", "immediate-execution-promotion", 1).await;
     assert_eq!(
         replies[0].payload.get("text").and_then(|v| v.as_str()),
         Some("tool-completed-reply")

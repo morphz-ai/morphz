@@ -655,7 +655,9 @@ pub(super) async fn stream(
                     if seen.get(id).is_some_and(|previous| *previous >= seq) {
                         continue;
                     }
-                    if !is_operator && last_auth_check.elapsed() >= NON_OPERATOR_AUTH_RECHECK_INTERVAL {
+                    if !is_operator
+                        && last_auth_check.elapsed() >= NON_OPERATOR_AUTH_RECHECK_INTERVAL
+                    {
                         if state
                             .sdk
                             .authorize_session(&principal.principal_id, &session)

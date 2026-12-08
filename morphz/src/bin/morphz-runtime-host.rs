@@ -175,15 +175,15 @@ async fn run() -> Result<(), StoreError> {
     startup_phase("credential_catalog_restore");
     let mut app = config::resolve_config(&home, None, None)?.config;
     // Explicit host-owned loopback tool manifest, never from project config.
-    let host_tools = if let Some(path) = std::env::var_os("MORPHZ_HOST_TOOLS_FILE").map(PathBuf::from)
-    {
-        morphz::host_tools::load_extensions(&path)?
-    } else {
-        morphz::host_tools::HostExtensions {
-            tools: Vec::new(),
-            formats: Vec::new(),
-        }
-    };
+    let host_tools =
+        if let Some(path) = std::env::var_os("MORPHZ_HOST_TOOLS_FILE").map(PathBuf::from) {
+            morphz::host_tools::load_extensions(&path)?
+        } else {
+            morphz::host_tools::HostExtensions {
+                tools: Vec::new(),
+                formats: Vec::new(),
+            }
+        };
     app.session_io.formats.extend(host_tools.formats);
     app.apply_runtime_env_overrides()?;
     // The Cloud compute instance is not the user's execution target.

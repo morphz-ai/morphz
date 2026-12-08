@@ -870,12 +870,9 @@ impl Replica {
                 for value in values {
                     query = bind_value(query, value)?;
                 }
-                query
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|_| -> StoreError {
-                        "remote RuntimeStore schema mismatch; explicit migration required".into()
-                    })?;
+                query.execute(&mut *tx).await.map_err(|_| -> StoreError {
+                    "remote RuntimeStore schema mismatch; explicit migration required".into()
+                })?;
                 batch2_state.saw_retired_tables = true;
                 let legacy_table = LegacyMigratedTable::from_name(record.table.as_str())
                     .ok_or("remote RuntimeStore schema mismatch; explicit migration required")?;
@@ -962,11 +959,16 @@ impl Replica {
             }
 
             if !skip_insert {
-                self.import_record_into_conn(&mut tx, target_table, &mapped_record, replace_existing)
-                    .await
-                    .map_err(|_| -> StoreError {
-                        "remote RuntimeStore schema mismatch; explicit migration required".into()
-                    })?;
+                self.import_record_into_conn(
+                    &mut tx,
+                    target_table,
+                    &mapped_record,
+                    replace_existing,
+                )
+                .await
+                .map_err(|_| -> StoreError {
+                    "remote RuntimeStore schema mismatch; explicit migration required".into()
+                })?;
             }
             if let Some(legacy_table) = LegacyMigratedTable::from_name(record.table.as_str()) {
                 let rowid = record.key.parse::<i64>().map_err(|_| -> StoreError {
@@ -1666,11 +1668,10 @@ mod tests {
         let replica_dir = db_path.parent().unwrap().to_path_buf();
         assert!(db_path.is_file());
 
-        let db_list: Vec<(i64, String, String)> =
-            sqlx::query_as("PRAGMA database_list")
-                .fetch_all(replica.pool())
-                .await
-                .unwrap();
+        let db_list: Vec<(i64, String, String)> = sqlx::query_as("PRAGMA database_list")
+            .fetch_all(replica.pool())
+            .await
+            .unwrap();
         let main_file = db_list
             .into_iter()
             .find(|(_, name, _)| name == "main")

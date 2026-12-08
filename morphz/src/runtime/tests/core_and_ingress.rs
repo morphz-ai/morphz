@@ -3375,7 +3375,10 @@ async fn cloud_host_tool_executes_on_target_default_without_target_or_edge_confl
         .await
         .unwrap()
         .unwrap();
-    assert!(reply1.payload["text"].as_str().unwrap().contains("task_123"));
+    assert!(reply1.payload["text"]
+        .as_str()
+        .unwrap()
+        .contains("task_123"));
     let thread1 = runtime
         .inner
         .store
@@ -3466,7 +3469,10 @@ async fn cloud_host_tool_executes_on_target_default_without_target_or_edge_confl
         .await
         .unwrap()
         .unwrap();
-    assert!(reply2.payload["text"].as_str().unwrap().contains("task_123"));
+    assert!(reply2.payload["text"]
+        .as_str()
+        .unwrap()
+        .contains("task_123"));
     let thread_after = runtime
         .inner
         .store

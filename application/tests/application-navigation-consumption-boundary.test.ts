@@ -134,6 +134,27 @@ function prepared() {
   };
 }
 `;
+
+// The current Host adds a per-instance pending-click guard, independently of
+// the fixed historical adapter. Keep the exact prepared raw promise/catch
+// and enforce cleanup of the guard on both success and failure.
+const currentCloseAdapterText = `
+async function close(instance: ApplicationInstance) {
+  if (closing.current.has(instance.id)) return;
+  closing.current.add(instance.id);
+  setClosingIds(new Set(closing.current));
+  try {
+    const action = applicationActions.close(instance, navigationSnapshot);
+    await action.pending;
+    action.commit();
+  } catch (error) {
+    onNotice((error as Error).message);
+  } finally {
+    closing.current.delete(instance.id);
+    setClosingIds(new Set(closing.current));
+  }
+}
+`;
 // Approved bounded additions. The cb7246a2 baselines above are unchanged.
 // Only after these exact seams pass can their old registration/DOM counterparts
 // be expanded for the old whole-tree comparison; new lifetime is checked apart.
@@ -2450,6 +2471,7 @@ function currentConsumptionCore(
     Host: hostText,
     Owner: ownerText,
     Adapter: adapterText,
+    CurrentCloseAdapter: currentCloseAdapterText,
     Subject: subjectOwnerText,
     FixedSubject: fixedSubject,
     SubjectAdapter: subjectAdapterText,
@@ -2679,7 +2701,7 @@ function currentConsumptionCore(
     for (const name of ["launch", "close"])
       assert.deepEqual(
         syntax(oneFunction(host, name).body!),
-        syntax(oneFunction(adapter, name).body!),
+        syntax(oneFunction(name === "close" ? parsed.get("CurrentCloseAdapter")! : adapter, name).body!),
         `${name}: raw promise inside original caller-local try/catch/finally`,
       );
   });

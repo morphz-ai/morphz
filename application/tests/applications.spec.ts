@@ -21,18 +21,38 @@ async function launcher(page: Page) {
   await launch.click();
 }
 
+async function installScratchpad(page: Page, suffix: string) {
+  const manifest = JSON.parse(readFileSync("examples/applications/scratchpad.json", "utf8"));
+  const title = `工作便笺 ${suffix}`;
+  const dialog = page.getByRole("dialog", { name: "确认安装应用" });
+  await page.getByLabel("应用包文件").setInputFiles({
+    name: `scratchpad-${suffix}.json`,
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({
+      ...manifest,
+      id: `example.scratchpad-${suffix}`,
+      title,
+    })),
+  });
+  await expect(dialog).toContainText("填入输入草稿");
+  await page.getByRole("button", { name: "允许并安装" }).click();
+  await expect(dialog).toHaveCount(0);
+  const tile = page.getByRole("button", { name: `${title} 1.3.0`, exact: true });
+  await expect(tile).toBeVisible();
+  return { title, tile };
+}
+
 test("正常关闭应用不产生常驻提示，关闭失败仍显示错误且不移除应用", async ({
   page,
 }) => {
   await page.goto("/");
   await launcher(page);
-  const card = page.getByRole("button", {
-    name: "阅读 1.0.0",
-    exact: true,
-  });
-  const tab = page.getByRole("tab", { name: "阅读", exact: true });
+  const { tile: card, title } = await installScratchpad(page, "close-check");
+  // Server failures belong to installed views; built-ins intentionally make
+  // no view RPC. Use the supported sandbox view to test the actual receipt.
+  const tab = page.getByRole("tab", { name: title, exact: true });
   const close = page.getByRole("button", {
-    name: "关闭应用 阅读",
+    name: `关闭应用 ${title}`,
     exact: true,
   });
   await card.click();
@@ -45,16 +65,32 @@ test("正常关闭应用不产生常驻提示，关闭失败仍显示错误且�
   await card.click();
   await expect(tab).toBeVisible();
   await expect(page.locator(".statusbar")).toHaveCount(0);
-  await page.route("**/api/platform/app-views/close", (route) =>
-    route.fulfill({
-      status: 503,
-      contentType: "application/json",
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let closeRequests = 0;
+  await page.route("**/api/platform/app-views/close", async (route) => {
+    closeRequests++;
+    await held;
+    await route.fulfill({
+      status: 503, contentType: "application/json",
       body: JSON.stringify({ message: "关闭失败，请重试。" }),
-    }),
-  );
+    });
+  });
   const before = await page.locator(".workspace-body").boundingBox();
-  await close.click();
+  try {
+    await close.click();
+    await expect(close).toBeDisabled();
+    await expect.poll(() => closeRequests).toBe(1);
+    const hit = (await close.boundingBox())!;
+    await page.mouse.click(hit.x + hit.width / 2, hit.y + hit.height / 2);
+    expect(closeRequests).toBe(1);
+    await expect(tab).toBeVisible();
+  } finally {
+    release();
+  }
   await expect(page.getByRole("alert")).toHaveText("关闭失败，请重试。");
+  await expect(close).toBeEnabled();
+  expect(closeRequests).toBe(1);
   expect(await page.locator(".workspace-body").boundingBox()).toEqual(before);
   await expect(page.locator(".statusbar")).toHaveCount(0);
   await expect(tab).toBeVisible();
@@ -77,7 +113,7 @@ test("应用卡片单击打开，忙碌时不重复请求，失败后可重试",
   await expect(
     page.getByRole("button", { name: "打开应用", exact: true }),
   ).toHaveCount(0);
-  const tile = page.getByRole("button", { name: "阅读 1.0.0", exact: true });
+  const { tile, title } = await installScratchpad(page, "launch-check");
   await page.route("**/api/platform/app-views/launch", (route) =>
     route.fulfill({
       status: 503,
@@ -124,18 +160,18 @@ test("应用卡片单击打开，忙碌时不重复请求，失败后可重试",
   expect(opened.filter((item) => !existingIds.has(item.id))).toHaveLength(1);
   release();
   await expect(
-    page.getByRole("tab", { name: "阅读", exact: true }),
+    page.getByRole("tab", { name: title, exact: true }),
   ).toHaveAttribute("aria-selected", "true");
   await expect(
-    page.getByRole("region", { name: "阅读书库", exact: true }),
+    page.locator(`iframe[title="${title}应用界面"]`),
   ).toBeVisible();
   await expect(
-    page.getByRole("tab", { name: "阅读", exact: true }),
+    page.getByRole("tab", { name: title, exact: true }),
   ).toHaveCount(1);
   await page
-    .getByRole("button", { name: "关闭应用 阅读", exact: true })
+    .getByRole("button", { name: `关闭应用 ${title}`, exact: true })
     .click();
-  await expect(page.getByRole("tab", { name: "阅读", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: title, exact: true })).toHaveCount(0);
   await launcher(page);
   await expect(tile).toBeVisible();
 });

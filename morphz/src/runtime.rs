@@ -306,6 +306,7 @@ pub struct MorphzRuntime {
     pub(in crate::runtime) inner: Arc<RuntimeInner>,
 }
 
+#[cfg(feature = "remote-store")]
 impl MorphzRuntime {
     pub(crate) fn store(&self) -> &Arc<dyn RuntimeStore> {
         &self.inner.store

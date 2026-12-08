@@ -266,7 +266,11 @@ fn inspect_edge_node_lock_in_dir(
             holder: None,
         });
     }
-    let file = match std::fs::OpenOptions::new().read(true).write(true).open(&lock_path) {
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+    {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(EdgeNodeLockStatus {
@@ -1049,7 +1053,10 @@ mod tests {
         let busy = inspect_edge_node_lock_in_dir(&credential_path, &state_dir).unwrap();
         assert!(busy.running);
         assert_eq!(busy.holder.as_ref().map(|h| h.owner.as_str()), Some("cli"));
-        assert_eq!(busy.holder.as_ref().map(|h| h.pid), Some(std::process::id()));
+        assert_eq!(
+            busy.holder.as_ref().map(|h| h.pid),
+            Some(std::process::id())
+        );
 
         let dup_err = EdgeNodeRunLock::acquire_in_dir(
             EdgeNodeLockInfo {
