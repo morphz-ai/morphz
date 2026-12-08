@@ -31,9 +31,16 @@ async function railMenu(page: Page) {
   return { trigger, menu };
 }
 
+async function visibleSidebarWidth(page: Page) {
+  // The startup shell can replace the visible navigation while a reload
+  // restores the real workspace. A missing box satisfies neither an exact
+  // width nor a maximum-width assertion; let the bounded assertion wait.
+  return (await sidebar(page).boundingBox())?.width ?? Number.POSITIVE_INFINITY;
+}
+
 async function expectWidth(page: Page, width: number) {
   await expect
-    .poll(async () => Math.round((await sidebar(page).boundingBox())!.width))
+    .poll(async () => Math.round(await visibleSidebarWidth(page)))
     .toBe(width);
 }
 
@@ -600,14 +607,10 @@ test("小窗临时收窄不覆盖首选宽度，手机沿用顶部导航并保�
   await expectWidth(page, 360);
   const preferred = await savedSidebar(page);
   await page.setViewportSize({ width: 640, height: 540 });
-  await expect
-    .poll(async () => (await sidebar(page).boundingBox())!.width)
-    .toBeLessThanOrEqual(280);
+  await expect.poll(() => visibleSidebarWidth(page)).toBeLessThanOrEqual(280);
   expect(await savedSidebar(page)).toEqual(preferred);
   await page.reload();
-  await expect
-    .poll(async () => (await sidebar(page).boundingBox())!.width)
-    .toBeLessThanOrEqual(280);
+  await expect.poll(() => visibleSidebarWidth(page)).toBeLessThanOrEqual(280);
   expect(await savedSidebar(page)).toEqual(preferred);
 
   for (const width of [560, 390, 320]) {
