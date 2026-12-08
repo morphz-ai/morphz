@@ -2161,6 +2161,10 @@ h3 {
   border-color: var(--studio-border);
   box-shadow: var(--studio-elevation-small);
 }
+.application-tab[data-closing="true"] {
+  opacity: 0.45;
+  pointer-events: none;
+}
 .application-tab > button:first-child {
   padding: 7px 10px;
   min-width: 100px;
@@ -8878,7 +8882,8 @@ summary:focus-visible {
   margin: 8px 0;
   font-size: 12px;
 }
-.conversation .human-message[data-background-execution]::before {
+.conversation
+  .human-message:is([data-background-execution], [data-tool-execution])::before {
   /* Opaque, theme-related stops keep the entire perimeter visible. A clear
      tail exposed the white/black canvas and looked like a moving cutout. */
   --execution-halo-base: color-mix(
@@ -8912,7 +8917,7 @@ summary:focus-visible {
   mask-composite: exclude;
   animation: execution-halo-orbit 3.6s linear infinite;
 }
-.conversation .human-message[data-background-execution] {
+.conversation .human-message:is([data-background-execution], [data-tool-execution]) {
   box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 17%, transparent);
 }
 @keyframes execution-halo-orbit {
@@ -9077,7 +9082,8 @@ summary:focus-visible {
 }
 @media (prefers-reduced-motion: reduce) {
 .execution-running-signal .execution-signal-flow,
-.conversation .human-message[data-background-execution]::before {
+.conversation
+  .human-message:is([data-background-execution], [data-tool-execution])::before {
     animation: none;
   }
 .execution-running-signal .execution-signal-flow {
@@ -9090,7 +9096,8 @@ summary:focus-visible {
 :root[data-app-motion="reduce"]
   :is(
     .execution-running-signal .execution-signal-flow,
-    .conversation .human-message[data-background-execution]::before
+    .conversation
+      .human-message:is([data-background-execution], [data-tool-execution])::before
   ) {
   animation: none;
 }
@@ -12847,6 +12854,7 @@ button.needs-input::before,
 .app
   :is(
     .composer-settings-trigger,
+    .composer-target-trigger,
     .composer-scope-trigger,
     .composer-scope-label
   ) {
@@ -12863,10 +12871,11 @@ button.needs-input::before,
   font-size: 12px;
   white-space: nowrap;
 }
-.app :is(.composer-settings-trigger, .composer-scope-trigger):hover,
+.app :is(.composer-settings-trigger, .composer-target-trigger, .composer-scope-trigger):hover,
 .app
   :is(
     .composer-settings-trigger,
+    .composer-target-trigger,
     .composer-scope-trigger
   )[aria-expanded="true"] {
   background: var(--soft);
@@ -12907,6 +12916,27 @@ button.needs-input::before,
 }
 .composer-settings-summary {
   max-width: 145px;
+}
+.composer-target-value {
+  display: block;
+  min-width: 0;
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.app .composer-target-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  color: var(--muted);
+  opacity: 0.72;
+}
+.app .composer-target-icon[data-online="true"] {
+  color: var(--success-ink);
+  opacity: 1;
+}
+.app .composer-options.composer-target-menu {
+  width: 220px;
 }
 .composer-settings-effort {
   flex: 0 0 auto;

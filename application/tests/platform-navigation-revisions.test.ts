@@ -29,6 +29,7 @@ import {
   reusableNavigationCatalog,
   readCachedScriptOverview,
   scriptLibraryEntryFromContent,
+  type CachedHistory,
   type PlatformNavigationCache,
 } from "../apps/web/src/platform-workspace-view.js";
 
@@ -1361,3 +1362,170 @@ for (const backend of ["sqlite", "postgres"] as const) {
     },
   );
 }
+
+test("sqlite: catalogVersion、access 与 historyVersion 未变时复用 contentDeliveries，变化时重读", async () => {
+  const f = await fixture("sqlite");
+  try {
+    const calls = new Map<ApplicationMethod, number>();
+    const inputId = randomUUID();
+    const createdAt = "2026-12-08T00:00:00.000Z";
+    const personal = await (async () => {
+      const app = new Application(f.host.transport, {
+        identity: f.host.identity,
+        platformWork: f.host.domains.work,
+        platformDocuments: f.host.domains.content,
+        platformScripts: {
+          authority: f.host.domains.content.authority,
+          platform: f.host.domains.content.platform,
+          studio: f.host.domains.content.studio,
+          instanceIds: f.host.domains.content.instanceIds,
+        },
+        platformReader: f.host.domains.reader,
+        images: f.host.domains.images,
+        uiPackages: f.host.domains.uiPackages,
+        cognitiveApps: f.host.domains.cognitiveApps,
+      });
+      return (await invokeApplication(
+        app.session(localAccess),
+        "spaces.ensure",
+        undefined,
+        "deliveries-cache-test",
+        new AbortController().signal,
+      )) as { deskId: string; inboxId: string; dialogueId: string };
+    })();
+
+    const historyScope = {
+      projectId: personal.dialogueId,
+      conversationId: personal.dialogueId,
+    };
+    const fakeHistory = {
+      inputs: [
+        {
+          id: inputId,
+          projectId: historyScope.projectId,
+          conversationId: historyScope.conversationId,
+          author: localAccess,
+          targetActantId: "morphz-agent",
+          body: "hello",
+          createdAt,
+        },
+      ],
+      runtime: { ...disconnectedRuntime, configured: true },
+      scriptOutputs: [],
+      nextCursor: null,
+    };
+    const client = await PlatformClient.connect({
+      async call(method, params, options) {
+        calls.set(method, (calls.get(method) ?? 0) + 1);
+        if (method === "conversations.history") return fakeHistory;
+        const app = new Application(f.host.transport, {
+          identity: f.host.identity,
+          platformWork: f.host.domains.work,
+          platformDocuments: f.host.domains.content,
+          platformScripts: {
+            authority: f.host.domains.content.authority,
+            platform: f.host.domains.content.platform,
+            studio: f.host.domains.content.studio,
+            instanceIds: f.host.domains.content.instanceIds,
+          },
+          platformReader: f.host.domains.reader,
+          images: f.host.domains.images,
+          uiPackages: f.host.domains.uiPackages,
+          cognitiveApps: f.host.domains.cognitiveApps,
+        });
+        try {
+          return await invokeApplication(
+            app.session(localAccess),
+            method,
+            params,
+            "deliveries-cache-test",
+            options?.signal ?? new AbortController().signal,
+          );
+        } catch (error) {
+          const failure = applicationFailure(error);
+          throw new ApplicationRequestError(
+            failure.status,
+            failure.message,
+            failure.code,
+          );
+        }
+      },
+    });
+    const nav1 = await client.navigationRuntime();
+    const first = await readPlatformWorkspace(
+      client,
+      [],
+      1,
+      { ...disconnectedRuntime, configured: true },
+      undefined,
+      undefined,
+      { scope: historyScope },
+      undefined,
+      undefined,
+      undefined,
+      "hv-1",
+    );
+    assert.equal(calls.get("content.deliveries"), 1);
+
+    const cache: PlatformNavigationCache = {
+      version: nav1.catalogVersion,
+      revisions: nav1.revisions,
+      value: first.catalog,
+    };
+    const cachedHistory: CachedHistory = {
+      scope: historyScope,
+      version: "hv-1",
+      value: first.history!,
+    };
+    const nav2 = await client.navigationRuntime();
+    await readPlatformWorkspace(
+      client,
+      [],
+      2,
+      { ...disconnectedRuntime, configured: true },
+      undefined,
+      first.workspace,
+      { scope: historyScope },
+      cachedHistory,
+      reusableNavigationCatalog(cache, nav2.catalogVersion, nav2.revisions),
+      undefined,
+      "hv-1",
+    );
+    assert.equal(
+      calls.get("content.deliveries"),
+      1,
+      "unchanged catalogVersion, access, and historyVersion reuses content.deliveries",
+    );
+
+    // Bump catalogVersion via document creation -> contentDeliveriesCache invalidated.
+    await client.createDocument({
+      commandId: randomUUID(),
+      objectId: randomUUID(),
+      projectId: f.host.projectId,
+      title: "catalog bump",
+      markdown: "body",
+    });
+    const nav3 = await client.navigationRuntime();
+    assert.ok(nav3.catalogVersion > nav1.catalogVersion);
+    await readPlatformWorkspace(
+      client,
+      [],
+      3,
+      { ...disconnectedRuntime, configured: true },
+      undefined,
+      first.workspace,
+      { scope: historyScope },
+      cachedHistory,
+      reusableNavigationCatalog(cache, nav3.catalogVersion, nav3.revisions),
+      undefined,
+      "hv-1",
+    );
+    assert.equal(
+      calls.get("content.deliveries"),
+      2,
+      "bumped catalogVersion re-reads content.deliveries",
+    );
+  } finally {
+    await f.close();
+  }
+});

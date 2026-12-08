@@ -39,9 +39,14 @@ import {
 import {
   applicationCall,
   RequestError,
+  subscribeRuntimeStatus,
   subscribeWorkspaceChanges,
 } from "./application-transport.js";
 import { createRefreshDrain } from "./refresh-drain.js";
+import {
+  applyLiveRuntimeProjection,
+  buildStructuralNavigationKey,
+} from "./data/runtime-status-projection.js";
 import {
   PlatformClient,
   scriptLibraryEntrySchema,
@@ -106,6 +111,7 @@ import {
   conversationRuntimeSchema,
   artifactOutputSchema,
   disconnectedRuntime,
+  type ConversationRuntime,
 } from "../../../packages/core/src/conversation.js";
 import {
   contentOrganizationChangesSchema,
@@ -115,7 +121,17 @@ import {
   type Receipt,
   type Workspace,
 } from "../../../packages/core/src/model.js";
-import { applicationStateSchema } from "../../../packages/core/src/applications.js";
+import {
+  applicationStateSchema,
+  type ApplicationInstance,
+} from "../../../packages/core/src/applications.js";
+import {
+  closeLocalBuiltinAppView,
+  isBuiltinViewApplication,
+  launchLocalBuiltinAppView,
+  mergeWithLocalBuiltinAppViews,
+  saveLocalBuiltinAppView,
+} from "./data/local-builtin-app-views.js";
 const bootSchema = z.object({
   centerId: z.string().uuid(),
   workspace: stateSchema,
@@ -177,6 +193,60 @@ async function scriptDraftForDomain(
   return { ...draft, sources };
 }
 
+function mutationIdentityKey(
+  boot: Pick<Boot, "centerId" | "principalId" | "csrfToken">,
+): string {
+  return JSON.stringify([boot.centerId, boot.principalId, boot.csrfToken]);
+}
+
+type PendingMutationRefreshState = {
+  localAppViews: ApplicationInstance[];
+  appViews: ApplicationInstance[];
+  otherPending: number;
+};
+
+const pendingMutationRefreshes = new Map<
+  string,
+  PendingMutationRefreshState
+>();
+
+function mutationRefreshState(
+  identityKey: string,
+): PendingMutationRefreshState {
+  let state = pendingMutationRefreshes.get(identityKey);
+  if (!state) {
+    if (pendingMutationRefreshes.size >= 16) {
+      const oldest = pendingMutationRefreshes.keys().next().value;
+      if (oldest !== undefined) pendingMutationRefreshes.delete(oldest);
+    }
+    state = { localAppViews: [], appViews: [], otherPending: 0 };
+    pendingMutationRefreshes.set(identityKey, state);
+  }
+  return state;
+}
+
+function recordLocalAppViewReceipt(
+  identity: Boot,
+  instance: ApplicationInstance,
+) {
+  mutationRefreshState(mutationIdentityKey(identity)).localAppViews.push(
+    instance,
+  );
+}
+
+function recordConfirmedAppViewReceipt(
+  source: PlatformClient,
+  instance: ApplicationInstance,
+) {
+  mutationRefreshState(mutationIdentityKey(source.boot)).appViews.push(
+    instance,
+  );
+}
+
+function recordOtherMutationRefresh(source: PlatformClient) {
+  mutationRefreshState(mutationIdentityKey(source.boot)).otherPending += 1;
+}
+
 export async function executePlatformOperation(
   source: PlatformClient,
   identity: Boot,
@@ -193,24 +263,28 @@ export async function executePlatformOperation(
     entityId,
     workspaceRevision: identity.workspace.revision + 1,
   });
+  const finishOther = (entityId: string): Receipt => {
+    recordOtherMutationRefresh(source);
+    return done(entityId);
+  };
   if (op.type === "record-input") {
     if (!dispatch) throw new Error("消息必须通过统一 Session 发送。");
     const result = (await applicationCall("platform.message", command, {
       identityGeneration: identity.csrfToken,
       signal: AbortSignal.timeout(op.continuation ? 35000 : 25000),
     })) as { entityId: string };
-    return done(result.entityId);
+    return finishOther(result.entityId);
   }
   if (op.type === "install-application") {
     await source.installUiPackage(commandId, op.manifest);
-    return done(`${op.manifest.id}@${op.manifest.version}`);
+    return finishOther(`${op.manifest.id}@${op.manifest.version}`);
   }
   if (op.type === "create-project") {
     // The command identity is also the new object identity. A lost response
     // must never create a second object when the saved command is retried.
     const projectId = commandId;
     await source.createProject(op.title, commandId, projectId);
-    return done(projectId);
+    return finishOther(projectId);
   }
   if (op.type === "organize-content") {
     const changes = contentOrganizationChangesSchema.safeParse(op.changes);
@@ -243,7 +317,7 @@ export async function executePlatformOperation(
       };
       if (op.target.kind === "script") await source.renameScript(input);
       else await source.renameObject(input);
-      return done(op.target.id);
+      return finishOther(op.target.id);
     }
     if (op.changes.newProjectTitle !== undefined) {
       await source.createProjectForContent({
@@ -263,7 +337,7 @@ export async function executePlatformOperation(
         expectedRevision: op.expectedRevision,
       });
     }
-    return done(op.target.id);
+    return finishOther(op.target.id);
   }
   if (op.type === "annotate")
     return annotateObjectOperation(
@@ -282,7 +356,7 @@ export async function executePlatformOperation(
       op.expectedRevision,
       commandId,
     );
-    return done(op.projectId);
+    return finishOther(op.projectId);
   }
   if (op.type === "update-project" && op.state && !op.title) {
     await source.changeProjectState(
@@ -291,7 +365,7 @@ export async function executePlatformOperation(
       op.expectedRevision,
       commandId,
     );
-    return done(op.projectId);
+    return finishOther(op.projectId);
   }
   if (op.type === "update-conversation") {
     await source.updateConversation({
@@ -301,7 +375,7 @@ export async function executePlatformOperation(
       ...(op.title !== undefined ? { title: op.title } : {}),
       ...(op.archived !== undefined ? { archived: op.archived } : {}),
     });
-    return done(op.conversationId);
+    return finishOther(op.conversationId);
   }
   if (op.type === "create-artifact" && op.content.kind === "document") {
     const result = (await source.createDocument({
@@ -311,7 +385,7 @@ export async function executePlatformOperation(
       title: op.title,
       markdown: op.content.markdown,
     })) as { contentId: string };
-    return done(result.contentId);
+    return finishOther(result.contentId);
   }
   if (op.type === "import-document") {
     const result = (await source.importDocument({
@@ -321,7 +395,7 @@ export async function executePlatformOperation(
       relativePath: op.relativePath,
       text: op.text,
     })) as { contentId: string };
-    return done(result.contentId);
+    return finishOther(result.contentId);
   }
   if (op.type === "create-artifact" && op.content.kind === "image") {
     const result = (await source.createImage({
@@ -332,7 +406,7 @@ export async function executePlatformOperation(
       assetId: op.content.assetId,
       alt: op.content.alt,
     })) as { contentId: string };
-    return done(result.contentId);
+    return finishOther(result.contentId);
   }
   if (op.type === "create-artifact" && op.content.kind === "interactive") {
     const result = (await source.createInteractive({
@@ -342,7 +416,7 @@ export async function executePlatformOperation(
       title: op.title,
       content: op.content,
     })) as { contentId: string };
-    return done(result.contentId);
+    return finishOther(result.contentId);
   }
   if (op.type === "create-artifact" && op.content.kind === "task") {
     if (
@@ -372,7 +446,7 @@ export async function executePlatformOperation(
       watchSourceIds: op.content.watchSourceIds,
       ...(op.content.dueDate ? { dueDate: op.content.dueDate } : {}),
     });
-    return done(taskId);
+    return finishOther(taskId);
   }
   if (op.type === "revise-artifact" && op.content.kind === "document") {
     await source.reviseDocument({
@@ -382,7 +456,7 @@ export async function executePlatformOperation(
       title: op.title,
       markdown: op.content.markdown,
     });
-    return done(op.artifactId);
+    return finishOther(op.artifactId);
   }
   if (op.type === "revise-artifact" && op.content.kind === "image") {
     await source.reviseImage({
@@ -393,7 +467,7 @@ export async function executePlatformOperation(
       assetId: op.content.assetId,
       alt: op.content.alt,
     });
-    return done(op.artifactId);
+    return finishOther(op.artifactId);
   }
   if (op.type === "revise-artifact" && op.content.kind === "interactive") {
     const previous = identity.workspace.artifacts?.find(
@@ -416,7 +490,7 @@ export async function executePlatformOperation(
         expectedRevision: op.expectedRevision,
         operations: rowEdits,
       });
-      return done(op.artifactId);
+      return finishOther(op.artifactId);
     }
     await source.reviseInteractive({
       commandId,
@@ -425,7 +499,7 @@ export async function executePlatformOperation(
       title: op.title,
       content: op.content,
     });
-    return done(op.artifactId);
+    return finishOther(op.artifactId);
   }
   if (op.type === "revise-artifact" && op.content.kind === "task") {
     const previous = await source.taskVersion(op.artifactId);
@@ -523,7 +597,7 @@ export async function executePlatformOperation(
         ? { watchSourceIds: op.content.watchSourceIds }
         : {}),
     });
-    return done(op.artifactId);
+    return finishOther(op.artifactId);
   }
   if (op.type === "arrange-task") {
     if (op.changes.priority !== undefined)
@@ -534,7 +608,7 @@ export async function executePlatformOperation(
       expectedRevision: op.expectedRevision,
       ...op.changes,
     });
-    return done(op.taskId);
+    return finishOther(op.taskId);
   }
   if (op.type === "request-task-run") {
     await source.requestTaskRun({
@@ -542,7 +616,7 @@ export async function executePlatformOperation(
       taskId: op.taskId,
       expectedRevision: op.expectedRevision,
     });
-    return done(op.taskId);
+    return finishOther(op.taskId);
   }
   if (op.type === "cancel-task") {
     await source.reviseTask({
@@ -551,7 +625,7 @@ export async function executePlatformOperation(
       expectedRevision: op.expectedRevision,
       execution: "cancelled",
     });
-    return done(op.taskId);
+    return finishOther(op.taskId);
   }
   if (op.type === "set-task-completed") {
     await source.completeTask({
@@ -560,7 +634,7 @@ export async function executePlatformOperation(
       expectedRevision: op.expectedRevision,
       completed: op.completed,
     });
-    return done(op.taskId);
+    return finishOther(op.taskId);
   }
   if (op.type === "respond-task") {
     await source.respondTask({
@@ -569,7 +643,7 @@ export async function executePlatformOperation(
       expectedRevision: op.expectedRevision,
       body: op.body,
     });
-    return done(op.taskId);
+    return finishOther(op.taskId);
   }
   if (op.type === "reorder-tasks") {
     await source.reorderTaskSelection({
@@ -578,7 +652,7 @@ export async function executePlatformOperation(
       expectedOrderRevision: op.expectedOrderRevision,
       ...(op.move ? { move: op.move } : {}),
     });
-    return done(op.move?.taskId ?? op.taskIds[0]!);
+    return finishOther(op.move?.taskId ?? op.taskIds[0]!);
   }
   if (op.type === "script-command") {
     const script = op.command;
@@ -589,7 +663,7 @@ export async function executePlatformOperation(
         projectId: script.projectId,
         title: script.title,
       });
-      return done(commandId);
+      return finishOther(commandId);
     }
     if (script.action === "submit-candidate")
       throw new UnsentOperationError(
@@ -613,7 +687,7 @@ export async function executePlatformOperation(
         reviewerPrincipalIds: script.reviewerPrincipalIds,
         template: script.template,
       });
-      return done(script.productionId);
+      return finishOther(script.productionId);
     }
     if (script.action === "create-item") {
       await source.createScriptItem({
@@ -624,7 +698,7 @@ export async function executePlatformOperation(
         kind: script.kind,
         draft: await scriptDraftForDomain(source, script.draft),
       });
-      return done(commandId);
+      return finishOther(commandId);
     }
     if (script.action === "revise-item") {
       await source.reviseScriptItem({
@@ -634,7 +708,7 @@ export async function executePlatformOperation(
         expectedRevision: script.expectedRevision,
         draft: await scriptDraftForDomain(source, script.draft),
       });
-      return done(script.itemId);
+      return finishOther(script.itemId);
     }
     if (script.action === "restore-item") {
       await source.restoreScriptItem({
@@ -644,7 +718,7 @@ export async function executePlatformOperation(
         expectedRevision: script.expectedRevision,
         restoreRevision: script.restoreRevision,
       });
-      return done(script.itemId);
+      return finishOther(script.itemId);
     }
     if (
       script.action === "submit-review" ||
@@ -665,7 +739,7 @@ export async function executePlatformOperation(
             ? { note: script.reason }
             : {}),
       });
-      return done(script.itemId);
+      return finishOther(script.itemId);
     }
     if (script.action === "add-review" || script.action === "resolve-review") {
       await source.changeScriptReview({
@@ -686,7 +760,9 @@ export async function executePlatformOperation(
               resolution: script.resolution,
             }),
       });
-      return done(script.action === "add-review" ? commandId : script.reviewId);
+      return finishOther(
+        script.action === "add-review" ? commandId : script.reviewId,
+      );
     }
     if (script.action === "decide-candidate") {
       await source.decideScriptCandidate({
@@ -696,7 +772,7 @@ export async function executePlatformOperation(
         expectedRevision: script.expectedRevision,
         decision: script.decision,
       });
-      return done(script.candidateId);
+      return finishOther(script.candidateId);
     }
     if (script.action === "record-export") {
       await source.recordScriptExport({
@@ -707,7 +783,7 @@ export async function executePlatformOperation(
         template: script.template,
         ...(script.workingCopy ? { workingCopy: true as const } : {}),
       });
-      return done(commandId);
+      return finishOther(commandId);
     }
   }
   if (
@@ -715,6 +791,7 @@ export async function executePlatformOperation(
     op.type === "set-application-state" ||
     op.type === "close-application"
   ) {
+    const scope = `${identity.centerId}:${identity.principalId}`;
     if (op.type === "launch-application") {
       const scriptState =
         op.scriptTarget === undefined
@@ -732,6 +809,27 @@ export async function executePlatformOperation(
         ...(op.artifactId !== undefined ? { artifactId: op.artifactId } : {}),
         ...scriptState,
       });
+      if (isBuiltinViewApplication(op.applicationId, op.applicationVersion)) {
+        if (
+          !identity.workspace.projects.some(
+            (project) =>
+              project.id === op.workspaceId &&
+              !project.archivedAt &&
+              !project.deletedAt,
+          )
+        )
+          throw new UnsentOperationError("原工作空间不可用或无访问权限。");
+        const instance = launchLocalBuiltinAppView({
+          scope,
+          currentInstances: identity.workspace.applicationInstances,
+          workspaceId: op.workspaceId,
+          applicationId: op.applicationId,
+          applicationVersion: op.applicationVersion,
+          state: nextState,
+        });
+        recordLocalAppViewReceipt(identity, instance);
+        return done(instance.id);
+      }
       const instance = await source.launchAppView({
         commandId,
         projectId: op.workspaceId,
@@ -739,6 +837,38 @@ export async function executePlatformOperation(
         packageVersion: op.applicationVersion,
         state: nextState,
       });
+      recordConfirmedAppViewReceipt(source, instance);
+      return done(instance.id);
+    }
+    const existingBuiltin = identity.workspace.applicationInstances.find(
+      (item) =>
+        item.id === op.instanceId &&
+        isBuiltinViewApplication(item.applicationId, item.applicationVersion),
+    );
+    if (existingBuiltin) {
+      if (
+        !identity.workspace.projects.some(
+          (project) =>
+            project.id === existingBuiltin.workspaceId &&
+            !project.archivedAt &&
+            !project.deletedAt,
+        )
+      )
+        throw new UnsentOperationError("原工作空间不可用或无访问权限。");
+      const instance =
+        op.type === "close-application"
+          ? closeLocalBuiltinAppView({
+              scope,
+              instance: existingBuiltin,
+              expectedRevision: op.expectedRevision,
+            })
+          : saveLocalBuiltinAppView({
+              scope,
+              instance: existingBuiltin,
+              expectedRevision: op.expectedRevision,
+              state: op.state,
+            });
+      recordLocalAppViewReceipt(identity, instance);
       return done(instance.id);
     }
     const instance =
@@ -754,6 +884,7 @@ export async function executePlatformOperation(
             expectedRevision: op.expectedRevision,
             state: op.state,
           });
+    recordConfirmedAppViewReceipt(source, instance);
     return done(instance.id);
   }
   throw new UnsentOperationError(
@@ -804,6 +935,7 @@ export function useWorkspace() {
   const [changeIdentity, setChangeIdentity] = useState<ChangeIdentity | null>(
     null,
   );
+  const [runtimeStreamEnabled, setRuntimeStreamEnabled] = useState(false);
   const changeOwner = useRef<ChangeIdentity | null>(null);
   const current = useRef<Boot | null>(null),
     inputSends = useRef(new Map<string, Promise<Receipt>>()),
@@ -814,12 +946,22 @@ export function useWorkspace() {
     pendingScriptOverviews = useRef(new Map<string, Promise<ScriptOverview>>()),
     protectedReadGeneration = useRef(0),
     navigationCacheKey = useRef(""),
+    structuralNavigationKey = useRef(""),
+    bootstrapRequired = useRef(true),
+    pendingInitialHistoryScope = useRef<HistoryScope | null>(null),
+    runtimePushEpoch = useRef(0),
+    latestStreamRuntime = useRef<{
+      identity: ChangeIdentity;
+      accessGeneration: number;
+      runtime: ConversationRuntime;
+    } | null>(null),
     navigationReadController = useRef<AbortController | null>(null),
     projectionMounted = useRef(false),
     cognitiveManagementRef = useRef<ReturnType<
       typeof createCognitiveAppManagement
     > | null>(null),
     epoch = useRef(0),
+    appViewReceiptEpoch = useRef(0),
     snapshotText = useRef(""),
     activityCursorRequested = useRef<string | undefined>(undefined),
     activityRefreshRequested = useRef(false),
@@ -993,6 +1135,44 @@ export function useWorkspace() {
     reconciliations: approvalReconciliations,
     call: applicationCall,
   });
+  const conflictRecoveryTimer = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const historyCatchupTimer = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  function clearConflictRecovery() {
+    if (conflictRecoveryTimer.current) {
+      clearTimeout(conflictRecoveryTimer.current);
+      conflictRecoveryTimer.current = null;
+    }
+  }
+  function clearHistoryCatchup() {
+    if (historyCatchupTimer.current) {
+      clearTimeout(historyCatchupTimer.current);
+      historyCatchupTimer.current = null;
+    }
+  }
+  function scheduleHistoryCatchup(version: number, accessGeneration: number) {
+    if (historyCatchupTimer.current) return;
+    historyCatchupTimer.current = setTimeout(() => {
+      historyCatchupTimer.current = null;
+      if (
+        projectionMounted.current &&
+        version === epoch.current &&
+        protectedReadGeneration.current === accessGeneration
+      ) {
+        void refresh({ reuseConnection: true });
+      }
+    }, 400);
+  }
+  useEffect(
+    () => () => {
+      clearConflictRecovery();
+      clearHistoryCatchup();
+    },
+    [],
+  );
   const [activityPage, setActivityPage] = useState<
     { hasMore: boolean; nextCursor: string | null; retry?: boolean } | undefined
   >(undefined);
@@ -1000,7 +1180,13 @@ export function useWorkspace() {
     refreshActivity?: boolean;
     activityCursor?: string;
     loadMoreApprovals?: boolean;
+    reuseConnection?: boolean;
   }) {
+    clearConflictRecovery();
+    clearHistoryCatchup();
+    if (!options?.reuseConnection) {
+      bootstrapRequired.current = true;
+    }
     if (options?.refreshActivity) {
       activityRefreshRequested.current = true;
       activityCursorRequested.current = options.activityCursor;
@@ -1031,19 +1217,34 @@ export function useWorkspace() {
     approvalPageRequested.current = false;
     const version = epoch.current;
     const accessGeneration = protectedReadGeneration.current;
+    const readAppViewEpoch = appViewReceiptEpoch.current;
     const startedApprovalReconcileVersion = executionApprovalReader.version();
+    const readRuntimePushEpoch = runtimePushEpoch.current;
     const controller = new AbortController();
     navigationReadController.current = controller;
+    let latestAuthorizedRuntime: ConversationRuntime | null = null;
+    let latestAuthorizedActivityPage:
+      | { hasMore: boolean; nextCursor: string | null; retry?: boolean }
+      | undefined;
+    let latestAuthorizedIdentity: Pick<
+      Boot,
+      "centerId" | "principalId" | "csrfToken"
+    > | null = null;
     return (async () => {
       try {
         const signal = AbortSignal.any([
           controller.signal,
           AbortSignal.timeout(30000),
         ]);
-        const source = await PlatformClient.connect(
-          { call: applicationCall },
-          signal,
-        );
+        const needsBootstrap = bootstrapRequired.current || !platform.current;
+        bootstrapRequired.current = false;
+        const source = needsBootstrap
+          ? await PlatformClient.connect(
+              { call: applicationCall },
+              signal,
+              !current.current ? { includeStartup: true } : undefined,
+            )
+          : platform.current!;
         if (version !== epoch.current) return false;
         // Only PlatformClient's validated bootstrap establishes this owner.
         // Replace the synchronous guard before any new identity's later read;
@@ -1061,6 +1262,7 @@ export function useWorkspace() {
             ? previous
             : nextIdentity,
         );
+        setRuntimeStreamEnabled(Boolean(source.boot.capabilities.runtime));
         cognitiveManagement.observeIdentity(source.boot);
         if (
           current.current &&
@@ -1074,6 +1276,13 @@ export function useWorkspace() {
         const scope = `${source.boot.centerId}:${source.boot.principalId}`;
         const local = scopedStorage(scope);
         let requestedScope = conversationHistory.captureSelection();
+        const navigationPromise = catalogCache.current
+          ? source.navigationRuntime(signal, requestedScope, {
+              refreshActivity,
+              activityCursor,
+              loadMoreApprovals,
+            })
+          : null;
         const [instances, preparedPersonal] = await Promise.all([
           source.appViews(signal),
           !catalogCache.current
@@ -1097,11 +1306,12 @@ export function useWorkspace() {
         const recentContentIds = contentVisits(
           local.readLocal<unknown>("recent-content", []),
         ).map((visit) => visit.artifactId);
-        const navigation = await source.navigationRuntime(
-          signal,
-          requestedScope,
-          { refreshActivity, activityCursor, loadMoreApprovals },
-        );
+        const navigation = await (navigationPromise ??
+          source.navigationRuntime(signal, requestedScope, {
+            refreshActivity,
+            activityCursor,
+            loadMoreApprovals,
+          }));
         if (
           catalogCache.current &&
           catalogCache.current.revisions.access !== navigation.revisions.access
@@ -1110,17 +1320,119 @@ export function useWorkspace() {
           // later page request fails. Unsubmitted local drafts are untouched.
           clearProtectedProjection(controller);
           requestedScope = null;
+        } else {
+          latestAuthorizedRuntime = navigation.runtime;
+          latestAuthorizedActivityPage = navigation.activityPage;
+          latestAuthorizedIdentity = source.boot;
         }
-        const navigationKey = JSON.stringify({
+        const mergedInstances = mergeWithLocalBuiltinAppViews({
+          scope,
+          serverInstances: instances,
+        });
+        const structuralKey = buildStructuralNavigationKey({
           boot: source.boot,
-          navigation,
-          instances,
+          catalogVersion: navigation.catalogVersion,
+          revisions: navigation.revisions,
+          historyVersion: navigation.historyVersion,
+          activityByProject: navigation.activityByProject,
+          instances: mergedInstances,
           preferences,
           contentScope,
           recentContentIds,
           requestedScope,
           savedInputIds: savedInputs.map((input) => input.commandId),
         });
+        const navigationKey = JSON.stringify({
+          boot: source.boot,
+          navigation,
+          instances: mergedInstances,
+          preferences,
+          contentScope,
+          recentContentIds,
+          requestedScope,
+          savedInputIds: savedInputs.map((input) => input.commandId),
+        });
+        if (
+          current.current &&
+          navigationCacheKey.current !== "" &&
+          navigationCacheKey.current !== navigationKey &&
+          current.current.centerId === source.boot.centerId &&
+          current.current.principalId === source.boot.principalId &&
+          current.current.csrfToken === source.boot.csrfToken &&
+          catalogCache.current &&
+          catalogCache.current.version === navigation.catalogVersion &&
+          navigationReadStillCurrent(
+            {
+              catalogVersion: catalogCache.current.version,
+              revisions: catalogCache.current.revisions,
+            },
+            navigation,
+          ) &&
+          structuralNavigationKey.current === structuralKey
+        ) {
+          const pushedRuntime =
+            !refreshActivity &&
+            !loadMoreApprovals &&
+            runtimePushEpoch.current !== readRuntimePushEpoch &&
+            latestStreamRuntime.current &&
+            latestStreamRuntime.current.accessGeneration ===
+              protectedReadGeneration.current &&
+            latestStreamRuntime.current.identity.centerId ===
+              source.boot.centerId &&
+            latestStreamRuntime.current.identity.principalId ===
+              source.boot.principalId &&
+            latestStreamRuntime.current.identity.csrfToken ===
+              source.boot.csrfToken
+              ? latestStreamRuntime.current.runtime
+              : navigation.runtime;
+          const updatedSnapshot = applyLiveRuntimeProjection(
+            current.current,
+            pushedRuntime,
+            (attention) =>
+              executionApprovalReader.applyToAttention(
+                attention,
+                startedApprovalReconcileVersion,
+                source.boot.csrfToken,
+                accessGeneration,
+              ),
+          );
+          const serializedRuntimeOnly = JSON.stringify({
+            ...updatedSnapshot,
+            workspace: { ...updatedSnapshot.workspace, revision: 0 },
+          });
+          if (serializedRuntimeOnly !== snapshotText.current) {
+            const value = bootSchema.parse(updatedSnapshot);
+            if (
+              version !== epoch.current ||
+              readAppViewEpoch !== appViewReceiptEpoch.current
+            ) {
+              void refresh({ reuseConnection: true });
+              return false;
+            }
+            current.current = value;
+            platform.current = source;
+            snapshotText.current = serializedRuntimeOnly;
+            navigationCacheKey.current = navigationKey;
+            setBoot(value);
+            executionApprovalReader.pruneCommitted(
+              startedApprovalReconcileVersion,
+              value.csrfToken,
+              accessGeneration,
+            );
+          } else {
+            platform.current = source;
+            navigationCacheKey.current = navigationKey;
+          }
+          if (
+            navigation.activityPage &&
+            version === epoch.current &&
+            !controller.signal.aborted
+          )
+            setActivityPage(navigation.activityPage);
+          setOnline(true);
+          setError("");
+          return true;
+        }
         if (
           current.current &&
           catalogCache.current?.version === navigation.catalogVersion &&
@@ -1145,7 +1457,7 @@ export function useWorkspace() {
           scriptOutputs,
         } = await readPlatformWorkspace(
           source,
-          instances,
+          mergedInstances,
           (current.current?.workspace.revision ?? 0) + 1,
           navigation.runtime,
           signal,
@@ -1186,6 +1498,77 @@ export function useWorkspace() {
           preparedPersonal,
           navigation.historyVersion,
           conversationHistory.retainedForUnavailable(requestedScope),
+          !current.current
+            ? (shell) => {
+                if (
+                  !projectionMounted.current ||
+                  version !== epoch.current ||
+                  protectedReadGeneration.current !== accessGeneration ||
+                  controller.signal.aborted ||
+                  current.current
+                )
+                  return;
+                pendingInitialHistoryScope.current = shell.historyScope;
+                const shellSaved = withSavedInputs(
+                  shell.workspace,
+                  savedInputs,
+                  source.boot,
+                  localInputDelivery.sendingInputIds(source.boot),
+                );
+                const shellActiveProjectIds = new Set(
+                  shellSaved.workspace.projects
+                    .filter(
+                      (project) => !project.archivedAt && !project.deletedAt,
+                    )
+                    .map((project) => project.id),
+                );
+                shellSaved.workspace.applicationInstances =
+                  mergeWithLocalBuiltinAppViews({
+                    scope,
+                    serverInstances: instances,
+                    activeProjectIds: shellActiveProjectIds,
+                  });
+                const shellRuntime = shell.runtime.attention
+                  ? {
+                      ...shell.runtime,
+                      attention: executionApprovalReader.applyToAttention(
+                        shell.runtime.attention,
+                        startedApprovalReconcileVersion,
+                        source.boot.csrfToken,
+                        accessGeneration,
+                      ),
+                    }
+                  : shell.runtime;
+                const shellSnapshot = bootSchema.parse({
+                  ...source.boot,
+                  workspace: shellSaved.workspace,
+                  scriptLibrary: shell.catalog.scriptLibrary,
+                  runtime: shellRuntime,
+                  localSavedInputIds: shellSaved.localInputIds,
+                  localInputSubmissions: shellSaved.submissions,
+                  activityByProject: navigation.activityByProject,
+                  outputs: [],
+                  scriptOutputs: [],
+                  taskRuns: {},
+                  capabilities: {
+                    ...source.boot.capabilities,
+                    conversationOnFirstInput: true,
+                    agentDirectories: source.boot.capabilities.localFiles,
+                    taskCompletion: true,
+                  },
+                });
+                current.current = shellSnapshot;
+                platform.current = source;
+                setContentCatalog(shell.catalog.contents);
+                setContentCounts(shell.catalog.contentCounts);
+                setCognitiveAppCatalog(shell.catalog.cognitiveApps);
+                setTaskCounts(shell.catalog.taskCounts);
+                setContentCatalogVersion(navigation.catalogVersion);
+                setBoot(shellSnapshot);
+                setOnline(true);
+                setError("");
+              }
+            : undefined,
         );
         const finalNavigation = await source.navigationRuntime(
           signal,
@@ -1217,15 +1600,9 @@ export function useWorkspace() {
           void refresh();
           return false;
         }
-        if (
+        const historyAdvancedDuringRead =
           !historyUnavailable &&
-          navigation.historyVersion !== finalNavigation.historyVersion
-        )
-          throw new RequestError(
-            409,
-            "会话在读取期间已更新，请重试。",
-            "navigation_changed",
-          );
+          navigation.historyVersion !== finalNavigation.historyVersion;
         // Read at publication time: a refresh may have started before the user
         // clicked Send. Only an authoritative same-ID input removes its overlay.
         const savedProjection = historyUnavailable
@@ -1236,14 +1613,57 @@ export function useWorkspace() {
               localInputDelivery.sendingInputIds(source.boot),
             )
           : localInputDelivery.confirmAndProject(workspace, source);
+        const activeProjectIds = new Set(
+          savedProjection.workspace.projects
+            .filter((project) => !project.archivedAt && !project.deletedAt)
+            .map((project) => project.id),
+        );
+        savedProjection.workspace.applicationInstances =
+          mergeWithLocalBuiltinAppViews({
+            scope,
+            serverInstances: instances,
+            activeProjectIds,
+          });
+        if (
+          current.current &&
+          current.current.centerId === source.boot.centerId &&
+          current.current.principalId === source.boot.principalId &&
+          savedProjection.workspace.revision <=
+            current.current.workspace.revision
+        ) {
+          savedProjection.workspace.revision =
+            current.current.workspace.revision + 1;
+        }
+        const pushedStreamRuntime =
+          !refreshActivity &&
+          !loadMoreApprovals &&
+          runtimePushEpoch.current !== readRuntimePushEpoch &&
+          latestStreamRuntime.current &&
+          latestStreamRuntime.current.accessGeneration ===
+            protectedReadGeneration.current &&
+          latestStreamRuntime.current.identity.centerId ===
+            source.boot.centerId &&
+          latestStreamRuntime.current.identity.principalId ===
+            source.boot.principalId &&
+          latestStreamRuntime.current.identity.csrfToken ===
+            source.boot.csrfToken
+            ? latestStreamRuntime.current.runtime
+            : null;
+        const authoritativeRuntime =
+          pushedStreamRuntime ?? finalNavigation.runtime;
         const nextRuntime =
-          navigation.historyVersion === undefined
+          navigation.historyVersion === undefined && !pushedStreamRuntime
             ? runtime
             : {
-                ...finalNavigation.runtime,
+                ...authoritativeRuntime,
                 ...(historyUnavailable ? { error: runtime.error } : {}),
                 messages: runtime.messages,
-                deliveries: runtime.deliveries,
+                deliveries: pushedStreamRuntime
+                  ? applyLiveRuntimeProjection(
+                      { runtime },
+                      pushedStreamRuntime,
+                    ).runtime.deliveries
+                  : runtime.deliveries,
               };
         const reconciledRuntime = nextRuntime.attention
           ? {
@@ -1334,11 +1754,16 @@ export function useWorkspace() {
           revisions: navigation.revisions,
           value: catalog,
         };
+        pendingInitialHistoryScope.current = null;
         setContentCatalog(catalog.contents);
         setContentCounts(catalog.contentCounts);
         setCognitiveAppCatalog(catalog.cognitiveApps);
         setTaskCounts(catalog.taskCounts);
         setContentCatalogVersion(navigation.catalogVersion);
+        if (readAppViewEpoch !== appViewReceiptEpoch.current) {
+          void refresh();
+          return false;
+        }
         const serialized = JSON.stringify({
           ...snapshot,
           workspace: { ...snapshot.workspace, revision: 0 },
@@ -1356,9 +1781,14 @@ export function useWorkspace() {
             current.current = value;
             platform.current = source;
             snapshotText.current = serialized;
-            navigationCacheKey.current = historyUnavailable
-              ? ""
-              : navigationKey;
+            navigationCacheKey.current =
+              historyUnavailable || historyAdvancedDuringRead
+                ? ""
+                : navigationKey;
+            structuralNavigationKey.current =
+              historyUnavailable || historyAdvancedDuringRead
+                ? ""
+                : structuralKey;
             migrateLegacyLocalState(
               localStorage,
               value.centerId,
@@ -1397,8 +1827,16 @@ export function useWorkspace() {
             );
           }
         } else {
-          navigationCacheKey.current = historyUnavailable ? "" : navigationKey;
+          navigationCacheKey.current =
+            historyUnavailable || historyAdvancedDuringRead
+              ? ""
+              : navigationKey;
+          structuralNavigationKey.current =
+            historyUnavailable || historyAdvancedDuringRead ? "" : structuralKey;
           publishHistoryScope(resolvedScope);
+        }
+        if (historyAdvancedDuringRead) {
+          scheduleHistoryCatchup(version, accessGeneration);
         }
         if (
           navigation.activityPage &&
@@ -1417,52 +1855,81 @@ export function useWorkspace() {
       } catch (e) {
         if (version !== epoch.current) return false;
         // A coherent snapshot raced a business update, not a broken transport.
-        // Retry only this read through the same bounded drain; never replay a
-        // mutation, suppress permission failures, or publish a mixed snapshot.
+        // Publish the latest authorized runtime status without tainting activity,
+        // and retry directory convergence through the bounded drain.
         if (
           e instanceof RequestError &&
           e.code === "navigation_changed" &&
           protectedReadGeneration.current === accessGeneration
         ) {
-          if (refreshDrain.current?.retry()) return false;
-          // Successful authorized reads raced a changing projection; this is
-          // not loss of the Platform transport. Keep durable content/identity,
-          // but retire every cached live-work proof until a coherent read wins.
+          let runtimePublished = false;
           const previous = current.current;
-          if (previous) {
-            const value: Boot = {
-              ...previous,
-              runtime: {
-                ...previous.runtime,
-                error: e.message,
-                attention: undefined,
-                activity: previous.runtime.activity && {
-                  ...previous.runtime.activity,
-                  available: false,
-                  openWorkComplete: false,
-                  schedulesAvailable: false,
-                  delegationsAvailable: false,
-                  readScopes: previous.runtime.activity.readScopes?.map(
-                    (scope) => ({
-                      ...scope,
-                      currentAvailable: false,
-                      historyAvailable: false,
-                    }),
-                  ),
-                },
-              },
-            };
+          if (
+            previous &&
+            latestAuthorizedRuntime &&
+            latestAuthorizedIdentity &&
+            previous.centerId === latestAuthorizedIdentity.centerId &&
+            previous.principalId === latestAuthorizedIdentity.principalId &&
+            previous.csrfToken === latestAuthorizedIdentity.csrfToken
+          ) {
+            const updatedSnapshot = applyLiveRuntimeProjection(
+              previous,
+              latestAuthorizedRuntime,
+              (attention) =>
+                executionApprovalReader.applyToAttention(
+                  attention,
+                  startedApprovalReconcileVersion,
+                  latestAuthorizedIdentity!.csrfToken,
+                  accessGeneration,
+                ),
+            );
+            const value = bootSchema.parse(updatedSnapshot);
             current.current = value;
+            snapshotText.current = JSON.stringify({
+              ...value,
+              workspace: { ...value.workspace, revision: 0 },
+            });
             setBoot(value);
+            if (latestAuthorizedActivityPage && !controller.signal.aborted)
+              setActivityPage(latestAuthorizedActivityPage);
+            runtimePublished = true;
           }
-          // Do not let the last success key or identical serialized bytes
-          // short-circuit recovery of the retired display freshness proof.
+          if (refreshDrain.current?.retry()) {
+            bootstrapRequired.current = true;
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(resolve, 200);
+              const abort = () => {
+                clearTimeout(timer);
+                resolve();
+              };
+              if (controller.signal.aborted) abort();
+              else
+                controller.signal.addEventListener("abort", abort, {
+                  once: true,
+                });
+            });
+            return false;
+          }
           navigationCacheKey.current = "";
+          structuralNavigationKey.current = "";
           snapshotText.current = "";
           setOnline(true);
-          setError(e.message);
+          if (!runtimePublished) setError(e.message);
+          else setError("");
+          clearConflictRecovery();
+          conflictRecoveryTimer.current = setTimeout(() => {
+            conflictRecoveryTimer.current = null;
+            if (
+              projectionMounted.current &&
+              version === epoch.current &&
+              protectedReadGeneration.current === accessGeneration
+            ) {
+              void refresh({ reuseConnection: true });
+            }
+          }, 1200);
           return false;
         }
+        bootstrapRequired.current = true;
         if (
           e instanceof RequestError &&
           (e.status === 401 || e.status === 403)
@@ -1481,6 +1948,7 @@ export function useWorkspace() {
         );
         return false;
       } finally {
+        pendingInitialHistoryScope.current = null;
         // A parallel domain may have failed while another directory page is
         // still pending. Retire that read before dropping its cancel handle.
         controller.abort();
@@ -1489,7 +1957,105 @@ export function useWorkspace() {
       }
     })();
   }
+  function applyConfirmedAppViewReceipts(
+    identityKey: string,
+    receipts: readonly ApplicationInstance[],
+    origin: "local" | "server" = "server",
+  ): boolean {
+    if (!projectionMounted.current || !receipts.length) return false;
+    const latest = current.current;
+    if (!latest || mutationIdentityKey(latest) !== identityKey) return false;
+    const nextInstances = [...latest.workspace.applicationInstances];
+    for (const instance of receipts) {
+      if (
+        !latest.workspace.projects.some(
+          (project) =>
+            project.id === instance.workspaceId &&
+            !project.archivedAt &&
+            !project.deletedAt,
+        )
+      )
+        return false;
+      const allowedApplication =
+        latest.workspace.applications.some(
+          (app) =>
+            app.id === instance.applicationId &&
+            app.version === instance.applicationVersion,
+        ) ||
+        isBuiltinViewApplication(
+          instance.applicationId,
+          instance.applicationVersion,
+        );
+      if (!allowedApplication) return false;
+      const index = nextInstances.findIndex((item) => item.id === instance.id);
+      if (index >= 0 && nextInstances[index]!.revision > instance.revision)
+        continue;
+      if (instance.status === "closed") {
+        if (index >= 0) nextInstances.splice(index, 1);
+      } else if (index >= 0) {
+        nextInstances[index] = instance;
+      } else {
+        nextInstances.push(instance);
+      }
+    }
+    nextInstances.sort(
+      (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+    );
+    const next = bootSchema.parse({
+      ...latest,
+      workspace: {
+        ...latest.workspace,
+        revision: latest.workspace.revision + 1,
+        applicationInstances: nextInstances,
+      },
+    });
+    if (origin === "server") appViewReceiptEpoch.current += 1;
+    navigationCacheKey.current = "";
+    snapshotText.current = "";
+    current.current = next;
+    setBoot(next);
+    return true;
+  }
   async function refreshAfterMutation() {
+    const latest = current.current;
+    const identityKey = latest ? mutationIdentityKey(latest) : null;
+    const state = identityKey
+      ? pendingMutationRefreshes.get(identityKey)
+      : undefined;
+    const localAppViewReceipts = state?.localAppViews.length
+      ? state.localAppViews.splice(0)
+      : [];
+    const appViewReceipts = state?.appViews.length
+      ? state.appViews.splice(0)
+      : [];
+    const appliedLocal =
+      identityKey && localAppViewReceipts.length > 0
+        ? applyConfirmedAppViewReceipts(identityKey, localAppViewReceipts, "local")
+        : false;
+    const appliedServer =
+      identityKey && appViewReceipts.length > 0
+        ? applyConfirmedAppViewReceipts(identityKey, appViewReceipts, "server")
+        : false;
+    if ((appliedLocal || appliedServer) && (!state || state.otherPending === 0)) {
+      if (
+        state &&
+        state.localAppViews.length === 0 &&
+        state.appViews.length === 0 &&
+        state.otherPending === 0
+      )
+        pendingMutationRefreshes.delete(identityKey!);
+      if (appliedServer) void refresh();
+      return true;
+    }
+    if (state && state.otherPending > 0) state.otherPending -= 1;
+    if (
+      identityKey &&
+      state &&
+      state.localAppViews.length === 0 &&
+      state.appViews.length === 0 &&
+      state.otherPending === 0
+    )
+      pendingMutationRefreshes.delete(identityKey);
     // A read started before a mutation or navigation can finish with an older
     // view. Let it settle, then read the latest state and local selection once.
     if (refreshing.current) await refreshing.current;
@@ -1680,6 +2246,57 @@ export function useWorkspace() {
       },
     );
   }, [changeIdentity, authenticationRequired]);
+  useEffect(() => {
+    const expected = changeIdentity;
+    if (!expected || !runtimeStreamEnabled || authenticationRequired) return;
+    const owned = () => {
+      const latest = changeOwner.current;
+      return (
+        latest?.centerId === expected.centerId &&
+        latest.principalId === expected.principalId &&
+        latest.csrfToken === expected.csrfToken
+      );
+    };
+    return subscribeRuntimeStatus((frame) => {
+      if (!owned()) return;
+      const accessGen = protectedReadGeneration.current;
+      runtimePushEpoch.current += 1;
+      latestStreamRuntime.current = {
+        identity: expected,
+        accessGeneration: accessGen,
+        runtime: frame.runtime,
+      };
+      const previous = current.current;
+      if (
+        previous &&
+        previous.centerId === expected.centerId &&
+        previous.principalId === expected.principalId &&
+        previous.csrfToken === expected.csrfToken
+      ) {
+        const updated = applyLiveRuntimeProjection(
+          previous,
+          frame.runtime,
+          (attention) =>
+            executionApprovalReader.applyToAttention(
+              attention,
+              executionApprovalReader.version(),
+              expected.csrfToken,
+              accessGen,
+            ),
+        );
+        const serialized = JSON.stringify({
+          ...updated,
+          workspace: { ...updated.workspace, revision: 0 },
+        });
+        if (serialized !== snapshotText.current) {
+          const value = bootSchema.parse(updated);
+          current.current = value;
+          snapshotText.current = serialized;
+          setBoot(value);
+        }
+      }
+    });
+  }, [changeIdentity, runtimeStreamEnabled, authenticationRequired]);
   async function upload(
     file: File,
   ): Promise<{ assetId: string; mime: string }> {
@@ -1900,7 +2517,17 @@ export function useWorkspace() {
     activityPage,
     refresh,
     refreshView: refreshAfterMutation,
-    selectHistoryScope: conversationHistory.selectScope,
+    selectHistoryScope: async (scope: HistoryScope) => {
+      const pending = pendingInitialHistoryScope.current;
+      if (
+        pending &&
+        pending.projectId === scope.projectId &&
+        pending.conversationId === scope.conversationId
+      )
+        return;
+      pendingInitialHistoryScope.current = null;
+      return conversationHistory.selectScope(scope);
+    },
     loadEarlierHistory: conversationHistory.loadEarlier,
     loadHistoryUntil: conversationHistory.loadUntil,
     conversationSearchGeneration: protectedReadGeneration.current,

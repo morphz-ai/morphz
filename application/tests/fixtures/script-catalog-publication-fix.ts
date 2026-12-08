@@ -141,15 +141,9 @@ const beforeConfirmation = `        // Read at publication time: a refresh may h
         const savedProjection = `;
 // This independent read-coherence guard is preserved by the script-publication
 // inverse, never erased or treated as a substitute for its original guards.
-const historyVersionGuard = `        if (
+const historyVersionGuard = `        const historyAdvancedDuringRead =
           !historyUnavailable &&
-          navigation.historyVersion !== finalNavigation.historyVersion
-        )
-          throw new RequestError(
-            409,
-            "会话在读取期间已更新，请重试。",
-            "navigation_changed",
-          );
+          navigation.historyVersion !== finalNavigation.historyVersion;
 `;
 const originalInlineConfirmationPosition =
   authorityGuard +

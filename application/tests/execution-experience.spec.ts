@@ -134,10 +134,10 @@ test("incomplete or disconnected work snapshots never claim an exact count or id
   ).toHaveCount(0);
   await expect(
     execution.getByRole("heading", { name: "目标", exact: true }),
-  ).toHaveCount(1);
+  ).toHaveCount(0);
   await expect(
     execution.getByText("目标概览尚不完整", { exact: true }),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await expect(quiet).toHaveText("尚不能确认是否有工作进行中");
   threads.push({
     id: "incomplete-background",

@@ -201,8 +201,7 @@ export function SubjectObjectives({
       void client.refreshView().catch(() => false);
     }
   }
-  if (!goals.length && (scope || !runtime.activity?.objectivesTruncated))
-    return null;
+  if (!goals.length) return null;
   const fresh =
     client.online && runtime.connected && runtime.activity?.available;
   const label = scope ? "关联目标" : "目标";
@@ -398,7 +397,7 @@ export function SubjectObjectives({
   };
   return (
     <>
-      {(current.length > 0 || runtime.activity?.objectivesTruncated) && (
+      {current.length > 0 && (
         <section className="subject-objectives" aria-label={label}>
           <h3>{label}</h3>
           {current.map(renderGoal)}
@@ -406,9 +405,6 @@ export function SubjectObjectives({
             <p role="alert" className="delivery-error">
               {controlError}
             </p>
-          )}
-          {runtime.activity?.objectivesTruncated && (
-            <small className="muted">目标概览尚不完整</small>
           )}
         </section>
       )}

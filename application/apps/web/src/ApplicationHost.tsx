@@ -169,6 +169,10 @@ export function ApplicationHost({
     }
   }, [manageTrigger, enabled, space.id]);
   const launching = useRef(false);
+  const closing = useRef(new Set<string>());
+  const [closingIds, setClosingIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const upload = useRef<HTMLInputElement>(null);
   const strip = useRef<HTMLDivElement>(null);
   const instanceIds = instances.map((instance) => instance.id).join(":");
@@ -230,12 +234,18 @@ export function ApplicationHost({
     }
   }
   async function close(instance: ApplicationInstance) {
+    if (closing.current.has(instance.id)) return;
+    closing.current.add(instance.id);
+    setClosingIds(new Set(closing.current));
     try {
       const action = applicationActions.close(instance, navigationSnapshot);
       await action.pending;
       action.commit();
     } catch (error) {
       onNotice((error as Error).message);
+    } finally {
+      closing.current.delete(instance.id);
+      setClosingIds(new Set(closing.current));
     }
   }
   if (!enabled) return <>{children}</>;
@@ -300,6 +310,7 @@ export function ApplicationHost({
             <div
               className="application-tab"
               data-active={active?.id === instance.id}
+              data-closing={closingIds.has(instance.id) || undefined}
               key={instance.id}
             >
               <TabsTrigger
@@ -317,6 +328,7 @@ export function ApplicationHost({
               <Button
                 unstyled
                 aria-label={`关闭应用 ${app.title}`}
+                disabled={closingIds.has(instance.id)}
                 onClick={() => void close(instance)}
               >
                 <X />

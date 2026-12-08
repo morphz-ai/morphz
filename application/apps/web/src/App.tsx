@@ -61,6 +61,7 @@ import { ComposerContextCapacity } from "./ComposerContextCapacity.js";
 import { ConnectionDetails } from "./ConnectionDetails.js";
 import { SettingsDialog, type SettingsSection } from "./SettingsDialog.js";
 import { ProfileMenu } from "./ProfileMenu.js";
+import type { DesktopCloudState } from "./desktop.js";
 import { useProfile } from "./useProfile.js";
 import { useSessionEvaluation } from "./useSessionEvaluation.js";
 import { AppearanceMenu } from "./AppearanceControls.js";
@@ -329,6 +330,114 @@ function WorkspaceConnection({
 }: {
   client: ReturnType<typeof useWorkspace>;
 }) {
+  const cloudBridge =
+    typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
+  const [cloudState, setCloudState] = useState<DesktopCloudState | null>(null);
+  const [inviteCode, setInviteCode] = useState("");
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudError, setCloudError] = useState("");
+
+  useEffect(() => {
+    if (!cloudBridge) return;
+    let active = true;
+    void cloudBridge
+      .state()
+      .then((next) => {
+        if (active) setCloudState(next);
+      })
+      .catch(() => {});
+    const off = cloudBridge.onState((next) => {
+      if (active) setCloudState(next);
+    });
+    return () => {
+      active = false;
+      off();
+    };
+  }, [cloudBridge]);
+
+  const showCloudRecovery = Boolean(cloudBridge && cloudState?.mode === "cloud");
+  const showBlockingCard = Boolean(
+    client.error ||
+      cloudError ||
+      (showCloudRecovery &&
+        (cloudState?.loginFlow || cloudState?.account?.inviteRequired)),
+  );
+  const isMacDesktop =
+    typeof navigator !== "undefined" &&
+    /Electron\//.test(navigator.userAgent) &&
+    /Mac|iPhone|iPad/.test(navigator.platform);
+
+  if (!showBlockingCard) {
+    return (
+      <div
+        className="app without-collaboration startup-workspace-shell"
+        data-desktop={isMacDesktop ? "mac" : undefined}
+      >
+        <aside className="sidebar" aria-label="工作空间导航">
+          <div className="sidebar-header">
+            <div className="wordmark">
+              <BrandMark />
+              <span className="wordmark-label">Morphz</span>
+            </div>
+          </div>
+          <div className="startup-sidebar-skeleton" aria-hidden="true">
+            <div className="startup-skeleton-block startup-skeleton-nav" />
+            <div className="startup-skeleton-block startup-skeleton-nav" />
+            <div className="startup-skeleton-block startup-skeleton-nav startup-skeleton-short" />
+          </div>
+        </aside>
+        <div
+          className="workspace"
+          data-inspector-mode="docked"
+          style={{ "--inspector-width": "320px" } as CSSProperties}
+        >
+          <div className="workspace-canvas">
+            <header className="topbar">
+              <div
+                className="startup-skeleton-block startup-skeleton-topbar"
+                aria-hidden="true"
+              />
+            </header>
+            <div className="workspace-body">
+              <div className="primary-panel startup-primary-panel">
+                <div className="startup-conversation-status">
+                  <LoaderCircle
+                    className="connection-spinner"
+                    size={16}
+                    aria-hidden="true"
+                  />
+                  <span>正在加载工作空间…</span>
+                </div>
+                <div
+                  className="startup-composer-placeholder"
+                  aria-hidden="true"
+                >
+                  <div className="startup-composer-box" />
+                </div>
+              </div>
+            </div>
+          </div>
+          <aside
+            className="workspace-inspector startup-inspector"
+            aria-label="活动侧栏"
+          >
+            <div className="inspector-header">
+              <div
+                className="startup-skeleton-block startup-skeleton-inspector-title"
+                aria-hidden="true"
+              />
+            </div>
+            <div className="startup-inspector-skeleton" aria-hidden="true">
+              <div className="startup-skeleton-card" />
+              <div className="startup-skeleton-card" />
+              <div className="startup-skeleton-card startup-skeleton-card-short" />
+            </div>
+          </aside>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="connection-shell">
       <main className="connection-screen">
@@ -344,10 +453,117 @@ function WorkspaceConnection({
           )}
           <span>{client.error || "正在打开工作空间…"}</span>
         </p>
+        {cloudError && (
+          <p className="text-xs text-destructive" role="alert">
+            {cloudError}
+          </p>
+        )}
         {client.error && (
-          <Button variant="secondary" onClick={() => void client.refresh()}>
-            重试
-          </Button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button
+              variant="secondary"
+              disabled={cloudBusy}
+              onClick={() => void client.refresh()}
+            >
+              重试
+            </Button>
+            {showCloudRecovery && !cloudState?.hasSession && !cloudState?.loginFlow && (
+              <Button
+                variant="default"
+                disabled={cloudBusy}
+                onClick={() => {
+                  setCloudBusy(true);
+                  setCloudError("");
+                  void cloudBridge!
+                    .startLogin()
+                    .catch((e) =>
+                      setCloudError(
+                        e instanceof Error ? e.message : "重新登录失败。",
+                      ),
+                    )
+                    .finally(() => setCloudBusy(false));
+                }}
+              >
+                重新登录云端
+              </Button>
+            )}
+            {showCloudRecovery && !cloudState?.lockedToArgs && (
+              <Button
+                variant="ghost"
+                disabled={cloudBusy}
+                onClick={() => {
+                  setCloudBusy(true);
+                  setCloudError("");
+                  void cloudBridge!
+                    .switchMode("local")
+                    .catch((e) =>
+                      setCloudError(
+                        e instanceof Error ? e.message : "切换回本机失败。",
+                      ),
+                    )
+                    .finally(() => setCloudBusy(false));
+                }}
+              >
+                切换回本机工作空间
+              </Button>
+            )}
+          </div>
+        )}
+        {showCloudRecovery && cloudState?.loginFlow && (
+          <div className="mt-3 space-y-2 text-xs text-muted-foreground">
+            <div>
+              请在浏览器完成 GitHub 登录
+              {cloudState.loginFlow.userCode
+                ? `（确认码：${cloudState.loginFlow.userCode}）`
+                : ""}
+            </div>
+            <div className="flex justify-center gap-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void cloudBridge!.cancelLogin()}
+              >
+                取消登录
+              </Button>
+            </div>
+          </div>
+        )}
+        {showCloudRecovery && cloudState?.account?.inviteRequired && (
+          <form
+            className="mt-3 flex flex-wrap items-center justify-center gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              setCloudBusy(true);
+              setCloudError("");
+              void cloudBridge!
+                .redeemInvite(inviteCode)
+                .then(() => {
+                  setInviteCode("");
+                })
+                .catch((e) =>
+                  setCloudError(
+                    e instanceof Error ? e.message : "邀请码激活失败。",
+                  ),
+                )
+                .finally(() => setCloudBusy(false));
+            }}
+          >
+            <Input
+              aria-label="内测邀请码"
+              value={inviteCode}
+              onChange={(event) => setInviteCode(event.target.value)}
+              placeholder="MZ-XXXX-XXXX"
+              disabled={cloudBusy}
+              className="max-w-[180px] font-mono uppercase"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              disabled={cloudBusy || !inviteCode.trim()}
+            >
+              激活工作空间
+            </Button>
+          </form>
         )}
       </main>
     </div>
@@ -474,7 +690,27 @@ function WorkspaceApp({
     [settingsSection, setSettingsSection] = useState<SettingsSection | null>(
       null,
     ),
+    [cloudState, setCloudState] = useState<DesktopCloudState | null>(null),
     [inputErrors, setInputErrors] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const cloudBridge =
+      typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
+    if (!cloudBridge) return;
+    let active = true;
+    void cloudBridge
+      .state()
+      .then((next) => {
+        if (active) setCloudState(next);
+      })
+      .catch(() => {});
+    const off = cloudBridge.onState((next) => {
+      if (active) setCloudState(next);
+    });
+    return () => {
+      active = false;
+      off();
+    };
+  }, []);
   const inputMedia = useExchangeInputMediaState();
   const { uploadingDrafts, speech, capture } = inputMedia;
   const subjectInspection = useSubjectInspectionState(),
@@ -2745,6 +2981,16 @@ function WorkspaceApp({
       setSettingsSection(
         client.boot!.capabilities.modelSettings ? "models" : "appearance",
       ),
+    onCloudWorkspace:
+      typeof window !== "undefined" && window.morphzDesktop?.cloud
+        ? () => setSettingsSection("cloud")
+        : undefined,
+    cloudLabel: cloudState?.hasSession ? "云端账号" : "登录云端账号",
+    cloudBadge: cloudState?.hasSession
+      ? cloudState.mode === "cloud"
+        ? "云端"
+        : "本机"
+      : undefined,
     onLogout: client.boot!.capabilities.teamAuthentication
       ? () => void client.logout().catch((e) => setNotice(e.message))
       : undefined,
