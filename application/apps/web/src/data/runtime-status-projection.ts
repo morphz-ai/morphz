@@ -65,6 +65,36 @@ export type RuntimeProjectionContainer = {
   runtime: ConversationRuntime;
 };
 
+function mergeActivityPage(
+  accepted: ConversationRuntime["activity"],
+  changed: ConversationRuntime["activity"],
+): ConversationRuntime["activity"] {
+  if (!changed?.projectionLimited || !accepted) return changed;
+  // A bounded live hint can update records it includes. Omitted entries from
+  // an explicitly opened page remain readable but cannot authorize controls
+  // or count as current when their Context is not observed in this frame.
+  const join = <T extends { id: string }>(previous: readonly T[], next: readonly T[]) =>
+    [...new Map([...previous, ...next].map((row) => [row.id, row])).values()];
+  const seen = new Set((changed.readScopes ?? []).map(({ contextId }) => contextId));
+  const received = new Set(changed.threads.map(({ id }) => id));
+  const retained = accepted.threads.filter(({ id, lifecycle }) =>
+    lifecycle !== "open" || received.has(id),
+  );
+  return {
+    ...changed,
+    threads: join(retained, changed.threads),
+    readScopes: [
+      ...(changed.readScopes ?? []),
+      ...(accepted.readScopes ?? []).filter(({ contextId }) => !seen.has(contextId)).map((scope) => ({
+        ...scope,
+        currentAvailable: false,
+        historyAvailable: false,
+        historyRetained: scope.historyAvailable || scope.historyRetained === true,
+      })),
+    ],
+  };
+}
+
 /**
  * Projects a newly authorized runtime status snapshot onto the current state
  * without modifying directory catalogs, workspace inputs, or chat messages.
@@ -85,6 +115,7 @@ export function applyLiveRuntimeProjection<T extends RuntimeProjectionContainer>
     runtime: {
       ...incomingRuntime,
       ...(reconciledAttention ? { attention: reconciledAttention } : {}),
+      activity: mergeActivityPage(previous.runtime.activity, incomingRuntime.activity),
       messages: previous.runtime.messages,
       deliveries: mergeRuntimeDeliveries(
         previous.runtime.deliveries,

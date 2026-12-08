@@ -391,16 +391,17 @@ test(
                 pending.delete(controller);
               });
           });
-          await page.addInitScript(
-            ({ settings, localEndpoint, source, fixture }) => {
-              if (window !== window.top || location.pathname !== fixture) return;
-              Reflect.set(window, "documentViewSettings", settings);
-              Reflect.set(window, "documentViewLocalEndpoint", localEndpoint);
-              Reflect.set(window, "documentViewSource", source);
-              if (settings.pausePaint) window.requestAnimationFrame = () => 0;
-            },
-            { settings, localEndpoint, source, fixture },
-          );
+          // Fixture-owned state only; use a string to avoid recursively
+          // instantiating the full view schema through Playwright's Unboxed.
+          const config = JSON.stringify({ settings, localEndpoint, source, fixture });
+          await page.addInitScript(`(() => {
+            const { settings, localEndpoint, source, fixture } = ${config};
+            if (window !== window.top || location.pathname !== fixture) return;
+            Reflect.set(window, "documentViewSettings", settings);
+            Reflect.set(window, "documentViewLocalEndpoint", localEndpoint);
+            Reflect.set(window, "documentViewSource", source);
+            if (settings.pausePaint) window.requestAnimationFrame = () => 0;
+          })()`);
           // Only the controlled React parent is served by the fixture; fixed
           // Document bytes/security headers stay the actual authenticated service.
           // Serve even the inert parent directly: neither navigation nor its

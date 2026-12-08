@@ -76,6 +76,7 @@ async function observe(f: Fixture) {
   assert.equal(auth.access.actantId, "bob-human");
   let live = true;
   const proofs: Proof[] = [];
+  let activeReads = 0;
   const frames: WorkspaceChange[] = [];
   const frameProofs: Proof[] = [];
   const waits = new Set<() => void>();
@@ -86,12 +87,17 @@ async function observe(f: Fixture) {
       sources: [f.platform.changeSource()],
       async readVersion(access, assertActive) {
         assert.deepEqual(access, auth.access);
-        lastProof = await f.human.withSession(access, assertActive, (actor) =>
-          f.platform.workspaceChangeVersion(actor),
-        );
-        proofs.push(lastProof);
-        for (const notify of waits) notify();
-        return lastProof;
+        activeReads++;
+        try {
+          lastProof = await f.human.withSession(access, assertActive, (actor) =>
+            f.platform.workspaceChangeVersion(actor),
+          );
+          proofs.push(lastProof);
+          return lastProof;
+        } finally {
+          activeReads--;
+          for (const notify of waits) notify();
+        }
       },
     },
   });
@@ -156,6 +162,12 @@ async function observe(f: Fixture) {
       // Flush that actual continuation before inspecting the negative result.
       await new Promise<void>((resolve) => setImmediate(resolve));
     },
+    async settled() {
+      // A local PostgreSQL commit and its PostgreSQL LISTEN notification can
+      // overlap. Assert credential cleanup after the owned read settles, not
+      // while an independently coalesced refresh is legitimately in flight.
+      await until(() => activeReads === 0, "cognitive observation read did not settle");
+    },
     close() {
       dispose();
       live = false;
@@ -207,6 +219,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
             proof = await watcher.changed(proof, count, true);
             assert.deepEqual(await rows(f), saved);
             assert.deepEqual(business, []);
+            await watcher.settled();
             assert.equal(Reflect.get(f.human, "issued").size, 0);
             assert.equal(Reflect.get(f.ui, "scopes").size, 0);
           }

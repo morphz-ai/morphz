@@ -17,7 +17,6 @@ import {
 } from "../apps/web/src/client.js";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
 import {
-  readerApplication,
   objectsApplication,
 } from "../packages/core/src/applications.js";
 import { emptyInteractive } from "../packages/core/src/interactive.js";
@@ -2090,7 +2089,7 @@ test("导航只读取当前会话正文，切换项目不拉取其他会话", as
   );
 });
 
-test("原应用窗口操作走 Platform 领域接口，不再写浏览器本地实例", async () => {
+test("非内置应用窗口走 Platform 领域接口，不写浏览器本地实例", async () => {
   const values = new Map<string, string>();
   const calls: unknown[] = [];
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -2102,13 +2101,18 @@ test("原应用窗口操作走 Platform 领域接口，不再写浏览器本地�
     },
   });
   try {
-    const identity = { workspace: { revision: 4 } } as Boot;
+    const identity = {
+      centerId: "fixture-center",
+      principalId: "fixture-owner",
+      csrfToken: "fixture-generation",
+      workspace: { revision: 4, projects: [], applicationInstances: [] },
+    } as unknown as Boot;
     const now = new Date().toISOString();
     const instance = {
       id: "view-one",
       workspaceId: "desk",
-      applicationId: readerApplication.id,
-      applicationVersion: readerApplication.version,
+      applicationId: "fixture.author-window",
+      applicationVersion: "1.0.0",
       revision: 1,
       state: {},
       status: "open" as const,
@@ -2140,8 +2144,8 @@ test("原应用窗口操作走 Platform 领域接口，不再写浏览器本地�
         operation: {
           type: "launch-application",
           workspaceId: "desk",
-          applicationId: readerApplication.id,
-          applicationVersion: readerApplication.version,
+          applicationId: instance.applicationId,
+          applicationVersion: instance.applicationVersion,
         },
       },
       false,
@@ -2180,8 +2184,8 @@ test("原应用窗口操作走 Platform 领域接口，不再写浏览器本地�
         request: {
           commandId: launchId,
           projectId: "desk",
-          appId: readerApplication.id,
-          packageVersion: readerApplication.version,
+          appId: instance.applicationId,
+          packageVersion: instance.applicationVersion,
           state: {},
         },
       },

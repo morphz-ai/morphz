@@ -224,6 +224,29 @@ test("applyLiveRuntimeProjection projects latest activity/deliveries, keeps mess
   );
 });
 
+test("a bounded push cannot erase the opened terminal-history page or treat omitted open work as current", () => {
+  const before = baseRuntime();
+  const open = before.activity!.threads[0]!;
+  const terminal = { ...open, id: "paged-terminal", contextId: "paged-context", lifecycle: "completed", phase: "completed" };
+  const accepted = baseRuntime({ activity: {
+    ...before.activity!,
+    threads: [open, terminal],
+    readScopes: [{ contextId: "paged-context", currentAvailable: true, historyAvailable: true }],
+  } });
+  const pushed = baseRuntime({ activity: {
+    ...before.activity!,
+    projectionLimited: true,
+    truncated: true,
+    openWorkComplete: false,
+    threads: [],
+    readScopes: [],
+  } });
+  const activity = applyLiveRuntimeProjection({ runtime: accepted }, pushed).runtime.activity!;
+  assert.deepEqual(activity.threads, [terminal]);
+  assert.equal(activity.openWorkComplete, false);
+  assert.deepEqual(activity.readScopes, [{ contextId: "paged-context", currentAvailable: false, historyAvailable: false, historyRetained: true }]);
+});
+
 test("runtime status stream schemas validate strict push scopes and frames", () => {
   assert.deepEqual(
     runtimeStatusScopeSchema.parse({ kind: "runtime-status" }),

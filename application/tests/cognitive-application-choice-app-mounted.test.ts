@@ -93,6 +93,7 @@ test(
     );
     async function load(mode = "fresh") {
       authorResources.length = 0;
+      errors.length = 0;
       const token = randomUUID();
       const ready = new Promise<void>((resolve) => {
         pendingReady = { token, resolve };

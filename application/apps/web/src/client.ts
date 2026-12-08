@@ -128,6 +128,7 @@ import {
 import {
   closeLocalBuiltinAppView,
   isBuiltinViewApplication,
+  isLocalBuiltinViewId,
   launchLocalBuiltinAppView,
   mergeWithLocalBuiltinAppViews,
   saveLocalBuiltinAppView,
@@ -235,16 +236,16 @@ function recordLocalAppViewReceipt(
 }
 
 function recordConfirmedAppViewReceipt(
-  source: PlatformClient,
+  identity: Boot,
   instance: ApplicationInstance,
 ) {
-  mutationRefreshState(mutationIdentityKey(source.boot)).appViews.push(
+  mutationRefreshState(mutationIdentityKey(identity)).appViews.push(
     instance,
   );
 }
 
-function recordOtherMutationRefresh(source: PlatformClient) {
-  mutationRefreshState(mutationIdentityKey(source.boot)).otherPending += 1;
+function recordOtherMutationRefresh(identity: Boot) {
+  mutationRefreshState(mutationIdentityKey(identity)).otherPending += 1;
 }
 
 export async function executePlatformOperation(
@@ -264,7 +265,7 @@ export async function executePlatformOperation(
     workspaceRevision: identity.workspace.revision + 1,
   });
   const finishOther = (entityId: string): Receipt => {
-    recordOtherMutationRefresh(source);
+    recordOtherMutationRefresh(identity);
     return done(entityId);
   };
   if (op.type === "record-input") {
@@ -837,7 +838,7 @@ export async function executePlatformOperation(
         packageVersion: op.applicationVersion,
         state: nextState,
       });
-      recordConfirmedAppViewReceipt(source, instance);
+      recordConfirmedAppViewReceipt(identity, instance);
       return done(instance.id);
     }
     const existingBuiltin = identity.workspace.applicationInstances.find(
@@ -884,7 +885,7 @@ export async function executePlatformOperation(
             expectedRevision: op.expectedRevision,
             state: op.state,
           });
-    recordConfirmedAppViewReceipt(source, instance);
+    recordConfirmedAppViewReceipt(identity, instance);
     return done(instance.id);
   }
   throw new UnsentOperationError(
@@ -1276,19 +1277,25 @@ export function useWorkspace() {
         const scope = `${source.boot.centerId}:${source.boot.principalId}`;
         const local = scopedStorage(scope);
         let requestedScope = conversationHistory.captureSelection();
-        const navigationPromise = catalogCache.current
-          ? source.navigationRuntime(signal, requestedScope, {
-              refreshActivity,
-              activityCursor,
-              loadMoreApprovals,
-            })
-          : null;
-        const [instances, preparedPersonal] = await Promise.all([
-          source.appViews(signal),
-          !catalogCache.current
-            ? source.ensurePersonalSpaces(signal)
-            : Promise.resolve(undefined),
-        ]);
+        const sessionReads = catalogCache.current
+          ? Promise.all([
+              source.appViews(signal),
+              source.navigationRuntime(signal, requestedScope, {
+                refreshActivity,
+                activityCursor,
+                loadMoreApprovals,
+              }),
+            ] as const).then(([instances, navigation]) => ({
+              instances,
+              navigation,
+              preparedPersonal: undefined,
+            }))
+          : Promise.all([source.appViews(signal), source.ensurePersonalSpaces(signal)] as const)
+              .then(([instances, preparedPersonal]) => ({ instances, preparedPersonal, navigation: undefined }));
+        // Own every concurrent read before awaiting a sibling. During a
+        // committed revocation one rejection can retire the shared signal
+        // without leaving a detached navigation rejection in the renderer.
+        const { instances, preparedPersonal, navigation: prefetchedNavigation } = await sessionReads;
         const savedInputs = localInputDelivery.readSaved(source.boot);
         const preferences = local.readLocal<{
           view?: string;
@@ -1306,12 +1313,12 @@ export function useWorkspace() {
         const recentContentIds = contentVisits(
           local.readLocal<unknown>("recent-content", []),
         ).map((visit) => visit.artifactId);
-        const navigation = await (navigationPromise ??
+        const navigation = prefetchedNavigation ?? await
           source.navigationRuntime(signal, requestedScope, {
             refreshActivity,
             activityCursor,
             loadMoreApprovals,
-          }));
+          });
         if (
           catalogCache.current &&
           catalogCache.current.revisions.access !== navigation.revisions.access
@@ -1525,7 +1532,7 @@ export function useWorkspace() {
                 shellSaved.workspace.applicationInstances =
                   mergeWithLocalBuiltinAppViews({
                     scope,
-                    serverInstances: instances,
+                    serverInstances: shell.workspace.applicationInstances.filter((instance) => !isLocalBuiltinViewId(instance.id)),
                     activeProjectIds: shellActiveProjectIds,
                   });
                 const shellRuntime = shell.runtime.attention
@@ -1621,7 +1628,10 @@ export function useWorkspace() {
         savedProjection.workspace.applicationInstances =
           mergeWithLocalBuiltinAppViews({
             scope,
-            serverInstances: instances,
+            // Only the workspace projection has joined the exact authorized
+            // package catalog and filtered registered cognitive views. Raw
+            // app-views.list rows must not reopen a retired legacy sandbox.
+            serverInstances: workspace.applicationInstances.filter((instance) => !isLocalBuiltinViewId(instance.id)),
             activeProjectIds,
           });
         if (
@@ -1651,19 +1661,17 @@ export function useWorkspace() {
             : null;
         const authoritativeRuntime =
           pushedStreamRuntime ?? finalNavigation.runtime;
+        const pushedProjection = pushedStreamRuntime
+          ? applyLiveRuntimeProjection({ runtime }, pushedStreamRuntime).runtime
+          : null;
         const nextRuntime =
           navigation.historyVersion === undefined && !pushedStreamRuntime
             ? runtime
             : {
-                ...authoritativeRuntime,
+                ...(pushedProjection ?? authoritativeRuntime),
                 ...(historyUnavailable ? { error: runtime.error } : {}),
                 messages: runtime.messages,
-                deliveries: pushedStreamRuntime
-                  ? applyLiveRuntimeProjection(
-                      { runtime },
-                      pushedStreamRuntime,
-                    ).runtime.deliveries
-                  : runtime.deliveries,
+                deliveries: pushedProjection?.deliveries ?? runtime.deliveries,
               };
         const reconciledRuntime = nextRuntime.attention
           ? {
