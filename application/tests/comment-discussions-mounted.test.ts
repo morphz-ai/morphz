@@ -2047,10 +2047,20 @@ test(
               hitInsideMark: !!first?.closest(".discussion-source-mark"),
             };
           },
-          armFadeFreeze: (progress, expectedProps) => {
+          armFadeFreeze: async (progress, expectedProps) => {
             cleanupFreeze(true);
             const slot = document.querySelector(".application-dock-slot");
             const expected = new Set(expectedProps);
+            // Hidden visibility is discrete; opacity may still be fading
+            // out. Finish that previous phase before observing the next
+            // hover, so a queued fade-out event cannot end the new witness.
+            for (const anim of slot.getAnimations()) {
+              if (expected.has(anim.transitionProperty)) anim.finish();
+            }
+            void getComputedStyle(slot).opacity;
+            await new Promise((done) =>
+              requestAnimationFrame(() => requestAnimationFrame(done)),
+            );
             const frozenProps = new Set();
             let resolveReady;
             let rejectReady;
@@ -2073,13 +2083,15 @@ test(
                   ),
                 );
               }, 4000),
-              onEnd: () => {
-                state.transitionEndCount++;
+              onEnd: (event) => {
+                if (event.target === slot && frozenProps.has(event.propertyName))
+                  state.transitionEndCount++;
               },
               onRun: () => {
                 for (const anim of slot.getAnimations()) {
                   const prop = anim.transitionProperty;
                   if (!prop || !expected.has(prop) || frozenProps.has(prop)) continue;
+                  if (anim.playState === "finished") continue;
                   const duration = anim.effect?.getTiming().duration;
                   if (typeof duration !== "number" || !(duration > 0)) continue;
                   anim.pause();
@@ -2223,6 +2235,7 @@ test(
       assert.equal(midFade.marks, 0);
       assert.equal(midFade.dockVisibility, "visible");
       assert.equal(midFade.dockPointerEvents, "auto");
+      assert.equal(midFade.pausedAnimations, 1, JSON.stringify(midFade));
       assert.ok(
         midFade.dockOpacity > 0 && midFade.dockOpacity < 1,
         `expected paused click probe mid-fade-in (0 < opacity < 1), got ${JSON.stringify(midFade)}`,
@@ -2260,12 +2273,12 @@ test(
         "visibility",
         "hidden",
       );
-      await page.evaluate(() => {
+      await page.evaluate(async () => {
         const slot = document.querySelector(
           ".application-dock-slot",
         ) as HTMLElement;
         slot.style.transition = "opacity 180ms ease, visibility 180ms ease";
-        (window as any).__dockFixture.armFadeFreeze(1 / 3, [
+        await (window as any).__dockFixture.armFadeFreeze(1 / 3, [
           "opacity",
           "visibility",
         ]);
@@ -2293,6 +2306,11 @@ test(
       assert.equal(midLegacyFade.marks, 0);
       assert.equal(midLegacyFade.dockVisibility, "visible");
       assert.equal(midLegacyFade.dockPointerEvents, "auto");
+      assert.equal(
+        midLegacyFade.pausedAnimations,
+        2,
+        JSON.stringify(midLegacyFade),
+      );
       assert.ok(
         midLegacyFade.dockOpacity > 0 && midLegacyFade.dockOpacity < 1,
         `expected paused legacy probe mid-fade-in (0 < opacity < 1), got ${JSON.stringify(midLegacyFade)}`,
