@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -49,10 +50,10 @@ test("CloudSessionManager 完成 OAuth 轮询、加密持久化、严格同源 B
       const body = typeof init.body === "string" ? init.body : "";
       fetchCalls.push({ url, method: init.method ?? "GET", headers, body });
 
-      if (url === "https://cloud.morphz.ai/v1/auth/cli/start") {
+      if (url === "https://morphz.ai/auth/desktop/start") {
         assert.deepEqual(JSON.parse(body), { label: "morphz-desktop" });
         return Response.json({
-          authorize_url: "https://cloud.morphz.ai/v1/auth/cli/authorize?state=s1",
+          authorize_url: "https://morphz.ai/auth/login?desktop_state=s1",
           state: "s1",
           poll_secret: "secret-1",
           user_code: "ABCD-1234",
@@ -60,7 +61,7 @@ test("CloudSessionManager 完成 OAuth 轮询、加密持久化、严格同源 B
           poll_interval_seconds: 1,
         });
       }
-      if (url === "https://cloud.morphz.ai/v1/auth/cli/poll") {
+      if (url === "https://morphz.ai/auth/desktop/poll") {
         pollCount++;
         if (pollCount === 1) {
           return Response.json({ status: "pending" });
@@ -73,7 +74,7 @@ test("CloudSessionManager 完成 OAuth 轮询、加密持久化、严格同源 B
           inviteRequired: accountInviteRequired,
         });
       }
-      if (url === "https://my.morphz.ai/api/cloud/account") {
+      if (url === "https://morphz.ai/api/cloud/account") {
         assert.equal(
           headers.get("authorization"),
           "Bearer desktop-secret-token-xyz",
@@ -81,12 +82,12 @@ test("CloudSessionManager 完成 OAuth 轮询、加密持久化、严格同源 B
         return Response.json({
           user: { githubLogin: "octocat", githubId: 42 },
           inviteRequired: accountInviteRequired,
-          workspaceOrigin: "https://my.morphz.ai",
+          workspaceOrigin: "https://morphz.ai",
           workspaceAgentId: "u-42",
-          edgeGatewayUrl: "https://cloud.morphz.ai/edge",
+          edgeGatewayUrl: "https://morphz.cloud/edge",
         });
       }
-      if (url === "https://my.morphz.ai/v1/me/invites/redeem") {
+      if (url === "https://morphz.ai/v1/me/invites/redeem") {
         assert.equal(
           headers.get("authorization"),
           "Bearer desktop-secret-token-xyz",
@@ -95,7 +96,7 @@ test("CloudSessionManager 完成 OAuth 轮询、加密持久化、严格同源 B
         accountInviteRequired = false;
         return Response.json({ ok: true });
       }
-      if (url === "https://my.morphz.ai/auth/logout") {
+      if (url === "https://morphz.ai/auth/logout") {
         assert.equal(
           headers.get("authorization"),
           "Bearer desktop-secret-token-xyz",
@@ -123,7 +124,7 @@ test("CloudSessionManager 完成 OAuth 轮询、加密持久化、严格同源 B
 
     await manager.startLogin();
     assert.deepEqual(openedUrls, [
-      "https://cloud.morphz.ai/v1/auth/cli/authorize?state=s1",
+      "https://morphz.ai/auth/login?desktop_state=s1",
     ]);
 
     for (let i = 0; i < 20 && !manager.getState().hasSession; i++) {
@@ -152,9 +153,9 @@ test("CloudSessionManager 完成 OAuth 轮询、加密持久化、严格同源 B
     manager.setMode("cloud");
     assert.equal(manager.shouldBootCloud(), true);
 
-    // Strict origin-scoped Bearer injection: my.morphz.ai gets Bearer; third-party does NOT.
+    // Strict origin-scoped Bearer injection: morphz.ai gets Bearer; morphz.cloud and third-party do NOT.
     const authedFetch = manager.createAuthedFetch();
-    await authedFetch("https://my.morphz.ai/api/platform/bootstrap", {
+    await authedFetch("https://morphz.ai/api/platform/bootstrap", {
       headers: { "X-Morphz-Token": "csrf-1" },
     });
     const cloudCall = fetchCalls.at(-1)!;
@@ -163,6 +164,10 @@ test("CloudSessionManager 完成 OAuth 轮询、加密持久化、严格同源 B
       "Bearer desktop-secret-token-xyz",
     );
     assert.equal(cloudCall.headers.get("x-morphz-token"), "csrf-1");
+
+    await authedFetch("https://morphz.cloud/edge/releases/test");
+    const cloudApiCall = fetchCalls.at(-1)!;
+    assert.equal(cloudApiCall.headers.get("authorization"), null);
 
     await authedFetch("https://evil.example/steal");
     const thirdPartyCall = fetchCalls.at(-1)!;
@@ -185,7 +190,7 @@ test("CloudSessionManager 完成 OAuth 轮询、加密持久化、严格同源 B
     assert.equal(afterLogout.mode, "local");
     assert.equal(reloaded.getToken(), null);
     assert.ok(
-      fetchCalls.some((c) => c.url === "https://my.morphz.ai/auth/logout"),
+      fetchCalls.some((c) => c.url === "https://morphz.ai/auth/logout"),
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -203,9 +208,9 @@ test("CloudSessionManager 取消登录会立即中止轮询并清除 loginFlow",
       homeDir: join(root, "home"),
       safeStorage: createFakeSafeStorage(),
       fetch: async (url: string) => {
-        if (url.endsWith("/v1/auth/cli/start")) {
+        if (url === "https://morphz.ai/auth/desktop/start") {
           return Response.json({
-            authorize_url: "https://cloud.morphz.ai/v1/auth/cli/authorize?state=s2",
+            authorize_url: "https://morphz.ai/auth/login?desktop_state=s2",
             state: "s2",
             poll_secret: "secret-2",
             user_code: "WXYZ-5678",
@@ -223,6 +228,67 @@ test("CloudSessionManager 取消登录会立即中止轮询并清除 loginFlow",
     const next = manager.cancelLogin();
     assert.equal(next.loginFlow, null);
     assert.equal(pollCalls, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CloudSessionManager 自动迁移旧版 cloud.morphz.ai / my.morphz.ai 配置并保留加密凭据与边缘设置", () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-desktop-cloud-migrate-"));
+  try {
+    const userDataDir = join(root, "userData");
+    mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+    const safeStorage = createFakeSafeStorage();
+    const encryptedToken = Buffer.from(
+      safeStorage.encryptString("legacy-desktop-tok-123"),
+    ).toString("base64");
+    const configPath = join(userDataDir, "desktop-cloud.json");
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        mode: "cloud",
+        cloudApiOrigin: "https://cloud.morphz.ai",
+        workspaceOrigin: "https://my.morphz.ai",
+        tokenStorage: "safeStorage",
+        encryptedToken,
+        expiresAt: "2026-12-31T00:00:00.000Z",
+        account: {
+          githubLogin: "octocat",
+          githubId: 42,
+          inviteRequired: false,
+          workspaceAgentId: "u-42",
+        },
+        edge: {
+          enabled: true,
+          workspaceDir: join(root, "custom-workspace"),
+          lockWorkspace: true,
+          credentialPath: join(root, "edge-cred.json"),
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const manager = new CloudSessionManager({
+      userDataDir,
+      homeDir: join(root, "home"),
+      safeStorage,
+    });
+    const state = manager.getState();
+    assert.equal(state.cloudApiOrigin, "https://morphz.cloud");
+    assert.equal(state.workspaceOrigin, "https://morphz.ai");
+    assert.equal(state.mode, "cloud");
+    assert.equal(manager.shouldBootCloud(), true);
+    assert.equal(manager.getToken(), "legacy-desktop-tok-123");
+    assert.equal(state.account?.githubLogin, "octocat");
+    assert.equal(state.edge.lockWorkspace, true);
+
+    const persisted = JSON.parse(readFileSync(configPath, "utf8"));
+    assert.equal(persisted.cloudApiOrigin, "https://morphz.cloud");
+    assert.equal(persisted.workspaceOrigin, "https://morphz.ai");
+    assert.equal(persisted.mode, "cloud");
+    assert.equal(persisted.tokenStorage, "safeStorage");
+    assert.equal(persisted.encryptedToken, encryptedToken);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -9,8 +9,10 @@ const { randomUUID } = require("node:crypto");
 const { homedir } = require("node:os");
 const { dirname, isAbsolute, join } = require("node:path");
 
-const DEFAULT_CLOUD_API_ORIGIN = "https://cloud.morphz.ai";
-const DEFAULT_WORKSPACE_ORIGIN = "https://my.morphz.ai";
+const DEFAULT_CLOUD_API_ORIGIN = "https://morphz.cloud";
+const DEFAULT_WORKSPACE_ORIGIN = "https://morphz.ai";
+const LEGACY_CLOUD_API_ORIGINS = new Set(["https://cloud.morphz.ai"]);
+const LEGACY_WORKSPACE_ORIGINS = new Set(["https://my.morphz.ai"]);
 const MAX_CONFIG_BYTES = 128 * 1024;
 
 function normalizeOrigin(raw, label = "服务端地址") {
@@ -128,6 +130,7 @@ class CloudSessionManager {
     this.loginFlow = null;
     this.lastError = null;
     this.token = null;
+    this._configMigrated = false;
 
     this.persisted = this._loadConfig();
     if (!options.cloudApiOrigin && this.persisted.cloudApiOrigin) {
@@ -135,6 +138,16 @@ class CloudSessionManager {
     }
     if (!options.workspaceOrigin && this.persisted.workspaceOrigin) {
       this.workspaceOrigin = this.persisted.workspaceOrigin;
+    }
+    if (
+      this._configMigrated &&
+      !options.cloudApiOrigin &&
+      !options.workspaceOrigin
+    ) {
+      this._configMigrated = false;
+      try {
+        this._saveConfig();
+      } catch {}
     }
   }
 
@@ -178,12 +191,24 @@ class CloudSessionManager {
     try {
       const parsed = JSON.parse(readFileSync(this.configPath, "utf8"));
       if (!parsed || typeof parsed !== "object") return fallback;
-      const cloudApiOrigin = parsed.cloudApiOrigin
+      const rawCloudApiOrigin = parsed.cloudApiOrigin
         ? normalizeOrigin(parsed.cloudApiOrigin, "云端认证地址")
         : fallback.cloudApiOrigin;
-      const workspaceOrigin = parsed.workspaceOrigin
+      const rawWorkspaceOrigin = parsed.workspaceOrigin
         ? normalizeOrigin(parsed.workspaceOrigin, "个人云端工作空间地址")
         : fallback.workspaceOrigin;
+      const cloudApiOrigin = LEGACY_CLOUD_API_ORIGINS.has(rawCloudApiOrigin)
+        ? DEFAULT_CLOUD_API_ORIGIN
+        : rawCloudApiOrigin;
+      const workspaceOrigin = LEGACY_WORKSPACE_ORIGINS.has(rawWorkspaceOrigin)
+        ? DEFAULT_WORKSPACE_ORIGIN
+        : rawWorkspaceOrigin;
+      if (
+        cloudApiOrigin !== rawCloudApiOrigin ||
+        workspaceOrigin !== rawWorkspaceOrigin
+      ) {
+        this._configMigrated = true;
+      }
       const edgeRaw = parsed.edge && typeof parsed.edge === "object" ? parsed.edge : {};
       const workspaceDir =
         typeof edgeRaw.workspaceDir === "string" && isAbsolute(edgeRaw.workspaceDir)
@@ -424,9 +449,7 @@ class CloudSessionManager {
       }
       const token = this.token;
       const shouldAttach =
-        Boolean(token) &&
-        (targetOrigin === this.workspaceOrigin ||
-          targetOrigin === this.cloudApiOrigin);
+        Boolean(token) && targetOrigin === this.workspaceOrigin;
       if (!shouldAttach) {
         return baseFetch(input, init);
       }
@@ -497,7 +520,7 @@ class CloudSessionManager {
     this.cancelLogin({ silent: true });
     this.lastError = null;
     const generation = ++this.loginGeneration;
-    const res = await this.fetchImpl(`${this.cloudApiOrigin}/v1/auth/cli/start`, {
+    const res = await this.fetchImpl(`${this.workspaceOrigin}/auth/desktop/start`, {
       method: "POST",
       credentials: "omit",
       redirect: "error",
@@ -576,7 +599,7 @@ class CloudSessionManager {
         await this.delayImpl(pollIntervalMs, signal);
         if (signal.aborted || generation !== this.loginGeneration) return;
         const pollRes = await this.fetchImpl(
-          `${this.cloudApiOrigin}/v1/auth/cli/poll`,
+          `${this.workspaceOrigin}/auth/desktop/poll`,
           {
             method: "POST",
             credentials: "omit",
