@@ -18,6 +18,11 @@ test("usage and model reasoning do not invalidate unrelated work or authorizatio
     activity: true,
     attention: false,
   });
+  assert.deepEqual(plan("runtime/tool_calls_selected"), {
+    history: false,
+    activity: true,
+    attention: false,
+  });
   assert.deepEqual(plan("runtime/approval_decision"), {
     history: false,
     activity: true,

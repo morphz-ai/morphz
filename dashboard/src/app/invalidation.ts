@@ -69,6 +69,7 @@ export function invalidatedQueriesForTopic(topic: string): AuthoritativeQuery[] 
     || topic.startsWith('runtime/model_attempt')
     || topic === 'runtime/user_input_requested'
     || topic === 'runtime/model_reasoning_summary'
+    || topic === 'runtime/tool_calls_selected'
     || topic === 'chat/tool_output'
   ) {
     if (!queries.includes('scheduler')) queries.push('scheduler')
