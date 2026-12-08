@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { basename, resolve } from "node:path";
 import test from "node:test";
-import react from "@vitejs/plugin-react";
 import { chromium, type BrowserContext, type Page } from "@playwright/test";
-import { createServer, transformWithOxc } from "vite";
-import {
-  currentAppCSSImports,
-  mountedAppPostcss,
-} from "./fixtures/current-app-css.js";
+import { build } from "esbuild";
+import { currentAppCSSImports } from "./fixtures/current-app-css.js";
+import { mountedAppAssets } from "./fixtures/mounted-app-assets.js";
+import { mountedFixtureObservation } from "./fixtures/mounted-fixture-observation.js";
 import type { ExecutionSnapshot } from "../packages/core/src/execution.js";
 
 // Real React/StrictMode, original observation and modal hooks; controlled Client
@@ -57,6 +56,7 @@ function technicalNode(node){return node.querySelector('button[aria-label="æŠ€æœ
 function snapshot(){const active=document.activeElement,dialog=document.querySelector('dialog');return{facts:last.facts,scope:last.scope,controller:publicView(controller),events:[...events],renderTraces:[...renderTraces],requests:requests.map(r=>({kind:r.kind,index:r.index,args:r.args,client:r.client,settled:r.settled,aborted:r.signal?.aborted??false})),issued:issued.map(({promise,...value})=>value),jobs:[...document.querySelectorAll('.execution-job')].map(node=>({id:nodeId(node),detailsId:nodeId(technicalNode(node)),open:technicalNode(node)?.getAttribute('aria-expanded')==='true'||technicalNode(node)?.open===true,html:node.outerHTML})),execution:document.querySelector('.execution-details,.execution-dialog')?.outerHTML??null,modal:dialog?.matches(':modal')??false,dialogId:nodeId(dialog),modalStyle:dialog?.getAttribute('style')??null,active:{id:active?.id??'',tag:active?.tagName??'',selection:active instanceof HTMLTextAreaElement?[active.selectionStart,active.selectionEnd]:null},resizeListeners:resizeListeners.size,observers,unmounted};}
 function command(name,value={}){const method=value.captured?captured[name]:controller[name];const index=issued.length,entry={index,name,done:false};issued.push(entry);entry.promise=name==='control'?method(value.action,value.threadId):name==='readResult'?method(value.id):method();entry.promise.then(result=>{entry.done=true;entry.value=result===undefined?'void':result;events.push(['command-resolved',index,entry.value]);},error=>{entry.done=true;entry.error=String(error);});}
 Reflect.set(window,'inspectionFixture',{snapshot,settle,makeSnapshot,async run(action,value){flushSync(()=>{if(action==='set')api.set(value);else if(action==='capture')captured[value]=controller[value];else if(['control','readResult','refresh'].includes(action))command(action,value);else if(action==='resolveSnapshots'){for(const r of requests.filter(r=>r.kind==='snapshot'&&!r.settled)){r.settled=true;r.resolve(value);}}else if(action==='settleRequest'){const r=requests[value.index];r.settled=true;events.push(['settle',r.index]);if(value.error)r.reject(value.nonError?value.error:new Error(value.error));else r.resolve(value.value);}else if(action==='unmount'){root.unmount();unmounted=true;controller=null;}});await settle();return snapshot();}});
+document.documentElement.dataset.inspectionFixture = 'ready';
 `;
 
 type Controller = {
@@ -112,53 +112,95 @@ test(
       : "set MORPHZ_TEST_BROWSER_EXECUTABLE or use the existing Playwright Chromium capability",
   },
   async (context) => {
-    const cache = mkdtempSync(
-      join(tmpdir(), "morphz-inspection-mounted-cache-"),
+    const observation = mountedFixtureObservation(
+      context,
+      "execution-inspection",
     );
-    const server = await createServer({
-      configFile: false,
-      css: { postcss: mountedAppPostcss() },
-      root: resolve("apps/web"),
-      cacheDir: cache,
-      optimizeDeps: {
-        noDiscovery: true,
-        include: ["react", "react-dom/client", "react/jsx-runtime"],
+    observation.stage("compile inspection fixture");
+    const output = resolve("tests/.mounted-fixture/execution-inspection.js");
+    const bundle = await build({
+      stdin: {
+        contents: source,
+        resolveDir: resolve("."),
+        sourcefile: "execution-inspection-mounted.tsx",
+        loader: "tsx",
       },
-      plugins: [
-        react(),
-        {
-          name: "isolated-execution-inspection",
-          resolveId(id) {
-            if (id === "/__inspection.tsx") return "\0" + id;
-          },
-          async load(id) {
-            if (id === "\0/__inspection.tsx")
-              return transformWithOxc(source, "inspection.tsx");
-          },
-          configureServer(vite) {
-            vite.middlewares.use(async (request, response, next) => {
-              if (request.url?.split("?")[0] !== "/__inspection") return next();
-              response.setHeader("Content-Type", "text/html");
-              response.end(
-                await vite.transformIndexHtml(
-                  request.url,
-                  '<!doctype html><html><head><link rel="icon" href="data:,"></head><body><textarea id="external-origin">original editable selection</textarea><div id="root"></div><script type="module" src="/__inspection.tsx"></script></body></html>',
-                ),
-              );
-            });
-          },
-        },
-      ],
-      server: { host: "127.0.0.1", port: 0, fs: { allow: [resolve(".")] } },
+      bundle: true,
+      platform: "browser",
+      format: "esm",
+      target: "es2023",
+      jsx: "automatic",
+      define: { "process.env.NODE_ENV": JSON.stringify("development") },
+      write: false,
+      outfile: output,
+      metafile: true,
+      plugins: [mountedAppAssets()],
+    });
+    const compiled = new Set(
+      Object.keys(bundle.metafile.inputs).map((path) => resolve(path)),
+    );
+    for (const file of [
+      fixture,
+      resolve("apps/web/src/ExecutionDialog.tsx"),
+      resolve("apps/web/src/features/execution/useExecutionInspection.ts"),
+    ])
+      assert.ok(
+        compiled.has(file),
+        `Missing actual or frozen inspection source: ${file}`,
+      );
+    const assets = new Map(
+      bundle.outputFiles.map((file) => [
+        "/" + basename(file.path),
+        file.contents,
+      ]),
+    );
+    assert.ok(
+      assets.has("/execution-inspection.js") &&
+        assets.has("/execution-inspection.css"),
+    );
+    const html =
+      '<!doctype html><html><head><link rel="icon" href="data:,"><link rel="stylesheet" href="/execution-inspection.css"></head><body><textarea id="external-origin">original editable selection</textarea><div id="root"></div><script type="module" src="/execution-inspection.js"></script></body></html>';
+    const moduleLoads = new Map<string, number>();
+    const server = createServer((request, response) => {
+      const location = new URL(request.url ?? "/", "http://127.0.0.1");
+      const path = location.pathname;
+      response.setHeader("Cache-Control", "no-store");
+      if (path === "/__inspection") {
+        response.setHeader("Content-Type", "text/html; charset=utf-8");
+        response.end(
+          html.replace(
+            "/execution-inspection.js",
+            `/execution-inspection.js?${location.searchParams}`,
+          ),
+        );
+      } else if (assets.has(path)) {
+        if (path === "/execution-inspection.js") {
+          const key = location.search;
+          moduleLoads.set(key, (moduleLoads.get(key) ?? 0) + 1);
+        }
+        const contentType = path.endsWith(".css")
+          ? "text/css"
+          : /\.m?js$/.test(path)
+            ? "text/javascript"
+            : "application/octet-stream";
+        response.setHeader("Content-Type", contentType);
+        response.end(assets.get(path));
+      } else response.writeHead(404).end();
     });
     let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
     context.after(async () => {
-      await browser?.close();
-      await server.close();
-      rmSync(cache, { recursive: true, force: true });
+      try {
+        await browser?.close();
+      } finally {
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+          server.closeAllConnections();
+        });
+      }
     });
-    await server.listen();
-    const address = server.httpServer!.address();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
     assert.ok(address && typeof address !== "string");
     const url = `http://127.0.0.1:${address.port}/__inspection`,
       errors: string[] = [],
@@ -166,6 +208,7 @@ test(
     browser = await chromium.launch({
       headless: true,
       executablePath: executable || undefined,
+      timeout: 15_000,
     });
     let phase = "initial";
     context.after(() =>
@@ -173,6 +216,7 @@ test(
         JSON.stringify({ migration, phase, errors, businessReads }),
       ),
     );
+    let mountId = 0;
     async function pair(
       options: {
         surface?: string;
@@ -198,6 +242,7 @@ test(
         });
         contexts.push(isolated);
         const page = await isolated.newPage();
+        observation.observe(page, `${phase}:${lane}`);
         page.setDefaultTimeout(10000);
         page.setDefaultNavigationTimeout(60_000);
         page.on("pageerror", (error) => errors.push(error.message));
@@ -213,14 +258,21 @@ test(
           await page.clock.pauseAt(new Date("2026-10-04T00:00:00Z"));
         }
         const query = new URLSearchParams({
+          mount: String(++mountId),
           lane,
           surface: options.surface ?? "controller",
           clock: options.clock ? "1" : "0",
           embedded: options.embedded === false ? "0" : "1",
         });
-        await page.goto(url + "?" + query);
-        await page.waitForFunction(
-          () => !!Reflect.get(window, "inspectionFixture"),
+        observation.stage(`mount ${phase}:${lane}`);
+        await page.goto(url + "?" + query, { waitUntil: "domcontentloaded" });
+        await page
+          .locator('html[data-inspection-fixture="ready"]')
+          .waitFor({ state: "attached" });
+        assert.equal(
+          moduleLoads.get(`?${query}`),
+          1,
+          "each fresh page loads exactly one compiled module, even with a controlled clock",
         );
         await page.evaluate(() =>
           Reflect.get(window, "inspectionFixture").settle(),
@@ -973,5 +1025,6 @@ test(
         assert.deepEqual(businessReads, []);
       },
     );
+    if (!context.signal.aborted) observation.complete();
   },
 );
