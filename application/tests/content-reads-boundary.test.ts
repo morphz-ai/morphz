@@ -108,14 +108,15 @@ function refreshCommit() {
   if ((readCatalogCache && catalogCache.current === readCatalogCache && readCatalogCache.value !== readCatalogValue) || (readArtifacts && current.current?.workspace.artifacts !== readArtifacts)) {
     void refresh(); return false;
   }
-  const historyAdvancedDuringRead = !historyUnavailable && navigation.historyVersion !== finalNavigation.historyVersion;
+  if (!historyUnavailable && navigation.historyVersion !== finalNavigation.historyVersion)
+    throw new RequestError(409,"会话在读取期间已更新，请重试。","navigation_changed");
   const savedProjection = historyUnavailable
     ? withSavedInputs(workspace,localInputDelivery.readSaved(source.boot),source.boot,localInputDelivery.sendingInputIds(source.boot))
     : localInputDelivery.confirmAndProject(workspace,source);
 }
 function historyPublication() {
   if (!historyUnavailable) conversationHistory.commitProjection(resolvedScope,history,navigation.historyVersion,navigation.catalogVersion);
-  navigationCacheKey.current = historyUnavailable || historyAdvancedDuringRead ? "" : navigationKey;
+  navigationCacheKey.current = historyUnavailable ? "" : navigationKey;
 }
 const selection = {scope: requestedScope, preferences: {...preferences,contentScope}, recentContentIds,
   confirmedScriptContentIds: [...new Set((readCatalogValue?.contents ?? [])
@@ -1066,6 +1067,12 @@ const negatives: Counterfactual[] = [
   ],
   [
     "Client",
+    'throw new RequestError(\n            409,\n            "会话在读取期间已更新，请重试。",\n            "navigation_changed",\n          );',
+    "void refresh();",
+    "refresh-authorized-catalog-preimage",
+  ],
+  [
+    "Client",
     "const savedProjection = historyUnavailable",
     "const savedProjection = !historyUnavailable",
     "unavailable-history-never-confirms-or-caches",
@@ -1078,13 +1085,13 @@ const negatives: Counterfactual[] = [
   ],
   [
     "Client",
-    'navigationCacheKey.current =\n              historyUnavailable || historyAdvancedDuringRead\n                ? ""\n                : navigationKey;',
+    '\n            navigationCacheKey.current = historyUnavailable ? "" : navigationKey;',
     "navigationCacheKey.current = navigationKey;",
     "unavailable-history-never-confirms-or-caches",
   ],
   [
     "Client",
-    'navigationCacheKey.current =\n            historyUnavailable || historyAdvancedDuringRead\n              ? ""\n              : navigationKey;',
+    '\n          navigationCacheKey.current = historyUnavailable ? "" : navigationKey;',
     "navigationCacheKey.current = navigationKey;",
     "unavailable-history-never-confirms-or-caches",
   ],

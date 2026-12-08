@@ -2105,6 +2105,11 @@ test("非内置应用窗口走 Platform 领域接口，不写浏览器本地实�
       centerId: "fixture-center",
       principalId: "fixture-owner",
       csrfToken: "fixture-generation",
+      capabilities: {
+        runtime: false,
+        teamAuthentication: false,
+        cloudWorkspaceProjection: true,
+      },
       workspace: { revision: 4, projects: [], applicationInstances: [] },
     } as unknown as Boot;
     const now = new Date().toISOString();

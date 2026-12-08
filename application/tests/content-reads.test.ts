@@ -452,8 +452,9 @@ function clientPublicationContracts() {
     assert.ok(index >= 3);
     assert.ok(isIfStatement(statements[index - 3]!));
     assert.ok(isIfStatement(statements[index - 2]!));
-    // Keep the two pre-publication fences (epoch/selection, borrowed catalog/content identity)
-    // and the non-throwing history advancement observation (historyAdvancedDuringRead).
+    assert.ok(isIfStatement(statements[index - 1]!));
+    // Verify the publication fences in order: epoch/selection, borrowed
+    // catalog/content identity, then the authorized history version.
     const commit = statements
       .slice(index - 3, index)
       .map((node) => node.getText())
@@ -1064,10 +1065,10 @@ test("actual Client catalog commit preflight retires a changed borrowed value th
     "a replaced authority cache is not the same-object invalidation",
   );
 });
-test("actual Client publication records history advancement without throwing navigation_changed and preserves cold-history path", () => {
+test("actual Client publication rejects a known history mismatch but preserves the unavailable-history path", () => {
   const { commit } = clientPublicationContracts();
   let requests = 0;
-  const preflight = (historyUnavailable: boolean) =>
+  const preflight = (historyUnavailable: boolean, finalVersion = "changed") =>
     commit(
       4,
       { current: 4 },
@@ -1084,10 +1085,17 @@ test("actual Client publication records history advancement without throwing nav
       undefined,
       historyUnavailable,
       { historyVersion: "previous" },
-      { historyVersion: "changed" },
+      { historyVersion: finalVersion },
       RequestError,
     );
-  assert.equal(preflight(false), true);
+  assert.throws(
+    () => preflight(false),
+    (error) =>
+      error instanceof RequestError &&
+      error.status === 409 &&
+      error.code === "navigation_changed",
+  );
+  assert.equal(preflight(false, "previous"), true);
   assert.equal(preflight(true), true);
   assert.equal(requests, 0, "preflight never dispatches or retries itself");
 });
