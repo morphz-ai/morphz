@@ -9,38 +9,39 @@ import { build } from "vite";
 import { chromium, expect } from "@playwright/test";
 import { mountedAppPostcss } from "./fixtures/current-app-css.js";
 
-test(
-  "real Desktop and Dashboard discussion components preserve main drafts, scope subscriptions, and fit both themes and viewport sizes",
-  { timeout: 60000 },
-  async (context) => {
-    const cache = await mkdtemp(resolve(tmpdir(), "morphz-discussions-ui-"));
-    const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
-    assert(
-      existsSync(executable || chromium.executablePath()),
-      "test entry must prepare a browser",
-    );
-    const browser = await chromium.launch({
-      headless: true,
-      executablePath: executable || undefined,
-    });
-    context.after(async () => {
-      await browser.close();
-      await rm(cache, { recursive: true, force: true });
-    });
-    const screenshots = process.env.MORPHZ_DISCUSSION_REVIEW_DIR;
-    if (screenshots) await mkdir(screenshots, { recursive: true });
-    const geometry: unknown[] = [];
-    const desktopCss = [
-      ...readFileSync("apps/web/src/main.tsx", "utf8").matchAll(
-        /import\s+["'](\.\/[^"']+\.css)["'];/g,
-      ),
-    ]
-      .map(
-        (match) =>
-          `import ${JSON.stringify(resolve("apps/web/src", match[1]!))};`,
-      )
-      .join("\n");
-    for (const lane of ["desktop", "dashboard"] as const) {
+test("real Desktop and Dashboard discussion components preserve main drafts, scope subscriptions, and fit both themes and viewport sizes", async (context) => {
+  const cache = await mkdtemp(resolve(tmpdir(), "morphz-discussions-ui-"));
+  const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
+  assert(
+    existsSync(executable || chromium.executablePath()),
+    "test entry must prepare a browser",
+  );
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: executable || undefined,
+  });
+  context.after(async () => {
+    await browser.close();
+    await rm(cache, { recursive: true, force: true });
+  });
+  const screenshots = process.env.MORPHZ_DISCUSSION_REVIEW_DIR;
+  if (screenshots) await mkdir(screenshots, { recursive: true });
+  const geometry: unknown[] = [];
+  const desktopCss = [
+    ...readFileSync("apps/web/src/main.tsx", "utf8").matchAll(
+      /import\s+["'](\.\/[^"']+\.css)["'];/g,
+    ),
+  ]
+    .map(
+      (match) =>
+        `import ${JSON.stringify(resolve("apps/web/src", match[1]!))};`,
+    )
+    .join("\n");
+  // Each complete surface keeps the original 60s test limit and all four
+  // viewport/theme combinations. An earlier suite-wide timer coupled the
+  // second surface to the first surface's compile and browser work.
+  for (const lane of ["desktop", "dashboard"] as const)
+    await context.test(lane, { timeout: 60000 }, async (context) => {
       const fixture = resolve(
         `tests/fixtures/${lane === "desktop" ? "comment" : "dashboard"}-discussions-mounted.tsx`,
       );
@@ -122,11 +123,12 @@ test(
               });
             else await route.abort("failed");
           });
-          context.after(() => {
+          context.after(async () => {
             if (errors.length)
               context.diagnostic(
                 JSON.stringify({ lane, theme, width, errors }),
               );
+            if (!page.isClosed()) await page.close();
           });
           await page.goto(
             `http://${lane === "desktop" ? "localhost" : "fixture.test"}/fixture?theme=${theme}`,
@@ -1002,17 +1004,21 @@ test(
           }
           await page.close();
         }
-    }
-    if (screenshots)
-      await writeFile(
-        resolve(screenshots, "geometry.json"),
-        JSON.stringify(geometry, null, 2),
-      );
-    context.diagnostic(
-      JSON.stringify({ components: 2, viewports: geometry.length, geometry }),
+    });
+  assert.equal(
+    geometry.length,
+    24,
+    "both surfaces must report all eight viewport/theme cases and both zooms",
+  );
+  if (screenshots)
+    await writeFile(
+      resolve(screenshots, "geometry.json"),
+      JSON.stringify(geometry, null, 2),
     );
-  },
-);
+  context.diagnostic(
+    JSON.stringify({ components: 2, viewports: geometry.length, geometry }),
+  );
+});
 
 test(
   "DiscussionMarks respects 200% zoom occlusion and bounds scroll rect reads in long blocks",
