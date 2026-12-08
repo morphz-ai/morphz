@@ -275,6 +275,10 @@ test(
           page.on("pageerror", (error) => errors.push(error.message));
           const fixture = `/__morphz-test-document/${randomUUID()}`;
           const localEndpoint = `${fixture}/local`;
+          let releaseHostScript!: () => void;
+          const parentLoaded = new Promise<void>((resolve) => {
+            releaseHostScript = resolve;
+          });
           // The browser must not go through an automation evaluation to execute
           // each service call. This test-only loopback carrier still invokes the
           // actual Local connection, including session, parsing, authorization,
@@ -302,11 +306,16 @@ test(
               }
               if (endpoint === "script") {
                 response.setHeader("Content-Type", "text/javascript; charset=utf-8");
-                response.end(host);
+                // Prove that parent navigation does not wait for the heavy
+                // React mount: its script can only finish after the shell.
+                void parentLoaded.then(() => {
+                  if (!response.destroyed && !response.writableEnded)
+                    response.end(host);
+                });
               } else {
                 response.setHeader("Content-Type", "text/html; charset=utf-8");
                 response.setHeader("Content-Security-Policy", appContentSecurityPolicy);
-                response.end(`<!doctype html><div id="mount"></div><script type="module" src="${fixture}/host.js"></script>`);
+                response.end(`<!doctype html><div id="mount"></div><script type="module" async src="${fixture}/host.js"></script>`);
               }
               return;
             }
@@ -408,13 +417,14 @@ test(
           // initial source needs the browser automation route/binding scheduler.
           try {
             if (settings.pollingProbe) await page.clock.install();
-            // The outer/guest frames are part of the behavior under test, not
-            // parent navigation. Their readiness is checked via the real
-            // author receipt under its own unchanged wall-clock deadline.
+            // Admit the inert shell and actual host initialization separately.
+            // The module is async so it cannot delay DOMContentLoaded. The
+            // original ready and author receipt waits still apply.
             const parent = await page.goto(f.origin + fixture, {
               waitUntil: "domcontentloaded",
             });
             assert.ok(parent?.ok(), "nonce-scoped document fixture parent");
+            releaseHostScript();
             await page.waitForFunction(
               () => Reflect.get(window, "documentViewFixture"),
               undefined,
@@ -486,6 +496,7 @@ test(
             assert.deepEqual(errors, []);
             assert.equal(authorReceipts.pending.size, 0);
           } finally {
+            releaseHostScript();
             for (const controller of pending) controller.abort();
             authorObservationReceipts.delete(page);
             await context.close();
