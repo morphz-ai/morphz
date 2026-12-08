@@ -4,9 +4,9 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use morphz::config;
 use morphz::edge_app::{
     bootstrap_edge_node, build_standalone_edge_runtime, default_edge_bootstrap_receipt_path,
-    edge_node_status, list_edge_local_leases, load_edge_bootstrap_receipt, pair_edge_node,
-    revoke_edge_local_lease, rotate_edge_node_key, start_edge_node, BootstrapEdgeNodeOptions,
-    EdgeBootstrapReceipt, PairEdgeNodeOptions, RunEdgeNodeOptions,
+    edge_node_status, inspect_edge_node_lock, list_edge_local_leases, load_edge_bootstrap_receipt,
+    pair_edge_node, revoke_edge_local_lease, rotate_edge_node_key, start_edge_node,
+    BootstrapEdgeNodeOptions, EdgeBootstrapReceipt, PairEdgeNodeOptions, RunEdgeNodeOptions,
 };
 use morphz::edge_node::EdgeNodeCredentials;
 use morphz::permission::{ApprovalPolicy, PermissionMode, ReviewerKind, SandboxMode};
@@ -137,6 +137,13 @@ fn edge_command() -> Command {
                         .long("workers")
                         .value_name("COUNT")
                         .value_parser(clap::value_parser!(usize)),
+                )
+                .arg(
+                    Arg::new("owner")
+                        .long("owner")
+                        .value_name("OWNER")
+                        .value_parser(["cli", "desktop", "service"])
+                        .default_value("cli"),
                 ),
         )
         .subcommand(
@@ -150,6 +157,11 @@ fn edge_command() -> Command {
                 ),
         )
         .subcommand(Command::new("status").about("Show the paired Edge Node identity"))
+        .subcommand(
+            Command::new("lock-status")
+                .about("Inspect the local Edge Node runtime lock")
+                .arg(Arg::new("json").long("json").action(ArgAction::SetTrue)),
+        )
         .subcommand(Command::new("rotate-key").about("Rotate the Edge device identity key"))
         .subcommand(
             Command::new("local-leases")
@@ -204,6 +216,10 @@ async fn main() -> Result<(), AppError> {
 
     if command == "status" {
         print_status(&credential_path)?;
+        return Ok(());
+    }
+    if command == "lock-status" {
+        print_lock_status(&matches, &credential_path)?;
         return Ok(());
     }
     if command == "local-leases" {
@@ -398,6 +414,7 @@ async fn main() -> Result<(), AppError> {
                     target_name: child.get_one::<String>("target-name").cloned(),
                     workers: child.get_one::<usize>("workers").copied(),
                     lock_workspace,
+                    owner: child.get_one::<String>("owner").cloned(),
                 },
             )
             .await?;
@@ -405,7 +422,7 @@ async fn main() -> Result<(), AppError> {
                 "Morphz Edge {} is online; target={} workers={} (Ctrl+C to stop)",
                 running.node_id, running.target_id, running.worker_count
             );
-            tokio::signal::ctrl_c().await?;
+            wait_for_shutdown_signal().await?;
             running.shutdown().await?;
         }
         "service-run" => {
@@ -419,6 +436,7 @@ async fn main() -> Result<(), AppError> {
                     target_name: Some("Edge Workspace".to_string()),
                     workers: Some(receipt.workers),
                     lock_workspace,
+                    owner: Some("service".to_string()),
                 },
             )
             .await?;
@@ -426,7 +444,7 @@ async fn main() -> Result<(), AppError> {
                 "Morphz Edge {} is online; target={} workers={}",
                 running.node_id, running.target_id, running.worker_count
             );
-            tokio::signal::ctrl_c().await?;
+            wait_for_shutdown_signal().await?;
             running.shutdown().await?;
         }
         "rotate-key" => {
@@ -491,6 +509,47 @@ fn print_bootstrap_receipt(receipt: &EdgeBootstrapReceipt, json: bool) -> Result
             receipt.node_id,
             receipt.workspace.display(),
             receipt.credential_path.display()
+        );
+    }
+    Ok(())
+}
+
+async fn wait_for_shutdown_signal() -> Result<(), AppError> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate())?;
+        tokio::select! {
+            res = tokio::signal::ctrl_c() => { res?; }
+            _ = sigterm.recv() => {}
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await?;
+        Ok(())
+    }
+}
+
+fn print_lock_status(matches: &ArgMatches, credential_path: &Path) -> Result<(), AppError> {
+    let status = inspect_edge_node_lock(credential_path)?;
+    let json = matches
+        .subcommand_matches("lock-status")
+        .is_some_and(|child| child.get_flag("json"));
+    if json {
+        println!("{}", serde_json::to_string_pretty(&status)?);
+    } else if !status.paired {
+        println!("Edge Node: not paired");
+    } else if let Some(holder) = status.holder {
+        println!(
+            "Edge Node: {} (running)\nOwner: {}\nPID: {}\nWorkspace: {}",
+            holder.node_id, holder.owner, holder.pid, holder.workspace_root
+        );
+    } else {
+        println!(
+            "Edge Node: {} (stopped)",
+            status.node_id.as_deref().unwrap_or("unknown")
         );
     }
     Ok(())
@@ -621,6 +680,7 @@ mod tests {
                 "run",
                 "service-run",
                 "status",
+                "lock-status",
                 "rotate-key",
                 "local-leases",
                 "revoke-local-lease"

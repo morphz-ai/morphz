@@ -10,6 +10,8 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use crate::config::{AppConfig, StorageBackend};
 use crate::edge_node::{
@@ -81,12 +83,231 @@ pub struct RunEdgeNodeOptions {
     pub target_name: Option<String>,
     pub workers: Option<usize>,
     pub lock_workspace: bool,
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EdgeNodeLockInfo {
+    pub schema_version: u32,
+    pub pid: u32,
+    pub owner: String,
+    pub node_id: String,
+    pub target_id: String,
+    pub server_url: String,
+    pub workspace_root: String,
+    pub credential_path: String,
+    pub started_at: chrono::DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EdgeNodeLockStatus {
+    pub paired: bool,
+    pub node_id: Option<String>,
+    pub server_url: Option<String>,
+    pub running: bool,
+    pub holder: Option<EdgeNodeLockInfo>,
+}
+
+pub fn edge_node_lock_path(node_id: &str) -> Result<PathBuf, EdgeNodeError> {
+    edge_node_lock_path_in_dir(node_id, &standalone_edge_state_dir()?)
+}
+
+fn edge_node_lock_path_in_dir(node_id: &str, state_dir: &Path) -> Result<PathBuf, EdgeNodeError> {
+    let digest = format!("{:x}", Sha256::digest(node_id.as_bytes()));
+    Ok(state_dir.join(format!("runtime-{digest}.lock")))
+}
+
+struct EdgeNodeRunLock {
+    release_tx: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl EdgeNodeRunLock {
+    fn acquire(info: EdgeNodeLockInfo) -> Result<Self, EdgeNodeError> {
+        let state_dir = standalone_edge_state_dir()?;
+        Self::acquire_in_dir(info, &state_dir)
+    }
+
+    fn acquire_in_dir(info: EdgeNodeLockInfo, state_dir: &Path) -> Result<Self, EdgeNodeError> {
+        std::fs::create_dir_all(state_dir)?;
+        let lock_path = edge_node_lock_path_in_dir(&info.node_id, state_dir)?;
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let lock_path_clone = lock_path.clone();
+        let thread = std::thread::Builder::new()
+            .name("morphz-edge-lock".to_string())
+            .spawn(move || {
+                let mut options = std::fs::OpenOptions::new();
+                options.read(true).write(true).create(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                let file = match options.open(&lock_path_clone) {
+                    Ok(file) => file,
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(format!(
+                            "cannot open Edge runtime lock '{}': {error}",
+                            lock_path_clone.display()
+                        )));
+                        return;
+                    }
+                };
+                let mut lock = fd_lock::RwLock::new(file);
+                match lock.try_write() {
+                    Ok(mut guard) => {
+                        let payload = match serde_json::to_vec_pretty(&info) {
+                            Ok(bytes) => bytes,
+                            Err(error) => {
+                                let _ = ready_tx.send(Err(error.to_string()));
+                                return;
+                            }
+                        };
+                        let write_res = (|| -> std::io::Result<()> {
+                            guard.set_len(0)?;
+                            guard.seek(SeekFrom::Start(0))?;
+                            guard.write_all(&payload)?;
+                            guard.flush()
+                        })();
+                        if let Err(error) = write_res {
+                            let _ = ready_tx.send(Err(format!(
+                                "cannot write Edge runtime lock '{}': {error}",
+                                lock_path_clone.display()
+                            )));
+                            return;
+                        }
+                        let _ = ready_tx.send(Ok(()));
+                        let _ = release_rx.recv();
+                        drop(guard);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        let holder = read_lock_info(&lock_path_clone);
+                        let detail = match holder {
+                            Some(holder) => format!(
+                                "Edge Node '{}' is already running (owner={}, pid={}, workspace='{}')",
+                                info.node_id, holder.owner, holder.pid, holder.workspace_root
+                            ),
+                            None => format!(
+                                "Edge Node '{}' is already running (lock '{}')",
+                                info.node_id,
+                                lock_path_clone.display()
+                            ),
+                        };
+                        let _ = ready_tx.send(Err(detail));
+                    }
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(format!(
+                            "cannot lock Edge runtime '{}': {error}",
+                            lock_path_clone.display()
+                        )));
+                    }
+                };
+            })?;
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                release_tx: Some(release_tx),
+                thread: Some(thread),
+            }),
+            Ok(Err(message)) => {
+                let _ = thread.join();
+                Err(message.into())
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err("Edge runtime lock thread exited unexpectedly".into())
+            }
+        }
+    }
+}
+
+impl Drop for EdgeNodeRunLock {
+    fn drop(&mut self) {
+        self.release_tx.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn read_lock_info(lock_path: &Path) -> Option<EdgeNodeLockInfo> {
+    let mut file = std::fs::File::open(lock_path).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    serde_json::from_slice::<EdgeNodeLockInfo>(&bytes).ok()
+}
+
+pub fn inspect_edge_node_lock(credential_path: &Path) -> Result<EdgeNodeLockStatus, EdgeNodeError> {
+    let state_dir = standalone_edge_state_dir()?;
+    inspect_edge_node_lock_in_dir(credential_path, &state_dir)
+}
+
+fn inspect_edge_node_lock_in_dir(
+    credential_path: &Path,
+    state_dir: &Path,
+) -> Result<EdgeNodeLockStatus, EdgeNodeError> {
+    if !credential_path.exists() {
+        return Ok(EdgeNodeLockStatus {
+            paired: false,
+            node_id: None,
+            server_url: None,
+            running: false,
+            holder: None,
+        });
+    }
+    let credentials = EdgeNodeCredentials::load(credential_path)?;
+    let lock_path = edge_node_lock_path_in_dir(&credentials.node_id, state_dir)?;
+    if !lock_path.exists() {
+        return Ok(EdgeNodeLockStatus {
+            paired: true,
+            node_id: Some(credentials.node_id),
+            server_url: Some(credentials.server_url),
+            running: false,
+            holder: None,
+        });
+    }
+    let file = match std::fs::OpenOptions::new().read(true).write(true).open(&lock_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(EdgeNodeLockStatus {
+                paired: true,
+                node_id: Some(credentials.node_id),
+                server_url: Some(credentials.server_url),
+                running: false,
+                holder: None,
+            });
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut lock = fd_lock::RwLock::new(file);
+    let result = match lock.try_write() {
+        Ok(guard) => {
+            drop(guard);
+            Ok(EdgeNodeLockStatus {
+                paired: true,
+                node_id: Some(credentials.node_id),
+                server_url: Some(credentials.server_url),
+                running: false,
+                holder: None,
+            })
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(EdgeNodeLockStatus {
+            paired: true,
+            node_id: Some(credentials.node_id),
+            server_url: Some(credentials.server_url),
+            running: true,
+            holder: read_lock_info(&lock_path),
+        }),
+        Err(error) => Err(error.into()),
+    };
+    result
 }
 
 pub struct RunningEdgeNode {
     pub node_id: String,
     pub target_id: String,
     pub worker_count: usize,
+    _run_lock: EdgeNodeRunLock,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
     workers: tokio::task::JoinSet<Result<(), EdgeNodeError>>,
 }
@@ -344,6 +565,24 @@ pub async fn start_edge_node(
     let target_name = options
         .target_name
         .unwrap_or_else(|| "Edge Workspace".to_string());
+    let owner = options
+        .owner
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("cli")
+        .to_string();
+    let run_lock = EdgeNodeRunLock::acquire(EdgeNodeLockInfo {
+        schema_version: 1,
+        pid: std::process::id(),
+        owner,
+        node_id: credentials.node_id.clone(),
+        target_id: target_id.clone(),
+        server_url: credentials.server_url.clone(),
+        workspace_root: app_config.permissions.workspace_root.clone(),
+        credential_path: options.credential_path.to_string_lossy().into_owned(),
+        started_at: Utc::now(),
+    })?;
     let worker_count = options
         .workers
         .unwrap_or(app_config.edge_execution.max_in_flight_per_node)
@@ -395,6 +634,7 @@ pub async fn start_edge_node(
         node_id: credentials.node_id,
         target_id,
         worker_count,
+        _run_lock: run_lock,
         shutdown_tx,
         workers,
     })
@@ -757,5 +997,70 @@ mod tests {
             err.to_string().contains("control plane"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn edge_run_lock_prevents_concurrent_same_node_and_inspects_holder() {
+        let directory = tempfile::tempdir().unwrap();
+        let state_dir = directory.path().join("edge-state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let credential_path = state_dir.join("credentials.json");
+
+        let unpaired = inspect_edge_node_lock_in_dir(&credential_path, &state_dir).unwrap();
+        assert!(!unpaired.paired);
+        assert!(!unpaired.running);
+        assert!(unpaired.holder.is_none());
+
+        EdgeNodeCredentials {
+            server_url: "https://cloud.morphz.ai/edge".to_string(),
+            node_id: "node-lock-test".to_string(),
+            device_key_fingerprint: "fp".to_string(),
+            device_public_key: "pub".to_string(),
+            device_private_key_pkcs8: "priv".to_string(),
+        }
+        .save(&credential_path)
+        .unwrap();
+
+        let idle = inspect_edge_node_lock_in_dir(&credential_path, &state_dir).unwrap();
+        assert!(idle.paired);
+        assert!(!idle.running);
+        assert_eq!(idle.node_id.as_deref(), Some("node-lock-test"));
+
+        let info = EdgeNodeLockInfo {
+            schema_version: 1,
+            pid: std::process::id(),
+            owner: "cli".to_string(),
+            node_id: "node-lock-test".to_string(),
+            target_id: "target-node-lock-test-workspace".to_string(),
+            server_url: "https://cloud.morphz.ai/edge".to_string(),
+            workspace_root: "/tmp/workspace".to_string(),
+            credential_path: credential_path.to_string_lossy().into_owned(),
+            started_at: Utc::now(),
+        };
+        let lock = EdgeNodeRunLock::acquire_in_dir(info.clone(), &state_dir).unwrap();
+
+        let busy = inspect_edge_node_lock_in_dir(&credential_path, &state_dir).unwrap();
+        assert!(busy.running);
+        assert_eq!(busy.holder.as_ref().map(|h| h.owner.as_str()), Some("cli"));
+        assert_eq!(busy.holder.as_ref().map(|h| h.pid), Some(std::process::id()));
+
+        let dup_err = EdgeNodeRunLock::acquire_in_dir(
+            EdgeNodeLockInfo {
+                owner: "desktop".to_string(),
+                ..info
+            },
+            &state_dir,
+        )
+        .err()
+        .expect("second lock for same node must fail");
+        let msg = dup_err.to_string();
+        assert!(msg.contains("already running"), "unexpected msg: {msg}");
+        assert!(msg.contains("owner=cli"), "unexpected msg: {msg}");
+
+        drop(lock);
+        let released = inspect_edge_node_lock_in_dir(&credential_path, &state_dir).unwrap();
+        assert!(released.paired);
+        assert!(!released.running);
+        assert!(released.holder.is_none());
     }
 }

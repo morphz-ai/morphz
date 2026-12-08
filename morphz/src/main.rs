@@ -1768,6 +1768,7 @@ async fn run_edge_node(
             workers: option_value(invocation, "workers")
                 .map(str::parse::<usize>)
                 .transpose()?,
+            owner: None,
             lock_workspace: false,
         },
     )
