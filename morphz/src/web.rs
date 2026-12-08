@@ -318,6 +318,13 @@ impl Server {
         let local_recent_event_ids = Arc::clone(&recent_event_ids);
         tokio::spawn(async move {
             while let Some(ev) = events.recv().await {
+                // The durable copy of a model draft does not carry the
+                // EventBus's in-memory stream projection. Never let an ID won
+                // by the SQL tail suppress this process-local payload.
+                if ev.topic == "runtime/model_stream" {
+                    let _ = broadcast_tx_clone.send(ev);
+                    continue;
+                }
                 if !claim_dashboard_event(&local_recent_event_ids, &ev.id).await {
                     continue;
                 }
@@ -1161,7 +1168,7 @@ async fn scope_remote_reads(
         Ok(response) => response,
         Err(error) => error_response(
             StatusCode::SERVICE_UNAVAILABLE,
-            &format!("remote runtime store validation failed: {error}"),
+            format!("remote runtime store validation failed: {error}"),
         ),
     }
 }

@@ -407,6 +407,13 @@ pub(super) async fn mirror_durable_dashboard_events(
                 break;
             }
             let event_id = event.id.clone();
+            // Raw draft records have no output sequence or projected prefix.
+            // Only their process-local EventBus copy can drive the UI stream.
+            // Peer recovery reads durable replies, not raw partial text.
+            if event.topic == "runtime/model_stream" {
+                recent_event_ids.lock().await.completed(&event_id);
+                continue;
+            }
             if let Err(error) = mirror_dashboard_event(
                 &runtime,
                 &broadcast_tx,
@@ -602,7 +609,7 @@ pub(super) async fn handle_ws_connection(
                                 continue;
                             }
                         }
-                        match read_scope.event(&state.runtime,&ev).await {Ok(true)=>{if read_scope.authorized_for_event(&state, &ev).await.is_err(){break;}},Ok(false)=>continue,Err(_)=>break}
+                        match read_scope.event(&state.runtime,&ev).await {Ok(true)=>{if read_scope.authorized(&state).await.is_err(){break;}},Ok(false)=>continue,Err(_)=>break}
                         match websocket_event_text(&ev,changes_only) {
                             Ok(json_str) => if socket.send(WsMessage::Text(json_str)).await.is_err() { break; },
                             Err(error) => {tracing::warn!(%error,event_code="web.websocket.metadata_budget_exceeded","Closing invalidation stream for current-state resynchronization");break;}

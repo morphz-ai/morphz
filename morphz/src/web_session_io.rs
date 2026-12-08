@@ -1,7 +1,6 @@
 //! HTTP adapter for experimental typed Session IO. Credentials never come from URLs.
 use super::*;
 use crate::session_io::{self, Data, IoError, Subscription};
-use std::time::Duration;
 
 pub(super) fn io_error(error: IoError) -> Response {
     (
@@ -441,7 +440,6 @@ pub(super) async fn stream(
         Ok(value) => value,
         Err(error) => return io_error(error),
     };
-    let is_operator = is_operator_authorized(&state, &headers);
     let mut live = state.broadcast_tx.subscribe();
     // Subscribe before the initial snapshot. Durable and process-local Event
     // mirrors race on the same Event ID; the durable copy intentionally lacks
@@ -457,7 +455,6 @@ pub(super) async fn stream(
     let (sender, receiver) =
         tokio::sync::mpsc::channel::<Result<SseEvent, std::convert::Infallible>>(64);
     tokio::spawn(async move {
-        const NON_OPERATOR_AUTH_RECHECK_INTERVAL: Duration = Duration::from_secs(5);
         let mut activity = read_scope.activity(&state.runtime);
         let mut opened = json!({"type":"stream.opened","subscription":preferences,"cursor":cursor(&session, after)});
         if let Some(activity) = &activity {
@@ -475,7 +472,6 @@ pub(super) async fn stream(
         let mut first = true;
         let mut seen = HashMap::<String, u64>::new();
         let mut terminal_roots = std::collections::HashSet::<String>::new();
-        let mut last_auth_check = std::time::Instant::now();
         loop {
             // Bound per-connection history as well as draft storage. Clients
             // reconnect with the last durable cursor after this explicit reset.
@@ -504,10 +500,9 @@ pub(super) async fn stream(
                         }
                         let next = read_scope.activity(&state.runtime);
                         if next != activity {
-                            if !is_operator && read_scope.authorized(&state).await.is_err() {
+                            if read_scope.authorized(&state).await.is_err() {
                                 return;
                             }
-                            last_auth_check = std::time::Instant::now();
                             let frame = json!({"type":"lane.activity","laneActivity":next});
                             if sender
                                 .send(Ok(SseEvent::default()
@@ -562,16 +557,13 @@ pub(super) async fn stream(
             // notifications and fences late deltas after committed terminal state.
             if durable {
                 loop {
-                    if !is_operator {
-                        if state
-                            .sdk
-                            .authorize_session(&principal.principal_id, &session)
-                            .await
-                            .is_err()
-                        {
-                            return;
-                        }
-                        last_auth_check = std::time::Instant::now();
+                    if state
+                        .sdk
+                        .authorize_session(&principal.principal_id, &session)
+                        .await
+                        .is_err()
+                    {
+                        return;
                     }
                     let mut filter = QueryFilter {
                         session_id: Some(session.clone()),
@@ -655,18 +647,13 @@ pub(super) async fn stream(
                     if seen.get(id).is_some_and(|previous| *previous >= seq) {
                         continue;
                     }
-                    if !is_operator
-                        && last_auth_check.elapsed() >= NON_OPERATOR_AUTH_RECHECK_INTERVAL
+                    if state
+                        .sdk
+                        .authorize_session(&principal.principal_id, &session)
+                        .await
+                        .is_err()
                     {
-                        if state
-                            .sdk
-                            .authorize_session(&principal.principal_id, &session)
-                            .await
-                            .is_err()
-                        {
-                            return;
-                        }
-                        last_auth_check = std::time::Instant::now();
+                        return;
                     }
                     seen.insert(id.into(), seq);
                     if sender
@@ -687,16 +674,13 @@ pub(super) async fn stream(
                 .as_ref()
                 .and_then(|event| event.payload.get("session_io_stream"))
             {
-                if !is_operator && last_auth_check.elapsed() >= NON_OPERATOR_AUTH_RECHECK_INTERVAL {
-                    if state
-                        .sdk
-                        .authorize_session(&principal.principal_id, &session)
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                    last_auth_check = std::time::Instant::now();
+                if state
+                    .sdk
+                    .authorize_session(&principal.principal_id, &session)
+                    .await
+                    .is_err()
+                {
+                    return;
                 }
                 if terminal_roots.contains(update["root_turn_id"].as_str().unwrap_or_default()) {
                     continue;
@@ -740,6 +724,11 @@ pub(super) async fn stream(
                             return;
                         }
                     }
+                    continue;
+                }
+                if kind == "output.started" && previous.is_some() {
+                    // A process-local start can arrive after reconnect/lag
+                    // already delivered its complete prefix. Never rewind it.
                     continue;
                 }
                 seen.insert(id.into(), seq);
