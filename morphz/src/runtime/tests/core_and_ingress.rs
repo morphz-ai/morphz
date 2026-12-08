@@ -3103,6 +3103,7 @@ fn storage_builder_diagnostics_redact_encoded_credentials() {
 
 struct CloudHostToolTestClient {
     calls: std::sync::atomic::AtomicUsize,
+    target_probe_issued: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -3112,10 +3113,23 @@ impl Client for CloudHostToolTestClient {
         messages: Vec<Message>,
         tools: Vec<ToolDefinition>,
     ) -> Result<Response, RuntimeError> {
-        let host_def = tools
-            .iter()
-            .find(|tool| tool.name == "host_morphz")
-            .expect("host_morphz must remain visible to model");
+        let idx = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let Some(host_def) = tools.iter().find(|tool| tool.name == "host_morphz") else {
+            assert!(
+                tools.iter().any(|tool| tool.name == "morph"),
+                "The work request must advertise host_morphz; only Chat offers morph"
+            );
+            return Ok(Response {
+                content: String::new(),
+                tool_calls: vec![ToolCallRepr {
+                    id: format!("call-morph-{idx}"),
+                    r#type: "function".to_string(),
+                    func_name: "morph".to_string(),
+                    arguments: json!({"to": "work", "reason": "Use the Host task tool"})
+                        .to_string(),
+                }],
+            });
+        };
         assert!(
             host_def
                 .parameters
@@ -3124,31 +3138,37 @@ impl Client for CloudHostToolTestClient {
                 .is_none(),
             "host_morphz must not receive synthetic target parameter"
         );
-        let idx = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let last_user = messages
             .iter()
             .rev()
             .find(|msg| msg.role == "user")
             .map(|msg| msg.content.clone())
             .unwrap_or_default();
-        let has_tool_output = messages
+        // The explicit posture handoff inserts a tool-role control receipt
+        // before the first Work evaluation. Only a real physical tool result
+        // is evidence that this fixture's task call has returned.
+        let last_tool = messages
             .iter()
             .rev()
             .take_while(|msg| msg.role != "user")
-            .any(|msg| msg.role == "tool");
-        if has_tool_output {
-            let last_tool = messages
-                .iter()
-                .rev()
-                .find(|msg| msg.role == "tool")
-                .map(|msg| msg.content.clone())
-                .unwrap_or_default();
+            .find(|msg| {
+                msg.role == "tool"
+                    && !msg
+                        .tool_call_id
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("call-morph-"))
+            });
+        if let Some(last_tool) = last_tool {
             return Ok(Response {
-                content: format!("done:{last_tool}"),
+                content: format!("done:{}", last_tool.content),
                 tool_calls: Vec::new(),
             });
         }
-        if last_user.contains("need-exec-first") && idx <= 2 {
+        if last_user.contains("need-exec-first")
+            && !self
+                .target_probe_issued
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
             return Ok(Response {
                 content: String::new(),
                 tool_calls: vec![ToolCallRepr {
@@ -3301,6 +3321,7 @@ async fn cloud_host_tool_executes_on_target_default_without_target_or_edge_confl
         config,
         Arc::new(CloudHostToolTestClient {
             calls: std::sync::atomic::AtomicUsize::new(0),
+            target_probe_issued: std::sync::atomic::AtomicBool::new(false),
         }),
     )
     .database_path(database.path().to_string_lossy())
@@ -3377,10 +3398,14 @@ async fn cloud_host_tool_executes_on_target_default_without_target_or_edge_confl
         .await
         .unwrap()
         .unwrap();
-    assert!(reply1.payload["text"]
-        .as_str()
-        .unwrap()
-        .contains("task_123"));
+    assert!(
+        reply1.payload["text"]
+            .as_str()
+            .unwrap()
+            .contains("task_123"),
+        "expected the physical Host receipt, got {:?}",
+        reply1.payload
+    );
     let thread1 = runtime
         .inner
         .store
@@ -3471,10 +3496,14 @@ async fn cloud_host_tool_executes_on_target_default_without_target_or_edge_confl
         .await
         .unwrap()
         .unwrap();
-    assert!(reply2.payload["text"]
-        .as_str()
-        .unwrap()
-        .contains("task_123"));
+    assert!(
+        reply2.payload["text"]
+            .as_str()
+            .unwrap()
+            .contains("task_123"),
+        "the bound Edge must not intercept the Host receipt: {:?}",
+        reply2.payload
+    );
     let thread_after = runtime
         .inner
         .store
@@ -3503,10 +3532,14 @@ async fn cloud_host_tool_executes_on_target_default_without_target_or_edge_confl
         .await
         .unwrap()
         .unwrap();
-    assert!(reply3.payload["text"]
-        .as_str()
-        .unwrap()
-        .contains("cannot target"));
+    assert!(
+        reply3.payload["text"]
+            .as_str()
+            .unwrap()
+            .contains("cannot target"),
+        "expected preflight to reject the explicit Edge target: {:?}",
+        reply3.payload
+    );
     assert_eq!(received_calls.lock().await.len(), 2);
 
     server.abort();
