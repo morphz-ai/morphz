@@ -71,11 +71,19 @@ compatibility, and original-profile acceptance requirements.
 ## CI change impact and complete release validation
 
 The CI and Application entry workflows always create a change-impact plan and an
-`affected checks` receipt. Selection uses the complete push range or the PR merge-base
+`affected checks` receipt. When selection is scoped, it uses the complete change
 range, including removed paths and both sides of renames. The plan is bound to the
 checked-out commit. A selected job must succeed; failure, cancellation, a missing result
 or an unexpected skip fails the receipt. Workflows do not use top-level path filters
 that can leave required checks pending.
+
+Push the integrated changes to `main` once: both workflows run the full inventory
+automatically on that SHA. A new automatic `main` run or a new revision of the same PR
+supersedes the previous automatic run in **that workflow only**. Manual diagnostics,
+explicit reruns and release refs have separate queues. Do not start another full run
+on a SHA that already has its automatic full runs.
+
+PRs into `main` retain the following scoped rules:
 
 - Renderer `.tsx` views, CSS and static visual assets under `application/apps/web/`
   (excluding native Host adapters) retain the complete shared Web/Desktop
@@ -97,18 +105,18 @@ that can leave required checks pending.
 
 A scoped green run cannot authorize a release. `verify-release-ci.py` still requires
 every full Runtime and application job, both impact plans and both receipt gates on
-the exact candidate commit and latest attempt from the canonical branch. If its latest
-push was scoped, explicitly run both full workflows before publishing the tag:
+the exact candidate commit and latest attempt from the canonical branch. For an RC
+use its corresponding `release/X.Y.Z` branch. Keep the candidate commit fixed while
+these checks run; the release gate refuses another SHA, a PR run, an older green
+attempt, missing full jobs or any required skip. For final evidence after a transient
+runner failure, rerun the existing whole workflow, not just its failed jobs.
 
-```bash
-gh workflow run ci.yml --ref main
-gh workflow run application.yml --ref main
-```
-
-For an RC use its corresponding `release/X.Y.Z` branch. Keep the candidate commit fixed
-while these checks run; the release gate refuses another SHA, a PR run, an older green
-attempt, missing full jobs or any required skip. A newer failed or pending run cannot
-borrow an earlier full green result.
+All four Linux browser shards and both Runtime contract jobs in Application consume
+the same source-built Runtime executable from their workflow, verifying its digest
+and Git SHA. Each still starts its own isolated Runtime and runs its full test
+inventory. Separately, the serial ARM Reader and GUI inventories share one native
+Apple Silicon runner. Release admission checks that both sets of required steps
+completed, not just that their combined job is green.
 
 ## PostgreSQL Runtime test coverage
 

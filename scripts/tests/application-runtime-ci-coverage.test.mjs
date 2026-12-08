@@ -62,29 +62,66 @@ function verifyNotesGuiStability(source) {
     "application/tests/fixtures/cognitive-notes-gui-package.ts",
     "application/tests/connection-read-diagnostics-mounted.test.ts",
   ]) assert.ok(triggers.includes(`      - ${path}\n`), `${path} must trigger stability checks`);
-  const job = jobSource(source, "macos-compose-regressions");
-  assert.match(job, /^    needs: macos-reader-regressions$/m);
+  const job = jobSource(source, "macos-arm-regressions");
   assert.match(job, /^    runs-on: macos-26$/m);
-  assert.match(jobSource(source, "macos-reader-regressions"), /^    runs-on: macos-26$/m);
+  assert.equal(source.match(/^    runs-on: macos-26$/gm)?.length, 1);
+  assert.match(job, /run: test "\$\(uname -m\)" = arm64/);
+  assert.match(job, /^    timeout-minutes: 35$/m);
+  assert.equal(job.match(/run: npm run build\n/g)?.length, 1);
   const steps = job.split("\n      - ");
+  const build = steps.findIndex(part => part.includes("run: npm run build"));
+  let previous = build;
+  for (const command of [
+    "node --test ../scripts/tests/application-reader-ocr-smoke.test.mjs",
+    'node scripts/reader-ocr-model-fixture.mjs "$RUNNER_TEMP/reader-ocr-models" --download',
+    'npm run test:reader-ocr -- "$RUNNER_TEMP/reader-ocr-models"',
+    'npm run test:reader-stability -- "$RUNNER_TEMP/reader-ocr-models"',
+  ]) {
+    const index = steps.findIndex(part => part.trimEnd().endsWith(`run: ${command}`));
+    assert.ok(index > previous, `run ${command} in order on this ARM runner`);
+    assert.doesNotMatch(steps[index], /continue-on-error|\bif:|\|\|/);
+    previous = index;
+  }
+  const evidence = steps.findIndex(part => part.includes("name: isolated-reader-regressions"));
+  assert.ok(evidence > previous);
+  assert.match(steps[evidence], /if: always\(\)/);
   const prepare = steps.findIndex(part => part.includes("name: Prepare exact independent author dependencies for early GUI stability"));
   const repeated = steps.findIndex(part => part.includes("name: Require five complete Notes GUI and connection resize passes without retries"));
-  assert.ok(prepare >= 0 && repeated > prepare);
+  assert.ok(prepare > evidence && repeated > prepare);
   assert.match(steps[prepare], /scripts\/prepare-cognitive-author-dependencies\.ts/);
   assert.match(steps[repeated], /for round in 1 2 3 4 5; do/);
   assert.match(steps[repeated], /npm test -- --test-concurrency=1 tests\/cognitive-notes-gui-package\.test\.ts/);
   assert.match(steps[repeated], /tests\/connection-read-diagnostics-mounted\.test\.ts/);
   assert.doesNotMatch(steps[repeated], /--test-name-pattern|--grep|--retries|continue-on-error|\bif:|\|\||\buntil\b/);
-  assert.match(job, /timeout-minutes: 20/);
+  const mounts = steps.findIndex(part => part.includes("name: Check actual iframe and application mounts with bounded diagnosis"));
+  const sidebar = steps.findIndex(part => part.includes("npx playwright test tests/sidebar-resize.spec.ts"));
+  assert.ok(mounts > repeated && sidebar > mounts);
+  assert.match(steps[mounts], /MORPHZ_TEST_DIAGNOSE_MANAGER_REPLACEMENT: "1"/);
+  for (const file of [
+    "application-compose-race", "task-run-panel-mounted", "cognitive-app-manager-mounted",
+    "control-role-mounted", "workspace-navigation-app-mounted", "workspace-navigation-host",
+    "cognitive-browser-channel", "continuation", "http", "runtime-listener-fixture",
+  ]) {
+    assert.ok(steps[mounts].split("\n").some(line => line.trim() === `tests/${file}.test.ts`),
+      `keep the original ${file} suite`);
+  }
+  assert.doesNotMatch(steps[mounts], /--test-name-pattern|--grep|--retries|continue-on-error|\bif:|\|\|/);
+  assert.match(steps[sidebar], /真实 Electron 图标栏隐藏再恢复与刷新保持80，Mac系统按钮安全区和宿主工具仍可用\$' --forbid-only/);
+  assert.doesNotMatch(steps[sidebar], /--retries|continue-on-error|\bif:|\|\|/);
 }
 
-test("macOS repeats complete Notes GUI and connection resize files five times before the long inventory without narrowing or retrying", () => {
+test("one Apple Silicon runner keeps the full Reader, five Notes GUI repetitions, and native inventory", () => {
   const source = readFileSync(new URL("../../.github/workflows/application-native-regressions.yml", import.meta.url), "utf8");
   verifyNotesGuiStability(source);
-  const guiJob = jobSource(source, "macos-compose-regressions");
+  const guiJob = jobSource(source, "macos-arm-regressions");
   for (const changed of [
-    source.replace("    needs: macos-reader-regressions\n", ""),
+    source + "\n  second-arm-job:\n    runs-on: macos-26\n",
     source.replaceAll("runs-on: macos-26\n", "runs-on: macos-26-intel\n"),
+    source.replace(guiJob, guiJob.replace('test "$(uname -m)" = arm64', "true")),
+    source.replace(guiJob, guiJob.replace('npm run test:reader-ocr -- "$RUNNER_TEMP/reader-ocr-models"', "true")),
+    source.replace(guiJob, guiJob.replace('npm run test:reader-stability -- "$RUNNER_TEMP/reader-ocr-models"', "true")),
+    source.replace(guiJob, guiJob.replace("tests/task-run-panel-mounted.test.ts", "tests/unrelated.test.ts")),
+    source.replace(guiJob, guiJob.replace("npx playwright test tests/sidebar-resize.spec.ts", "true")),
     source.replace(guiJob, guiJob.replace("for round in 1 2 3 4 5; do", "for round in 1; do")),
     source.replaceAll("scripts/prepare-cognitive-author-dependencies.ts", "scripts/omitted.ts"),
     source.replace("tests/connection-read-diagnostics-mounted.test.ts\n          done", "--test-name-pattern=fast\n          done"),
@@ -387,36 +424,49 @@ test("an unset import flag or optional Runtime gate cannot disguise omitted inte
 });
 
 function verifyBrowserRuntime(source) {
+  const runtime = jobSource(source, "runtime-build");
+  const buildSteps = runtime.split("\n      - ");
+  const build = buildSteps.findIndex((step) =>
+    /\.\/scripts\/cargo-dev\.sh build --locked -p morphz --bin morphz/.test(step),
+  );
+  const upload = buildSteps.findIndex((step) =>
+    /uses: \.\/\.github\/actions\/upload-ci-artifact/.test(step),
+  );
+  assert.ok(build >= 0 && upload > build, "build the actual Runtime before publishing it");
+  assert.doesNotMatch(buildSteps[build], /continue-on-error|\|\|\s*true|\bif:/);
+  assert.match(buildSteps[build], /test "\$\(git rev-parse HEAD\)" = "\$GITHUB_SHA"/);
+  assert.match(runtime, /uses: dtolnay\/rust-toolchain@/);
+
   const web = jobSource(source, "web-browser");
+  assert.match(web, /^    needs: \[impact, runtime-build\]$/m);
   const steps = web.split("\n      - ");
   const browser = steps.findIndex((step) => /npm run test:e2e/.test(step));
-  const build = steps.findIndex((step) =>
-    /\.\.\/scripts\/cargo-dev\.sh build --locked --manifest-path \.\.\/Cargo\.toml -p morphz --bin morphz/.test(
-      step,
-    ),
-  );
-  assert.ok(browser >= 0, "the complete browser inventory remains required");
+  const install = steps.findIndex((step) => /uses: \.\/\.github\/actions\/use-application-runtime/.test(step));
   assert.ok(
-    build >= 0 && build < browser,
-    "actual Runtime browser tests need a source-built binary in their own CI job",
+    install >= 0 && install < browser,
+    "every shard needs the source-built Runtime before running the complete browser inventory",
   );
-  assert.doesNotMatch(steps[build], /continue-on-error|\|\|\s*true/);
-  assert.match(web, /uses: dtolnay\/rust-toolchain@/);
+  assert.match(steps[install], /artifact-id: \$\{\{ needs\.runtime-build\.outputs\.artifact-id \}\}/);
+  assert.match(steps[install], /sha256: \$\{\{ needs\.runtime-build\.outputs\.sha256 \}\}/);
+  assert.doesNotMatch(steps[install], /continue-on-error|\bif:/);
 }
 
-test("the complete browser inventory builds its own actual Runtime prerequisite", () => {
+test("the complete browser inventory uses the actual Runtime built from this checkout", () => {
   verifyBrowserRuntime(workflow);
 });
 
-test("omitting or ignoring the browser Runtime build fails its prerequisite gate", () => {
+test("omitting or ignoring the Runtime build or a shard's verified handoff fails the gate", () => {
   const web = jobSource(workflow, "web-browser");
-  const command =
-    "../scripts/cargo-dev.sh build --locked --manifest-path ../Cargo.toml -p morphz --bin morphz";
+  const command = "./scripts/cargo-dev.sh build --locked -p morphz --bin morphz";
+  const handoff = "uses: ./.github/actions/use-application-runtime";
   for (const changed of [
-    web.replace(command, "true"),
-    web.replace(command, `${command} || true`),
+    workflow.replace(command, "true"),
+    workflow.replace(command, `${command} || true`),
+    workflow.replace(web, web.replace("needs: [impact, runtime-build]", "needs: impact")),
+    workflow.replace(web, web.replace(handoff, "run: echo omitted")),
+    workflow.replace(web, web.replace(handoff, `continue-on-error: true\n        ${handoff}`)),
   ]) {
-    assert.throws(() => verifyBrowserRuntime(workflow.replace(web, changed)));
+    assert.throws(() => verifyBrowserRuntime(changed));
   }
 });
 

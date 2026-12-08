@@ -122,8 +122,8 @@ test("Runtime's reusable source diagnostics never select an Electron lane from t
     assert.ok(entry.includes(impact), "native owner uses the validated application impact receipt");
     assert.doesNotMatch(entry.replace(impact, ""), /^    if:|continue-on-error|github\.event_name|github\.ref/m);
     assert.match(candidate, /^  workflow_call:/m);
-    for (const name of ["remaining-browser-regressions", "macos-reader-regressions",
-      "linux-native-regressions", "macos-compose-regressions", "macos-intel-publication-regressions", "macos-mounted-resource-passes"]) {
+    for (const name of ["remaining-browser-regressions", "macos-arm-regressions",
+      "linux-native-regressions", "macos-intel-publication-regressions", "macos-mounted-resource-passes"]) {
       const job = jobSource(candidate, name);
       assert.doesNotMatch(job, /^    if:|github\.event_name|github\.ref/m,
         `${name}: native coverage cannot silently skip for its caller event`);

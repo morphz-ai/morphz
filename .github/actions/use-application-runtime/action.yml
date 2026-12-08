@@ -1,0 +1,49 @@
+name: Use the Application workflow's Linux Runtime
+description: Download the exact artifact selected by this workflow's Runtime build job.
+inputs:
+  artifact-id:
+    description: Immutable artifact ID from the current workflow's build dependency
+    required: true
+  sha256:
+    description: SHA-256 of the executable before upload
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Require a unique artifact and executable digest before download
+      shell: bash
+      env:
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+        RUNTIME_SHA256: ${{ inputs.sha256 }}
+      run: |
+        # With an empty ID the download action could select all artifacts.
+        [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$RUNTIME_SHA256" =~ ^[a-f0-9]{64}$ ]]
+    - name: Download the exact artifact from this workflow run
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        path: ${{ runner.temp }}/morphz-application-runtime
+        digest-mismatch: error
+    - name: Verify and expose the executable to the existing Runtime fixtures
+      shell: bash
+      env:
+        RUNTIME_SHA256: ${{ inputs.sha256 }}
+      run: |
+        binary="$RUNNER_TEMP/morphz-application-runtime/morphz"
+        if [[ ! -f "$binary" || -L "$binary" ]]; then
+          printf '%s\n' 'The Runtime artifact must contain a regular executable file.' >&2
+          exit 1
+        fi
+        digest=$(sha256sum < "$binary")
+        if [[ "${digest%% *}" != "$RUNTIME_SHA256" ]]; then
+          printf '%s\n' 'The Runtime executable does not match the build job digest.' >&2
+          exit 1
+        fi
+        chmod u+x "$binary"
+        version=$("$binary" --version)
+        if [[ "$version" != "morphz "*" (git $GITHUB_SHA)" ]]; then
+          printf '%s\n' 'The Runtime executable does not report the checkout commit.' >&2
+          exit 1
+        fi
+        printf '%s\n' "$version"
+        printf 'MORPHZ_APP_RUNTIME_BINARY=%s\n' "$binary" >> "$GITHUB_ENV"

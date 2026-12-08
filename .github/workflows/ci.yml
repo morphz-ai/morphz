@@ -13,6 +13,12 @@ on:
         default: false
         type: boolean
 
+# Only a newer automatic run of the same workflow on main or the same PR
+# supersedes an older one. Reruns, explicit diagnostics and release refs stay isolated.
+concurrency:
+  group: morphz-ci-${{ github.run_attempt == '1' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.run_attempt == '1' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) }}
+
 permissions:
   contents: read
 

@@ -115,43 +115,6 @@ jobs:
           path: application/test-results/
           if-no-files-found: ignore
 
-  macos-reader-regressions:
-    name: Public pinned OCR acquisition and real Desktop reader
-    runs-on: macos-26
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: application
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: 24.13.0
-          cache: npm
-          cache-dependency-path: application/package-lock.json
-      - run: npm ci
-      - run: node node_modules/electron/install.js
-      - run: npm run build
-      - name: Verify Reader OCR stage and failure-evidence contracts
-        run: node --test ../scripts/tests/application-reader-ocr-smoke.test.mjs
-      - name: Acquire the exact public models with bounded failure diagnosis
-        run: node scripts/reader-ocr-model-fixture.mjs "$RUNNER_TEMP/reader-ocr-models" --download
-      - run: npm run test:reader-ocr -- "$RUNNER_TEMP/reader-ocr-models"
-      - run: npm run test:reader-stability -- "$RUNNER_TEMP/reader-ocr-models"
-      - uses: ./.github/actions/upload-ci-artifact
-        if: always()
-        with:
-          name: isolated-reader-regressions
-          path: |
-            application/test-results/morphz-embedded-electron-*/reader-stability.json
-            application/test-results/morphz-embedded-electron-*/reader-stability-failure.png
-            application/test-results/morphz-embedded-electron-*/ocr-*.json
-            application/test-results/morphz-embedded-electron-*/ocr-failure.png
-            application/test-results/morphz-embedded-electron-*/reader-ocr-*.png
-          if-no-files-found: ignore
-
   linux-native-regressions:
     name: Isolated Linux native and timing regression diagnosis
     # PostgreSQL 16 packages are part of this tested LTS image. The moving
@@ -369,18 +332,20 @@ jobs:
           path: application/test-results/
           if-no-files-found: ignore
 
-  macos-compose-regressions:
-    name: Isolated macOS iframe, manager and native control diagnosis
-    # Keep one ARM allocation eligible at a time while the two long Intel
-    # inventories run. Provider allocation cancellation must not consume the
-    # GUI job's entire queue budget behind the Reader's short ARM workload.
-    needs: macos-reader-regressions
+  macos-arm-regressions:
+    name: macOS ARM Reader and GUI regressions
+    # These suites already ran sequentially, but the second runner acquisition
+    # could be cancelled after the first passed. Share one real ARM runner and
+    # setup, preserving both inventories and their combined 15 + 20 min budget.
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: application
     steps:
+      - name: Require native Apple Silicon
+        working-directory: .
+        run: test "$(uname -m)" = arm64
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -391,6 +356,26 @@ jobs:
           cache-dependency-path: application/package-lock.json
       - run: npm ci
       - run: node node_modules/electron/install.js
+      - run: npm run build
+      - name: Verify Reader OCR stage and failure-evidence contracts
+        run: node --test ../scripts/tests/application-reader-ocr-smoke.test.mjs
+      - name: Acquire the exact public models with bounded failure diagnosis
+        run: node scripts/reader-ocr-model-fixture.mjs "$RUNNER_TEMP/reader-ocr-models" --download
+      - name: Run actual Desktop Reader OCR
+        run: npm run test:reader-ocr -- "$RUNNER_TEMP/reader-ocr-models"
+      - name: Run actual Desktop Reader stability
+        run: npm run test:reader-stability -- "$RUNNER_TEMP/reader-ocr-models"
+      - uses: ./.github/actions/upload-ci-artifact
+        if: always()
+        with:
+          name: isolated-reader-regressions
+          path: |
+            application/test-results/morphz-embedded-electron-*/reader-stability.json
+            application/test-results/morphz-embedded-electron-*/reader-stability-failure.png
+            application/test-results/morphz-embedded-electron-*/ocr-*.json
+            application/test-results/morphz-embedded-electron-*/ocr-failure.png
+            application/test-results/morphz-embedded-electron-*/reader-ocr-*.png
+          if-no-files-found: ignore
       - run: brew install postgresql@16
       - run: npx playwright install chromium
       - name: Prepare exact independent author dependencies for early GUI stability
@@ -418,6 +403,5 @@ jobs:
           tests/continuation.test.ts
           tests/http.test.ts
           tests/runtime-listener-fixture.test.ts
-      - run: npm run build
       - name: Verify the previously unowned macOS sidebar contract early
         run: npx playwright test tests/sidebar-resize.spec.ts --grep '真实 Electron 图标栏隐藏再恢复与刷新保持80，Mac系统按钮安全区和宿主工具仍可用$' --forbid-only

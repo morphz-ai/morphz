@@ -7,6 +7,11 @@ on:
     branches: [main, "release/**"]
   workflow_dispatch:
 
+# Match CI's automatic-run policy, but never cancel CI with Application.
+concurrency:
+  group: morphz-application-${{ github.run_attempt == '1' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.run_attempt == '1' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) }}
+
 permissions:
   contents: read
 
@@ -17,6 +22,46 @@ env:
 jobs:
   impact:
     uses: ./.github/workflows/ci-impact.yml
+
+  runtime-build:
+    needs: impact
+    if: ${{ needs.impact.outputs.application == 'true' }}
+    name: Build shared Linux Runtime for Application
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      artifact-id: ${{ steps.publish.outputs.artifact-id }}
+      sha256: ${{ steps.fingerprint.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: 1.97.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # Preserve the binary/profile previously compiled separately by each
+      # fixture. Shipping builds and Runtime's own test binaries stay separate.
+      - name: Build the checkout's actual Runtime once
+        env:
+          MORPHZ_BUILD_GIT_COMMIT: ${{ github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          ./scripts/cargo-dev.sh build --locked -p morphz --bin morphz
+      - name: Fingerprint the executable before handing it to test jobs
+        id: fingerprint
+        run: |
+          test -x target/debug/morphz
+          digest=$(sha256sum < target/debug/morphz)
+          printf 'sha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/upload-ci-artifact
+        id: publish
+        with:
+          name: application-runtime-linux-${{ github.run_attempt }}
+          path: target/debug/morphz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
 
   web-node:
     needs: impact
@@ -113,7 +158,7 @@ jobs:
         run: python3 scripts/verify-application-node-shards.py verify --report-prefix WEB_NODE --total 2 --commit "$GITHUB_SHA"
 
   web-browser:
-    needs: impact
+    needs: [impact, runtime-build]
     if: ${{ needs.impact.outputs.application == 'true' }}
     name: Complete Web browser inventory (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
@@ -144,14 +189,11 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y postgresql lsof xvfb xauth
       - run: npx playwright install --with-deps chromium
       - run: npx playwright install --with-deps chrome
-      # The full browser inventory includes actual Profile and Host notification
-      # transports. Other jobs' target directories are not shared with this one.
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      # Profile and Host notification tests still launch real, private Runtimes.
+      - uses: ./.github/actions/use-application-runtime
         with:
-          toolchain: 1.97.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Build actual Runtime for the complete browser inventory
-        run: ../scripts/cargo-dev.sh build --locked --manifest-path ../Cargo.toml -p morphz --bin morphz
+          artifact-id: ${{ needs.runtime-build.outputs.artifact-id }}
+          sha256: ${{ needs.runtime-build.outputs.sha256 }}
       # The browser inventory also launches real cross-platform Electron
       # windows. Only the explicitly macOS-only cases skip on this runner.
       # A complete half exceeded the 90-minute job budget before reaching all
@@ -421,13 +463,11 @@ jobs:
         run: python3 scripts/verify-application-node-shards.py verify --total 4 --commit "$GITHUB_SHA"
 
   cognitive-runtime-contract:
-    needs: impact
+    needs: [impact, runtime-build]
     if: ${{ needs.impact.outputs.contracts == 'true' }}
     name: Cognitive application and actual Runtime contracts
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      CARGO_BUILD_JOBS: 2
     defaults:
       run:
         working-directory: application
@@ -435,16 +475,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: ./.github/actions/use-application-runtime
         with:
-          toolchain: 1.97.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+          artifact-id: ${{ needs.runtime-build.outputs.artifact-id }}
+          sha256: ${{ needs.runtime-build.outputs.sha256 }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.13.0
           cache: npm
           cache-dependency-path: application/package-lock.json
-      - run: ../scripts/cargo-dev.sh build --locked --manifest-path ../Cargo.toml -p morphz --bin morphz
       - name: Select isolated cognitive dependency cache
         run: printf 'MORPHZ_TEST_COGNITIVE_NPM_CACHE=%s/morphz-cognitive-npm-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: npm ci
@@ -478,27 +517,24 @@ jobs:
           retention-days: 7
 
   runtime-contract:
-    needs: impact
+    needs: [impact, runtime-build]
     if: ${{ needs.impact.outputs.contracts == 'true' }}
     name: Application and Runtime contract
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      CARGO_BUILD_JOBS: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: ./.github/actions/use-application-runtime
         with:
-          toolchain: 1.97.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+          artifact-id: ${{ needs.runtime-build.outputs.artifact-id }}
+          sha256: ${{ needs.runtime-build.outputs.sha256 }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.13.0
           cache: npm
           cache-dependency-path: application/package-lock.json
-      - run: ./scripts/cargo-dev.sh build --locked -p morphz --bin morphz
       - run: npm ci --prefix application
       - name: Prepare pinned Electron before the managed Node test entry
         run: node application/node_modules/electron/install.js
@@ -537,8 +573,8 @@ jobs:
         run: npm --prefix application run test:objective-controls-runtime
       - name: Check and format the official Yao Harness offline
         run: |
-          target/debug/morphz harness check application/harnesses/script-studio.hns --tool-schema=application/harnesses/script-studio.tools.json --format=json
-          target/debug/morphz harness format application/harnesses/script-studio.hns --check
+          "$MORPHZ_APP_RUNTIME_BINARY" harness check application/harnesses/script-studio.hns --tool-schema=application/harnesses/script-studio.tools.json --format=json
+          "$MORPHZ_APP_RUNTIME_BINARY" harness format application/harnesses/script-studio.hns --check
       - name: Script Studio typed workflow and crash recovery (synthetic provider)
         env:
           MORPHZ_APP_ENV_FILE: ""
@@ -559,7 +595,7 @@ jobs:
 
   affected:
     name: Application affected checks
-    needs: [impact, web-node, web-node-complete, web-browser, web, storage-postgres, macos-node, desktop, macos, cognitive-runtime-contract, runtime-contract]
+    needs: [impact, runtime-build, web-node, web-node-complete, web-browser, web, storage-postgres, macos-node, desktop, macos, cognitive-runtime-contract, runtime-contract]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -571,6 +607,7 @@ jobs:
         env:
           IMPACT_PLAN: ${{ needs.impact.outputs.plan }}
           CI_RESULT_IMPACT: ${{ needs.impact.result }}
+          CI_RESULT_RUNTIME_BUILD: ${{ needs.runtime-build.result }}
           CI_RESULT_WEB_NODE: ${{ needs.web-node.result }}
           CI_RESULT_WEB_NODE_COMPLETE: ${{ needs.web-node-complete.result }}
           CI_RESULT_WEB_BROWSER: ${{ needs.web-browser.result }}

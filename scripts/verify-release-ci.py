@@ -25,9 +25,8 @@ REQUIRED_JOBS = {
         "Isolated native compiler and source contracts",
         "Stable IO, PostgreSQL and old-writer isolation",
         "Actual Runtime browser prerequisites and remaining interactions",
-        "Public pinned OCR acquisition and real Desktop reader",
         "Isolated Linux native and timing regression diagnosis",
-        "Isolated macOS iframe, manager and native control diagnosis",
+        "macOS ARM Reader and GUI regressions",
         "Intel macOS fresh signatures and native Notes stability",
         "Intel macOS mounted resource and view stability",
         *{f"Intel macOS mounted resource and view pass {index}" for index in range(1, 6)},
@@ -36,6 +35,7 @@ REQUIRED_JOBS = {
     }),
     "application.yml": frozenset({
         "Classify changes and verify CI admission", "Application affected checks",
+        "Build shared Linux Runtime for Application",
         "Shared application full Node inventory",
         "Complete Linux Node inventory (1/2)", "Complete Linux Node inventory (2/2)",
         *{f"Complete Web browser inventory ({index}/4)" for index in range(1, 5)},
@@ -46,6 +46,16 @@ REQUIRED_JOBS = {
         "Embedded Desktop native (macOS)",
     }),
 }
+REQUIRED_MACOS_ARM_STEPS = frozenset({
+    "Require native Apple Silicon",
+    "Verify Reader OCR stage and failure-evidence contracts",
+    "Acquire the exact public models with bounded failure diagnosis",
+    "Run actual Desktop Reader OCR",
+    "Run actual Desktop Reader stability",
+    "Require five complete Notes GUI and connection resize passes without retries",
+    "Check actual iframe and application mounts with bounded diagnosis",
+    "Verify the previously unowned macOS sidebar contract early",
+})
 
 
 class AdmissionError(ValueError):
@@ -102,6 +112,11 @@ def verify_jobs(pages: list[dict], run: dict, workflow: str) -> None:
                     and job.get("conclusion") == "skipped")
         if job.get("status") != "completed" or (job.get("conclusion") != "success" and not optional):
             raise AdmissionError(f"CI job {job.get('name')!r} did not pass")
+        if workflow == "ci.yml" and job.get("name", "").split(" / ")[-1] == "macOS ARM Reader and GUI regressions":
+            passed = {step["name"] for step in job.get("steps") or []
+                      if step.get("status") == "completed" and step.get("conclusion") == "success"}
+            if missing_steps := REQUIRED_MACOS_ARM_STEPS - passed:
+                raise AdmissionError(f"Required macOS ARM steps did not pass: {sorted(missing_steps)}")
     names = [job.get("name", "") for job in jobs]
     missing = [name for name in REQUIRED_JOBS[workflow]
                if not any(actual == name or actual.endswith(f" / {name}") for actual in names)]

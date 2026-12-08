@@ -29,7 +29,10 @@ def run(identity=10, attempt=2, **changes):
 def jobs(workflow="ci.yml", current=None):
     current = current or run()
     return [{"id": index, "run_id": current["id"], "run_attempt": current["run_attempt"],
-             "head_sha": COMMIT, "name": name, "status": "completed", "conclusion": "success"}
+             "head_sha": COMMIT, "name": name, "status": "completed", "conclusion": "success",
+             "steps": [{"name": step, "status": "completed", "conclusion": "success"}
+                       for step in CI.REQUIRED_MACOS_ARM_STEPS]
+                      if name == "macOS ARM Reader and GUI regressions" else []}
             for index, name in enumerate(sorted(CI.REQUIRED_JOBS[workflow]), 1)]
 
 
@@ -167,6 +170,25 @@ class ReleaseCiTests(unittest.TestCase):
         inventory = [job for job in jobs() if job["name"] != name]
         with self.assertRaisesRegex(CI.AdmissionError, "Required complete CI jobs"):
             CI.verify_jobs(pages(inventory), run(), "ci.yml")
+
+    def test_one_arm_runner_requires_successful_steps_for_both_native_inventories(self):
+        name = "macOS ARM Reader and GUI regressions"
+        workflow = (ROOT / ".github/workflows/application-native-regressions.yml").read_text()
+        job = re.search(r"(?ms)^  macos-arm-regressions:\n(.*?)(?=^  [\w-]+:|\Z)", workflow)[1]
+        declared = set(re.findall(r"(?m)^      - name: (.+)$", job))
+        self.assertLessEqual(CI.REQUIRED_MACOS_ARM_STEPS, declared)
+        self.assertIn(name, CI.REQUIRED_JOBS["ci.yml"])
+        for required in CI.REQUIRED_MACOS_ARM_STEPS:
+            for outcome in (None, "skipped", "cancelled", "failure"):
+                inventory = jobs()
+                arm = next(job for job in inventory if job["name"] == name)
+                if outcome is None:
+                    arm["steps"] = [step for step in arm["steps"] if step["name"] != required]
+                else:
+                    next(step for step in arm["steps"] if step["name"] == required)["conclusion"] = outcome
+                with (self.subTest(step=required, outcome=outcome),
+                      self.assertRaisesRegex(CI.AdmissionError, "Required macOS ARM steps")):
+                    CI.verify_jobs(pages(inventory), run(), "ci.yml")
 
     def test_intel_mounted_resource_and_view_stability_gate_is_mandatory(self):
         name = "Intel macOS mounted resource and view stability"

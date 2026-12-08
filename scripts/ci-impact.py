@@ -3,7 +3,7 @@
 
 Only known application presentation/test and website paths opt out of full CI.
 Unknown paths, unavailable history, shared code, dependencies, CI changes and
-release/manual validation all retain the complete joint inventory.
+main pushes and release/manual validation all retain the complete joint inventory.
 """
 
 from __future__ import annotations
@@ -44,6 +44,7 @@ JOBS = {
         "website": "website",
     },
     "application": {
+        "runtime-build": "application",
         "web-node": "application",
         "web-node-complete": "application",
         "web-browser": "application",
@@ -166,6 +167,10 @@ def event_plan(root: Path, event: dict, event_name: str, ref: str, commit: str) 
         if event_name == "push":
             if event.get("after") != commit:
                 return full_plan(commit, "push-head-mismatch")
+            # The landed commit is the single full acceptance run. A scoped
+            # push followed by a full dispatch duplicates its overlapping jobs.
+            if ref == "refs/heads/main":
+                return full_plan(commit, "main-push")
             paths = changed_paths(root, event.get("before", ""), commit, merge_base=False)
         elif event_name == "pull_request":
             request = event["pull_request"]

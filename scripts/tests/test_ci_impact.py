@@ -1,6 +1,7 @@
 """Exercise real Git ranges and fail-closed CI selection without product I/O."""
 
 from copy import deepcopy
+import hashlib
 import importlib.util
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from textwrap import dedent
 import unittest
 from unittest import mock
 
@@ -44,7 +46,7 @@ class ClassificationTests(unittest.TestCase):
         selected = {job for job, scope in CI.JOBS["ci"].items() if scope in scopes(plan)}
         self.assertEqual(selected, {"application-source-resources", "native-regressions"})
         selected = {job for job, scope in CI.JOBS["application"].items() if scope in scopes(plan)}
-        self.assertEqual(selected, {"web-node", "web-node-complete", "web-browser", "web",
+        self.assertEqual(selected, {"runtime-build", "web-node", "web-node-complete", "web-browser", "web",
                                     "macos-node", "desktop", "macos"})
 
     def test_changed_application_tests_keep_real_runtime_and_cloud_capabilities(self):
@@ -149,7 +151,7 @@ class GitRangeTests(unittest.TestCase):
         self.git("commit", "-q", "--no-verify", "-m", "fixture")
         return self.git("rev-parse", "HEAD")
 
-    def plan(self, event, kind="push", ref="refs/heads/main"):
+    def plan(self, event, kind="push", ref="refs/heads/feature"):
         return CI.event_plan(self.root, event, kind, ref, self.git("rev-parse", "HEAD"))
 
     def test_real_ui_push_and_cli_output_receipt(self):
@@ -163,13 +165,24 @@ class GitRangeTests(unittest.TestCase):
         command = subprocess.run(["python3", "-B", str(ROOT / "scripts/ci-impact.py"),
                                   "plan", "--root", str(self.root), "--event", str(event_file)],
                                  env={**os.environ, "GITHUB_SHA": head, "GITHUB_EVENT_NAME": "push",
-                                      "GITHUB_REF": "refs/heads/main", "GITHUB_OUTPUT": str(output),
+                                      "GITHUB_REF": "refs/heads/feature", "GITHUB_OUTPUT": str(output),
                                       "GITHUB_STEP_SUMMARY": str(summary)},
                                  check=True, text=True, capture_output=True)
         self.assertIn("runtime=false\n", output.read_text())
         self.assertIn("application=true\n", output.read_text())
         self.assertIn(head, summary.read_text())
         self.assertEqual(json.loads(command.stdout)["commit"], head)
+
+    def test_exact_main_push_selects_full_verification_even_for_known_paths(self):
+        for path in ("application/apps/web/src/ui.css", "website/content/start.md",
+                     "application/docs/notes.md", "application/tests/runtime.test.ts"):
+            with self.subTest(path=path):
+                head = self.commit(path, "main push")
+                event = {"before": self.base, "after": head}
+                plan = self.plan(event, ref="refs/heads/main")
+                self.assertEqual(plan, CI.full_plan(head, "main-push"))
+                for workflow in CI.JOBS:
+                    CI.verify_results(workflow, plan, results(workflow, plan), head)
 
     def test_entire_multi_commit_push_is_used_not_just_last_commit(self):
         self.commit("morphz/src/protocol.rs")
@@ -256,6 +269,95 @@ class GitRangeTests(unittest.TestCase):
 
 
 class ReceiptTests(unittest.TestCase):
+    def test_only_new_automatic_main_or_same_pr_runs_supersede(self):
+        automatic = ("github.run_attempt == '1' && ((github.event_name == 'push' "
+                     "&& github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' "
+                     "&& github.base_ref == 'main'))")
+        for workflow in CI.JOBS:
+            source = (ROOT / f".github/workflows/{workflow}.yml").read_text()
+            with self.subTest(workflow=workflow):
+                block = source.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+                self.assertEqual(block.splitlines(), [
+                    f"  group: morphz-{workflow}-${{{{ {automatic} && github.ref || github.run_id }}}}",
+                    f"  cancel-in-progress: ${{{{ {automatic} }}}}",
+                ])
+
+    def test_one_runtime_build_is_a_required_owner_and_all_six_consumers_use_it(self):
+        source = (ROOT / ".github/workflows/application.yml").read_text()
+        jobs = workflow_jobs(source)
+        build = jobs["runtime-build"]
+        self.assertIn("name: Build shared Linux Runtime for Application", build)
+        self.assertIn("runs-on: ubuntu-latest", build)
+        self.assertIn("./scripts/cargo-dev.sh build --locked -p morphz --bin morphz", build)
+        self.assertIn('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"', build)
+        self.assertIn("MORPHZ_BUILD_GIT_COMMIT: ${{ github.sha }}", build)
+        self.assertIn("name: application-runtime-linux-${{ github.run_attempt }}", build)
+        self.assertIn("if-no-files-found: error", build)
+        self.assertEqual(source.count("cargo-dev.sh build"), 1)
+        self.assertIn("shard: [1, 2, 3, 4]", jobs["web-browser"])
+        for owner in ("web-browser", "cognitive-runtime-contract", "runtime-contract"):
+            job = jobs[owner]
+            self.assertIn("needs: [impact, runtime-build]", job)
+            self.assertIn("runs-on: ubuntu-latest", job)
+            self.assertIn("uses: ./.github/actions/use-application-runtime", job)
+            self.assertIn("artifact-id: ${{ needs.runtime-build.outputs.artifact-id }}", job)
+            self.assertIn("sha256: ${{ needs.runtime-build.outputs.sha256 }}", job)
+            self.assertNotIn("target/debug/morphz", job)
+        for command in ("check", "format"):
+            self.assertIn(f'"$MORPHZ_APP_RUNTIME_BINARY" harness {command} application/harnesses/script-studio.hns',
+                          jobs["runtime-contract"])
+        helper = (ROOT / ".github/actions/use-application-runtime/action.yml").read_text()
+        self.assertIn("artifact-ids: ${{ inputs.artifact-id }}", helper)
+        self.assertIn("digest-mismatch: error", helper)
+        self.assertNotRegex(helper, r"(?m)^\s*(run-id|repository|github-token|pattern|continue-on-error):")
+
+    def test_runtime_handoff_refuses_an_unbound_or_invalid_executable(self):
+        source = (ROOT / ".github/actions/use-application-runtime/action.yml").read_text()
+        admission, install = [dedent(body) for body in re.findall(
+            r"(?m)^      run: \|\n((?:^        [^\n]*\n)+)", source)]
+
+        def execute(script, **environment):
+            return subprocess.run(["bash", "-eo", "pipefail", "-c", script],
+                                  env={**os.environ, **environment}, text=True, capture_output=True)
+
+        digest = "a" * 64
+        self.assertEqual(execute(admission, ARTIFACT_ID="451", RUNTIME_SHA256=digest).returncode, 0)
+        for ident, checksum in [("", digest), ("0", digest), ("451,452", digest), ("451", ""),
+                                ("451", digest.upper())]:
+            self.assertNotEqual(execute(admission, ARTIFACT_ID=ident, RUNTIME_SHA256=checksum).returncode, 0)
+
+        with tempfile.TemporaryDirectory(prefix="morphz runtime artifact ") as directory:
+            root = Path(directory)
+            output = root / "env"
+            binary = root / "morphz-application-runtime/morphz"
+            binary.parent.mkdir()
+            version = f"morphz 0.1.5 (git {COMMIT})"
+            payload = f"#!/bin/sh\n[ \"$1\" = --version ] && printf '%s\\n' '{version}'\n".encode()
+            arguments = {"RUNNER_TEMP": directory, "GITHUB_ENV": str(output), "GITHUB_SHA": COMMIT,
+                         "RUNTIME_SHA256": hashlib.sha256(payload).hexdigest()}
+            self.assertNotEqual(execute(install, **arguments).returncode, 0)
+            binary.write_bytes(payload)
+            self.assertNotEqual(execute(install, **{**arguments, "RUNTIME_SHA256": digest}).returncode, 0)
+            self.assertNotEqual(execute(install, **{**arguments, "GITHUB_SHA": "b" * 40}).returncode, 0)
+            self.assertFalse(output.exists())
+            verified = execute(install, **arguments)
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+            self.assertEqual(verified.stdout.strip(), version)
+            self.assertEqual(output.read_text(), f"MORPHZ_APP_RUNTIME_BINARY={binary}\n")
+            output.unlink()
+            alternate = binary.with_name("other-morphz")
+            binary.rename(alternate)
+            binary.symlink_to(alternate)
+            self.assertNotEqual(execute(install, **arguments).returncode, 0)
+            self.assertFalse(output.exists())
+            binary.unlink()
+            invalid = b"#!/bin/sh\nexit 4\n"
+            binary.write_bytes(invalid)
+            self.assertNotEqual(execute(install, **{
+                **arguments, "RUNTIME_SHA256": hashlib.sha256(invalid).hexdigest(),
+            }).returncode, 0)
+            self.assertFalse(output.exists())
+
     def test_native_diagnostics_keep_failure_status_and_bound_console_evidence(self):
         source = (ROOT / ".github/workflows/application-native-regressions.yml").read_text()
         job = workflow_jobs(source)["macos-mounted-resource-passes"]
