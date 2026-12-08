@@ -512,8 +512,11 @@ jobs:
           MORPHZ_RESPONSE_ANNOTATIONS_RUNTIME_E2E: "1"
           MORPHZ_WORKSPACE_RUNTIME_E2E: "1"
           MORPHZ_READER_IMPORT_RUNTIME_E2E: "1"
+        # Each file may cold-start several real Runtimes with a private SQLite
+        # schema. Bound cross-file I/O on the hosted runner; the test deadlines,
+        # all seven files, and their internal Job races remain unchanged.
         run: >-
-          npm --prefix application test --
+          npm --prefix application test -- --test-concurrency=1
           tests/nested-thread-activity-runtime.test.ts
           tests/profile-agent-update.test.ts
           tests/response-annotations-runtime.test.ts
