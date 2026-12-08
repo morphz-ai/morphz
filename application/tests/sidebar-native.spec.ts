@@ -1,5 +1,11 @@
 import { openSettings } from "./settings-helpers.js";
-import { test, expect, _electron } from "@playwright/test";
+import {
+  test as base,
+  expect,
+  _electron,
+  type ElectronApplication,
+  type Page,
+} from "@playwright/test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,34 +13,73 @@ import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import { platformInputState } from "./platform-input-state-fixture.js";
 
-test("真实 Electron 外观桥接与原生材质只作用于受信主窗口", async ({}, testInfo) => {
-  test.skip(process.platform !== "darwin", "macOS 原生材质专项");
-  const directory = await mkdtemp(join(tmpdir(), "morphz-sidebar-native-"));
-  const source = await PlatformClient.connect(
-    new HttpApplicationClient("http://127.0.0.1:65421"),
-  );
-  await source.ensurePersonalSpaces();
-  const before = {
-    content: await source.contentCounts(),
-    conversations: await source.allNavigationConversations(),
+const center = "http://127.0.0.1:65421";
+const test = base.extend<{
+  appearanceWorkspace: {
+    desktop: ElectronApplication;
+    page: Page;
+    source: PlatformClient;
+    before: {
+      content: Awaited<ReturnType<PlatformClient["contentCounts"]>>;
+      conversations: Awaited<
+        ReturnType<PlatformClient["allNavigationConversations"]>
+      >;
+    };
   };
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      (entry): entry is [string, string] =>
-        typeof entry[1] === "string" && entry[0] !== "ELECTRON_RUN_AS_NODE",
-    ),
-  );
-  env.MORPHZ_APP_PROFILE = directory;
-  const desktop = await _electron.launch({
-    args: [
-      "tests/fixtures/remote-desktop-entry.cjs",
-      "--center=http://127.0.0.1:65421",
-    ],
-    env,
-  });
+}>({
+  appearanceWorkspace: [
+    async ({}, use) => {
+      const directory = await mkdtemp(join(tmpdir(), "morphz-sidebar-native-"));
+      let desktop: ElectronApplication | undefined;
+      try {
+        const source = await PlatformClient.connect(
+          new HttpApplicationClient(center),
+        );
+        await source.ensurePersonalSpaces();
+        const before = {
+          content: await source.contentCounts(),
+          conversations: await source.allNavigationConversations(),
+        };
+        const env = Object.fromEntries(
+          Object.entries(process.env).filter(
+            (entry): entry is [string, string] =>
+              typeof entry[1] === "string" &&
+              entry[0] !== "ELECTRON_RUN_AS_NODE",
+          ),
+        );
+        env.MORPHZ_APP_PROFILE = directory;
+        desktop = await _electron.launch({
+          args: [
+            "tests/fixtures/remote-desktop-entry.cjs",
+            `--center=${center}`,
+          ],
+          env,
+        });
+        const page = await desktop.firstWindow();
+        // A first Electron window is not the authenticated workspace. Give only
+        // fixture startup its own budget; the appearance checks keep theirs.
+        await expect(
+          page.locator('.app[data-desktop="mac"] #workspace-sidebar'),
+        ).toBeVisible({ timeout: 15_000 });
+        await use({ desktop, page, source, before });
+      } finally {
+        try {
+          await desktop?.close();
+        } finally {
+          await rm(directory, { recursive: true, force: true });
+        }
+      }
+    },
+    { timeout: 45_000 },
+  ],
+});
+
+test.skip(process.platform !== "darwin", "macOS 原生材质专项");
+test("真实 Electron 外观桥接与原生材质只作用于受信主窗口", async ({
+  appearanceWorkspace,
+}, testInfo) => {
+  const { desktop, page, source, before } = appearanceWorkspace;
   try {
-    const page = await desktop.firstWindow();
-    await expect(page.locator(".app")).toBeVisible();
     expect(
       await desktop.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows()[0]!.getWindowButtonPosition(),
@@ -341,7 +386,5 @@ test("真实 Electron 外观桥接与原生材质只作用于受信主窗口", a
       body: Buffer.from(JSON.stringify(diagnostic, null, 2)),
       contentType: "application/json",
     });
-    await desktop.close();
-    await rm(directory, { recursive: true, force: true });
   }
 });
