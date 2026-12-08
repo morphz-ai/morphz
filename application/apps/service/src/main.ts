@@ -152,10 +152,9 @@ const domains = await openApplicationDomainsHost(
   identity,
   {
     cognitiveApps: cognitiveAppLaunchConfig(),
-    retirementInputCoverage:
-      platformPostgresUrl && !rawCloudProxyToken
-        ? "cross-host-unverified"
-        : "single-host",
+    // A proxy credential authenticates requests, not the completeness of the
+    // Host-local outbox. A relocated Cloud container can lose that local
+    // ledger; keep the conservative PostgreSQL retirement coverage default.
     ...(platformPostgresUrl && platformPostgresSchema
       ? {
           platform: {
