@@ -43,10 +43,7 @@ import {
   subscribeWorkspaceChanges,
 } from "./application-transport.js";
 import { createRefreshDrain } from "./refresh-drain.js";
-import {
-  applyLiveRuntimeProjection,
-  buildStructuralNavigationKey,
-} from "./data/runtime-status-projection.js";
+import { applyLiveRuntimeProjection } from "./data/runtime-status-projection.js";
 import {
   PlatformClient,
   scriptLibraryEntrySchema,
@@ -153,6 +150,7 @@ const bootSchema = z.object({
     modelSettings: z.boolean().default(false),
     taskCompletion: z.boolean().default(false),
     browserBookmarks: z.boolean().default(false),
+    cloudWorkspaceProjection: z.literal(true).optional(),
   }),
   runtime: conversationRuntimeSchema.default(disconnectedRuntime),
   activityByProject: z.record(z.string(), z.string().datetime()).default({}),
@@ -810,7 +808,10 @@ export async function executePlatformOperation(
         ...(op.artifactId !== undefined ? { artifactId: op.artifactId } : {}),
         ...scriptState,
       });
-      if (isBuiltinViewApplication(op.applicationId, op.applicationVersion)) {
+      if (
+        identity.capabilities.cloudWorkspaceProjection &&
+        isBuiltinViewApplication(op.applicationId, op.applicationVersion)
+      ) {
         if (
           !identity.workspace.projects.some(
             (project) =>
@@ -838,7 +839,12 @@ export async function executePlatformOperation(
         packageVersion: op.applicationVersion,
         state: nextState,
       });
-      recordConfirmedAppViewReceipt(identity, instance);
+      if (
+        identity.capabilities.cloudWorkspaceProjection ||
+        !isBuiltinViewApplication(op.applicationId, op.applicationVersion)
+      )
+        recordConfirmedAppViewReceipt(identity, instance);
+      else recordOtherMutationRefresh(identity);
       return done(instance.id);
     }
     const existingBuiltin = identity.workspace.applicationInstances.find(
@@ -846,7 +852,7 @@ export async function executePlatformOperation(
         item.id === op.instanceId &&
         isBuiltinViewApplication(item.applicationId, item.applicationVersion),
     );
-    if (existingBuiltin) {
+    if (existingBuiltin && identity.capabilities.cloudWorkspaceProjection) {
       if (
         !identity.workspace.projects.some(
           (project) =>
@@ -947,8 +953,6 @@ export function useWorkspace() {
     pendingScriptOverviews = useRef(new Map<string, Promise<ScriptOverview>>()),
     protectedReadGeneration = useRef(0),
     navigationCacheKey = useRef(""),
-    structuralNavigationKey = useRef(""),
-    bootstrapRequired = useRef(true),
     pendingInitialHistoryScope = useRef<HistoryScope | null>(null),
     runtimePushEpoch = useRef(0),
     latestStreamRuntime = useRef<{
@@ -1136,44 +1140,6 @@ export function useWorkspace() {
     reconciliations: approvalReconciliations,
     call: applicationCall,
   });
-  const conflictRecoveryTimer = useRef<ReturnType<typeof setTimeout> | null>(
-    null,
-  );
-  const historyCatchupTimer = useRef<ReturnType<typeof setTimeout> | null>(
-    null,
-  );
-  function clearConflictRecovery() {
-    if (conflictRecoveryTimer.current) {
-      clearTimeout(conflictRecoveryTimer.current);
-      conflictRecoveryTimer.current = null;
-    }
-  }
-  function clearHistoryCatchup() {
-    if (historyCatchupTimer.current) {
-      clearTimeout(historyCatchupTimer.current);
-      historyCatchupTimer.current = null;
-    }
-  }
-  function scheduleHistoryCatchup(version: number, accessGeneration: number) {
-    if (historyCatchupTimer.current) return;
-    historyCatchupTimer.current = setTimeout(() => {
-      historyCatchupTimer.current = null;
-      if (
-        projectionMounted.current &&
-        version === epoch.current &&
-        protectedReadGeneration.current === accessGeneration
-      ) {
-        void refresh({ reuseConnection: true });
-      }
-    }, 400);
-  }
-  useEffect(
-    () => () => {
-      clearConflictRecovery();
-      clearHistoryCatchup();
-    },
-    [],
-  );
   const [activityPage, setActivityPage] = useState<
     { hasMore: boolean; nextCursor: string | null; retry?: boolean } | undefined
   >(undefined);
@@ -1181,13 +1147,7 @@ export function useWorkspace() {
     refreshActivity?: boolean;
     activityCursor?: string;
     loadMoreApprovals?: boolean;
-    reuseConnection?: boolean;
   }) {
-    clearConflictRecovery();
-    clearHistoryCatchup();
-    if (!options?.reuseConnection) {
-      bootstrapRequired.current = true;
-    }
     if (options?.refreshActivity) {
       activityRefreshRequested.current = true;
       activityCursorRequested.current = options.activityCursor;
@@ -1223,29 +1183,17 @@ export function useWorkspace() {
     const readRuntimePushEpoch = runtimePushEpoch.current;
     const controller = new AbortController();
     navigationReadController.current = controller;
-    let latestAuthorizedRuntime: ConversationRuntime | null = null;
-    let latestAuthorizedActivityPage:
-      | { hasMore: boolean; nextCursor: string | null; retry?: boolean }
-      | undefined;
-    let latestAuthorizedIdentity: Pick<
-      Boot,
-      "centerId" | "principalId" | "csrfToken"
-    > | null = null;
     return (async () => {
       try {
         const signal = AbortSignal.any([
           controller.signal,
           AbortSignal.timeout(30000),
         ]);
-        const needsBootstrap = bootstrapRequired.current || !platform.current;
-        bootstrapRequired.current = false;
-        const source = needsBootstrap
-          ? await PlatformClient.connect(
-              { call: applicationCall },
-              signal,
-              !current.current ? { includeStartup: true } : undefined,
-            )
-          : platform.current!;
+        const source = await PlatformClient.connect(
+          { call: applicationCall },
+          signal,
+          !current.current ? { includeStartup: true } : undefined,
+        );
         if (version !== epoch.current) return false;
         // Only PlatformClient's validated bootstrap establishes this owner.
         // Replace the synchronous guard before any new identity's later read;
@@ -1263,7 +1211,8 @@ export function useWorkspace() {
             ? previous
             : nextIdentity,
         );
-        setRuntimeStreamEnabled(Boolean(source.boot.capabilities.runtime));
+        const cloudProjection = source.boot.capabilities.cloudWorkspaceProjection === true;
+        setRuntimeStreamEnabled(cloudProjection && source.boot.capabilities.runtime);
         cognitiveManagement.observeIdentity(source.boot);
         if (
           current.current &&
@@ -1327,28 +1276,10 @@ export function useWorkspace() {
           // later page request fails. Unsubmitted local drafts are untouched.
           clearProtectedProjection(controller);
           requestedScope = null;
-        } else {
-          latestAuthorizedRuntime = navigation.runtime;
-          latestAuthorizedActivityPage = navigation.activityPage;
-          latestAuthorizedIdentity = source.boot;
         }
-        const mergedInstances = mergeWithLocalBuiltinAppViews({
-          scope,
-          serverInstances: instances,
-        });
-        const structuralKey = buildStructuralNavigationKey({
-          boot: source.boot,
-          catalogVersion: navigation.catalogVersion,
-          revisions: navigation.revisions,
-          historyVersion: navigation.historyVersion,
-          activityByProject: navigation.activityByProject,
-          instances: mergedInstances,
-          preferences,
-          contentScope,
-          recentContentIds,
-          requestedScope,
-          savedInputIds: savedInputs.map((input) => input.commandId),
-        });
+        const mergedInstances = cloudProjection
+          ? mergeWithLocalBuiltinAppViews({ scope, serverInstances: instances })
+          : instances;
         const navigationKey = JSON.stringify({
           boot: source.boot,
           navigation,
@@ -1359,87 +1290,6 @@ export function useWorkspace() {
           requestedScope,
           savedInputIds: savedInputs.map((input) => input.commandId),
         });
-        if (
-          current.current &&
-          navigationCacheKey.current !== "" &&
-          navigationCacheKey.current !== navigationKey &&
-          current.current.centerId === source.boot.centerId &&
-          current.current.principalId === source.boot.principalId &&
-          current.current.csrfToken === source.boot.csrfToken &&
-          catalogCache.current &&
-          catalogCache.current.version === navigation.catalogVersion &&
-          navigationReadStillCurrent(
-            {
-              catalogVersion: catalogCache.current.version,
-              revisions: catalogCache.current.revisions,
-            },
-            navigation,
-          ) &&
-          structuralNavigationKey.current === structuralKey
-        ) {
-          const pushedRuntime =
-            !refreshActivity &&
-            !loadMoreApprovals &&
-            runtimePushEpoch.current !== readRuntimePushEpoch &&
-            latestStreamRuntime.current &&
-            latestStreamRuntime.current.accessGeneration ===
-              protectedReadGeneration.current &&
-            latestStreamRuntime.current.identity.centerId ===
-              source.boot.centerId &&
-            latestStreamRuntime.current.identity.principalId ===
-              source.boot.principalId &&
-            latestStreamRuntime.current.identity.csrfToken ===
-              source.boot.csrfToken
-              ? latestStreamRuntime.current.runtime
-              : navigation.runtime;
-          const updatedSnapshot = applyLiveRuntimeProjection(
-            current.current,
-            pushedRuntime,
-            (attention) =>
-              executionApprovalReader.applyToAttention(
-                attention,
-                startedApprovalReconcileVersion,
-                source.boot.csrfToken,
-                accessGeneration,
-              ),
-          );
-          const serializedRuntimeOnly = JSON.stringify({
-            ...updatedSnapshot,
-            workspace: { ...updatedSnapshot.workspace, revision: 0 },
-          });
-          if (serializedRuntimeOnly !== snapshotText.current) {
-            const value = bootSchema.parse(updatedSnapshot);
-            if (
-              version !== epoch.current ||
-              readAppViewEpoch !== appViewReceiptEpoch.current
-            ) {
-              void refresh({ reuseConnection: true });
-              return false;
-            }
-            current.current = value;
-            platform.current = source;
-            snapshotText.current = serializedRuntimeOnly;
-            navigationCacheKey.current = navigationKey;
-            setBoot(value);
-            executionApprovalReader.pruneCommitted(
-              startedApprovalReconcileVersion,
-              value.csrfToken,
-              accessGeneration,
-            );
-          } else {
-            platform.current = source;
-            navigationCacheKey.current = navigationKey;
-          }
-          if (
-            navigation.activityPage &&
-            version === epoch.current &&
-            !controller.signal.aborted
-          )
-            setActivityPage(navigation.activityPage);
-          setOnline(true);
-          setError("");
-          return true;
-        }
         if (
           current.current &&
           catalogCache.current?.version === navigation.catalogVersion &&
@@ -1505,7 +1355,7 @@ export function useWorkspace() {
           preparedPersonal,
           navigation.historyVersion,
           conversationHistory.retainedForUnavailable(requestedScope),
-          !current.current
+          cloudProjection && !current.current
             ? (shell) => {
                 if (
                   !projectionMounted.current ||
@@ -1607,9 +1457,15 @@ export function useWorkspace() {
           void refresh();
           return false;
         }
-        const historyAdvancedDuringRead =
+        if (
           !historyUnavailable &&
-          navigation.historyVersion !== finalNavigation.historyVersion;
+          navigation.historyVersion !== finalNavigation.historyVersion
+        )
+          throw new RequestError(
+            409,
+            "会话在读取期间已更新，请重试。",
+            "navigation_changed",
+          );
         // Read at publication time: a refresh may have started before the user
         // clicked Send. Only an authoritative same-ID input removes its overlay.
         const savedProjection = historyUnavailable
@@ -1625,7 +1481,7 @@ export function useWorkspace() {
             .filter((project) => !project.archivedAt && !project.deletedAt)
             .map((project) => project.id),
         );
-        savedProjection.workspace.applicationInstances =
+        if (cloudProjection) savedProjection.workspace.applicationInstances =
           mergeWithLocalBuiltinAppViews({
             scope,
             // Only the workspace projection has joined the exact authorized
@@ -1789,14 +1645,7 @@ export function useWorkspace() {
             current.current = value;
             platform.current = source;
             snapshotText.current = serialized;
-            navigationCacheKey.current =
-              historyUnavailable || historyAdvancedDuringRead
-                ? ""
-                : navigationKey;
-            structuralNavigationKey.current =
-              historyUnavailable || historyAdvancedDuringRead
-                ? ""
-                : structuralKey;
+            navigationCacheKey.current = historyUnavailable ? "" : navigationKey;
             migrateLegacyLocalState(
               localStorage,
               value.centerId,
@@ -1835,16 +1684,8 @@ export function useWorkspace() {
             );
           }
         } else {
-          navigationCacheKey.current =
-            historyUnavailable || historyAdvancedDuringRead
-              ? ""
-              : navigationKey;
-          structuralNavigationKey.current =
-            historyUnavailable || historyAdvancedDuringRead ? "" : structuralKey;
+          navigationCacheKey.current = historyUnavailable ? "" : navigationKey;
           publishHistoryScope(resolvedScope);
-        }
-        if (historyAdvancedDuringRead) {
-          scheduleHistoryCatchup(version, accessGeneration);
         }
         if (
           navigation.activityPage &&
@@ -1862,82 +1703,51 @@ export function useWorkspace() {
         return true;
       } catch (e) {
         if (version !== epoch.current) return false;
-        // A coherent snapshot raced a business update, not a broken transport.
-        // Publish the latest authorized runtime status without tainting activity,
-        // and retry directory convergence through the bounded drain.
+        // A successful read raced a business change, not a transport failure.
+        // A bounded retry may recover. Keep previously confirmed content, but
+        // do not use an unproven navigation snapshot to authorize controls.
         if (
           e instanceof RequestError &&
           e.code === "navigation_changed" &&
           protectedReadGeneration.current === accessGeneration
         ) {
-          let runtimePublished = false;
-          const previous = current.current;
-          if (
-            previous &&
-            latestAuthorizedRuntime &&
-            latestAuthorizedIdentity &&
-            previous.centerId === latestAuthorizedIdentity.centerId &&
-            previous.principalId === latestAuthorizedIdentity.principalId &&
-            previous.csrfToken === latestAuthorizedIdentity.csrfToken
-          ) {
-            const updatedSnapshot = applyLiveRuntimeProjection(
-              previous,
-              latestAuthorizedRuntime,
-              (attention) =>
-                executionApprovalReader.applyToAttention(
-                  attention,
-                  startedApprovalReconcileVersion,
-                  latestAuthorizedIdentity!.csrfToken,
-                  accessGeneration,
-                ),
-            );
-            const value = bootSchema.parse(updatedSnapshot);
-            current.current = value;
-            snapshotText.current = JSON.stringify({
-              ...value,
-              workspace: { ...value.workspace, revision: 0 },
-            });
-            setBoot(value);
-            if (latestAuthorizedActivityPage && !controller.signal.aborted)
-              setActivityPage(latestAuthorizedActivityPage);
-            runtimePublished = true;
-          }
           if (refreshDrain.current?.retry()) {
-            bootstrapRequired.current = true;
-            await new Promise<void>((resolve) => {
-              const timer = setTimeout(resolve, 200);
-              const abort = () => {
-                clearTimeout(timer);
-                resolve();
-              };
-              if (controller.signal.aborted) abort();
-              else
-                controller.signal.addEventListener("abort", abort, {
-                  once: true,
-                });
-            });
             return false;
           }
+          const previous = current.current;
+          if (previous) {
+            const value: Boot = {
+              ...previous,
+              runtime: {
+                ...previous.runtime,
+                error: e.message,
+                attention: undefined,
+                activity: previous.runtime.activity && {
+                  ...previous.runtime.activity,
+                  available: false,
+                  openWorkComplete: false,
+                  schedulesAvailable: false,
+                  delegationsAvailable: false,
+                  readScopes: previous.runtime.activity.readScopes?.map(
+                    (scope) => ({
+                      ...scope,
+                      currentAvailable: false,
+                      historyAvailable: false,
+                      historyRetained: scope.historyAvailable || scope.historyRetained,
+                    }),
+                  ),
+                },
+              },
+            };
+            current.current = value;
+            setBoot(value);
+          }
           navigationCacheKey.current = "";
-          structuralNavigationKey.current = "";
           snapshotText.current = "";
           setOnline(true);
-          if (!runtimePublished) setError(e.message);
-          else setError("");
-          clearConflictRecovery();
-          conflictRecoveryTimer.current = setTimeout(() => {
-            conflictRecoveryTimer.current = null;
-            if (
-              projectionMounted.current &&
-              version === epoch.current &&
-              protectedReadGeneration.current === accessGeneration
-            ) {
-              void refresh({ reuseConnection: true });
-            }
-          }, 1200);
+          setError(e.message);
           return false;
         }
-        bootstrapRequired.current = true;
         if (
           e instanceof RequestError &&
           (e.status === 401 || e.status === 403)

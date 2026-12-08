@@ -284,8 +284,8 @@ test("a terminal invalidation arriving during a history read is not lost when th
   }
 });
 
-async function fixture() {
-  const f = await platformRuntimeHostFixture();
+async function fixture(options?: { recoverHostedRuntimeSessions?: boolean }) {
+  const f = await platformRuntimeHostFixture(undefined, options);
   const { dialogueId } = await f.session().ensurePlatformSpaces();
   await f.session().platformMessage({
     commandId: randomUUID(),
@@ -1344,7 +1344,7 @@ for (const current of ["incomplete", "unavailable", "revoked"] as const)
   });
 
 test("容器重启清空本地会话后，refreshPlatformActivity 自动水合会话并恢复活动与工具执行记录", async () => {
-  const x = await fixture();
+  const x = await fixture({ recoverHostedRuntimeSessions: true });
   const restartedDir = mkdtempSync(join(tmpdir(), "morphz-restarted-runtime-"));
   const restartedStore = new WorkspaceStore(
     join(restartedDir, "transport.sqlite"),

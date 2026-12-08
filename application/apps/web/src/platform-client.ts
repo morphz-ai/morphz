@@ -84,6 +84,7 @@ export const platformBootSchema = z.object({
     localFiles: z.boolean(),
     browserBookmarks: z.boolean(),
     modelSettings: z.boolean(),
+    cloudWorkspaceProjection: z.literal(true).optional(),
   }),
 });
 export type PlatformBoot = z.infer<typeof platformBootSchema>;

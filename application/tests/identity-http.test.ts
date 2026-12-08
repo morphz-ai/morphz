@@ -290,7 +290,7 @@ test("两个真实 HTTP 身份：登录、文件和对象隔离、共享项目�
       `/api/platform/projects/${projectId}/conversations/${projectId}/stream`,
     );
     assert.equal(
-      streamResponse.headers.get("content-type"),
+      streamResponse.headers.get("content-type")?.split(";", 1)[0],
       "text/event-stream",
     );
     const reader = streamResponse.body!.getReader();

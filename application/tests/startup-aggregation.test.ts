@@ -73,6 +73,7 @@ test("无参 platform.bootstrap 保持纯身份契约，{ includeStartup: true }
     false,
   );
   const appOptions = {
+    cloudWorkspaceProjection: true,
     runtime,
     platformWork: f.domains.work,
     platformDocuments: f.domains.content,
@@ -98,6 +99,9 @@ test("无参 platform.bootstrap 保持纯身份契约，{ includeStartup: true }
     httpServer.listen(port, "127.0.0.1", resolve),
   );
   const local = new LocalApplicationConnection(app);
+  const unhosted = new LocalApplicationConnection(
+    new Application(f.transport, { ...appOptions, cloudWorkspaceProjection: false }),
+  );
   try {
     const httpBase = `http://127.0.0.1:${port}`;
     // 1. Plain GET /api/platform/bootstrap preserves pure boot payload (no startup).
@@ -119,6 +123,11 @@ test("无参 platform.bootstrap 保持纯身份契约，{ includeStartup: true }
       unknown
     >;
     assert.equal("startup" in localPlain, false);
+    const desktopBoot = (await unhosted.call("platform.bootstrap", {
+      includeStartup: true,
+    })) as { startup?: unknown; capabilities: { cloudWorkspaceProjection?: true } };
+    assert.equal(desktopBoot.startup, undefined);
+    assert.equal(desktopBoot.capabilities.cloudWorkspaceProjection, undefined);
 
     const calledMethods: ApplicationMethod[] = [];
     const client = await PlatformClient.connect(
@@ -222,6 +231,7 @@ test("无参 platform.bootstrap 保持纯身份契约，{ includeStartup: true }
       "1-RTT startup + 1-RTT history (0 extra catalog/deliveries RPCs)",
     );
   } finally {
+    unhosted.close();
     local.close();
     httpServer.closeAllConnections?.();
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
@@ -235,6 +245,7 @@ test("旧版服务端无 startup 字段或目录在聚合期间发生并发变�
   const f = await agentDomainFixture();
   try {
     const app = new Application(f.transport, {
+      cloudWorkspaceProjection: true,
       platformWork: f.domains.work,
       platformDocuments: f.domains.content,
       platformScripts: {

@@ -13,6 +13,7 @@ import {
   isImportDeclaration,
   isNamedImports,
   isObjectLiteralExpression,
+  isObjectBindingPattern,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isReturnStatement,
@@ -20,6 +21,7 @@ import {
   isStringLiteral,
   isTypeAliasDeclaration,
   isVariableStatement,
+  isVariableDeclaration,
   type Node,
 } from "typescript/unstable/ast";
 import {
@@ -426,8 +428,9 @@ export function verifyLocalInputDeliveryConsumption(
       "readSaved",
       "readSaved",
       "sendingInputIds",
+      "sendingInputIds",
     ],
-    "only the five actual Client delivery property consumers",
+    "only the actual Client delivery consumers, including the inert cold shell overlay",
   );
   // The synchronous record consumer moved with complete durable delivery. Its actual
   // constructor still borrows this exact local-input owner, not a mirror.
@@ -532,15 +535,25 @@ export function verifyLocalInputDeliveryConsumption(
   );
   assert.ok(isBlock(early.parent) && early.parent === late.parent);
   const refreshStatements = early.parent.statements;
-  same(
-    refreshStatements[
-      refreshStatements.indexOf(
-        early as import("typescript/unstable/ast").Statement,
-      ) - 1
-    ]!,
-    readerVariable(expected, "instances").parent.parent,
-    "early read after original appViews await",
+  const candidates = scoped.nodes.filter(isVariableDeclaration).filter(
+    (node) => isObjectBindingPattern(node.name) &&
+      node.name.elements.some((binding) => binding.name?.getText() === "instances"),
   );
+  assert.equal(candidates.length, 1, "one joined application window read");
+  const joinedReads = candidates[0]!;
+  assert.ok(joinedReads.initializer && joinedReads.initializer.getText() === "await sessionReads");
+  assert.equal(early.parent, joinedReads.parent.parent.parent);
+  assert.ok(joinedReads.end < early.pos, "early read after owned, joined view reads");
+  // The cloud skeleton may render once while history is pending, but it must
+  // only overlay the exact same identity's drafts and never confirm them.
+  const cloudOverlay = readerVariable(scoped, "shellSaved").initializer;
+  assert.ok(cloudOverlay && isCallExpression(cloudOverlay));
+  assert.deepEqual(
+    cloudOverlay.arguments.map((arg) => arg.getText()),
+    ["shell.workspace", "savedInputs", "source.boot", "localInputDelivery.sendingInputIds(source.boot)"],
+    "inert cold shell uses the same owned draft overlay",
+  );
+  assert.equal(cloudOverlay.expression.getText(), "withSavedInputs");
   const guardExpression = (
     readerFunction(expected, "refresh").body!
       .statements[2] as import("typescript/unstable/ast").IfStatement

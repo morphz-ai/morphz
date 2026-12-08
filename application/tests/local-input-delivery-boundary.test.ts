@@ -143,8 +143,8 @@ test("legal Client mutations fail designated real import, capture, synchronous b
       "original publication-time refresh seam",
     ],
     [
-      "              localInputDelivery.sendingInputIds(source.boot),",
-      "              localInputDelivery.sendingInputIds(current.current!),",
+      "\n              localInputDelivery.sendingInputIds(source.boot),",
+      "\n              localInputDelivery.sendingInputIds(current.current!),",
       "original publication-time refresh seam",
     ],
   ];

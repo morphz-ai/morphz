@@ -152,6 +152,7 @@ const domains = await openApplicationDomainsHost(
   identity,
   {
     cognitiveApps: cognitiveAppLaunchConfig(),
+    recoverHostedRuntimeSessions: Boolean(rawCloudProxyToken),
     // A proxy credential authenticates requests, not the completeness of the
     // Host-local outbox. A relocated Cloud container can lose that local
     // ledger; keep the conservative PostgreSQL retirement coverage default.
@@ -254,6 +255,7 @@ const server = createAppServer(store, {
           internalHosts: cloudProxyInternalHosts,
         },
         allowCloudOwnerModelSettings,
+        cloudWorkspaceProjection: true,
       }
     : {}),
   runtime,

@@ -7859,12 +7859,14 @@ export class RuntimeBridge {
         );
       this.readRecovered("conversation-history");
       if (
+        this.platformSessionCandidates &&
+        page.latest_sequence !== null &&
         this.adoptObservedPlatformSession({
           id: sessionId,
           projectId: scope.projectId,
           conversationId: scope.conversationId,
           sharedDefault: grant.personalDefault,
-          cursor: page.latest_sequence ?? 0,
+          cursor: page.latest_sequence,
         })
       )
         this.save();

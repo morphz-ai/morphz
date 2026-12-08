@@ -240,6 +240,9 @@ export async function openApplicationDomainsHost(
     /** The caller must assert that this Host is the only delivery owner before
      * a Host-local input check may authorize project retirement. */
     retirementInputCoverage?: "single-host" | "cross-host-unverified";
+    /** Only a hosted container must reconstruct registrations from Runtime
+     * when its disposable Host-local bridge database has been replaced. */
+    recoverHostedRuntimeSessions?: boolean;
     platform?:
       | { kind: "sqlite" }
       | { kind: "postgres"; connectionString: string; schema: string };
@@ -1413,17 +1416,18 @@ export async function openApplicationDomainsHost(
             (actor) => platform.authorizeConversationRead(actor, scope),
           ),
         );
-        runtime.bindPlatformSessionCandidates?.((access, projectIds) =>
-          human.withSession(
-            access,
-            () => {},
-            (actor) =>
-              platform.listRuntimeSessionCandidates(actor, {
-                projectIds,
-                limit: 40,
-              }),
-          ),
-        );
+        if (options.recoverHostedRuntimeSessions)
+          runtime.bindPlatformSessionCandidates?.((access, projectIds) =>
+            human.withSession(
+              access,
+              () => {},
+              (actor) =>
+                platform.listRuntimeSessionCandidates(actor, {
+                  projectIds,
+                  limit: 40,
+                }),
+            ),
+          );
         const authority = agentFor(runtime);
         runtime.bindPlatformAgentScope((route, allowDelegatedReader) =>
           authority.withInvocation(

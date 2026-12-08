@@ -18,12 +18,16 @@ export async function settleTransitions(page: Page) {
 
 /** The shell toggle controls visibility; the subject tab chooses activity. */
 export async function openExecutionPanel(page: Page) {
-  if (!(await page.locator(".workspace-inspector").isVisible()))
+  const panel = page.getByRole("complementary", {
+    name: "Morphz 信息",
+    exact: true,
+  });
+  // The passive startup skeleton is not the interactive inspector. Decide
+  // only after the real navigation has mounted; otherwise it hides a click.
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  if (!(await panel.isVisible()))
     await page.getByRole("button", { name: "显示右侧栏", exact: true }).click();
-  await page
-    .getByRole("complementary", { name: "Morphz 信息", exact: true })
-    .getByRole("tab", { name: "活动", exact: true })
-    .click();
+  await panel.getByRole("tab", { name: "活动", exact: true }).click();
 }
 
 /** Returning to work does not force its unpinned composer open. */

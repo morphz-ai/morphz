@@ -1518,11 +1518,6 @@ export function Conversation({
                         >
                           <RotateCcw size={16} aria-hidden="true" />
                         </Button>
-                        {submission.error && (
-                          <div className="delivery-error" role="alert">
-                            {submission.error}
-                          </div>
-                        )}
                       </>
                     )}
                     {item && resendStates[item.id]?.error && (

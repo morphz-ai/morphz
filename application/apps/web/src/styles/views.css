@@ -436,7 +436,8 @@ h3 {
   outline: none;
 }
 .search-field:focus-within {
-  border-color: var(--studio-border-strong);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .search-field button {
   padding: 0;

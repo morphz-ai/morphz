@@ -237,6 +237,9 @@ export type ApplicationOptions = {
   localFiles?: LocalFiles;
   connectionSetup?: LocalRuntimeConnection;
   allowCloudOwnerModelSettings?: boolean;
+  /** Hosted workspace opt-in; plain Web and embedded Desktop keep their
+   * existing startup, status authority and durable application views. */
+  cloudWorkspaceProjection?: boolean;
   bookmarkDomain?: {
     authority: HumanPlatformAuthority;
     service: BrowserBookmarkService;
@@ -868,12 +871,14 @@ export class ApplicationSession {
         localFiles: !!this.options.localFiles,
         browserBookmarks: !!this.options.bookmarkDomain,
         modelSettings: this.canManageModelSettings(),
+        ...(this.options.cloudWorkspaceProjection ? { cloudWorkspaceProjection: true } : {}),
       },
     };
   }
   async platformBootstrapWithStartup(identityGeneration: string) {
     const boot = this.platformBootstrap(identityGeneration);
-    if (!this.options.platformWork || !this.options.uiPackages) return boot;
+    if (!this.options.cloudWorkspaceProjection || !this.options.platformWork || !this.options.uiPackages)
+      return boot;
     const personal = await this.ensurePlatformSpaces();
     const navigation = await this.platformRuntimeNavigation({});
     const [

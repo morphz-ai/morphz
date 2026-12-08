@@ -226,7 +226,7 @@ test(
         false,
         "builtin view lifecycle never called /api/platform/app-views/*",
       );
-    });
+    }, { cloudWorkspaceProjection: true });
   },
 );
 
@@ -312,7 +312,7 @@ test(
         );
       assert(resurrected, "server advancing revision un-dismisses the view");
       assert.equal(resurrected.state.url, "https://agent-reopened.morphz.ai");
-    });
+    }, { cloudWorkspaceProjection: true });
   },
 );
 
@@ -366,7 +366,7 @@ test(
         ),
         "local builtin app-view instance is present after mixed concurrent mutations",
       );
-    });
+    }, { cloudWorkspaceProjection: true });
   },
 );
 

@@ -54,6 +54,7 @@ export async function withOperationHttp(
       scriptReceipts: Record<string, unknown>[];
     };
   }) => Promise<void>,
+  options: { cloudWorkspaceProjection?: true } = {},
 ) {
   // Mounted React and native browser HTTP/cookies/storage, with real private
   // Application/Identity/Platform/Objects SQLite. Never an SSR business owner.
@@ -119,6 +120,7 @@ export async function withOperationHttp(
     assert.notEqual(port, 65421);
     server = createAppServer(fixture.transport, {
       identity: fixture.identity,
+      cloudWorkspaceProjection: options.cloudWorkspaceProjection,
       platformWork: fixture.domains.work,
       platformDocuments: fixture.domains.content,
       platformScripts: fixture.domains.content,

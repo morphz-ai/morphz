@@ -20,7 +20,7 @@ import { localAccess, type AccessContext } from "../packages/core/src/model.js";
  * not a second implementation of input, authorization or business storage. */
 export async function platformRuntimeHostFixture(
   config?: RuntimeConfig,
-  options: { paused?: boolean; projectId?: string } = {},
+  options: { paused?: boolean; projectId?: string; recoverHostedRuntimeSessions?: boolean } = {},
 ) {
   // Default domain fixtures have a controlled model authority, while dispatch
   // remains paused. Explicit caller Runtime endpoints always stay untouched.
@@ -82,7 +82,9 @@ export async function platformRuntimeHostFixture(
   };
   const open = async (paused: boolean) => {
     store = new WorkspaceStore(filename, { mode: "transport" });
-    domains = await openApplicationDomainsHost(directory, store);
+    domains = await openApplicationDomainsHost(directory, store, undefined, {
+      recoverHostedRuntimeSessions: options.recoverHostedRuntimeSessions,
+    });
     await bind(paused);
   };
   const closeHandles = async () => {

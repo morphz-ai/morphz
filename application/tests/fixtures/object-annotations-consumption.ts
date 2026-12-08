@@ -459,7 +459,7 @@ function verifyCurrentWorkspaceChangeOwner(client: Parsed) {
   assert.deepEqual(
     statements.slice(index - 2, index + 3).map((node) => node.getText()),
     [
-      "const source = await PlatformClient.connect(\n          { call: applicationCall },\n          signal,\n        );",
+      "const source = await PlatformClient.connect(\n          { call: applicationCall },\n          signal,\n          !current.current ? { includeStartup: true } : undefined,\n        );",
       "if (version !== epoch.current) return false;",
       "const nextIdentity: ChangeIdentity = {\n          centerId: source.boot.centerId,\n          principalId: source.boot.principalId,\n          csrfToken: source.boot.csrfToken,\n        };",
       "changeOwner.current = nextIdentity;",
