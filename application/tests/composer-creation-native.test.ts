@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
@@ -22,8 +22,10 @@ test(
     const profile = await mkdtemp(
       resolve(tmpdir(), "morphz-creation-native-profile-"),
     );
+    const evidenceRoot = resolve("test-results");
+    await mkdir(evidenceRoot, { recursive: true });
     const evidenceDir = await mkdtemp(
-      resolve(tmpdir(), "morphz-creation-native-evidence-"),
+      resolve(evidenceRoot, "morphz-creation-native-evidence-"),
     );
     let closeDesktop = async () => {};
     let closeServer = async () => {};
@@ -99,6 +101,15 @@ test(
         Reflect.get(window, "cognitiveChoiceAppFixture").report(),
       );
     const baseline = await report();
+    const captureCompositor = () =>
+      desktop.evaluate(async ({ BrowserWindow }) => {
+        const image =
+          await BrowserWindow.getAllWindows()[0]!.webContents.capturePage(
+            undefined,
+            { stayHidden: true, stayAwake: true },
+          );
+        return image.toPNG().toString("base64");
+      });
     const capture = async (name: string) => {
       // Electron's own compositor capture avoids Playwright's page-zoom/DPR
       // screenshot crop mismatch and never makes this automatic window visible.
@@ -115,14 +126,7 @@ test(
           requestAnimationFrame(() => requestAnimationFrame(() => done())),
         );
       });
-      const png = await desktop.evaluate(async ({ BrowserWindow }) => {
-        const image =
-          await BrowserWindow.getAllWindows()[0]!.webContents.capturePage(
-            undefined,
-            { stayHidden: true, stayAwake: true },
-          );
-        return image.toPNG().toString("base64");
-      });
+      const png = await captureCompositor();
       await writeFile(resolve(evidenceDir, name), Buffer.from(png, "base64"), {
         mode: 0o600,
       });
@@ -147,6 +151,7 @@ test(
       console.log(`[native creation-menu evidence] ${evidenceDir}`);
     });
     for (const zoom of [1, 2]) {
+      observation.stage(`zoom-${zoom}.resize.begin`);
       await desktop.evaluate(({ BrowserWindow }, factor) => {
         const window = BrowserWindow.getAllWindows()[0]!;
         window.setContentSize(760, 850);
@@ -160,13 +165,18 @@ test(
         name: "新建或添加",
         exact: true,
       });
-      await plus.scrollIntoViewIfNeeded();
-      await page.evaluate(
-        () =>
-          new Promise<void>((done) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => done())),
-          ),
+      // An already fixed-position control must fit without scrolling first.
+      // Playwright's scroll action waits for animation frames that an occluded
+      // window can withhold. Observe the actual compositor geometry instead;
+      // the following assertions and physical mouse click still have to pass.
+      await expect(plus).toBeVisible();
+      const before = await captureCompositor();
+      await writeFile(
+        resolve(evidenceDir, `zoom-${zoom}-before.png`),
+        Buffer.from(before, "base64"),
+        { mode: 0o600 },
       );
+      observation.stage(`zoom-${zoom}.geometry.begin`);
       const geometry = await plus.evaluate((node) => {
         const rect = node.getBoundingClientRect();
         const hit = document.elementFromPoint(
@@ -212,15 +222,14 @@ test(
           boxes,
         };
       });
-      const observation: {
+      const zoomObservation: {
         zoom: number;
         geometry: typeof geometry;
         popoverOpen?: boolean;
         mutationCallCount?: number;
         draftsUnchanged?: boolean;
       } = { zoom, geometry };
-      observations.push(observation);
-      await capture(`zoom-${zoom}-before.png`);
+      observations.push(zoomObservation);
       assert.equal(
         geometry.htmlZoom,
         "1",
@@ -249,26 +258,26 @@ test(
       );
       const menu = page.getByRole("group", { name: "新建与添加", exact: true });
       await expect(menu).toBeVisible();
-      observation.popoverOpen = await menu.evaluate((node) =>
+      zoomObservation.popoverOpen = await menu.evaluate((node) =>
         node.matches(":popover-open"),
       );
-      assert(observation.popoverOpen, "actual top-layer popover is open");
+      assert(zoomObservation.popoverOpen, "actual top-layer popover is open");
       await expect(
         menu.getByRole("button", { name: "新建事项，事项", exact: true }),
       ).toBeVisible();
       await capture(`zoom-${zoom}-menu.png`);
       const after = await report();
-      observation.mutationCallCount = after.requests.filter(
+      zoomObservation.mutationCallCount = after.requests.filter(
         (r: { method: string }) =>
           /^(?:platform\.message|conversations\.create|app-views\.(?:launch|save|close)|cognitive-apps\.(?:install|grant|connect|connection-state|describe|read-object|invoke)|cognitive-app-views\.|objects\.|reading\.|script-studio\.)/.test(
             r.method,
           ),
       ).length;
-      assert.equal(observation.mutationCallCount, 0);
+      assert.equal(zoomObservation.mutationCallCount, 0);
       assert.deepEqual(after.unknown, []);
       assert.deepEqual(after.pending, baseline.pending);
       assert.deepEqual(after.drafts, baseline.drafts);
-      observation.draftsUnchanged = true;
+      zoomObservation.draftsUnchanged = true;
       await page.keyboard.press("Escape");
       await expect(menu).not.toBeVisible();
     }
