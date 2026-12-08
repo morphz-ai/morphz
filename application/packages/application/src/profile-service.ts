@@ -23,10 +23,7 @@ export class ProfileService {
     readonly avatars?: ProfileAvatarService,
     _initialHumanName?: (access: AccessContext) => string | undefined,
   ) {}
-  async read(
-    actor: PlatformActor,
-    active: () => void = () => {},
-  ): Promise<ProfileSnapshot> {
+  private async readRuntimeProfile(actor: PlatformActor, active: () => void) {
     active();
     const owner = await this.platform.profileAvatarSubject(actor, "human");
     const access: AccessContext = {
@@ -36,10 +33,9 @@ export class ProfileService {
           ? owner.actor.initiatingHumanActantId!
           : owner.actor.actantId,
     };
-    // Existing identity presentation remains separate from optional Custom fields.
-    // Merely viewing/saving an unset Profile must not copy identity defaults into it.
     let profile:
-      Awaited<ReturnType<RuntimeBridge["profiles"]["read"]>> | undefined;
+      | Awaited<ReturnType<RuntimeBridge["profiles"]["read"]>>
+      | undefined;
     const runtime = this.runtime();
     if (runtime) {
       try {
@@ -51,10 +47,21 @@ export class ProfileService {
         // Unsupported/offline Custom is a visible unavailable state, not fake data.
       }
     }
-    const humanAvatar = await this.platform.readProfileAvatar(actor, "human");
-    const agentAvatar = profile
-      ? await this.platform.readProfileAvatar(actor, "agent")
-      : { revision: 0, media: null };
+    return profile;
+  }
+  async read(
+    actor: PlatformActor,
+    active: () => void = () => {},
+  ): Promise<ProfileSnapshot> {
+    // Existing identity presentation remains separate from optional Custom fields.
+    // Merely viewing/saving an unset Profile must not copy identity defaults into it.
+    const profile = await this.readRuntimeProfile(actor, active);
+    const [humanAvatar, agentAvatar] = await Promise.all([
+      this.platform.readProfileAvatar(actor, "human"),
+      profile
+        ? this.platform.readProfileAvatar(actor, "agent")
+        : Promise.resolve({ revision: 0, media: null }),
+    ]);
     active();
     return profileSnapshotSchema.parse({
       human: {
@@ -76,6 +83,28 @@ export class ProfileService {
       },
       avatarUploadAvailable: !!this.avatars,
     });
+  }
+  /** Metadata-only profile summary for workspace change detection; skips avatar reads. */
+  async readChangeMetadata(
+    actor: PlatformActor,
+    active: () => void = () => {},
+  ): Promise<{
+    human: { revision: number; available: boolean };
+    agent: { id: string; revision: number; available: boolean };
+  }> {
+    const profile = await this.readRuntimeProfile(actor, active);
+    active();
+    return {
+      human: {
+        revision: profile?.human.revision ?? 0,
+        available: !!profile,
+      },
+      agent: {
+        id: profile?.identity.agentId ?? "",
+        revision: profile?.agent.revision ?? 0,
+        available: !!profile,
+      },
+    };
   }
   async update(
     actor: PlatformActor,

@@ -119,11 +119,17 @@ import {
   prepareSqlCommit,
   publishSqlCommit,
   hasSqlChanges,
+  markSqlCommitNotified,
   type SqlQuery as Query,
   type SqlRow as Row,
   type SqlScalar as Scalar,
 } from "../../storage/src/sql.js";
-import { sqliteChangeSource, postgresChangeSource, type SqlChangeSource } from "../../storage/src/commit-notifications.js";
+import {
+  sqliteChangeSource,
+  postgresChangeSource,
+  postgresCommitChannel,
+  type SqlChangeSource,
+} from "../../storage/src/commit-notifications.js";
 
 type Backend =
   | { kind: "sqlite"; database: DatabaseSync; writeGateKey: string | null }
@@ -7366,97 +7372,182 @@ export class PlatformStore {
     }
     return this.transaction(async (q) => {
       const args = [actor.tenantId, actor.principalId];
-      const projects = await q.all<{
-        project_id: string;
-        deleted_at: string | null;
-      }>(
-        "SELECT p.project_id,p.revision,p.archived_at,p.deleted_at,m.joined_at FROM projects p JOIN project_members m ON m.tenant_id=p.tenant_id AND m.project_id=p.project_id WHERE p.tenant_id=? AND m.principal_id=? ORDER BY p.project_id",
-        args,
-      );
-      const members = await q.all(
-        "SELECT x.project_id,x.principal_id FROM project_members x JOIN project_members mine ON mine.tenant_id=x.tenant_id AND mine.project_id=x.project_id WHERE x.tenant_id=? AND mine.principal_id=? ORDER BY x.project_id,x.principal_id",
-        args,
-      );
       const scope =
         " JOIN project_members m ON m.tenant_id=x.tenant_id AND m.project_id=x.project_id WHERE x.tenant_id=? AND m.principal_id=?";
-      const conversations = await q.all(
-        "SELECT x.conversation_id,x.project_id,x.revision,x.archived_at FROM conversations x" +
-          scope +
-          " ORDER BY x.conversation_id",
-        args,
-      );
-      const tasks = await q.all(
-        "SELECT x.task_id,x.project_id,x.revision,x.order_rank,x.deleted_at FROM tasks x" +
-          scope +
-          " ORDER BY x.task_id",
-        args,
-      );
-      const content = await q.all<{
+      const avatarAgentId = agent?.agentId ?? "";
+      type WorkspaceVersionProjectRow = {
+        project_id: string;
+        deleted_at: string | null;
+      };
+      type WorkspaceVersionContentRow = {
         app_id: string;
+        instance_id: string;
         app_object_id: string;
         availability: string;
         deleted_at: string | null;
-      }>(
-        "SELECT x.content_id,x.project_id,x.app_id,x.instance_id,x.app_object_id,x.revision,x.observed_version_ref,x.availability,x.deleted_at FROM content_entries x" +
-          scope +
-          " ORDER BY x.content_id",
-        args,
-      );
-      const runs = await q.all(
-        "SELECT r.task_id,r.run_number,r.observed_schedule_revision,r.observed_schedule_status,r.observed_thread_status,r.bridge_control_revision,r.bridge_error FROM task_run_links r JOIN tasks x ON x.tenant_id=r.tenant_id AND x.task_id=r.task_id" +
-          scope +
-          " ORDER BY r.task_id,r.run_number",
-        args,
-      );
-      const views = await q.all(
-        "SELECT x.view_id,x.project_id,x.revision,x.status FROM app_view_instances x" +
-          scope +
-          " AND x.owner_principal_id=? ORDER BY x.view_id",
-        [...args, actor.principalId],
-      );
-      const installations = await q.all(
-        "SELECT app_id,installation_id,state FROM app_installations WHERE tenant_id=? ORDER BY app_id",
-        [actor.tenantId],
-      );
-      const routes = await q.all(
-        "SELECT instance_id,revision,state FROM app_instances WHERE tenant_id=? ORDER BY instance_id",
-        [actor.tenantId],
-      );
-      const packages = await q.all(
-        "SELECT app_id,package_version,sha256 FROM app_ui_packages WHERE tenant_id=? AND installed_by_principal_id=? ORDER BY app_id,package_version",
-        args,
-      );
-      // Read the complete current Human's exact registry/consent metadata in
-      // this same snapshot. Catalogue page budgets are not a database row cap:
-      // no LIMIT may silently omit a later grant. The existing principal/owner
-      // indexes scope these scalar-only reads; no declaration or UI body is read.
-      // A tenant navigation access counter would also invalidate other Humans.
-      const cognitiveVersions = await q.all(
-        "SELECT r.app_id,r.version,r.definition_hash,v.installation_id,i.state AS installation_state,g.state AS grant_state,g.revision AS grant_revision FROM cognitive_app_registrations r JOIN cognitive_app_versions v ON v.tenant_id=r.tenant_id AND v.app_id=r.app_id AND v.version=r.version AND v.definition_hash=r.definition_hash JOIN app_installations i ON i.tenant_id=v.tenant_id AND i.app_id=v.app_id AND i.installation_id=v.installation_id LEFT JOIN cognitive_app_grants g ON g.tenant_id=r.tenant_id AND g.principal_id=r.principal_id AND g.app_id=r.app_id AND g.version=r.version WHERE r.tenant_id=? AND r.principal_id=? ORDER BY r.app_id,r.version",
-        args,
-      );
-      const cognitiveConnections = await q.all(
-        "SELECT connection_id,app_id,instance_id,service_id,data_authority_id,state,revision FROM cognitive_app_connections WHERE tenant_id=? AND owner_principal_id=? ORDER BY connection_id",
-        args,
-      );
-      const notifications = await q.all(
-        "SELECT mode,revision FROM notification_preferences WHERE tenant_id=? AND principal_id=?",
-        args,
-      );
-      const reads = await q.all(
-        "SELECT notification_id,read_order FROM notification_reads WHERE tenant_id=? AND principal_id=? ORDER BY read_order",
-        args,
-      );
-      const avatars = await q.all(
-        "SELECT subject_kind,subject_id,revision FROM profile_avatar_heads WHERE tenant_id=? AND ((subject_kind='human' AND subject_id=?) OR (subject_kind='agent' AND subject_id=?)) ORDER BY subject_kind,subject_id",
-        [actor.tenantId, actor.principalId, agent?.agentId ?? ""],
-      );
-      const understanding = await q.all(
-        "SELECT x.project_id,MAX(x.revision) AS revision FROM project_understanding_versions x" +
-          scope +
-          " GROUP BY x.project_id ORDER BY x.project_id",
-        args,
-      );
+      };
+      let projects: WorkspaceVersionProjectRow[];
+      let members: unknown[];
+      let conversations: unknown[];
+      let tasks: unknown[];
+      let content: WorkspaceVersionContentRow[];
+      let runs: unknown[];
+      let views: unknown[];
+      let installations: unknown[];
+      let routes: unknown[];
+      let packages: unknown[];
+      let cognitiveVersions: unknown[];
+      let cognitiveConnections: unknown[];
+      let notifications: unknown[];
+      let reads: unknown[];
+      let avatars: unknown[];
+      let understanding: unknown[];
+      if (this.backend.kind === "postgres") {
+        const parseJsonArray = <T>(value: unknown): T[] =>
+          typeof value === "string"
+            ? (JSON.parse(value) as T[])
+            : ((value as T[] | null) ?? []);
+        const snapshot = (
+          await q.all<Record<string, unknown>>(
+            `SELECT
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.project_id) FROM (SELECT p.project_id,p.revision,p.archived_at,p.deleted_at,m.joined_at FROM projects p JOIN project_members m ON m.tenant_id=p.tenant_id AND m.project_id=p.project_id WHERE p.tenant_id=? AND m.principal_id=?) t), '[]'::json) AS projects,
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.project_id,t.principal_id) FROM (SELECT x.project_id,x.principal_id FROM project_members x JOIN project_members mine ON mine.tenant_id=x.tenant_id AND mine.project_id=x.project_id WHERE x.tenant_id=? AND mine.principal_id=?) t), '[]'::json) AS members,
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.conversation_id) FROM (SELECT x.conversation_id,x.project_id,x.revision,x.archived_at FROM conversations x${scope}) t), '[]'::json) AS conversations,
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.task_id) FROM (SELECT x.task_id,x.project_id,x.revision,x.order_rank,x.deleted_at FROM tasks x${scope}) t), '[]'::json) AS tasks,
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.content_id) FROM (SELECT x.content_id,x.project_id,x.app_id,x.instance_id,x.app_object_id,x.revision,x.observed_version_ref,x.availability,x.deleted_at FROM content_entries x${scope}) t), '[]'::json) AS content,
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.task_id,t.run_number) FROM (SELECT r.task_id,r.run_number,r.observed_schedule_revision,r.observed_schedule_status,r.observed_thread_status,r.bridge_control_revision,r.bridge_error FROM task_run_links r JOIN tasks x ON x.tenant_id=r.tenant_id AND x.task_id=r.task_id${scope}) t), '[]'::json) AS runs,
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.view_id) FROM (SELECT x.view_id,x.project_id,x.revision,x.status FROM app_view_instances x${scope} AND x.owner_principal_id=?) t), '[]'::json) AS views,
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.app_id) FROM (SELECT app_id,installation_id,state FROM app_installations WHERE tenant_id=?) t), '[]'::json) AS installations,
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.instance_id) FROM (SELECT instance_id,revision,state FROM app_instances WHERE tenant_id=?) t), '[]'::json) AS routes,
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.app_id,t.package_version) FROM (SELECT app_id,package_version,sha256 FROM app_ui_packages WHERE tenant_id=? AND installed_by_principal_id=?) t), '[]'::json) AS packages,
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.app_id,t.version) FROM (SELECT r.app_id,r.version,r.definition_hash,v.installation_id,i.state AS installation_state,g.state AS grant_state,g.revision AS grant_revision FROM cognitive_app_registrations r JOIN cognitive_app_versions v ON v.tenant_id=r.tenant_id AND v.app_id=r.app_id AND v.version=r.version AND v.definition_hash=r.definition_hash JOIN app_installations i ON i.tenant_id=v.tenant_id AND i.app_id=v.app_id AND i.installation_id=v.installation_id LEFT JOIN cognitive_app_grants g ON g.tenant_id=r.tenant_id AND g.principal_id=r.principal_id AND g.app_id=r.app_id AND g.version=r.version WHERE r.tenant_id=? AND r.principal_id=?) t), '[]'::json) AS cognitive_versions,
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.connection_id) FROM (SELECT connection_id,app_id,instance_id,service_id,data_authority_id,state,revision FROM cognitive_app_connections WHERE tenant_id=? AND owner_principal_id=?) t), '[]'::json) AS cognitive_connections,
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.mode,t.revision) FROM (SELECT mode,revision FROM notification_preferences WHERE tenant_id=? AND principal_id=?) t), '[]'::json) AS notifications,
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.read_order) FROM (SELECT notification_id,read_order FROM notification_reads WHERE tenant_id=? AND principal_id=?) t), '[]'::json) AS reads,
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.subject_kind,t.subject_id) FROM (SELECT subject_kind,subject_id,revision FROM profile_avatar_heads WHERE tenant_id=? AND ((subject_kind='human' AND subject_id=?) OR (subject_kind='agent' AND subject_id=?))) t), '[]'::json) AS avatars,
+              COALESCE((SELECT json_agg(row_to_json(t) ORDER BY t.project_id) FROM (SELECT x.project_id,MAX(x.revision) AS revision FROM project_understanding_versions x${scope} GROUP BY x.project_id) t), '[]'::json) AS understanding`,
+            [
+              ...args,
+              ...args,
+              ...args,
+              ...args,
+              ...args,
+              ...args,
+              ...args,
+              actor.principalId,
+              actor.tenantId,
+              actor.tenantId,
+              ...args,
+              ...args,
+              ...args,
+              ...args,
+              ...args,
+              actor.tenantId,
+              actor.principalId,
+              avatarAgentId,
+              ...args,
+            ],
+          )
+        )[0]!;
+        projects = parseJsonArray(snapshot.projects);
+        members = parseJsonArray(snapshot.members);
+        conversations = parseJsonArray(snapshot.conversations);
+        tasks = parseJsonArray(snapshot.tasks);
+        content = parseJsonArray(snapshot.content);
+        runs = parseJsonArray(snapshot.runs);
+        views = parseJsonArray(snapshot.views);
+        installations = parseJsonArray(snapshot.installations);
+        routes = parseJsonArray(snapshot.routes);
+        packages = parseJsonArray(snapshot.packages);
+        cognitiveVersions = parseJsonArray(snapshot.cognitive_versions);
+        cognitiveConnections = parseJsonArray(snapshot.cognitive_connections);
+        notifications = parseJsonArray(snapshot.notifications);
+        reads = parseJsonArray(snapshot.reads);
+        avatars = parseJsonArray(snapshot.avatars);
+        understanding = parseJsonArray(snapshot.understanding);
+      } else {
+        projects = await q.all<WorkspaceVersionProjectRow & Row>(
+          "SELECT p.project_id,p.revision,p.archived_at,p.deleted_at,m.joined_at FROM projects p JOIN project_members m ON m.tenant_id=p.tenant_id AND m.project_id=p.project_id WHERE p.tenant_id=? AND m.principal_id=? ORDER BY p.project_id",
+          args,
+        );
+        members = await q.all(
+          "SELECT x.project_id,x.principal_id FROM project_members x JOIN project_members mine ON mine.tenant_id=x.tenant_id AND mine.project_id=x.project_id WHERE x.tenant_id=? AND mine.principal_id=? ORDER BY x.project_id,x.principal_id",
+          args,
+        );
+        conversations = await q.all(
+          "SELECT x.conversation_id,x.project_id,x.revision,x.archived_at FROM conversations x" +
+            scope +
+            " ORDER BY x.conversation_id",
+          args,
+        );
+        tasks = await q.all(
+          "SELECT x.task_id,x.project_id,x.revision,x.order_rank,x.deleted_at FROM tasks x" +
+            scope +
+            " ORDER BY x.task_id",
+          args,
+        );
+        content = await q.all<WorkspaceVersionContentRow & Row>(
+          "SELECT x.content_id,x.project_id,x.app_id,x.instance_id,x.app_object_id,x.revision,x.observed_version_ref,x.availability,x.deleted_at FROM content_entries x" +
+            scope +
+            " ORDER BY x.content_id",
+          args,
+        );
+        runs = await q.all(
+          "SELECT r.task_id,r.run_number,r.observed_schedule_revision,r.observed_schedule_status,r.observed_thread_status,r.bridge_control_revision,r.bridge_error FROM task_run_links r JOIN tasks x ON x.tenant_id=r.tenant_id AND x.task_id=r.task_id" +
+            scope +
+            " ORDER BY r.task_id,r.run_number",
+          args,
+        );
+        views = await q.all(
+          "SELECT x.view_id,x.project_id,x.revision,x.status FROM app_view_instances x" +
+            scope +
+            " AND x.owner_principal_id=? ORDER BY x.view_id",
+          [...args, actor.principalId],
+        );
+        installations = await q.all(
+          "SELECT app_id,installation_id,state FROM app_installations WHERE tenant_id=? ORDER BY app_id",
+          [actor.tenantId],
+        );
+        routes = await q.all(
+          "SELECT instance_id,revision,state FROM app_instances WHERE tenant_id=? ORDER BY instance_id",
+          [actor.tenantId],
+        );
+        packages = await q.all(
+          "SELECT app_id,package_version,sha256 FROM app_ui_packages WHERE tenant_id=? AND installed_by_principal_id=? ORDER BY app_id,package_version",
+          args,
+        );
+        // Read the complete current Human's exact registry/consent metadata in
+        // this same snapshot. Catalogue page budgets are not a database row cap:
+        // no LIMIT may silently omit a later grant. The existing principal/owner
+        // indexes scope these scalar-only reads; no declaration or UI body is read.
+        // A tenant navigation access counter would also invalidate other Humans.
+        cognitiveVersions = await q.all(
+          "SELECT r.app_id,r.version,r.definition_hash,v.installation_id,i.state AS installation_state,g.state AS grant_state,g.revision AS grant_revision FROM cognitive_app_registrations r JOIN cognitive_app_versions v ON v.tenant_id=r.tenant_id AND v.app_id=r.app_id AND v.version=r.version AND v.definition_hash=r.definition_hash JOIN app_installations i ON i.tenant_id=v.tenant_id AND i.app_id=v.app_id AND i.installation_id=v.installation_id LEFT JOIN cognitive_app_grants g ON g.tenant_id=r.tenant_id AND g.principal_id=r.principal_id AND g.app_id=r.app_id AND g.version=r.version WHERE r.tenant_id=? AND r.principal_id=? ORDER BY r.app_id,r.version",
+          args,
+        );
+        cognitiveConnections = await q.all(
+          "SELECT connection_id,app_id,instance_id,service_id,data_authority_id,state,revision FROM cognitive_app_connections WHERE tenant_id=? AND owner_principal_id=? ORDER BY connection_id",
+          args,
+        );
+        notifications = await q.all(
+          "SELECT mode,revision FROM notification_preferences WHERE tenant_id=? AND principal_id=?",
+          args,
+        );
+        reads = await q.all(
+          "SELECT notification_id,read_order FROM notification_reads WHERE tenant_id=? AND principal_id=? ORDER BY read_order",
+          args,
+        );
+        avatars = await q.all(
+          "SELECT subject_kind,subject_id,revision FROM profile_avatar_heads WHERE tenant_id=? AND ((subject_kind='human' AND subject_id=?) OR (subject_kind='agent' AND subject_id=?)) ORDER BY subject_kind,subject_id",
+          [actor.tenantId, actor.principalId, avatarAgentId],
+        );
+        understanding = await q.all(
+          "SELECT x.project_id,MAX(x.revision) AS revision FROM project_understanding_versions x" +
+            scope +
+            " GROUP BY x.project_id ORDER BY x.project_id",
+          args,
+        );
+      }
       const digest = (value: unknown) =>
         createHash("sha256").update(JSON.stringify(value)).digest("hex");
       return {
@@ -7513,6 +7604,45 @@ export class PlatformStore {
     if (actor.kind !== "human")
       throw new PlatformStorageError("forbidden", "只有用户可以读取对话导航。");
     return this.transaction(async (q) => {
+      if (this.backend.kind === "postgres") {
+        const rows = await q.all<{
+          revision: number | string;
+          projects_revision: number | string;
+          conversations_revision: number | string;
+          tasks_revision: number | string;
+          access_revision: number | string;
+          project_ids: string[] | string;
+        }>(
+          `SELECT h.revision,h.projects_revision,h.conversations_revision,h.tasks_revision,h.access_revision,
+             COALESCE((SELECT json_agg(m.project_id ORDER BY m.project_id)
+               FROM project_members m
+               JOIN projects p ON p.tenant_id=m.tenant_id AND p.project_id=m.project_id
+               WHERE m.tenant_id=? AND m.principal_id=? AND p.deleted_at IS NULL), '[]'::json) AS project_ids
+           FROM navigation_heads h
+           WHERE h.tenant_id=?`,
+          [actor.tenantId, actor.principalId, actor.tenantId],
+        );
+        const head = rows[0];
+        if (!head)
+          throw new PlatformStorageError("not_found", "租户目录尚未建立。");
+        const projectIds =
+          typeof head.project_ids === "string"
+            ? (JSON.parse(head.project_ids) as string[])
+            : (head.project_ids ?? []);
+        return {
+          projectIds,
+          catalogVersion: safeInteger(head.revision, "目录修订"),
+          revisions: {
+            projects: safeInteger(head.projects_revision, "项目导航修订"),
+            conversations: safeInteger(
+              head.conversations_revision,
+              "对话导航修订",
+            ),
+            tasks: safeInteger(head.tasks_revision, "事项导航修订"),
+            access: safeInteger(head.access_revision, "访问范围修订"),
+          },
+        };
+      }
       const rows = await q.all<{ project_id: string }>(
         "SELECT m.project_id FROM project_members m JOIN projects p ON p.tenant_id=m.tenant_id AND p.project_id=m.project_id WHERE m.tenant_id=? AND m.principal_id=? AND p.deleted_at IS NULL ORDER BY m.project_id",
         [actor.tenantId, actor.principalId],
@@ -13123,10 +13253,13 @@ export class PlatformStore {
     q: Query,
     actor: ResolvedActor,
     viewId: string,
+    forUpdate = false,
   ): Promise<AppViewRow> {
+    const lock =
+      forUpdate && this.backend.kind === "postgres" ? " FOR UPDATE" : "";
     const row = (
       await q.all<AppViewRow & Row>(
-        "SELECT view_id,project_id,app_id,package_version,state_json,revision,status,created_at,updated_at FROM app_view_instances WHERE tenant_id=? AND owner_principal_id=? AND view_id=?",
+        `SELECT view_id,project_id,app_id,package_version,state_json,revision,status,created_at,updated_at FROM app_view_instances WHERE tenant_id=? AND owner_principal_id=? AND view_id=?${lock}`,
         [actor.tenantId, actor.principalId, viewId],
       )
     )[0];
@@ -13196,17 +13329,13 @@ export class PlatformStore {
     }, "read");
   }
 
-  /** Hold the actual view before checking its binding so a concurrent cognitive
-   * bind cannot slip between this check and a legacy state/close mutation. */
-  private async assertLegacyViewMutation(
+  /** Callers hold the target row FOR UPDATE (or rely on transaction locks) so a
+   * concurrent cognitive bind cannot slip between this check and a legacy mutation. */
+  private async assertNoCognitiveViewBinding(
     q: Query,
     actor: ResolvedActor,
     viewId: string,
   ) {
-    await q.all(
-      `SELECT view_id FROM app_view_instances WHERE tenant_id=? AND owner_principal_id=? AND view_id=?${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
-      [actor.tenantId, actor.principalId, viewId],
-    );
     if (
       (
         await q.all(
@@ -13248,6 +13377,258 @@ export class PlatformStore {
     const hash = fingerprint({ actor, ...request, now: undefined });
     const now = request.now ?? new Date().toISOString();
     return this.transaction(async (q) => {
+      if (this.backend.kind === "postgres" && actor.kind === "human") {
+        const lockRows = await q.all<{ allowed: number }>(
+          `SELECT 1 AS allowed,
+             pg_advisory_xact_lock(hashtextextended(?, 0)) AS cmd_locked,
+             pg_advisory_xact_lock(hashtextextended(?, 0)) AS owner_locked,
+             pg_advisory_xact_lock(hashtextextended(?, 0)) AS slot_locked
+           FROM project_members m
+           JOIN projects p ON p.tenant_id=m.tenant_id AND p.project_id=m.project_id
+           WHERE m.tenant_id=? AND m.project_id=? AND m.principal_id=?
+             AND p.deleted_at IS NULL AND p.archived_at IS NULL
+           FOR SHARE OF m,p`,
+          [
+            `${actor.tenantId}:${request.commandId}`,
+            JSON.stringify([
+              "cognitive-registry/v1",
+              "view-owner",
+              actor.tenantId,
+              actor.principalId,
+            ]),
+            `${actor.tenantId}:${actor.principalId}:${request.projectId}:${request.appId}:${request.packageVersion}`,
+            actor.tenantId,
+            request.projectId,
+            actor.principalId,
+          ],
+        );
+        if (!lockRows.length)
+          throw new PlatformStorageError("forbidden", "无权访问这个项目。");
+        requireAppId(request.appId);
+        if (!/^\d+\.\d+\.\d+$/.test(request.packageVersion))
+          throw new PlatformStorageError("invalid", "应用版本无效。");
+        const isBuiltin = builtinViewApps.some(
+          (app) =>
+            app.id === request.appId && app.version === request.packageVersion,
+        );
+        type LaunchSnap = {
+          retiring: boolean;
+          is_cognitive_version: boolean;
+          app_available: boolean;
+          receipt_hash: string | null;
+          receipt_ref: string | null;
+          existing_row: AppViewRow | string | null;
+          has_cognitive_binding: boolean;
+          open_count: number | string;
+        };
+        const snap = (
+          await q.all<LaunchSnap & Row>(
+            `WITH locked AS (
+               SELECT view_id,project_id,app_id,package_version,state_json,revision,status,created_at,updated_at
+               FROM app_view_instances
+               WHERE tenant_id=? AND owner_principal_id=? AND project_id=? AND app_id=? AND package_version=?
+               FOR UPDATE
+             )
+             SELECT
+               EXISTS(SELECT 1 FROM project_retirements WHERE tenant_id=? AND project_id=?) AS retiring,
+               EXISTS(SELECT 1 FROM cognitive_app_versions WHERE tenant_id=? AND app_id=? AND version=?) AS is_cognitive_version,
+               (? = 1 OR EXISTS(
+                 SELECT 1 FROM app_ui_packages p
+                 JOIN app_installations i ON i.tenant_id=p.tenant_id AND i.app_id=p.app_id
+                 JOIN project_members m ON m.tenant_id=p.tenant_id AND m.project_id=? AND m.principal_id=p.installed_by_principal_id
+                 WHERE p.tenant_id=? AND p.app_id=? AND p.package_version=? AND i.state='active'
+               )) AS app_available,
+               (SELECT request_hash FROM command_receipts WHERE tenant_id=? AND command_id=?) AS receipt_hash,
+               (SELECT result_ref FROM command_receipts WHERE tenant_id=? AND command_id=?) AS receipt_ref,
+               (SELECT row_to_json(locked) FROM locked LIMIT 1) AS existing_row,
+               EXISTS(
+                 SELECT 1 FROM cognitive_app_view_bindings b
+                 JOIN locked v ON b.tenant_id=? AND b.view_id=v.view_id
+               ) AS has_cognitive_binding,
+               (SELECT COUNT(*) FROM app_view_instances WHERE tenant_id=? AND owner_principal_id=? AND status='open') AS open_count`,
+            [
+              actor.tenantId,
+              actor.principalId,
+              request.projectId,
+              request.appId,
+              request.packageVersion,
+              actor.tenantId,
+              request.projectId,
+              actor.tenantId,
+              request.appId,
+              request.packageVersion,
+              isBuiltin ? 1 : 0,
+              request.projectId,
+              actor.tenantId,
+              request.appId,
+              request.packageVersion,
+              actor.tenantId,
+              request.commandId,
+              actor.tenantId,
+              request.commandId,
+              actor.tenantId,
+              actor.tenantId,
+              actor.principalId,
+            ],
+          )
+        )[0]!;
+        if (snap.retiring)
+          throw new PlatformStorageError(
+            "conflict",
+            "项目正在归档或删除，暂不能继续写入。",
+          );
+        if (snap.is_cognitive_version)
+          throw new PlatformStorageError(
+            "forbidden",
+            "认知应用必须通过精确绑定的领域窗口入口打开。",
+          );
+        if (!snap.app_available)
+          throw new PlatformStorageError(
+            "not_found",
+            "应用版本未在这个项目安装。",
+          );
+        if (snap.receipt_hash !== null && snap.receipt_hash !== hash)
+          throw new PlatformStorageError(
+            "conflict",
+            "这个操作标识已经用于另一项请求。",
+          );
+        const existing =
+          typeof snap.existing_row === "string"
+            ? (JSON.parse(snap.existing_row) as AppViewRow)
+            : (snap.existing_row ?? undefined);
+        if (existing && snap.has_cognitive_binding)
+          throw new PlatformStorageError(
+            "forbidden",
+            "领域窗口必须通过精确绑定修订的认知应用接口修改。",
+          );
+        if (snap.receipt_ref !== null) {
+          return appView(
+            existing && snap.receipt_ref === existing.view_id
+              ? existing
+              : await this.viewRow(q, actor, snap.receipt_ref),
+          );
+        }
+        if (
+          (!existing || existing.status === "closed") &&
+          safeInteger(snap.open_count, "应用窗口数量") >= 100
+        )
+          throw new PlatformStorageError(
+            "conflict",
+            "打开的应用窗口已达上限，请先关闭部分窗口。",
+          );
+        let committedRow: AppViewRow;
+        const channel = postgresCommitChannel(this.backend.schema);
+        if (existing) {
+          const merged = viewNavigationState(request.appId, {
+            ...(request.appId === "morphz.reader" &&
+            Object.hasOwn(state, "artifactId")
+              ? {}
+              : JSON.parse(existing.state_json)),
+            ...state,
+          });
+          const mergedJson = JSON.stringify(merged);
+          await q.all(
+            `WITH updated AS (
+               UPDATE app_view_instances
+               SET status='open',state_json=?,revision=revision+1,updated_at=?
+               WHERE tenant_id=? AND view_id=?
+               RETURNING view_id
+             ),
+             logged AS (
+               INSERT INTO command_receipts(tenant_id,command_id,request_hash,actor_principal_id,actor_actant_id,runtime_input_id,operation,result_ref,committed_at)
+               SELECT ?,?,?,?,?,?,?,?,?
+               FROM updated
+               RETURNING 1
+             ),
+             notify AS (
+               SELECT pg_notify(?, '') FROM logged
+             )
+             SELECT (SELECT COUNT(*) FROM updated) AS changed, (SELECT COUNT(*) FROM notify) AS notified`,
+            [
+              mergedJson,
+              now,
+              actor.tenantId,
+              existing.view_id,
+              actor.tenantId,
+              request.commandId,
+              hash,
+              actor.principalId,
+              actor.actantId,
+              actor.runtimeInputId,
+              "launch-app-view",
+              existing.view_id,
+              now,
+              channel,
+            ],
+          );
+          committedRow = {
+            view_id: existing.view_id,
+            project_id: existing.project_id,
+            app_id: existing.app_id,
+            package_version: existing.package_version,
+            state_json: mergedJson,
+            revision: safeInteger(existing.revision, "应用窗口修订") + 1,
+            status: "open",
+            created_at: existing.created_at,
+            updated_at: now,
+          };
+        } else {
+          const viewId = request.commandId;
+          const stateJson = JSON.stringify(state);
+          await q.all(
+            `WITH inserted AS (
+               INSERT INTO app_view_instances(tenant_id,view_id,owner_principal_id,project_id,app_id,package_version,state_json,revision,status,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,1,?,?,?)
+               RETURNING view_id
+             ),
+             logged AS (
+               INSERT INTO command_receipts(tenant_id,command_id,request_hash,actor_principal_id,actor_actant_id,runtime_input_id,operation,result_ref,committed_at)
+               SELECT ?,?,?,?,?,?,?,?,?
+               FROM inserted
+               RETURNING 1
+             ),
+             notify AS (
+               SELECT pg_notify(?, '') FROM logged
+             )
+             SELECT (SELECT COUNT(*) FROM inserted) AS changed, (SELECT COUNT(*) FROM notify) AS notified`,
+            [
+              actor.tenantId,
+              viewId,
+              actor.principalId,
+              request.projectId,
+              request.appId,
+              request.packageVersion,
+              stateJson,
+              "open",
+              now,
+              now,
+              actor.tenantId,
+              request.commandId,
+              hash,
+              actor.principalId,
+              actor.actantId,
+              actor.runtimeInputId,
+              "launch-app-view",
+              viewId,
+              now,
+              channel,
+            ],
+          );
+          committedRow = {
+            view_id: viewId,
+            project_id: request.projectId,
+            app_id: request.appId,
+            package_version: request.packageVersion,
+            state_json: stateJson,
+            revision: 1,
+            status: "open",
+            created_at: now,
+            updated_at: now,
+          };
+        }
+        markSqlCommitNotified(q);
+        return appView(committedRow);
+      }
       await this.assertMember(q, actor, request.projectId);
       await this.assertViewApplication(
         q,
@@ -13257,14 +13638,22 @@ export class PlatformStore {
         request.packageVersion,
       );
       const earlier = await this.replay(q, actor, request.commandId, hash);
-      await this.cognitiveRegistry(q, actor).lockOwnViewCapacity();
-      if (this.backend.kind === "postgres")
+      if (this.backend.kind === "postgres") {
         await q.all(
-          "SELECT pg_advisory_xact_lock(hashtextextended(?, 0)) AS locked",
+          "SELECT pg_advisory_xact_lock(hashtextextended(?, 0)), pg_advisory_xact_lock(hashtextextended(?, 0))",
           [
+            JSON.stringify([
+              "cognitive-registry/v1",
+              "view-owner",
+              actor.tenantId,
+              actor.principalId,
+            ]),
             `${actor.tenantId}:${actor.principalId}:${request.projectId}:${request.appId}:${request.packageVersion}`,
           ],
         );
+      } else {
+        await this.cognitiveRegistry(q, actor).lockOwnViewCapacity();
+      }
       const existing = (
         await q.all<AppViewRow & Row>(
           `SELECT view_id,project_id,app_id,package_version,state_json,revision,status,created_at,updated_at FROM app_view_instances WHERE tenant_id=? AND owner_principal_id=? AND project_id=? AND app_id=? AND package_version=?${this.backend.kind === "postgres" ? " FOR UPDATE" : ""}`,
@@ -13278,9 +13667,10 @@ export class PlatformStore {
         )
       )[0];
       if (existing)
-        await this.assertLegacyViewMutation(q, actor, existing.view_id);
+        await this.assertNoCognitiveViewBinding(q, actor, existing.view_id);
       if (earlier) return appView(await this.viewRow(q, actor, earlier));
       let viewId: string;
+      let committedRow: AppViewRow;
       if (existing) {
         viewId = existing.view_id;
         if (existing.status === "closed") {
@@ -13304,10 +13694,22 @@ export class PlatformStore {
             : JSON.parse(existing.state_json)),
           ...state,
         });
+        const mergedJson = JSON.stringify(merged);
         await q.change(
           "UPDATE app_view_instances SET status='open',state_json=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND view_id=?",
-          [JSON.stringify(merged), now, actor.tenantId, viewId],
+          [mergedJson, now, actor.tenantId, viewId],
         );
+        committedRow = {
+          view_id: viewId,
+          project_id: existing.project_id,
+          app_id: existing.app_id,
+          package_version: existing.package_version,
+          state_json: mergedJson,
+          revision: safeInteger(existing.revision, "应用窗口修订") + 1,
+          status: "open",
+          created_at: existing.created_at,
+          updated_at: now,
+        };
       } else {
         viewId = request.commandId;
         const count = (
@@ -13321,6 +13723,7 @@ export class PlatformStore {
             "conflict",
             "打开的应用窗口已达上限，请先关闭部分窗口。",
           );
+        const stateJson = JSON.stringify(state);
         await q.change(
           "INSERT INTO app_view_instances(tenant_id,view_id,owner_principal_id,project_id,app_id,package_version,state_json,revision,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,1,?,?,?)",
           [
@@ -13330,12 +13733,23 @@ export class PlatformStore {
             request.projectId,
             request.appId,
             request.packageVersion,
-            JSON.stringify(state),
+            stateJson,
             "open",
             now,
             now,
           ],
         );
+        committedRow = {
+          view_id: viewId,
+          project_id: request.projectId,
+          app_id: request.appId,
+          package_version: request.packageVersion,
+          state_json: stateJson,
+          revision: 1,
+          status: "open",
+          created_at: now,
+          updated_at: now,
+        };
       }
       await this.receipt(
         q,
@@ -13348,7 +13762,7 @@ export class PlatformStore {
         actor.runtimeInputId,
         false,
       );
-      return appView(await this.viewRow(q, actor, viewId));
+      return appView(committedRow);
     });
   }
 
@@ -13377,13 +13791,156 @@ export class PlatformStore {
     const hash = fingerprint({ actor, ...request, now: undefined });
     const now = request.now ?? new Date().toISOString();
     return this.transaction(async (q) => {
-      const row = await this.viewRow(q, actor, request.viewId);
+      if (this.backend.kind === "postgres") {
+        const row = (
+          await q.all<AppViewRow & Row>(
+            `SELECT v.view_id,v.project_id,v.app_id,v.package_version,v.state_json,v.revision,v.status,v.created_at,v.updated_at,
+               pg_advisory_xact_lock(hashtextextended(?, 0)) AS cmd_locked
+             FROM app_view_instances v
+             WHERE v.tenant_id=? AND v.owner_principal_id=? AND v.view_id=?
+             FOR UPDATE`,
+            [
+              `${actor.tenantId}:${request.commandId}`,
+              actor.tenantId,
+              actor.principalId,
+              request.viewId,
+            ],
+          )
+        )[0];
+        if (!row)
+          throw new PlatformStorageError("not_found", "应用窗口不存在或无权访问。");
+        const snap = (
+          await q.all<
+            {
+              member_allowed: boolean;
+              receipt_hash: string | null;
+              receipt_ref: string | null;
+              has_cognitive_binding: boolean;
+            } & Row
+          >(
+            `SELECT
+               EXISTS(
+                 SELECT 1 FROM project_members m
+                 JOIN projects p ON p.tenant_id=m.tenant_id AND p.project_id=m.project_id
+                 WHERE m.tenant_id=? AND m.project_id=? AND m.principal_id=?
+                   AND p.deleted_at IS NULL AND p.archived_at IS NULL
+               ) AS member_allowed,
+               (SELECT request_hash FROM command_receipts WHERE tenant_id=? AND command_id=?) AS receipt_hash,
+               (SELECT result_ref FROM command_receipts WHERE tenant_id=? AND command_id=?) AS receipt_ref,
+               EXISTS(
+                 SELECT 1 FROM cognitive_app_view_bindings WHERE tenant_id=? AND view_id=?
+               ) AS has_cognitive_binding`,
+            [
+              actor.tenantId,
+              row.project_id,
+              actor.principalId,
+              actor.tenantId,
+              request.commandId,
+              actor.tenantId,
+              request.commandId,
+              actor.tenantId,
+              request.viewId,
+            ],
+          )
+        )[0]!;
+        if (!snap.member_allowed)
+          throw new PlatformStorageError("forbidden", "无权访问这个项目。");
+        const state =
+          request.state === undefined
+            ? undefined
+            : viewNavigationState(row.app_id, request.state);
+        if (snap.receipt_hash !== null && snap.receipt_hash !== hash)
+          throw new PlatformStorageError(
+            "conflict",
+            "这个操作标识已经用于另一项请求。",
+          );
+        if (snap.has_cognitive_binding)
+          throw new PlatformStorageError(
+            "forbidden",
+            "领域窗口必须通过精确绑定修订的认知应用接口修改。",
+          );
+        if (snap.receipt_ref !== null)
+          return appView(
+            snap.receipt_ref === row.view_id
+              ? row
+              : await this.viewRow(q, actor, snap.receipt_ref),
+          );
+        if (
+          row.status !== "open" ||
+          safeInteger(row.revision, "应用窗口修订") !== request.expectedRevision
+        )
+          throw new PlatformStorageError(
+            "conflict",
+            "应用窗口已变化，请刷新后重试。",
+          );
+        const nextStateJson =
+          state === undefined ? row.state_json : JSON.stringify(state);
+        const nextStatus: "open" | "closed" = request.close ? "closed" : "open";
+        const channel = postgresCommitChannel(this.backend.schema);
+        const written = (
+          await q.all<{ changed: number | string; notified: number | string }>(
+            `WITH updated AS (
+               UPDATE app_view_instances
+               SET state_json=?,status=?,revision=revision+1,updated_at=?
+               WHERE tenant_id=? AND owner_principal_id=? AND view_id=? AND revision=? AND status='open'
+               RETURNING view_id
+             ),
+             logged AS (
+               INSERT INTO command_receipts(tenant_id,command_id,request_hash,actor_principal_id,actor_actant_id,runtime_input_id,operation,result_ref,committed_at)
+               SELECT ?,?,?,?,?,?,?,?,?
+               FROM updated
+               RETURNING 1
+             ),
+             notify AS (
+               SELECT pg_notify(?, '') FROM logged
+             )
+             SELECT (SELECT COUNT(*) FROM updated) AS changed, (SELECT COUNT(*) FROM notify) AS notified`,
+            [
+              nextStateJson,
+              nextStatus,
+              now,
+              actor.tenantId,
+              actor.principalId,
+              request.viewId,
+              request.expectedRevision,
+              actor.tenantId,
+              request.commandId,
+              hash,
+              actor.principalId,
+              actor.actantId,
+              actor.runtimeInputId,
+              request.close ? "close-app-view" : "save-app-view",
+              request.viewId,
+              now,
+              channel,
+            ],
+          )
+        )[0]!;
+        if (Number(written.changed) !== 1)
+          throw new PlatformStorageError(
+            "conflict",
+            "应用窗口已变化，请刷新后重试。",
+          );
+        markSqlCommitNotified(q);
+        return appView({
+          view_id: row.view_id,
+          project_id: row.project_id,
+          app_id: row.app_id,
+          package_version: row.package_version,
+          state_json: nextStateJson,
+          revision: request.expectedRevision + 1,
+          status: nextStatus,
+          created_at: row.created_at,
+          updated_at: now,
+        });
+      }
+      const row = await this.viewRow(q, actor, request.viewId, true);
       const state =
         request.state === undefined
           ? undefined
           : viewNavigationState(row.app_id, request.state);
       const earlier = await this.replay(q, actor, request.commandId, hash);
-      await this.assertLegacyViewMutation(q, actor, request.viewId);
+      await this.assertNoCognitiveViewBinding(q, actor, request.viewId);
       if (earlier) return appView(await this.viewRow(q, actor, earlier));
       if (
         row.status !== "open" ||
@@ -13393,11 +13950,14 @@ export class PlatformStore {
           "conflict",
           "应用窗口已变化，请刷新后重试。",
         );
+      const nextStateJson =
+        state === undefined ? row.state_json : JSON.stringify(state);
+      const nextStatus: "open" | "closed" = request.close ? "closed" : "open";
       const changed = await q.change(
         "UPDATE app_view_instances SET state_json=?,status=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND owner_principal_id=? AND view_id=? AND revision=? AND status='open'",
         [
-          state === undefined ? row.state_json : JSON.stringify(state),
-          request.close ? "closed" : "open",
+          nextStateJson,
+          nextStatus,
           now,
           actor.tenantId,
           actor.principalId,
@@ -13421,7 +13981,17 @@ export class PlatformStore {
         actor.runtimeInputId,
         false,
       );
-      return appView(await this.viewRow(q, actor, request.viewId));
+      return appView({
+        view_id: row.view_id,
+        project_id: row.project_id,
+        app_id: row.app_id,
+        package_version: row.package_version,
+        state_json: nextStateJson,
+        revision: request.expectedRevision + 1,
+        status: nextStatus,
+        created_at: row.created_at,
+        updated_at: now,
+      });
     });
   }
 
