@@ -138,6 +138,8 @@
   overflow: auto;
   min-height: 0;
   flex: 1;
+  background-image: var(--studio-ambient-wash);
+  background-repeat: no-repeat;
 }
 .primary-panel:not([data-interaction="history"]) .script-library {
   padding-bottom: calc(16px + max(56px, var(--exchange-overlay-height, 0px)));
@@ -192,11 +194,11 @@
   padding: 16px;
   border: 1px solid var(--studio-border);
   border-radius: var(--radius-card);
-  background: var(--studio-surface);
+  background: var(--studio-card-glass);
   color: var(--ink);
   text-align: left;
   white-space: normal;
-  box-shadow: var(--studio-elevation-card), var(--studio-top-highlight);
+  box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
   transition:
     transform var(--motion-duration-fast) var(--motion-ease-out),
     box-shadow var(--motion-duration-fast) var(--motion-ease-out),
@@ -204,10 +206,10 @@
     background var(--motion-duration-fast) var(--motion-ease-out);
 }
 .script-studio .script-library-card:hover {
-  background: var(--studio-surface-hover);
+  background: var(--studio-card-glass-hover);
   border-color: var(--studio-border-strong);
-  box-shadow: var(--studio-elevation-card-hover), var(--studio-top-highlight);
-  transform: translateY(-1px);
+  box-shadow: var(--studio-elevation-card-hover), var(--studio-glass-specular-edge);
+  transform: translateY(-2px);
 }
 [data-app-motion="reduce"] .script-studio .script-library-card:hover {
   transform: none;

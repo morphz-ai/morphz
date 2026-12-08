@@ -377,8 +377,13 @@ h3 {
   padding: 3px;
   gap: 2px;
   border-radius: 10px;
-  background: var(--studio-surface-subtle);
-  border: 1px solid var(--studio-hairline);
+  background: light-dark(
+    rgba(24, 24, 27, 0.045),
+    rgba(255, 255, 255, 0.05)
+  );
+  border: 1px solid var(--studio-border);
+  box-shadow: inset 0 1px 2px
+    light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.25));
 }
 .filter-tabs button {
   color: var(--muted);
@@ -394,10 +399,10 @@ h3 {
   color: var(--studio-ink);
 }
 .filter-tabs button[aria-pressed="true"] {
-  background: var(--studio-canvas);
+  background: var(--studio-control-glass);
   color: var(--studio-ink);
   font-weight: 550;
-  box-shadow: var(--studio-elevation-small);
+  box-shadow: var(--studio-elevation-small), var(--studio-glass-specular-edge);
 }
 .filter-tabs small {
   font-size: 10px;
@@ -416,7 +421,7 @@ h3 {
   padding: 5px 10px;
   border: 1px solid var(--studio-control-border);
   border-radius: var(--radius-control);
-  background: var(--studio-control-fill);
+  background: var(--studio-control-glass);
   color: var(--muted);
   transition: border-color var(--motion-feedback) ease;
 }
@@ -699,8 +704,9 @@ h3 {
   place-items: center;
   width: 39px;
   height: 39px;
-  border: 1px solid var(--line);
+  border: 1px solid color-mix(in oklab, var(--studio-accent) 24%, var(--studio-border));
   border-radius: 10px;
+  box-shadow: var(--studio-glass-specular-edge);
 }
 .project-folder svg {
   width: 21px;
@@ -1550,10 +1556,12 @@ h3 {
 }
 .execution-job,
 .execution-approval {
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  border: 1px solid var(--studio-border);
+  border-radius: 14px;
   padding: 18px;
   min-width: 0;
+  background: var(--studio-inspector-card-glass);
+  box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
 }
 .execution-job > header {
   display: flex;
@@ -1627,8 +1635,9 @@ h3 {
   font-size: 13px;
   line-height: 1.7;
   padding: 12px;
-  background: var(--bg);
-  border-radius: 8px;
+  background: var(--studio-inspector-card-glass);
+  border: 1px solid var(--studio-border);
+  border-radius: 10px;
 }
 .execution-empty {
   padding: 24px 0;
@@ -1646,8 +1655,10 @@ h3 {
 .task-run-panel {
   margin: 28px 0;
   padding: 24px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  border: 1px solid var(--studio-border);
+  border-radius: 14px;
+  background: var(--studio-card-glass);
+  box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
 }
 .task-run-panel h2 {
   font-size: 15px;
@@ -1694,8 +1705,10 @@ h3 {
   display: flex;
   gap: 8px;
   align-items: center;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-control);
+  background: var(--studio-inspector-card-glass);
+  box-shadow: var(--studio-glass-specular-edge);
   padding: 8px 12px;
 }
 .object-paper:has(.browser-host) {
@@ -2158,9 +2171,9 @@ h3 {
   background: var(--studio-hover);
 }
 .application-tab[data-active="true"] {
-  background: var(--studio-surface-raised);
-  border-color: var(--studio-border);
-  box-shadow: var(--studio-elevation-small);
+  background: var(--studio-control-glass);
+  border-color: var(--studio-border-strong);
+  box-shadow: var(--studio-elevation-small), var(--studio-glass-specular-edge);
 }
 .application-tab[data-closing="true"] {
   opacity: 0.45;
@@ -2222,17 +2235,30 @@ h3 {
   justify-content: flex-start;
   gap: 12px;
   padding: 24px 12px;
-  border: 1px solid transparent;
-  border-radius: 14px;
+  background: var(--studio-card-glass);
+  border: 1px solid var(--studio-border);
+  border-radius: 16px;
+  box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
   text-align: center;
   transition:
-    background-color var(--motion-surface) var(--motion-ease),
+    background var(--motion-surface) var(--motion-ease),
     border-color var(--motion-surface) var(--motion-ease),
+    box-shadow var(--motion-surface) var(--motion-ease),
     transform var(--motion-surface) var(--motion-ease);
 }
 .application-tile:hover {
-  background: var(--studio-surface);
-  border-color: var(--studio-border);
+  background: var(--studio-card-glass-hover);
+  border-color: var(--studio-border-strong);
+  box-shadow: var(--studio-elevation-card-hover), var(--studio-glass-specular-edge);
+  transform: translateY(-2px);
+}
+:root[data-app-motion="reduce"] .application-tile:hover {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .application-tile:hover {
+    transform: none;
+  }
 }
 .application-tile:focus-visible {
   outline: 2px solid var(--accent);
@@ -2308,10 +2334,10 @@ h3 {
   min-height: 24px;
   min-width: 0;
   margin: 0;
-  padding: 2px 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
+  padding: 3px 9px;
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-control);
+  background: var(--studio-card-glass);
   color: color-mix(in srgb, var(--text-secondary) 20%, var(--ink));
   box-shadow: none;
   outline: none;
@@ -2319,6 +2345,9 @@ h3 {
   font-weight: 400;
   line-height: 1.5;
   text-align: left;
+  transition:
+    background var(--motion-feedback) ease,
+    border-color var(--motion-feedback) ease;
 }
 .message-resource-icon {
   display: inline-flex;
@@ -2521,6 +2550,8 @@ h3 {
 .app .project-directory {
   max-width: none;
   padding: 8px 20px 24px;
+  background-image: var(--studio-ambient-wash);
+  background-repeat: no-repeat;
 }
 .primary-panel > main:not(.application-canvas) {
   scrollbar-gutter: auto;
@@ -2648,6 +2679,8 @@ body:has(dialog[open]) .cognitive-application-frame {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  background-image: var(--studio-ambient-wash);
+  background-repeat: no-repeat;
 }
 .library-chrome {
   padding: 8px 20px 0;
@@ -2990,6 +3023,11 @@ body:has(dialog[open]) .cognitive-application-frame {
 }
 .conversation-date time {
   white-space: nowrap;
+  padding: 2px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--studio-border);
+  background: var(--studio-control-glass);
+  box-shadow: var(--studio-glass-specular-edge);
 }
 .conversation .human-message {
   --human-message-frame-width: 0px;
@@ -3000,7 +3038,13 @@ body:has(dialog[open]) .cognitive-application-frame {
   margin-bottom: 28px;
   border: 0;
   padding: 10px 14px;
-  background: var(--human-message-fill);
+  background:
+    linear-gradient(
+      180deg,
+      light-dark(rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.09)) 0%,
+      transparent 100%
+    )
+    var(--human-message-fill);
   border-radius: 16px 16px 6px 16px;
   box-shadow: none;
 }
@@ -4313,6 +4357,8 @@ body:has(dialog[open]) .cognitive-application-frame {
 .application-launcher {
   width: 100%;
   padding: 8px 20px 24px;
+  background-image: var(--studio-ambient-wash);
+  background-repeat: no-repeat;
 }
 .application-tile small {
   line-height: 1.5;
@@ -5402,20 +5448,20 @@ summary:focus-visible {
   padding: 14px 16px;
   text-align: left;
   border-radius: var(--radius-card);
-  background: var(--studio-surface);
+  background: var(--studio-card-glass);
   border: 1px solid var(--studio-border);
-  box-shadow: var(--studio-elevation-card), var(--studio-top-highlight);
+  box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
   transition:
-    background-color var(--motion-surface) var(--motion-ease),
+    background var(--motion-surface) var(--motion-ease),
     border-color var(--motion-surface) var(--motion-ease),
     box-shadow var(--motion-surface) var(--motion-ease),
     transform var(--motion-surface) var(--motion-ease);
 }
 .app .artifact-grid .artifact-card:hover:not(:disabled) {
-  background: var(--studio-surface-raised);
+  background: var(--studio-card-glass-hover);
   border-color: var(--studio-border-strong);
-  box-shadow: var(--studio-elevation-card-hover);
-  transform: translateY(-1px);
+  box-shadow: var(--studio-elevation-card-hover), var(--studio-glass-specular-edge);
+  transform: translateY(-2px);
 }
 .artifact-card-heading {
   display: flex;
@@ -6078,10 +6124,31 @@ summary:focus-visible {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: var(--ui-radius-control);
+  padding: 10px 12px;
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-card);
+  background: var(--studio-card-glass);
+  box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
   text-align: left;
+  transition:
+    background var(--motion-surface) var(--motion-ease),
+    border-color var(--motion-surface) var(--motion-ease),
+    box-shadow var(--motion-surface) var(--motion-ease),
+    transform var(--motion-surface) var(--motion-ease);
+}
+.app .workspace-recent button:hover:not(:disabled) {
+  background: var(--studio-card-glass-hover);
+  border-color: var(--studio-border-strong);
+  box-shadow: var(--studio-elevation-card-hover), var(--studio-glass-specular-edge);
+  transform: translateY(-1px);
+}
+:root[data-app-motion="reduce"] .app .workspace-recent button:hover:not(:disabled) {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .app .workspace-recent button:hover:not(:disabled) {
+    transform: none;
+  }
 }
 .workspace-recent button > svg {
   flex-shrink: 0;
@@ -7057,8 +7124,10 @@ summary:focus-visible {
 }
 .task-board-column {
   border-radius: 14px;
-  background: var(--studio-surface-subtle);
-  border: 1px solid var(--studio-hairline);
+  background: light-dark(rgba(24, 24, 27, 0.03), rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--studio-border);
+  box-shadow: inset 0 1px 0
+    light-dark(rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0.05));
   min-height: 180px;
   padding: 10px 10px 12px;
 }
@@ -7070,18 +7139,20 @@ summary:focus-visible {
 }
 .app .task-list.task-board .task-row {
   margin: 8px 0;
-  background: var(--studio-canvas);
-  box-shadow: var(--studio-elevation-card), var(--studio-top-highlight);
+  background: var(--studio-card-glass);
+  box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
   border: 1px solid var(--studio-border);
   border-radius: 10px;
   padding: 5px 6px 7px;
   transition:
     border-color var(--motion-feedback) ease,
-    box-shadow var(--motion-feedback) ease;
+    box-shadow var(--motion-feedback) ease,
+    background var(--motion-feedback) ease;
 }
 .app .task-list.task-board .task-row:hover {
+  background: var(--studio-card-glass-hover);
   border-color: var(--studio-border-strong);
-  box-shadow: var(--studio-elevation-card-hover);
+  box-shadow: var(--studio-elevation-card-hover), var(--studio-glass-specular-edge);
 }
 .app .task-list.task-board .task-row-open {
   align-items: start;
@@ -8230,7 +8301,7 @@ summary:focus-visible {
 .subject-record:hover,
 .subject-objective-heading:hover,
 .subject-objective-detail > button:hover {
-  background: var(--hover);
+  background: var(--studio-inspector-card-glass-hover);
 }
 .subject-record > span:last-child,
 .subject-objective-heading > span {
@@ -11589,7 +11660,8 @@ button.needs-input::before,
 .cognitive-app-manager
   :is(.cognitive-app-manager-modes, .cognitive-app-manager-add-modes)
   button[aria-pressed="true"] {
-  background: var(--selection);
+  background: var(--studio-control-glass);
+  box-shadow: var(--studio-elevation-small), var(--studio-glass-specular-edge);
   color: var(--ink);
   font-weight: 600;
 }
@@ -11636,7 +11708,8 @@ button.needs-input::before,
   background: var(--hover);
 }
 .cognitive-app-manager-directory button[aria-pressed="true"] {
-  background: var(--selection);
+  background: var(--nav-selected);
+  box-shadow: var(--nav-selected-outline);
 }
 .cognitive-app-manager-directory button > span:nth-child(2) {
   flex: 1;
@@ -11728,8 +11801,11 @@ button.needs-input::before,
 }
 .cognitive-app-manager-section {
   margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--hairline);
+  padding: 12px 14px;
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-card);
+  background: var(--studio-card-glass);
+  box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
 }
 .cognitive-app-manager-section h4 {
   margin-bottom: 8px;
@@ -14601,21 +14677,21 @@ button.needs-input::before,
   border-top: 1px solid var(--hairline);
 }
 .app .project-card {
-  background: var(--studio-surface);
+  background: var(--studio-card-glass);
   border: 1px solid var(--studio-border);
   border-radius: var(--radius-card);
-  box-shadow: var(--studio-elevation-card), var(--studio-top-highlight);
+  box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
   transition:
-    background-color var(--motion-surface) var(--motion-ease),
+    background var(--motion-surface) var(--motion-ease),
     border-color var(--motion-surface) var(--motion-ease),
     box-shadow var(--motion-surface) var(--motion-ease),
     transform var(--motion-surface) var(--motion-ease);
 }
 .app .project-card:hover {
-  background: var(--studio-surface-raised);
+  background: var(--studio-card-glass-hover);
   border-color: var(--studio-border-strong);
-  box-shadow: var(--studio-elevation-card-hover);
-  transform: translateY(-1px);
+  box-shadow: var(--studio-elevation-card-hover), var(--studio-glass-specular-edge);
+  transform: translateY(-2px);
 }
 :root[data-app-motion="reduce"] .app .project-card:hover {
   transform: none;

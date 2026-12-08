@@ -150,8 +150,11 @@
     padding: 10px 14px;
     border: 1px solid
       color-mix(in oklab, var(--studio-accent) 22%, var(--studio-border));
+    border-left: 3px solid
+      color-mix(in oklab, var(--studio-accent) 68%, transparent);
     border-radius: var(--radius-control);
-    background: var(--studio-surface);
+    background: var(--studio-card-glass);
+    box-shadow: var(--studio-glass-specular-edge);
     color: var(--studio-ink-secondary);
   }
 
@@ -213,6 +216,7 @@
     margin-block: 0.9em;
     border: 1px solid var(--studio-border);
     border-radius: var(--radius-control);
+    box-shadow: var(--studio-elevation-small);
   }
 
   .markdown-table-scroll table {
@@ -235,7 +239,7 @@
 
   .markdown-table-scroll th {
     font-weight: 600;
-    background: var(--studio-surface-subtle);
+    background: var(--studio-control-glass);
   }
 
   .markdown-code-block {
@@ -243,9 +247,10 @@
     min-width: 0;
     max-width: 100%;
     margin: 1em 0;
-    border: 1px solid var(--studio-border);
+    border: 1px solid var(--studio-border-strong);
     border-radius: var(--radius-card);
-    background: var(--studio-surface);
+    background: var(--studio-code-surface);
+    box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
   }
 
   .app .markdown-code-block > pre {

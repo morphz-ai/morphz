@@ -93,6 +93,19 @@
     line-height: 1.6;
   }
 
+  :root[data-native-material="sidebar"]:where(
+      :not([data-reduced-transparency="true"]):not([data-native-contrast="more"])
+    )
+    body {
+    background: transparent;
+  }
+
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+    :root[data-native-material="sidebar"] body {
+      background: var(--studio-shell);
+    }
+  }
+
   button,
   input,
   textarea,

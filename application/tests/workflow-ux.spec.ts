@@ -156,7 +156,7 @@ test("half-open history has a translucent boundary without dimming text or resiz
     await expect(surface).toHaveCSS("backdrop-filter", "none");
     await expect(history).toHaveCSS(
       "backdrop-filter",
-      "blur(20px) saturate(1.08)",
+      "blur(24px) saturate(1.65)",
     );
     expect(
       await history.evaluate((el) => getComputedStyle(el).boxShadow),

@@ -14,9 +14,9 @@ export function Card({
         unstyled
           ? className
           : cn(
-              "rounded-card border border-border bg-card text-card-foreground shadow-small",
+              "rounded-card border border-border [background:var(--studio-card-glass)] text-card-foreground [box-shadow:var(--studio-elevation-card),var(--studio-glass-specular-edge)]",
               interactive &&
-                "transition-[background-color,border-color,box-shadow,transform] duration-150 hover:bg-surface-raised hover:border-border-strong hover:shadow-floating",
+                "transition-[background,border-color,box-shadow,transform] duration-150 hover:[background:var(--studio-card-glass-hover)] hover:border-border-strong hover:[box-shadow:var(--studio-elevation-card-hover),var(--studio-glass-specular-edge)]",
               className,
             )
       }

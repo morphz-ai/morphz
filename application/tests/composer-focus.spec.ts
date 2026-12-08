@@ -345,7 +345,7 @@ test("单底栏；截图归添加菜单，语音常驻，窄窗口和空记录�
     expect(outer.height).toBeLessThanOrEqual(144);
     expect(
       await composer.evaluate((el) => getComputedStyle(el).boxShadow),
-    ).toBe("none");
+    ).not.toBe("none");
     const executions = page.locator(".inspector-toggle");
     await expect(
       composer.getByLabel("执行记录与审批", { exact: true }),

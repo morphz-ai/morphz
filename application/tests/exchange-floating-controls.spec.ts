@@ -628,28 +628,28 @@ test("输入与阅读操作共享中性遮字底面，实底回退不改变位�
             ? "rgb(255, 255, 255)"
             : "rgb(36, 36, 41)"
           : appearance === "light"
-            ? "rgba(255, 255, 255, 0.94)"
-            : "rgba(34, 34, 39, 0.94)";
+            ? "rgba(255, 255, 255, 0.8)"
+            : "rgba(28, 28, 34, 0.8)";
         await expect(controls).toHaveCSS("background-color", fill);
         await expect(controls).toHaveCSS(
           "backdrop-filter",
-          !solid ? "blur(20px)" : "none",
+          !solid ? "blur(28px) saturate(1.8)" : "none",
         );
         if (
           await page.evaluate(() =>
-            CSS.supports("-webkit-backdrop-filter", "blur(20px)"),
+            CSS.supports("-webkit-backdrop-filter", "blur(28px) saturate(1.8)"),
           )
         ) {
           await expect(controls).toHaveCSS(
             "-webkit-backdrop-filter",
-            !solid ? "blur(20px)" : "none",
+            !solid ? "blur(28px) saturate(1.8)" : "none",
           );
         } else {
           // Newer Chromium can omit the WebKit alias. The supported standard
           // property and its actual blur/opaque fallback remain mandatory.
           expect(
             await page.evaluate(() =>
-              CSS.supports("backdrop-filter", "blur(20px)"),
+              CSS.supports("backdrop-filter", "blur(28px) saturate(1.8)"),
             ),
           ).toBe(true);
         }

@@ -161,11 +161,11 @@ test("亮暗模式的大弹窗与轻菜单分别共用中性材质、边界和�
     expect(dialogs[1]).toEqual(dialogs[0]);
     expect(dialogs[2]).toEqual(dialogs[0]);
     expect(dialogs[0]!.radius).toBe("16px");
-    expect(dialogs[0]!.blur).toBe("blur(20px)");
+    expect(dialogs[0]!.blur).toBe("blur(28px) saturate(1.8)");
     expect(dialogs[0]!.fill).toBe(
       colorScheme === "light"
-        ? "rgba(255, 255, 255, 0.96)"
-        : "rgba(34, 34, 39, 0.96)",
+        ? "rgba(255, 255, 255, 0.84)"
+        : "rgba(26, 26, 31, 0.82)",
     );
     await page.getByRole("button", { name: "外观设置", exact: true }).click();
     const appearancePanel = page.getByRole("group", {
@@ -182,11 +182,11 @@ test("亮暗模式的大弹窗与轻菜单分别共用中性材质、边界和�
     expect(actions).toEqual(appearance);
     expect(actions.radius).toBe("12px");
     expect(actions.edge).toBe(dialogs[0]!.edge);
-    expect(actions.blur).toBe("blur(20px)");
+    expect(actions.blur).toBe("blur(28px) saturate(1.8)");
     expect(actions.fill).toBe(
       colorScheme === "light"
-        ? "rgba(255, 255, 255, 0.94)"
-        : "rgba(34, 34, 39, 0.94)",
+        ? "rgba(255, 255, 255, 0.8)"
+        : "rgba(28, 28, 34, 0.8)",
     );
     expect(actions.shadow).not.toBe(dialogs[0]!.shadow);
     await expect(menu.locator("button:not(:disabled)").first()).toBeFocused();
@@ -284,8 +284,8 @@ test("正文选中文字工具沿用轻菜单材质且保持全不透明文字�
   const toolbar = page.getByRole("toolbar", { name: "选中文本操作" });
   await expect(toolbar).toHaveAttribute("data-slot", "popover");
   const style = await material(toolbar);
-  expect(style.fill).toBe("rgba(34, 34, 39, 0.94)");
-  expect(style.blur).toBe("blur(20px)");
+  expect(style.fill).toBe("rgba(28, 28, 34, 0.8)");
+  expect(style.blur).toBe("blur(28px) saturate(1.8)");
   const action = toolbar.getByRole("button").first();
   await expect(action).toHaveCSS("opacity", "1");
   await expect(action).toHaveCSS("color", "rgb(244, 244, 245)");

@@ -3,6 +3,8 @@
   padding: 16px 24px 32px;
   overflow: auto;
   height: 100%;
+  background-image: var(--studio-ambient-wash);
+  background-repeat: no-repeat;
 }
 .primary-panel:not([data-interaction="history"]) .reader-library {
   padding-bottom: calc(32px + max(56px, var(--exchange-overlay-height, 0px)));
@@ -181,10 +183,10 @@
   min-height: 112px;
   gap: 16px;
   padding: 16px;
-  background: var(--studio-surface);
+  background: var(--studio-card-glass);
   border: 1px solid var(--studio-border);
   border-radius: var(--radius-card);
-  box-shadow: var(--studio-elevation-card), var(--studio-top-highlight);
+  box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
   transition:
     transform var(--motion-duration-fast) var(--motion-ease-out),
     box-shadow var(--motion-duration-fast) var(--motion-ease-out),
@@ -193,9 +195,9 @@
 }
 .reader-books li > button:hover {
   border-color: var(--studio-border-strong);
-  background: var(--studio-surface-hover);
-  box-shadow: var(--studio-elevation-card-hover), var(--studio-top-highlight);
-  transform: translateY(-1px);
+  background: var(--studio-card-glass-hover);
+  box-shadow: var(--studio-elevation-card-hover), var(--studio-glass-specular-edge);
+  transform: translateY(-2px);
 }
 [data-app-motion="reduce"] .reader-books li > button:hover {
   transform: none;
@@ -257,8 +259,8 @@
   padding: 40px 28px;
   border-radius: var(--radius-card);
   border: 1px solid var(--studio-border);
-  background: var(--studio-surface);
-  box-shadow: var(--studio-elevation-small);
+  background: var(--studio-card-glass);
+  box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
   text-align: center;
   color: var(--muted);
 }
@@ -288,14 +290,15 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 12px;
+  padding: 8px 14px;
   border: 1px solid var(--studio-border-strong);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-pill);
   background: var(--studio-surface-floating);
+  -webkit-backdrop-filter: var(--studio-popup-blur);
   backdrop-filter: var(--studio-popup-blur);
   color: var(--muted);
   font-size: 12px;
-  box-shadow: var(--studio-elevation-floating), var(--studio-top-highlight);
+  box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
 }
 .reader-status button {
   padding: 4px 8px;

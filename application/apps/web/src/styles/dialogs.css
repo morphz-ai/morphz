@@ -71,15 +71,15 @@
     padding: 4px 9px;
     border: 1px solid var(--studio-control-border);
     border-radius: var(--radius-control);
-    background: var(--studio-control-fill);
+    background: var(--studio-control-glass);
     color: var(--studio-ink);
     font-size: 12px;
     font-weight: 500;
     line-height: 18px;
     white-space: nowrap;
-    box-shadow: var(--studio-elevation-small);
+    box-shadow: var(--studio-elevation-small), var(--studio-glass-specular-edge);
     transition:
-      background-color var(--motion-feedback) ease,
+      background var(--motion-feedback) ease,
       border-color var(--motion-feedback) ease,
       color var(--motion-feedback) ease;
   }
@@ -89,7 +89,7 @@
   .app .create-dialog > form > footer > button:not(.primary):hover:not(:disabled),
   .app .search-dialog > footer > button:hover:not(:disabled),
   .app .editor-actions > button:not(.primary):hover:not(:disabled) {
-    background: var(--studio-hover);
+    background: var(--studio-control-glass-hover);
     border-color: var(--studio-border-strong);
   }
 
@@ -139,7 +139,8 @@
     background: var(--studio-surface-dialog);
     border: 1px solid var(--studio-border-strong);
     border-radius: var(--radius-dialog);
-    box-shadow: var(--studio-elevation-modal), var(--studio-top-highlight);
+    box-shadow: var(--studio-elevation-modal), var(--studio-glass-rim);
+    -webkit-backdrop-filter: var(--studio-popup-blur);
     backdrop-filter: var(--studio-popup-blur);
     color: var(--studio-ink);
     width: min(var(--ui-dialog-width, 460px), calc(100vw - 40px));
@@ -160,6 +161,8 @@
   .app .create-dialog::backdrop,
   .app .search-dialog::backdrop {
     background: var(--studio-popup-backdrop);
+    -webkit-backdrop-filter: var(--studio-backdrop-blur);
+    backdrop-filter: var(--studio-backdrop-blur);
   }
 
   .app .create-dialog:not(.search-dialog) {
@@ -472,7 +475,8 @@
   }
 
   .settings-navigation > button[aria-current="page"] {
-    background: var(--studio-accent-soft);
+    background: var(--nav-selected);
+    box-shadow: var(--nav-selected-outline);
     color: var(--studio-ink);
     font-weight: 560;
   }
@@ -614,7 +618,8 @@
     border-radius: var(--radius-dialog);
     border: 1px solid var(--studio-border-strong);
     background: var(--studio-surface-dialog);
-    box-shadow: var(--studio-elevation-modal), var(--studio-top-highlight);
+    box-shadow: var(--studio-elevation-modal), var(--studio-glass-rim);
+    -webkit-backdrop-filter: var(--studio-popup-blur);
     backdrop-filter: var(--studio-popup-blur);
   }
 

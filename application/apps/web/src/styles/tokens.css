@@ -106,20 +106,28 @@
     rgba(255, 255, 255, 0.16)
   );
 
+  --studio-shell-native: light-dark(
+    rgba(236, 236, 239, 0.76),
+    rgba(18, 18, 20, 0.78)
+  );
   --studio-surface-raised: light-dark(#ffffff, #28282f);
   --studio-surface-glass: light-dark(
-    rgba(252, 252, 254, 0.86),
-    rgba(30, 30, 35, 0.88)
+    rgba(255, 255, 255, 0.78),
+    rgba(24, 24, 29, 0.78)
+  );
+  --studio-glass-composer: light-dark(
+    rgba(255, 255, 255, 0.82),
+    rgba(28, 28, 34, 0.8)
   );
   --studio-surface-menu: light-dark(#ffffff, #242429);
   --studio-popup-solid: light-dark(#ffffff, #242429);
   --studio-surface-dialog: light-dark(
-    rgba(255, 255, 255, 0.96),
-    rgba(34, 34, 39, 0.96)
+    rgba(255, 255, 255, 0.84),
+    rgba(26, 26, 31, 0.82)
   );
   --studio-surface-popover: light-dark(
-    rgba(255, 255, 255, 0.94),
-    rgba(34, 34, 39, 0.94)
+    rgba(255, 255, 255, 0.8),
+    rgba(28, 28, 34, 0.8)
   );
   --studio-control-fill: light-dark(#ffffff, #2b2b31);
   --studio-control-border: light-dark(
@@ -133,8 +141,14 @@
     rgba(24, 24, 27, 0.2),
     rgba(0, 0, 0, 0.52)
   );
-  --studio-popup-blur: blur(20px);
-  --studio-material-blur: blur(20px) saturate(1.08);
+  --studio-popup-blur: blur(28px) saturate(1.8);
+  --studio-material-blur: blur(24px) saturate(1.65);
+  --studio-backdrop-blur: blur(4px);
+  --studio-glass-rim:
+    inset 0 1px 0
+      light-dark(rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.14)),
+    inset 0 -0.5px 0
+      light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.04));
 
   --studio-elevation-small: 0 1px 2px
     light-dark(rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.24));
@@ -146,26 +160,79 @@
     0 8px 24px -6px light-dark(rgba(15, 23, 42, 0.09), rgba(0, 0, 0, 0.45)),
     0 2px 6px -1px light-dark(rgba(15, 23, 42, 0.04), rgba(0, 0, 0, 0.28));
   --studio-elevation-composer:
-    0 6px 24px -6px light-dark(rgba(15, 23, 42, 0.08), rgba(0, 0, 0, 0.44)),
-    0 1px 3px light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.28));
+    0 8px 28px -6px light-dark(rgba(15, 23, 42, 0.1), rgba(0, 0, 0, 0.48)),
+    0 2px 6px light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.3));
   --studio-composer-focus-ring: 0 0 0 3px var(--studio-accent-soft);
   --studio-elevation-canvas:
-    0 2px 16px light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.38)),
+    0 4px 24px -4px light-dark(rgba(15, 23, 42, 0.08), rgba(0, 0, 0, 0.46)),
+    0 1px 4px light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.28)),
     0 0 0 1px
-      light-dark(rgba(24, 24, 27, 0.07), rgba(255, 255, 255, 0.08));
+      light-dark(rgba(15, 23, 42, 0.07), rgba(255, 255, 255, 0.1));
   --studio-elevation-floating:
-    0 12px 32px -4px light-dark(rgba(15, 23, 42, 0.1), rgba(0, 0, 0, 0.48)),
-    0 2px 6px light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.28));
+    0 14px 36px -6px light-dark(rgba(15, 23, 42, 0.13), rgba(0, 0, 0, 0.54)),
+    0 2px 8px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.32));
   --studio-elevation-popover:
-    0 12px 32px -4px light-dark(rgba(15, 23, 42, 0.12), rgba(0, 0, 0, 0.5)),
-    0 2px 6px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.3));
+    0 14px 36px -6px light-dark(rgba(15, 23, 42, 0.15), rgba(0, 0, 0, 0.56)),
+    0 2px 8px light-dark(rgba(15, 23, 42, 0.07), rgba(0, 0, 0, 0.34));
   --studio-elevation-modal:
-    0 28px 72px -12px light-dark(rgba(15, 23, 42, 0.2), rgba(0, 0, 0, 0.68)),
-    0 4px 12px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.36));
-  --studio-top-highlight: inset 0 1px 0 light-dark(
-    rgba(255, 255, 255, 0.72),
-    rgba(255, 255, 255, 0.06)
+    0 32px 80px -14px light-dark(rgba(15, 23, 42, 0.24), rgba(0, 0, 0, 0.72)),
+    0 4px 14px light-dark(rgba(15, 23, 42, 0.08), rgba(0, 0, 0, 0.4));
+  --studio-top-highlight: inset 0 1px 0
+    light-dark(rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.1));
+  --studio-surface-floating: var(--studio-surface-popover);
+  --studio-card-glass:
+    linear-gradient(
+      180deg,
+      light-dark(rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.058)) 0%,
+      light-dark(rgba(245, 247, 250, 0.88), rgba(255, 255, 255, 0.022)) 100%
+    )
+    var(--studio-surface);
+  --studio-card-glass-hover:
+    linear-gradient(
+      180deg,
+      light-dark(rgba(255, 255, 255, 1), rgba(255, 255, 255, 0.095)) 0%,
+      light-dark(rgba(241, 244, 249, 0.95), rgba(255, 255, 255, 0.04)) 100%
+    )
+    var(--studio-surface-raised);
+  --studio-control-glass:
+    linear-gradient(
+      180deg,
+      light-dark(rgba(255, 255, 255, 0.98), rgba(255, 255, 255, 0.08)) 0%,
+      light-dark(rgba(242, 244, 248, 0.92), rgba(255, 255, 255, 0.032)) 100%
+    )
+    var(--studio-control-fill);
+  --studio-control-glass-hover:
+    linear-gradient(
+      180deg,
+      light-dark(rgba(255, 255, 255, 1), rgba(255, 255, 255, 0.125)) 0%,
+      light-dark(rgba(235, 238, 245, 0.96), rgba(255, 255, 255, 0.055)) 100%
+    )
+    var(--studio-hover);
+  --studio-inspector-card-glass: light-dark(
+    rgba(255, 255, 255, 0.64),
+    rgba(255, 255, 255, 0.055)
   );
+  --studio-inspector-card-glass-hover: light-dark(
+    rgba(255, 255, 255, 0.82),
+    rgba(255, 255, 255, 0.09)
+  );
+  --studio-glass-specular-edge:
+    inset 0 1px 0
+      light-dark(rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.13)),
+    inset 0 -1px 0
+      light-dark(rgba(15, 23, 42, 0.045), rgba(0, 0, 0, 0.24));
+  --studio-ambient-wash: radial-gradient(
+    70% 38% at 50% 0%,
+    color-mix(in oklab, var(--studio-accent) 7%, transparent),
+    transparent 72%
+  );
+  --studio-code-surface:
+    linear-gradient(
+      180deg,
+      light-dark(#fafbfc, rgba(255, 255, 255, 0.045)) 0%,
+      light-dark(#f4f6f9, rgba(16, 17, 21, 0.92)) 100%
+    )
+    var(--studio-surface);
 
   --studio-success-ink: light-dark(#187d3d, #70d48c);
   --studio-approval-ink: light-dark(#8a4e16, #f0b86d);
@@ -296,8 +363,14 @@
   --inspector-fill: var(--studio-shell);
   --inspector-edge: var(--sidebar-edge);
   --nav-hover: var(--studio-hover);
-  --nav-selected: color-mix(in oklab, var(--studio-accent) 12%, var(--studio-shell));
-  --nav-selected-outline: none;
+  --nav-selected: light-dark(
+    color-mix(in oklab, var(--studio-accent) 12%, rgba(255, 255, 255, 0.78)),
+    color-mix(in oklab, var(--studio-accent) 13%, rgba(255, 255, 255, 0.08))
+  );
+  --nav-selected-outline:
+    inset 0 1px 0
+      light-dark(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.14)),
+    0 1px 2px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.28));
   --markdown-link-color: color-mix(
     in oklab,
     var(--studio-accent-strong) 86%,
@@ -340,7 +413,12 @@
    Accessibility, Transparency & Native Electron Preferences
    ========================================================================= */
 :root[data-window-active="false"] .app {
-  --nav-selected: color-mix(in oklab, var(--studio-accent) 8%, var(--studio-shell));
+  --nav-selected: light-dark(
+    color-mix(in oklab, var(--studio-accent) 6%, rgba(255, 255, 255, 0.48)),
+    color-mix(in oklab, var(--studio-accent) 9%, rgba(255, 255, 255, 0.06))
+  );
+  --nav-selected-outline: inset 0 1px 0
+    light-dark(rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.07));
 }
 
 @media (forced-colors: active) {
@@ -361,20 +439,40 @@
 
 @media (prefers-reduced-transparency: reduce) {
   .app,
+  .startup,
+  .connection-screen,
   .selection-actions,
   .reader-selection {
     --studio-surface-glass: var(--studio-surface-raised);
+    --studio-glass-composer: var(--studio-surface-raised);
     --studio-surface-menu: var(--studio-surface-raised);
     --studio-material-blur: none;
     --studio-surface-dialog: var(--studio-popup-solid);
     --studio-surface-popover: var(--studio-popup-solid);
     --studio-popup-blur: none;
+    --studio-backdrop-blur: none;
+    --studio-glass-rim: none;
+    --studio-top-highlight: none;
+    --studio-surface-floating: var(--studio-popup-solid);
+    --studio-card-glass: var(--studio-surface);
+    --studio-card-glass-hover: var(--studio-surface-raised);
+    --studio-control-glass: var(--studio-control-fill);
+    --studio-control-glass-hover: var(--studio-hover);
+    --studio-inspector-card-glass: var(--studio-surface);
+    --studio-inspector-card-glass-hover: var(--studio-surface-raised);
+    --studio-glass-specular-edge: none;
+    --studio-ambient-wash: none;
+    --studio-code-surface: var(--studio-surface);
     --sidebar-fill: var(--sidebar-base);
+    --nav-selected: color-mix(in oklab, var(--studio-accent) 12%, var(--studio-shell));
+    --nav-selected-outline: none;
   }
 }
 
 @media (prefers-contrast: more) {
   .app,
+  .startup,
+  .connection-screen,
   .selection-actions,
   .reader-selection {
     --studio-control-border: var(--studio-ink);
@@ -382,11 +480,25 @@
     --studio-hairline: var(--studio-border);
     --studio-border-strong: var(--studio-ink);
     --studio-surface-glass: var(--studio-surface-raised);
+    --studio-glass-composer: var(--studio-surface-raised);
     --studio-surface-menu: var(--studio-surface-raised);
     --studio-material-blur: none;
     --studio-surface-dialog: var(--studio-popup-solid);
     --studio-surface-popover: var(--studio-popup-solid);
     --studio-popup-blur: none;
+    --studio-backdrop-blur: none;
+    --studio-glass-rim: none;
+    --studio-top-highlight: none;
+    --studio-surface-floating: var(--studio-popup-solid);
+    --studio-card-glass: var(--studio-surface);
+    --studio-card-glass-hover: var(--studio-surface-raised);
+    --studio-control-glass: var(--studio-control-fill);
+    --studio-control-glass-hover: var(--studio-hover);
+    --studio-inspector-card-glass: var(--studio-surface);
+    --studio-inspector-card-glass-hover: var(--studio-surface-raised);
+    --studio-glass-specular-edge: none;
+    --studio-ambient-wash: none;
+    --studio-code-surface: var(--studio-surface);
     --studio-popup-line: light-dark(#898989, #989898);
     --studio-popup-hairline: var(--studio-popup-line);
     --studio-popup-control-border: var(--studio-ink);
@@ -398,14 +510,30 @@
 }
 
 :root:is([data-reduced-transparency="true"], [data-native-contrast="more"])
-  :is(.app, .selection-actions, .reader-selection) {
+  :is(.app, .startup, .connection-screen, .selection-actions, .reader-selection) {
   --sidebar-fill: var(--sidebar-base);
   --studio-surface-glass: var(--studio-surface-raised);
+  --studio-glass-composer: var(--studio-surface-raised);
   --studio-surface-menu: var(--studio-surface-raised);
   --studio-material-blur: none;
   --studio-surface-dialog: var(--studio-popup-solid);
   --studio-surface-popover: var(--studio-popup-solid);
   --studio-popup-blur: none;
+  --studio-backdrop-blur: none;
+  --studio-glass-rim: none;
+  --studio-top-highlight: none;
+  --studio-surface-floating: var(--studio-popup-solid);
+  --studio-card-glass: var(--studio-surface);
+  --studio-card-glass-hover: var(--studio-surface-raised);
+  --studio-control-glass: var(--studio-control-fill);
+  --studio-control-glass-hover: var(--studio-hover);
+  --studio-inspector-card-glass: var(--studio-surface);
+  --studio-inspector-card-glass-hover: var(--studio-surface-raised);
+  --studio-glass-specular-edge: none;
+  --studio-ambient-wash: none;
+  --studio-code-surface: var(--studio-surface);
+  --nav-selected: color-mix(in oklab, var(--studio-accent) 12%, var(--studio-shell));
+  --nav-selected-outline: none;
 }
 
 :root[data-native-contrast="more"]
@@ -428,9 +556,16 @@
 .app.application-browser-workspace,
 :root:has(.application-browser-workspace)
   :is(.selection-actions, .reader-selection) {
+  --studio-glass-composer: var(--studio-surface-raised);
   --studio-surface-dialog: var(--studio-popup-solid);
   --studio-surface-popover: var(--studio-popup-solid);
+  --studio-surface-floating: var(--studio-popup-solid);
   --studio-popup-blur: none;
+  --studio-backdrop-blur: none;
+  --studio-material-blur: none;
+  --studio-glass-rim: none;
+  --studio-glass-specular-edge: none;
+  --studio-ambient-wash: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
