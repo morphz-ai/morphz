@@ -107,16 +107,35 @@ async function mountReceiptFixture(
     "exchange-read-receipts",
   );
   let server: Server | undefined, browser: Browser | undefined;
+  let closingBrowser: Promise<void> | undefined;
+  let closingServer: Promise<void> | undefined;
+  const closeBrowser = () =>
+    browser ? (closingBrowser ??= browser.close()) : undefined;
+  const closeServer = () => {
+    const owned = server;
+    if (owned?.listening)
+      closingServer ??= new Promise<void>((resolve, reject) => {
+        owned.close((error) => (error ? reject(error) : resolve()));
+        owned.closeAllConnections();
+      });
+    return closingServer;
+  };
+  const onAbort = () => {
+    observation.report("test-aborted");
+    // Stop both owned resources on the Node deadline, even while Playwright
+    // is still waiting on navigation or a renderer command.
+    void closeBrowser()?.catch(() =>
+      observation.report("browser-close-failed"),
+    );
+    void closeServer()?.catch(() => observation.report("server-close-failed"));
+  };
+  context.signal.addEventListener("abort", onAbort, { once: true });
   context.after(async () => {
+    context.signal.removeEventListener("abort", onAbort);
     try {
-      await browser?.close();
+      await closeBrowser();
     } finally {
-      if (server?.listening) {
-        server.closeAllConnections();
-        await new Promise<void>((resolve, reject) =>
-          server!.close((error) => (error ? reject(error) : resolve())),
-        );
-      }
+      await closeServer();
     }
   });
   observation.stage("cold fixture bundle compilation");
@@ -180,6 +199,7 @@ async function mountReceiptFixture(
   );
   const html =
     '<!doctype html><html><head><link rel="stylesheet" href="/__read-receipts.css"><style>main{display:flex;gap:20px}.test-lane{width:45%;min-width:0}.test-lane .conversation{height:180px;overflow:auto}.conversation-message{padding:12px}</style></head><body><div id="root" class="app"></div><script type="module" src="/__read-receipts.js"></script></body></html>';
+  context.signal.throwIfAborted();
   server = createServer((request, response) => {
     response.setHeader("Cache-Control", "no-store");
     if (request.url === "/__read-receipts") {
@@ -207,16 +227,23 @@ async function mountReceiptFixture(
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   observation.stage("fixture modules prepared");
-  browser = await chromium.launch({
-    headless: !nativeWindows,
-    executablePath: executable || undefined,
-  });
+  context.signal.throwIfAborted();
   const address = server.address();
   assert(address && typeof address !== "string");
+  observation.stage(
+    nativeWindows ? "launch native browser" : "launch headless browser",
+  );
+  browser = await chromium.launch({
+    executablePath: executable || undefined,
+    headless: !nativeWindows,
+    // Reap a failed Chromium startup before the outer test's deadline.
+    timeout: 15_000,
+  });
+  context.signal.throwIfAborted();
+  observation.stage("prepare initial browser page");
   const browserContext = await browser.newContext();
-  context.after(() => browserContext.close());
-  const page = await browserContext.newPage(),
-    errors: string[] = [],
+  const page = await browserContext.newPage();
+  const errors: string[] = [],
     queries: string[] = [],
     scripts: string[] = [],
     styles: string[] = [];
@@ -237,9 +264,22 @@ async function mountReceiptFixture(
     )
       queries.push(request.url());
   });
-  observation.stage("initial module mount");
-  await page.goto(`http://127.0.0.1:${address.port}/__read-receipts`);
-  await page.waitForSelector("#lane-production");
+  if (nativeWindows) {
+    phase = "raise initial native window";
+    observation.stage(phase);
+    // Creating a headful target is not an order to raise its OS window.
+    // Foreground the first window before asking it to navigate.
+    await page.bringToFront();
+  }
+  phase = "navigate to receipt fixture";
+  observation.stage(phase);
+  await page.goto(`http://127.0.0.1:${address.port}/__read-receipts`, {
+    waitUntil: "domcontentloaded",
+    timeout: 12_000,
+  });
+  phase = "mount receipt lanes";
+  observation.stage(phase);
+  await page.waitForSelector("#lane-production", { timeout: 6000 });
   observation.stage("receipt lanes mounted");
   assert.equal(
     scripts.length,
@@ -584,13 +624,17 @@ test(
       setPhase,
       finish,
     } = await mountReceiptFixture(context, { nativeWindows: true });
-    // Disable Playwright's default focus=true only for this explicit native
-    // capability test. No guard replacement or fake focus event is used.
+    // No focus emulation or fake focus events may satisfy this contract.
     const cdp = await browserContext.newCDPSession(page);
     await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
     setPhase("native initial foreground activation");
     await page.bringToFront();
-    await page.waitForFunction(() => document.hasFocus());
+    const focusOptions = { polling: 100, timeout: 5000 };
+    await page.waitForFunction(
+      () => document.hasFocus(),
+      undefined,
+      focusOptions,
+    );
     await page.locator("#focus-production").click();
     assert.equal(await page.evaluate(() => document.hasFocus()), true);
     let current = await settled();
@@ -613,14 +657,27 @@ test(
     const other = await opened;
     await other.setContent('<button type="button">Other page focus</button>');
     const otherCDP = await browserContext.newCDPSession(other);
-    await otherCDP.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+    await otherCDP.send("Emulation.setFocusEmulationEnabled", {
+      enabled: false,
+    });
     const primaryWindow = await cdp.send("Browser.getWindowForTarget");
     const secondaryWindow = await otherCDP.send("Browser.getWindowForTarget");
     assert.notEqual(primaryWindow.windowId, secondaryWindow.windowId);
     setPhase("native background deactivation readiness");
     await other.bringToFront();
     await other.locator("button").click();
-    await page.waitForFunction(() => !document.hasFocus());
+    await other.waitForFunction(
+      () => document.hasFocus(),
+      undefined,
+      focusOptions,
+    );
+    // An unfocused renderer need not produce animation frames promptly.
+    // Test the real focus state without depending on a background RAF.
+    await page.waitForFunction(
+      () => !document.hasFocus(),
+      undefined,
+      focusOptions,
+    );
     assert.equal(await page.evaluate(() => document.hasFocus()), false);
     assert.equal(
       await page.evaluate(() => document.visibilityState),
@@ -637,7 +694,11 @@ test(
     setPhase("native foreground reactivation readiness");
     await page.bringToFront();
     // Command completion or two RAFs do not establish native activation.
-    await page.waitForFunction(() => document.hasFocus());
+    await page.waitForFunction(
+      () => document.hasFocus(),
+      undefined,
+      focusOptions,
+    );
     await page.locator("#focus-fixed").click();
     assert.equal(await page.evaluate(() => document.hasFocus()), true);
     assert.equal(
