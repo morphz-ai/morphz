@@ -22,7 +22,9 @@ test(
     const profile = await mkdtemp(
       resolve(tmpdir(), "morphz-creation-native-profile-"),
     );
-    const evidenceRoot = resolve("test-results");
+    const evidenceRoot = resolve(
+      process.env.MORPHZ_CREATION_NATIVE_EVIDENCE_ROOT ?? "test-results",
+    );
     await mkdir(evidenceRoot, { recursive: true });
     const evidenceDir = await mkdtemp(
       resolve(evidenceRoot, "morphz-creation-native-evidence-"),

@@ -181,6 +181,7 @@ jobs:
       - name: Keep original assertions and real native display authorization
         env:
           MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres
+          MORPHZ_CREATION_NATIVE_EVIDENCE_ROOT: ${{ runner.temp }}/composer-creation-native
         run: |
           xvfb-run -a npm test -- \
             tests/native-test-environment.test.ts \
@@ -225,7 +226,9 @@ jobs:
         if: always()
         with:
           name: isolated-linux-native-failures
-          path: application/test-results/
+          path: |
+            application/test-results/
+            ${{ runner.temp }}/composer-creation-native/
           if-no-files-found: ignore
 
   macos-mounted-resource-passes:
