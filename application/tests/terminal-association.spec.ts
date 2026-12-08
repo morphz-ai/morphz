@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
 import { HttpApplicationClient } from "../packages/core/src/http-application-client.js";
 import { emptyScriptDraft } from "../packages/core/src/script-studio.js";
+import { openApplicationLauncher } from "./application-helpers.js";
 
 test("启动回执刷新晚到不能收起用户已重新打开的输入", async ({
   page,
@@ -13,7 +14,8 @@ test("启动回执刷新晚到不能收起用户已重新打开的输入", async
   );
   const { deskId } = await client.ensurePersonalSpaces();
   const productionId = randomUUID(),
-    itemId = randomUUID();
+    itemId = randomUUID(),
+    navigationId = randomUUID();
   await client.createScript({
     commandId: randomUUID(),
     productionId,
@@ -42,7 +44,15 @@ test("启动回执刷新晚到不能收起用户已重新打开的输入", async
     projectId: deskId,
     appId: "morphz.script-studio",
     packageVersion: "1.0.0",
-    state: { view: "editor", productionId, itemId },
+    // A shared fixture may reuse a view ID and merge a previous app's saved
+    // navigation. Seed the exact versioned location that the editor consumes.
+    state: {
+      view: "editor",
+      productionId,
+      itemId,
+      scriptTarget: { productionId, itemId },
+      navigationId,
+    },
   });
   let releaseBootstrap!: () => void;
   const bootstrapGate = new Promise<void>((resolve) => {
@@ -122,16 +132,7 @@ test("启动回执刷新晚到不能收起用户已重新打开的输入", async
   });
   try {
     await page.goto("/");
-    await page
-      .getByRole("navigation", { name: "主导航" })
-      .getByRole("button", { name: "工作台", exact: true })
-      .click();
-    const returnToWorkspace = page.getByRole("button", {
-      name: "返回工作空间",
-      exact: true,
-    });
-    if (await returnToWorkspace.isVisible()) await returnToWorkspace.click();
-    await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+    await openApplicationLauncher(page);
     await page
       .getByRole("button", { name: "剧本工作室 1.0.0", exact: true })
       .click();
