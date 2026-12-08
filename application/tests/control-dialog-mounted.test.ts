@@ -154,6 +154,7 @@ test(
       browser = await chromium.launch({
         headless: true,
         executablePath: executable || undefined,
+        timeout: 15_000,
       });
       const page = await browser.newPage({ locale: "zh-CN" });
       const errors: string[] = [];
@@ -161,6 +162,7 @@ test(
         failedRequests: string[] = [],
         scripts: string[] = [],
         styles: string[] = [];
+      let phase = "dashboard mount";
       page.on("pageerror", (e) => errors.push(e.message));
       page.on("console", (message) => {
         if (message.type() === "error")
@@ -179,24 +181,39 @@ test(
         t.diagnostic(
           JSON.stringify({
             controlFixtureFailure: {
+              phase,
               errors,
               consoleErrors: consoleErrors.slice(-10),
               failedRequests: failedRequests.slice(-20),
               page: await page
-                .evaluate(() => ({
-                  path: location.pathname,
-                  readyState: document.readyState,
-                  fixturePresent: !!Reflect.get(window, "controlFixture"),
-                  dialogs: document.querySelectorAll('[role="dialog"]').length,
-                  body: document.body.textContent?.slice(0, 500),
-                  resources: performance
-                    .getEntriesByType("resource")
-                    .slice(-20)
-                    .map((entry) => ({
-                      path: new URL(entry.name).pathname,
-                      duration: entry.duration,
-                    })),
-                }))
+                .evaluate(() => {
+                  const description = document.querySelector(".app-dialog > p");
+                  const active = document.activeElement;
+                  return {
+                    path: location.pathname,
+                    readyState: document.readyState,
+                    fixturePresent: !!Reflect.get(window, "controlFixture"),
+                    dialogs:
+                      document.querySelectorAll('[role="dialog"]').length,
+                    focus: {
+                      document: document.hasFocus(),
+                      description: !!description && active === description,
+                      tag: active?.tagName,
+                    },
+                    scroll: description && {
+                      top: description.scrollTop,
+                      height: description.scrollHeight,
+                      viewport: description.clientHeight,
+                    },
+                    resources: performance
+                      .getEntriesByType("resource")
+                      .slice(-20)
+                      .map((entry) => ({
+                        path: new URL(entry.name).pathname,
+                        duration: entry.duration,
+                      })),
+                  };
+                })
                 .catch((error) => ({ unavailable: String(error) })),
             },
           }),
@@ -207,10 +224,17 @@ test(
         { width: 375, height: 600 },
         { width: 600, height: 350 },
       ]) {
+        phase = `dashboard ${viewport.width}x${viewport.height} initial focus`;
         await page.setViewportSize(viewport);
         await page.goto(base + "/__control/dashboard");
         const dialog = page.getByRole("dialog");
+        const cancel = dialog
+          .getByRole("button", { name: "取消", exact: true })
+          .last();
         await expect(dialog).toBeVisible();
+        // The danger dialog focuses Cancel in a passive React effect. A
+        // visible dialog alone does not prove that initial focus has run.
+        await expect(cancel).toBeFocused();
         await page.evaluate(async () => {
           await Promise.all(
             document
@@ -223,6 +247,7 @@ test(
           );
         });
         for (const mode of ["light", "dark"]) {
+          phase = `dashboard ${viewport.width}x${viewport.height} ${mode}`;
           await page.evaluate((mode) => {
             document.documentElement.dataset.colorMode = mode;
             document.querySelector<HTMLElement>(
@@ -233,21 +258,44 @@ test(
           await expect(
             dialog.getByRole("button", { name: "删除目标", exact: true }),
           ).toBeInViewport({ ratio: 1 });
-          const description = dialog.locator("p");
+          const description = dialog.locator(":scope > p");
           await description.focus();
-          await description.press("End");
+          await expect(description).toBeFocused();
+          const before = await description.evaluate((el) => {
+            el.scrollTo({ top: 0, behavior: "instant" });
+            return {
+              top: el.scrollTop,
+              maxScroll: el.scrollHeight - el.clientHeight,
+              footerTop: el
+                .parentElement!.querySelector("footer")!
+                .getBoundingClientRect().top,
+            };
+          });
+          assert.equal(before.top, 0);
+          assert.ok(before.maxScroll > 0, `${phase}: long text must overflow`);
+          await page.keyboard.press("End");
           await expect
-            .poll(() => description.evaluate((el) => el.scrollTop))
-            .toBeGreaterThan(0);
-          await description.press("Enter");
+            .poll(
+              () =>
+                description.evaluate(
+                  (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+                ),
+              { message: `${phase}: End must scroll the focused description` },
+            )
+            .toBeLessThan(2);
+          await expect(description).toBeFocused();
+          await page.keyboard.press("Enter");
           await expect(dialog).toBeVisible();
+          assert.equal(
+            await page.evaluate(
+              () => Reflect.get(window, "controlFixture").resolved,
+            ),
+            undefined,
+          );
           const geometry = await dialog.evaluate((el) => {
             const rect = el.getBoundingClientRect(),
               body = el.querySelector("p")!,
               footer = el.querySelector("footer")!;
-            const first = footer.getBoundingClientRect();
-            body.scrollTop = body.scrollHeight;
-            const last = footer.getBoundingClientRect();
             return {
               left: rect.left,
               right: rect.right,
@@ -256,7 +304,7 @@ test(
               bottom: rect.bottom,
               height: innerHeight,
               scrolls: body.scrollHeight > body.clientHeight,
-              footerShift: Math.abs(first.top - last.top),
+              footerTop: footer.getBoundingClientRect().top,
               buttons: [...el.querySelectorAll("footer button")].map((b) => {
                 const r = b.getBoundingClientRect();
                 return {
@@ -276,7 +324,7 @@ test(
             JSON.stringify({ viewport, mode, geometry }),
           );
           assert.equal(geometry.scrolls, true);
-          assert.ok(geometry.footerShift < 0.5);
+          assert.ok(Math.abs(before.footerTop - geometry.footerTop) < 0.5);
           assert.ok(geometry.buttons.every((b) => b.hit));
           assert.equal(await buttons.count(), 3);
           if (captures)
@@ -287,10 +335,7 @@ test(
               ),
             });
         }
-        await dialog
-          .getByRole("button", { name: "取消", exact: true })
-          .last()
-          .press("Enter");
+        await cancel.press("Enter");
         assert.equal(
           await page.evaluate(
             () => Reflect.get(window, "controlFixture").resolved,
@@ -300,6 +345,7 @@ test(
       }
       await page.setViewportSize({ width: 1280, height: 900 });
       for (const failed of [false, true]) {
+        phase = `desktop delete ${failed ? "failure" : "success"}`;
         await page.goto(
           base + "/__control/desktop" + (failed ? "?fail=1" : ""),
         );
@@ -351,6 +397,7 @@ test(
       }
       for (const lane of ["goal", "thread"]) {
         for (const failed of [false, true]) {
+          phase = `desktop ${lane} ${failed ? "failure" : "success"}`;
           await page.goto(
             base +
               "/__control/desktop?lane=" +
