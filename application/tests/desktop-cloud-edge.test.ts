@@ -53,8 +53,8 @@ function setupSignedInSession(root: string) {
     JSON.stringify({
       schemaVersion: 1,
       mode: "cloud",
-      cloudApiOrigin: "https://cloud.morphz.ai",
-      workspaceOrigin: "https://my.morphz.ai",
+      cloudApiOrigin: "https://morphz.cloud",
+      workspaceOrigin: "https://morphz.ai",
       tokenStorage: "plain",
       encryptedToken: "tok-edge-1",
       account: {
@@ -92,7 +92,7 @@ test("CloudEdgeManager 复用已有有效凭据（零重复配对）并托管启
       existingCred,
       JSON.stringify({
         node_id: "node-existing-1",
-        server_url: "https://cloud.morphz.ai/edge",
+        server_url: "https://morphz.cloud/edge",
         device_private_key_pkcs8: "dummy-pkcs8",
       }),
       { mode: 0o600 },
@@ -105,14 +105,14 @@ test("CloudEdgeManager 复用已有有效凭据（零重复配对）并托管启
       homeDir,
       binaryCandidates: [edgeBin],
       fetch: async (url: string) => {
-        if (url === "https://my.morphz.ai/api/cloud/edge/nodes") {
+        if (url === "https://morphz.ai/api/cloud/edge/nodes") {
           return Response.json({
             agentId: "u-42",
-            serverUrl: "https://cloud.morphz.ai/edge",
+            serverUrl: "https://morphz.cloud/edge",
             nodes: [{ id: "node-existing-1", status: "offline", revoked_at: null }],
           });
         }
-        if (url === "https://my.morphz.ai/api/cloud/edge-pairing") {
+        if (url === "https://morphz.ai/api/cloud/edge-pairing") {
           pairingCalls++;
           return Response.json({ code: "should-not-happen" });
         }
@@ -124,7 +124,7 @@ test("CloudEdgeManager 复用已有有效凭据（零重复配对）并托管启
             stdout: JSON.stringify({
               paired: true,
               node_id: "node-existing-1",
-              server_url: "https://cloud.morphz.ai/edge",
+              server_url: "https://morphz.cloud/edge",
               running: false,
               holder: null,
             }),
@@ -180,7 +180,7 @@ test("CloudEdgeManager 检测到外部 CLI 锁时只读接入，退出不误杀 
       credPath,
       JSON.stringify({
         node_id: "node-shared-1",
-        server_url: "https://cloud.morphz.ai/edge",
+        server_url: "https://morphz.cloud/edge",
         device_private_key_pkcs8: "dummy-pkcs8",
       }),
       { mode: 0o600 },
@@ -203,14 +203,14 @@ test("CloudEdgeManager 检测到外部 CLI 锁时只读接入，退出不误杀 
         }
       },
       fetch: async (url: string) => {
-        if (url === "https://my.morphz.ai/api/cloud/edge/nodes") {
+        if (url === "https://morphz.ai/api/cloud/edge/nodes") {
           return Response.json({
             agentId: "u-42",
-            serverUrl: "https://cloud.morphz.ai/edge",
+            serverUrl: "https://morphz.cloud/edge",
             nodes: [{ id: "node-shared-1", status: "online", revoked_at: null }],
           });
         }
-        if (url === "https://my.morphz.ai/api/cloud/edge-pairing") {
+        if (url === "https://morphz.ai/api/cloud/edge-pairing") {
           pairingCalls++;
           return Response.json({});
         }
@@ -224,7 +224,7 @@ test("CloudEdgeManager 检测到外部 CLI 锁时只读接入，退出不误杀 
               ? {
                   paired: true,
                   node_id: "node-shared-1",
-                  server_url: "https://cloud.morphz.ai/edge",
+                  server_url: "https://morphz.cloud/edge",
                   running: true,
                   holder: {
                     schema_version: 1,
@@ -232,7 +232,7 @@ test("CloudEdgeManager 检测到外部 CLI 锁时只读接入，退出不误杀 
                     owner: "cli",
                     node_id: "node-shared-1",
                     target_id: "target-node-shared-1-workspace",
-                    server_url: "https://cloud.morphz.ai/edge",
+                    server_url: "https://morphz.cloud/edge",
                     workspace_root: "/Users/test/cli-work",
                     credential_path: credPath,
                     started_at: "2026-12-08T00:00:00Z",
@@ -241,7 +241,7 @@ test("CloudEdgeManager 检测到外部 CLI 锁时只读接入，退出不误杀 
               : {
                   paired: true,
                   node_id: "node-shared-1",
-                  server_url: "https://cloud.morphz.ai/edge",
+                  server_url: "https://morphz.cloud/edge",
                   running: false,
                   holder: null,
                 },
@@ -313,18 +313,18 @@ test("CloudEdgeManager 默认凭据被其他服务器占用时使用账号作用
       homeDir,
       binaryCandidates: [edgeBin],
       fetch: async (url: string) => {
-        if (url === "https://my.morphz.ai/api/cloud/edge/nodes") {
+        if (url === "https://morphz.ai/api/cloud/edge/nodes") {
           return Response.json({
             agentId: "u-42",
-            serverUrl: "https://cloud.morphz.ai/edge",
+            serverUrl: "https://morphz.cloud/edge",
             nodes: [],
           });
         }
-        if (url === "https://my.morphz.ai/api/cloud/edge-pairing") {
+        if (url === "https://morphz.ai/api/cloud/edge-pairing") {
           pairingCalls++;
           return Response.json({
             code: "pair_once_xyz",
-            serverUrl: "https://cloud.morphz.ai/edge",
+            serverUrl: "https://morphz.cloud/edge",
             agentId: "u-42",
           });
         }
@@ -338,7 +338,7 @@ test("CloudEdgeManager 默认凭据被其他服务器占用时使用账号作用
             pairedDestPath,
             JSON.stringify({
               node_id: "node-new-desktop",
-              server_url: "https://cloud.morphz.ai/edge",
+              server_url: "https://morphz.cloud/edge",
               device_private_key_pkcs8: "new-desktop-key",
             }),
             { mode: 0o600 },
@@ -350,7 +350,7 @@ test("CloudEdgeManager 默认凭据被其他服务器占用时使用账号作用
             stdout: JSON.stringify({
               paired: true,
               node_id: "node-new-desktop",
-              server_url: "https://cloud.morphz.ai/edge",
+              server_url: "https://morphz.cloud/edge",
               running: false,
               holder: null,
             }),
@@ -403,7 +403,7 @@ test("CloudEdgeManager 跳过不支持 lock-status 的旧版二进制并选用�
       credPath,
       JSON.stringify({
         node_id: "node-fresh-1",
-        server_url: "https://cloud.morphz.ai/edge",
+        server_url: "https://morphz.cloud/edge",
         device_private_key_pkcs8: "fresh-key",
       }),
       { mode: 0o600 },
@@ -415,10 +415,10 @@ test("CloudEdgeManager 跳过不支持 lock-status 的旧版二进制并选用�
       homeDir,
       binaryCandidates: [staleBin, freshBin],
       fetch: async (url: string) => {
-        if (url === "https://my.morphz.ai/api/cloud/edge/nodes") {
+        if (url === "https://morphz.ai/api/cloud/edge/nodes") {
           return Response.json({
             agentId: "u-42",
-            serverUrl: "https://cloud.morphz.ai/edge",
+            serverUrl: "https://morphz.cloud/edge",
             nodes: [{ id: "node-fresh-1", status: "offline", revoked_at: null }],
           });
         }
@@ -439,7 +439,7 @@ test("CloudEdgeManager 跳过不支持 lock-status 的旧版二进制并选用�
             stdout: JSON.stringify({
               paired: true,
               node_id: "node-fresh-1",
-              server_url: "https://cloud.morphz.ai/edge",
+              server_url: "https://morphz.cloud/edge",
               running: false,
               holder: null,
             }),

@@ -42,6 +42,15 @@ function errorMessage(cause: unknown, fallback: string) {
   return fallback;
 }
 
+function workspaceDisplayHost(origin?: string) {
+  if (!origin) return "morphz.ai";
+  try {
+    return new URL(origin).host || "morphz.ai";
+  } catch {
+    return "morphz.ai";
+  }
+}
+
 export function CloudWorkspaceSettings({
   onBusy,
 }: {
@@ -118,6 +127,7 @@ export function CloudWorkspaceSettings({
 
   const displayError = actionError || state?.error || "";
   const isCloudMode = state?.mode === "cloud";
+  const workspaceHost = workspaceDisplayHost(state?.workspaceOrigin);
   const account = state?.account;
   const edge = state?.edge;
 
@@ -130,7 +140,7 @@ export function CloudWorkspaceSettings({
             {isCloudMode ? (
               <>
                 <Cloud size={12} className="mr-1" aria-hidden="true" />
-                云端 · my.morphz.ai
+                云端 · {workspaceHost}
               </>
             ) : (
               <>
@@ -209,7 +219,7 @@ export function CloudWorkspaceSettings({
             <div className="settings-row">
               <span>
                 个人云端账号
-                <small>登录后可随时在「本机」与「my.morphz.ai」之间切换。</small>
+                <small>登录后可随时在「本机」与「{workspaceHost}」之间切换。</small>
               </span>
               <Button
                 variant="default"
