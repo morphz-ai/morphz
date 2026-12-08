@@ -128,6 +128,11 @@ export class RuntimeModelSettings {
       globalThis.fetch(...args),
     private readonly allowCloudOwnerModelSettings: boolean | (() => boolean) = false,
   ) {}
+  private cloudOwnerEnabled(): boolean {
+    return typeof this.allowCloudOwnerModelSettings === "function"
+      ? this.allowCloudOwnerModelSettings()
+      : this.allowCloudOwnerModelSettings;
+  }
   private async request(
     path: string,
     signal: AbortSignal,
@@ -138,11 +143,7 @@ export class RuntimeModelSettings {
     assertActive();
     signal.throwIfAborted();
     const config = this.configuration();
-    const allowOwner =
-      typeof this.allowCloudOwnerModelSettings === "function"
-        ? this.allowCloudOwnerModelSettings()
-        : this.allowCloudOwnerModelSettings;
-    if (config.identityMode && !(allowOwner && config.operatorToken))
+    if (config.identityMode && !(this.cloudOwnerEnabled() && config.operatorToken))
       throw new DomainError("forbidden", "此工作空间的模型由管理员管理。");
     const authToken = config.identityMode ? config.operatorToken! : config.token;
     let response: Response;
@@ -456,22 +457,21 @@ export class RuntimeModelSettings {
           route = `${provider}-model`;
         const credential = `${provider}-key`,
           name = `MORPHZ_API_${action.requestId.replaceAll("-", "_").toUpperCase()}`;
-        const secretsInfo = await call(
-          "/api/admin/secrets?collection=backends&limit=1",
-        ).catch(() => null);
-        const secretBackend =
-          secretsInfo &&
-          typeof secretsInfo === "object" &&
-          "default_value_backend" in secretsInfo &&
-          typeof (secretsInfo as { default_value_backend?: unknown })
-            .default_value_backend === "string" &&
-          (
-            secretsInfo as { default_value_backend: string }
-          ).default_value_backend.trim()
-            ? (
-                secretsInfo as { default_value_backend: string }
-              ).default_value_backend.trim()
-            : "morphz_env_file";
+        // Desktop's existing configuration explicitly uses its private Host
+        // env store. A hosted cell instead owns its credential storage; never
+        // guess a fallback backend there after an unsuccessful metadata read.
+        let secretBackend = "morphz_env_file";
+        if (this.cloudOwnerEnabled()) {
+          const configuration = this.configuration();
+          const backend = z.object({
+            default_value_backend: z.string().trim().min(1),
+          }).safeParse(await call("/api/admin/secrets?collection=backends&limit=1"));
+          if (configuration !== this.configuration() || !this.cloudOwnerEnabled())
+            throw new DomainError("conflict", "连接已更新，请重新打开模型设置。");
+          if (!backend.success)
+            throw new DomainError("invalid", "未能确认运行服务的凭据存储，请刷新设置后重试。");
+          secretBackend = backend.data.default_value_backend;
+        }
         await call("/api/admin/providers/setup", "PUT", {
           provider_id: provider,
           provider: {
@@ -629,12 +629,8 @@ export class RuntimeModelSettings {
             "invalid",
             "此账号登录方式当前不可用，请刷新。",
           );
-        const allowOwner =
-          typeof this.allowCloudOwnerModelSettings === "function"
-            ? this.allowCloudOwnerModelSettings()
-            : this.allowCloudOwnerModelSettings;
         const oauthService =
-          allowOwner && action.service === "codex"
+          this.cloudOwnerEnabled() && action.service === "codex"
             ? "codex-device"
             : action.service;
         const challenge = z

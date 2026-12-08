@@ -767,6 +767,7 @@ test("expired OAuth cancellation is idempotent and does not trap the dialog", as
 test("connect-api uses Runtime default_value_backend and cloud owner Codex uses codex-device", async () => {
   const requests: { url: string; method: string; body: any }[] = [];
   let deviceDisabled = false;
+  let backendUnavailable = false;
   const secret = "cloud-fixture-secret";
   const server = createServer(async (req, res) => {
     let body = "";
@@ -775,6 +776,7 @@ test("connect-api uses Runtime default_value_backend and cloud owner Codex uses 
     requests.push({ url: req.url ?? "", method: req.method ?? "", body: parsed });
     res.setHeader("Content-Type", "application/json");
     if (req.url === "/api/admin/secrets?collection=backends&limit=1") {
+      if (backendUnavailable) return res.end(JSON.stringify({ collection: "backends" }));
       return res.end(
         JSON.stringify({
           collection: "backends",
@@ -832,16 +834,17 @@ test("connect-api uses Runtime default_value_backend and cloud owner Codex uses 
       undefined,
       true,
     );
+    const request = {
+      action: "connect-api",
+      requestId: "11111111-1111-4111-8111-111111111111",
+      label: "DeepSeek",
+      protocol: "openai-chat",
+      baseUrl: "https://api.deepseek.com/v1",
+      apiKey: "sk-test-value",
+      model: "deepseek-chat",
+    } as const;
     const saved = await settings.apply(
-      {
-        action: "connect-api",
-        requestId: "11111111-1111-4111-8111-111111111111",
-        label: "DeepSeek",
-        protocol: "openai-chat",
-        baseUrl: "https://api.deepseek.com/v1",
-        apiKey: "sk-test-value",
-        model: "deepseek-chat",
-      },
+      request,
       AbortSignal.timeout(5000),
       () => {},
     );
@@ -850,6 +853,23 @@ test("connect-api uses Runtime default_value_backend and cloud owner Codex uses 
     assert.ok(setupReq);
     assert.equal(setupReq.body.account.secret_backend, "cloud_agent_cell");
     assert.equal(setupReq.body.managed_secret.value_backend, "cloud_agent_cell");
+
+    requests.length = 0;
+    backendUnavailable = true;
+    await assert.rejects(
+      settings.apply(request, AbortSignal.timeout(5000), () => {}),
+      /未能确认运行服务的凭据存储/,
+    );
+    assert.deepEqual(requests.map((r) => r.method), ["GET"]);
+
+    requests.length = 0;
+    const local = new RuntimeModelSettings(() => config);
+    assert.equal((await local.apply(request, AbortSignal.timeout(5000), () => {})).kind, "saved");
+    assert.deepEqual(requests.map((r) => r.method), ["PUT"]);
+    const localSetup = requests[0];
+    assert.ok(localSetup);
+    assert.equal(localSetup.body.account.secret_backend, "morphz_env_file");
+    assert.equal(localSetup.body.managed_secret.value_backend, "morphz_env_file");
 
     const login = await settings.apply(
       { action: "oauth-start", service: "codex" },
