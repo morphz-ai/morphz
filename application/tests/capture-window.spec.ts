@@ -36,12 +36,12 @@ async function focusMain(app: ElectronApplication) {
   await expect
     .poll(
       () =>
-        app.evaluate(
-          ({ BrowserWindow }) =>
-            BrowserWindow.getAllWindows()
-              .find((window) => window.webContents.getURL() === "morphz://app/")
-              ?.isFocused() ?? false,
-        ),
+        app.evaluate(({ BrowserWindow }) => {
+          const main = BrowserWindow.getAllWindows().find(
+            (window) => window.webContents.getURL() === "morphz://app/",
+          );
+          return Boolean(main?.isVisible() && main.isFocused());
+        }),
       { message: "原生截图回归需要已解锁的 macOS 前台窗口" },
     )
     .toBe(true);
@@ -53,11 +53,42 @@ async function clickCapture(
   alt = false,
 ) {
   await expect(button).toBeEnabled();
-  // Playwright injects DOM input into background WebContents, unlike a person
-  // returning to the window. Establish the native precondition of each new
-  // gesture; never refocus the main window while a capture is underway.
+  await button.scrollIntoViewIfNeeded();
+  const box = await button.boundingBox();
+  if (!box) throw new Error("原生截图动作必须来自可见按钮。");
+  // Resolve the locator and wait on UI readiness before acquiring focus. A
+  // Playwright locator click can spend several renderer turns preparing and
+  // then inject input even after the native window has become inactive.
   await focusMain(app);
-  await button.click(alt ? { modifiers: ["Alt"] } : undefined);
+  await app.evaluate(
+    ({ app, BrowserWindow }, { x, y, alt }) => {
+      const main = BrowserWindow.getAllWindows().find(
+        (window) => window.webContents.getURL() === "morphz://app/",
+      );
+      if (!main?.isVisible()) throw new Error("截图操作前主窗口必须已恢复可见");
+      if (!main.isFocused()) {
+        app.focus({ steal: true });
+        main.focus();
+      }
+      if (!main.isFocused()) throw new Error("原生截图点击时主窗口未激活。");
+      // Send the pointer to the focused native window, without any later
+      // refocus, capture retry, or bypass of the production IPC focus check.
+      const input = {
+        x,
+        y,
+        button: "left" as const,
+        clickCount: 1,
+        modifiers: alt ? ["alt" as const] : [],
+      };
+      main.webContents.sendInputEvent({ type: "mouseDown", ...input });
+      main.webContents.sendInputEvent({ type: "mouseUp", ...input });
+    },
+    {
+      x: Math.round(box.x + box.width / 2),
+      y: Math.round(box.y + box.height / 2),
+      alt,
+    },
+  );
 }
 
 async function picker(app: ElectronApplication): Promise<Page> {
@@ -165,6 +196,8 @@ test("真实 Electron：Option 截图仅隐藏主窗口，选完、取消、失�
     await expect
       .poll(() => app!.windows().some((page) => page.url() === "morphz://app/"))
       .toBe(true);
+    // Electron exposes the target URL before the production window is shown.
+    await expect.poll(() => mainVisible(app!)).toBe(true);
     page = app.windows().find((page) => page.url() === "morphz://app/")!;
     // Observe native focus and the existing renderer error presentation only.
     // These observers do not wrap capture.select or intervene in a capture.
