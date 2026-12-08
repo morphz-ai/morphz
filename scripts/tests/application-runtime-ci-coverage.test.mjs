@@ -118,6 +118,29 @@ test("the latest commit must pass every timing and healthy-idle case five times,
   ]) assert.throws(() => verifyTimingStability(changed));
 });
 
+test("the paired reference fixture serves only its prepared loopback resources without relaxing navigation", () => {
+  const fixture = readFileSync(
+    new URL("../../application/tests/exchange-reference-preparation-mounted.test.ts", import.meta.url),
+    "utf8",
+  );
+  function verify(source) {
+    assert.match(source, /server\.listen\(0, "127\.0\.0\.1"\)/);
+    assert.match(source, /request\.method === "GET" \? assets\.get\(request\.url \?\? ""\) : undefined/);
+    assert.match(source, /serviceWorkers: "block"/);
+    assert.match(source, /!fixtureURLs\.has\(url\.href\),\s*\(route\) => route\.abort\(\)/);
+    assert.match(source, /page\.setDefaultTimeout\(10000\)/);
+    assert.match(source, /\(await page\.goto\(entry\)\)\?\.ok\(\)/);
+    assert.doesNotMatch(source, /route\.fulfill\(/);
+  }
+  verify(fixture);
+  for (const changed of [
+    fixture.replace('server.listen(0, "127.0.0.1")', 'server.listen(0, "0.0.0.0")'),
+    fixture.replace("!fixtureURLs.has(url.href)", "false"),
+    fixture.replace("setDefaultTimeout(10000)", "setDefaultTimeout(20000)"),
+    fixture.replace("route.abort()", "route.fulfill({ body: 'synthetic response' })"),
+  ]) assert.throws(() => verify(changed));
+});
+
 function verifyModelSettingsDiagnostic(source) {
   const triggers = source.slice(0, source.indexOf("\npermissions:"));
   for (const path of [

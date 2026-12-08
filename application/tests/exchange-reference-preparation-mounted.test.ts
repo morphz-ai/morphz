@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -211,11 +213,58 @@ test(
       (item) => item.type === "asset" && item.fileName === "reference.css",
     );
     assert.ok(css?.type === "asset" && typeof css.source === "string");
+    const fixtureHtml = {
+      contentType: "text/html; charset=utf-8",
+      body: Buffer.from(
+        '<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><link rel="stylesheet" href="/__reference.css"></head><body><div id="root"></div><script src="/__reference.js"></script></body></html>',
+      ),
+    };
     const assets = new Map([
-      ["/__reference.js", { contentType: "text/javascript", body: chunks[0]!.code }],
-      ["/__reference.css", { contentType: "text/css", body: css.source }],
+      ["/__reference?lane=fixed", fixtureHtml],
+      ["/__reference?lane=actual", fixtureHtml],
+      [
+        "/__reference.js",
+        {
+          contentType: "text/javascript; charset=utf-8",
+          body: Buffer.from(chunks[0]!.code),
+        },
+      ],
+      [
+        "/__reference.css",
+        {
+          contentType: "text/css; charset=utf-8",
+          body: Buffer.from(css.source),
+        },
+      ],
     ]);
-    const url = "http://127.0.0.1/__reference";
+    // Serve only the immutable fixture bytes from loopback. The browser no
+    // longer needs to round-trip the complete script and CSS via Playwright's
+    // interception channel on every fresh context.
+    const server = createServer((request, response) => {
+      const asset =
+        request.method === "GET" ? assets.get(request.url ?? "") : undefined;
+      if (!asset) {
+        response.writeHead(404).end();
+        return;
+      }
+      response.setHeader("Content-Type", asset.contentType);
+      response.setHeader("Cache-Control", "no-store");
+      response.end(asset.body);
+    });
+    context.after(async () => {
+      if (!server.listening) return;
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    });
+    await once(server.listen(0, "127.0.0.1"), "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const origin = `http://127.0.0.1:${address.port}`;
+    const fixtureURLs = new Set(
+      [...assets.keys()].map((path) => origin + path),
+    );
     browser = await chromium.launch({
       headless: true,
       executablePath: executable || undefined,
@@ -252,9 +301,13 @@ test(
       for (const lane of ["fixed", "actual"]) {
         const isolated = await browser!.newContext({
           viewport: { width: 1440, height: 900 },
-          offline: true,
+          serviceWorkers: "block",
         });
         contexts.push(isolated);
+        await isolated.route(
+          (url) => !fixtureURLs.has(url.href),
+          (route) => route.abort(),
+        );
         await isolated.addInitScript(
           `sessionStorage.setItem("morphz:window", "fixture-window"); Object.defineProperty(crypto, "randomUUID", { value: () => "00000000-0000-4000-8000-000000000001" }); window.focusCalls = []; const original = HTMLElement.prototype.focus; HTMLElement.prototype.focus = function (options) { window.focusCalls.push({ id: this.id, label: this.getAttribute("aria-label"), options: options ?? null }); original.call(this, options); };`,
         );
@@ -265,20 +318,11 @@ test(
           if (["fetch", "xhr"].includes(request.resourceType()))
             businessReads.push(request.url());
         });
-        const entry = url + "?lane=" + lane;
-        await page.route("**/*", (route) => {
-          const request = new URL(route.request().url());
-          if (request.href === entry)
-            return route.fulfill({
-              contentType: "text/html; charset=utf-8",
-              body: '<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><link rel="stylesheet" href="/__reference.css"></head><body><div id="root"></div><script src="/__reference.js"></script></body></html>',
-            });
-          const asset = assets.get(request.pathname);
-          if (request.origin === new URL(url).origin && asset)
-            return route.fulfill(asset);
-          return route.abort();
-        });
-        await page.goto(entry);
+        const entry = `${origin}/__reference?lane=${lane}`;
+        assert.ok(
+          (await page.goto(entry))?.ok(),
+          `immutable ${lane} fixture response`,
+        );
         assert.ok(
           await page.evaluate(() => !!Reflect.get(window, "referenceFixture")),
           `immutable ${lane} fixture did not start: ${errors.join("; ")}`,
