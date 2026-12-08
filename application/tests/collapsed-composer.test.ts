@@ -122,8 +122,8 @@ test("acceptance is processing, queue/sending are static, and delivered content 
   for (const state of ["queued", "sending", "running"] as const) {
     f.runtime.deliveries = [delivery(state)];
     const shown = collapsedComposerState(f);
-    assert.equal(shown.kind, state === "running" ? "processing" : "queued");
-    assert.equal(shown.animated, state === "running");
+    assert.equal(shown.kind, state === "sending" ? "queued" : "processing");
+    assert.equal(shown.animated, state !== "sending");
   }
   f.outputInputIds.push("input-a");
   assert.equal(collapsedComposerState(f).kind, "idle");

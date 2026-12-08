@@ -201,8 +201,15 @@
 
   .app :is(input, textarea, select):focus,
   .connection-screen input:focus {
-    outline: 2px solid var(--studio-accent);
-    outline-offset: 2px;
+    outline: none;
+  }
+
+  @media (forced-colors: active) {
+    .app :is(input, textarea, select):focus-visible,
+    .connection-screen input:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
   }
 
   .app :is(summary, [tabindex]):focus-visible,

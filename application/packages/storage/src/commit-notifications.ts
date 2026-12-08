@@ -16,12 +16,47 @@ export type SqlChangeSubscription = {
 };
 type SourceDetails =
   | { driver: "sqlite"; database: DatabaseSync }
-  | { driver: "postgres"; config: ClientConfig; schema: string };
+  | {
+      driver: "postgres";
+      config: ClientConfig;
+      connectionIdentity: string;
+      schema: string;
+    };
+type PostgresListenClient = {
+  on(event: string, listener: (...args: any[]) => void): unknown;
+  connect(): Promise<unknown>;
+  query(sql: string): Promise<unknown>;
+  end(): Promise<void>;
+};
+type PostgresListenHub = {
+  identity: string;
+  config: ClientConfig;
+  channels: Map<string, Set<(reason: SqlChangeHint["reason"]) => void>>;
+  waiters: Map<string, Set<() => void>>;
+  listened: Set<string>;
+  client: PostgresListenClient | null;
+  connected: boolean;
+  connecting: boolean;
+  opQueue: Promise<void>;
+  retry: ReturnType<typeof setTimeout> | null;
+  delay: number;
+};
+
 const details = new WeakMap<SqlChangeSource, SourceDetails>();
 const sqliteSources = new WeakMap<DatabaseSync, SqlChangeSource>();
 const sqliteBus = new Map<string, Set<() => void>>();
+const postgresHubs = new Map<string, PostgresListenHub>();
+let createPostgresListenClient = (config: ClientConfig): PostgresListenClient =>
+  new Client(config);
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
+
+export function setPostgresListenClientFactoryForTest(
+  factory?: (config: ClientConfig) => PostgresListenClient,
+): void {
+  createPostgresListenClient =
+    factory ?? ((config: ClientConfig) => new Client(config));
+}
 
 export function sqliteChangeSource(database: DatabaseSync): SqlChangeSource {
   const known = sqliteSources.get(database);
@@ -54,7 +89,12 @@ export function postgresChangeSource(
     driver: "postgres" as const,
     identity: hash(`${connectionIdentity}\0${schema}`),
   });
-  details.set(source, { driver: "postgres", config: { ...config }, schema });
+  details.set(source, {
+    driver: "postgres",
+    config: { ...config },
+    connectionIdentity,
+    schema,
+  });
   return source;
 }
 
@@ -82,6 +122,19 @@ export function publishSqliteCommit(source: SqlChangeSource): void {
   const listeners = sqliteBus.get(source.identity);
   if (listeners)
     for (const listener of [...listeners]) queueMicrotask(listener);
+}
+
+/** Notify in-process PostgreSQL observers immediately after COMMIT without
+ * waiting on remote pg_notify / LISTEN delivery (e.g. transaction poolers). */
+export function publishPostgresCommit(source: SqlChangeSource): void {
+  const value = details.get(source);
+  if (!value || value.driver !== "postgres") return;
+  const hub = postgresHubs.get(value.connectionIdentity);
+  if (!hub) return;
+  const channel = postgresCommitChannel(value.schema);
+  const listeners = hub.channels.get(channel);
+  if (!listeners) return;
+  for (const listener of [...listeners]) listener("commit");
 }
 
 /** Hints invalidate a snapshot; they are NOT a durable event, state, result or
@@ -134,67 +187,214 @@ export function observeSqlChanges(
       },
     };
   }
-  let client: Client | null = null;
-  let retry: ReturnType<typeof setTimeout> | null = null;
-  let delay = 100;
-  let readyResolve!: () => void;
-  const ready = new Promise<void>((resolve) => {
-    readyResolve = resolve;
-  });
-  const reconnect = () => {
-    if (closed || retry) return;
-    retry = setTimeout(() => {
-      retry = null;
-      void connect();
-    }, delay);
-    retry.unref();
-    delay = Math.min(delay * 2, 10_000);
+  const channel = postgresCommitChannel(value.schema);
+  const hubKey = value.connectionIdentity;
+  let hub = postgresHubs.get(hubKey);
+  if (!hub) {
+    hub = {
+      identity: hubKey,
+      config: { ...value.config },
+      channels: new Map(),
+      waiters: new Map(),
+      listened: new Set(),
+      client: null,
+      connected: false,
+      connecting: false,
+      opQueue: Promise.resolve(),
+      retry: null,
+      delay: 100,
+    };
+    postgresHubs.set(hubKey, hub);
+  }
+  const activeHub = hub;
+
+  const notifyChannel = (targetChannel: string, reason: SqlChangeHint["reason"]) => {
+    const listeners = activeHub.channels.get(targetChannel);
+    if (!listeners) return;
+    for (const listener of [...listeners]) listener(reason);
   };
-  const connect = async () => {
-    if (closed) return;
-    const next = new Client({
+  const resolveChannelWaiters = (targetChannel: string) => {
+    const waiters = activeHub.waiters.get(targetChannel);
+    if (!waiters) return;
+    activeHub.waiters.delete(targetChannel);
+    for (const resolve of [...waiters]) resolve();
+  };
+  const queueOp = (work: () => Promise<void>) => {
+    const next = activeHub.opQueue.then(work, work);
+    activeHub.opQueue = next.catch(() => undefined);
+    return next;
+  };
+  const destroyHubIfEmpty = async () => {
+    if (activeHub.channels.size > 0) return;
+    if (postgresHubs.get(hubKey) === activeHub) postgresHubs.delete(hubKey);
+    if (activeHub.retry) {
+      clearTimeout(activeHub.retry);
+      activeHub.retry = null;
+    }
+    const current = activeHub.client;
+    activeHub.client = null;
+    activeHub.connected = false;
+    activeHub.connecting = false;
+    activeHub.listened.clear();
+    await current?.end().catch(() => undefined);
+  };
+  const scheduleReconnect = () => {
+    if (!activeHub.channels.size || activeHub.retry) return;
+    activeHub.retry = setTimeout(() => {
+      activeHub.retry = null;
+      if (activeHub.channels.size) void ensureConnect();
+    }, activeHub.delay);
+    activeHub.retry.unref?.();
+    activeHub.delay = Math.min(activeHub.delay * 2, 10_000);
+  };
+  const ensureConnect = async (): Promise<void> => {
+    if (activeHub.connecting || activeHub.connected || !activeHub.channels.size)
+      return;
+    activeHub.connecting = true;
+    const next = createPostgresListenClient({
       connectionTimeoutMillis: 5_000,
-      ...value.config,
+      ...activeHub.config,
     });
-    client = next;
+    activeHub.client = next;
     const lost = () => {
-      if (closed || client !== next) return;
-      client = null;
-      enqueue("resync");
+      if (activeHub.client !== next) return;
+      activeHub.client = null;
+      activeHub.connected = false;
+      activeHub.connecting = false;
+      activeHub.listened.clear();
+      for (const activeChannel of [...activeHub.channels.keys()])
+        notifyChannel(activeChannel, "resync");
       void next.end().catch(() => undefined);
-      reconnect();
+      scheduleReconnect();
     };
     next.on("error", lost);
     next.on("end", lost);
-    next.on("notification", (message) => {
-      if (message.channel === postgresCommitChannel(value.schema))
-        enqueue("commit");
+    next.on("notification", (message: { channel?: string }) => {
+      if (activeHub.client !== next || !message?.channel) return;
+      notifyChannel(message.channel, "commit");
     });
     try {
       await next.connect();
-      if (closed || client !== next) {
-        await next.end();
+      if (activeHub.client !== next || !activeHub.channels.size) {
+        await next.end().catch(() => undefined);
         return;
       }
-      await next.query(`LISTEN "${postgresCommitChannel(value.schema)}"`);
-      delay = 100;
-      readyResolve();
-      enqueue("resync");
+      while (activeHub.client === next) {
+        const missing = [...activeHub.channels.keys()].filter(
+          (candidate) => !activeHub.listened.has(candidate),
+        );
+        if (!missing.length) break;
+        await next.query(missing.map((c) => `LISTEN "${c}"`).join("; "));
+        if (activeHub.client !== next) break;
+        for (const listenedChannel of missing) {
+          activeHub.listened.add(listenedChannel);
+          resolveChannelWaiters(listenedChannel);
+        }
+      }
+      if (activeHub.client !== next || !activeHub.channels.size) {
+        await next.end().catch(() => undefined);
+        return;
+      }
+      activeHub.connected = true;
+      activeHub.connecting = false;
+      activeHub.delay = 100;
+      for (const activeChannel of [...activeHub.channels.keys()]) {
+        resolveChannelWaiters(activeChannel);
+        notifyChannel(activeChannel, "resync");
+      }
     } catch {
       lost();
     }
   };
-  void connect();
+
+  let readyResolved = false;
+  let readyResolve!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    readyResolve = () => {
+      if (readyResolved) return;
+      readyResolved = true;
+      resolve();
+    };
+  });
+  let listeners = activeHub.channels.get(channel);
+  if (!listeners) {
+    listeners = new Set();
+    activeHub.channels.set(channel, listeners);
+  }
+  listeners.add(enqueue);
+
+  if (activeHub.connected && activeHub.listened.has(channel)) {
+    readyResolve();
+    enqueue("resync");
+  } else {
+    let waiters = activeHub.waiters.get(channel);
+    if (!waiters) {
+      waiters = new Set();
+      activeHub.waiters.set(channel, waiters);
+    }
+    waiters.add(readyResolve);
+    if (activeHub.connected) {
+      void queueOp(async () => {
+        if (
+          !activeHub.connected ||
+          !activeHub.client ||
+          !activeHub.channels.has(channel)
+        )
+          return;
+        if (activeHub.listened.has(channel)) {
+          resolveChannelWaiters(channel);
+          notifyChannel(channel, "resync");
+          return;
+        }
+        const currentClient = activeHub.client;
+        try {
+          await currentClient.query(`LISTEN "${channel}"`);
+          if (activeHub.client === currentClient && activeHub.connected) {
+            activeHub.listened.add(channel);
+            resolveChannelWaiters(channel);
+            notifyChannel(channel, "resync");
+          }
+        } catch {
+          // Disconnect/error handler triggers bounded reconnect & resync.
+        }
+      });
+    } else {
+      void ensureConnect();
+    }
+  }
+
   return {
     ready,
     async close() {
       if (closed) return;
       closed = true;
-      if (retry) clearTimeout(retry);
-      const current = client;
-      client = null;
-      await current?.end().catch(() => undefined);
+      const channelListeners = activeHub.channels.get(channel);
+      channelListeners?.delete(enqueue);
+      const channelWaiters = activeHub.waiters.get(channel);
+      channelWaiters?.delete(readyResolve);
+      if (channelWaiters && !channelWaiters.size)
+        activeHub.waiters.delete(channel);
       readyResolve();
+      if (channelListeners && !channelListeners.size) {
+        activeHub.channels.delete(channel);
+        activeHub.waiters.delete(channel);
+        if (!activeHub.channels.size) {
+          await destroyHubIfEmpty();
+        } else if (activeHub.connected && activeHub.listened.has(channel)) {
+          activeHub.listened.delete(channel);
+          await queueOp(async () => {
+            if (
+              !activeHub.connected ||
+              !activeHub.client ||
+              activeHub.channels.has(channel)
+            )
+              return;
+            await activeHub.client
+              .query(`UNLISTEN "${channel}"`)
+              .catch(() => undefined);
+          });
+        }
+      }
     },
   };
 }

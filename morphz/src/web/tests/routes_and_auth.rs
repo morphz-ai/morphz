@@ -4024,3 +4024,161 @@ async fn trusted_gateway_can_explicitly_claim_legacy_session_mapping() {
     .into_response();
     assert_eq!(read.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn session_io_stream_recovers_in_place_after_broadcast_lag() {
+    let database = TempSqliteDb::new().unwrap();
+    let (base_state, runtime) = test_state_at_with_workers(database.path(), false).await;
+    let (broadcast_tx, _) = broadcast::channel(2);
+    runtime
+        .ensure_agent(crate::memory::NewAgent {
+            id: runtime.identity().agent_id.clone(),
+            title: "TEST lag recovery".into(),
+            root_context_id: runtime.identity().context_id.clone(),
+        })
+        .await
+        .unwrap();
+    runtime
+        .ensure_context(crate::memory::NewCognitiveContext {
+            id: runtime.identity().context_id.clone(),
+            agent_id: runtime.identity().agent_id.clone(),
+            title: "TEST lag recovery".into(),
+        })
+        .await
+        .unwrap();
+    let state = Arc::new(AppState {
+        runtime: runtime.clone(),
+        sdk: MorphzSdk::new(runtime.clone()),
+        broadcast_tx: broadcast_tx.clone(),
+        auth_token: base_state.auth_token.clone(),
+        gateway_token: base_state.gateway_token.clone(),
+        default_agent_id: base_state.default_agent_id.clone(),
+        default_context_id: base_state.default_context_id.clone(),
+        identity: base_state.identity.clone(),
+        core_config_path: base_state.core_config_path.clone(),
+        managed_config_path: base_state.managed_config_path.clone(),
+        auth_tickets: base_state.auth_tickets.clone(),
+        shutting_down: base_state.shutting_down.clone(),
+    });
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "lag-recovery-session".to_string(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "Lag Recovery".to_string(),
+            mount_kind: SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    let input = serde_json::json!({
+        "io_version": "1",
+        "client_message_id": "lag-msg",
+        "message": {
+            "format": { "id": "morphz.chat", "version": "1" },
+            "content": { "encoding": "utf8", "value": "hello" }
+        }
+    });
+    let request = crate::session_io::Request::parse(
+        input.to_string().as_bytes(),
+        &crate::session_io::Limits::default(),
+    )
+    .unwrap();
+    let receipt = session
+        .send_io_as_principal(request, &runtime.identity().principal_id)
+        .await
+        .unwrap();
+
+    let mut bus = runtime.subscribe("*", 64);
+    let forwarder = tokio::spawn(async move {
+        while let Some(ev) = bus.recv().await {
+            let _ = broadcast_tx.send(ev);
+        }
+    });
+
+    let response = session_io_http::stream(
+        State(state.clone()),
+        Path(session.id().into()),
+        HeaderMap::new(),
+        Query(serde_json::from_value(json!({"lane": "main"})).unwrap()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let mut received = String::new();
+    let mut read_until = async |needle: &str, buf: &mut String| {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !buf.contains(needle) {
+                let bytes = body
+                    .next()
+                    .await
+                    .expect("SSE stream must remain open across broadcast lag")
+                    .unwrap();
+                buf.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("SSE missing {needle}: {buf}"));
+    };
+    read_until("input.accepted", &mut received).await;
+
+    let make_stream = |id: &str, stream: serde_json::Value| {
+        Event::new(
+            id.into(),
+            "TEST".into(),
+            "runtime_model".into(),
+            "runtime/model_stream".into(),
+            serde_json::from_value(json!({
+                "context_id": runtime.identity().context_id,
+                "session_id": session.id(),
+                "thread_id": "thread-lag",
+                "thread_generation": 1,
+                "root_turn_id": receipt.id,
+                "activation_id": "act-lag",
+                "model_attempt_id": "attempt-lag",
+                "publication_key": "pub-lag",
+                "model_output_visibility": "public",
+                "stream": stream,
+            }))
+            .unwrap(),
+        )
+    };
+
+    runtime
+        .publish(make_stream("ev-started", json!({"kind": "started"})))
+        .await
+        .unwrap();
+    read_until("output.started", &mut received).await;
+
+    // Publish 6 rapid deltas without polling `body` and while letting `forwarder`
+    // overflow capacity=2 on the SSE receiver so `live.recv()` hits `Lagged`.
+    for i in 0..6 {
+        runtime
+            .publish(make_stream(
+                &format!("ev-delta-{i}"),
+                json!({"kind": "text_delta", "text": format!("[{i}]")}),
+            ))
+            .await
+            .unwrap();
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    // The stream must recover in-place with an authoritative `output.started`
+    // snapshot containing all missed deltas and never emit `stream.reset`.
+    read_until("[5]", &mut received).await;
+    assert!(
+        !received.contains("stream.reset"),
+        "expected in-place snapshot recovery without stream.reset: {received}"
+    );
+
+    // Subsequent deltas continue streaming live on the same SSE connection.
+    runtime
+        .publish(make_stream(
+            "ev-delta-tail",
+            json!({"kind": "text_delta", "text": "[tail]"}),
+        ))
+        .await
+        .unwrap();
+    read_until("[tail]", &mut received).await;
+    forwarder.abort();
+}

@@ -286,9 +286,11 @@ export function collapsedComposerState({
           message.createdAt > recovery.startedAt,
       );
       const recovering = recovery?.phase === "waiting" && !newerTool;
+      const stillQueued =
+        delivery.state === "sending" && waiting.label === "正在发送…";
       const kind = delivery.cancelRequested
         ? "waiting"
-        : delivery.state === "queued" || delivery.state === "sending"
+        : stillQueued
           ? "queued"
           : recovering
             ? "waiting"

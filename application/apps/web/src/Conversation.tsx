@@ -86,6 +86,7 @@ import {
   responseAnswered,
   messageSourceSummary,
   responseWaitingPresentation,
+  unsentLocalInputAction,
 } from "./conversation-presentation.js";
 import { ApprovalCard } from "./ApprovalCard.js";
 import { liveToolPresentation } from "./execution-presentation.js";
@@ -426,9 +427,25 @@ export function Conversation({
   // publication or unread receipt, and does not depend on cancellation support.
   const waitingResponses = new Map(
     groups.flatMap((group) => {
-      const delivery = group.inputId
-        ? deliveryByInputId.get(group.inputId)
+      const submission = group.inputId
+        ? client.boot?.localInputSubmissions?.[group.inputId]
         : undefined;
+      const delivery =
+        (group.inputId ? deliveryByInputId.get(group.inputId) : undefined) ??
+        (group.inputId &&
+        (submission?.state === "sending" || submission?.state === "accepted")
+          ? {
+              inputId: group.inputId,
+              state:
+                submission.state === "sending"
+                  ? ("sending" as const)
+                  : ("running" as const),
+              error: null,
+              retryable: false,
+              cancelRequested: false,
+              cancellable: false,
+            }
+          : undefined);
       if (
         !runtime.configured ||
         !delivery ||
@@ -925,6 +942,12 @@ export function Conversation({
                   : [];
               const directedLabel =
                 item?.continuation?.mode === "reply" ? "回复" : "补充";
+              const unsentAction = unsentLocalInputAction({
+                delivery,
+                localInput,
+                hasSubmission: Boolean(submission),
+                configured: runtime.configured,
+              });
               const status = delivery?.supplement
                 ? {
                     pending: `${directedLabel}待送达`,
@@ -935,7 +958,7 @@ export function Conversation({
                 : submission
                   ? ""
                   : !delivery
-                    ? "已保存 · 未发送"
+                    ? unsentAction.statusLabel
                     : {
                         queued: "",
                         sending: "",
@@ -1437,34 +1460,38 @@ export function Conversation({
                       </span>
                     )}
                     {item && submission?.state === "failed" && (
-                      <Button
-                        unstyled
-                        className="message-submission retry-submission"
-                        aria-label="重新发送消息"
-                        title={`发送失败：${submission.error ?? "请重试"}`}
-                        disabled={!runtime.configured || !client.online}
-                        onClick={() => void onRetry(item.id)}
-                      >
-                        <RotateCcw size={16} aria-hidden="true" />
-                      </Button>
+                      <>
+                        <Button
+                          unstyled
+                          className="message-submission retry-submission"
+                          aria-label="重新发送消息"
+                          title={`发送失败：${submission.error ?? "请重试"}`}
+                          disabled={!runtime.configured || !client.online}
+                          onClick={() => void onRetry(item.id)}
+                        >
+                          <RotateCcw size={16} aria-hidden="true" />
+                        </Button>
+                        {submission.error && (
+                          <div className="delivery-error" role="alert">
+                            {submission.error}
+                          </div>
+                        )}
+                      </>
                     )}
                     {item && resendStates[item.id]?.error && (
                       <div className="delivery-error" role="alert">
                         {resendStates[item.id]!.error}
                       </div>
                     )}
-                    {item &&
-                      !submission &&
-                      runtime.configured &&
-                      (!delivery || delivery.retryable) && (
-                        <Button
-                          unstyled
-                          className="retry-input"
-                          onClick={() => void onRetry(item.id)}
-                        >
-                          {delivery ? "重试发送" : "发送这条消息"}
-                        </Button>
-                      )}
+                    {item && unsentAction.actionLabel && (
+                      <Button
+                        unstyled
+                        className="retry-input"
+                        onClick={() => void onRetry(item.id)}
+                      >
+                        {unsentAction.actionLabel}
+                      </Button>
+                    )}
                   </article>
                   {approvals.map((entry) => (
                     <ApprovalCard

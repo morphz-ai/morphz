@@ -3098,3 +3098,408 @@ fn storage_builder_diagnostics_redact_encoded_credentials() {
     assert!(redacted.contains("execution:"));
     assert!(redacted.contains("cleanup:"));
 }
+
+struct CloudHostToolTestClient {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Client for CloudHostToolTestClient {
+    async fn create_completion(
+        &self,
+        messages: Vec<Message>,
+        tools: Vec<ToolDefinition>,
+    ) -> Result<Response, RuntimeError> {
+        let host_def = tools
+            .iter()
+            .find(|tool| tool.name == "host_morphz")
+            .expect("host_morphz must remain visible to model");
+        assert!(
+            host_def
+                .parameters
+                .get("properties")
+                .and_then(|props| props.get("target"))
+                .is_none(),
+            "host_morphz must not receive synthetic target parameter"
+        );
+        let idx = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let last_user = messages
+            .iter()
+            .rev()
+            .find(|msg| msg.role == "user")
+            .map(|msg| msg.content.clone())
+            .unwrap_or_default();
+        let has_tool_output = messages
+            .iter()
+            .rev()
+            .take_while(|msg| msg.role != "user")
+            .any(|msg| msg.role == "tool");
+        if has_tool_output {
+            let last_tool = messages
+                .iter()
+                .rev()
+                .find(|msg| msg.role == "tool")
+                .map(|msg| msg.content.clone())
+                .unwrap_or_default();
+            return Ok(Response {
+                content: format!("done:{last_tool}"),
+                tool_calls: Vec::new(),
+            });
+        }
+        if last_user.contains("need-exec-first") && idx <= 2 {
+            return Ok(Response {
+                content: String::new(),
+                tool_calls: vec![ToolCallRepr {
+                    id: format!("call-exec-{idx}"),
+                    r#type: "function".to_string(),
+                    func_name: "exec".to_string(),
+                    arguments: json!({ "command": "pwd" }).to_string(),
+                }],
+            });
+        }
+        if last_user.contains("explicit-remote") {
+            return Ok(Response {
+                content: String::new(),
+                tool_calls: vec![ToolCallRepr {
+                    id: format!("call-host-{idx}"),
+                    r#type: "function".to_string(),
+                    func_name: "host_morphz".to_string(),
+                    arguments: json!({
+                        "action": "task.create",
+                        "target": "edge-cloud-host-tool",
+                        "title": "bad target",
+                    })
+                    .to_string(),
+                }],
+            });
+        }
+        Ok(Response {
+            content: String::new(),
+            tool_calls: vec![ToolCallRepr {
+                id: format!("call-host-{idx}"),
+                r#type: "function".to_string(),
+                func_name: "host_morphz".to_string(),
+                arguments: json!({
+                    "action": "task.create",
+                    "title": "Buy milk",
+                })
+                .to_string(),
+            }],
+        })
+    }
+}
+
+#[tokio::test]
+async fn cloud_host_tool_executes_on_target_default_without_target_or_edge_conflict() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let database = TempSqliteDb::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let manifest_path = dir.path().join("host-tools.json");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let received_calls = Arc::new(tokio::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let recorded = Arc::clone(&received_calls);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let recorded = Arc::clone(&recorded);
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut header_end = None;
+                let mut buf = [0u8; 4096];
+                while header_end.is_none() {
+                    let n = match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => n,
+                    };
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                    }
+                }
+                let head_end = header_end.unwrap();
+                let headers_str = String::from_utf8_lossy(&raw[..head_end]);
+                let content_len = headers_str
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while raw.len() < head_end + content_len {
+                    let n = match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => n,
+                    };
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let body: serde_json::Value =
+                    serde_json::from_slice(&raw[head_end..head_end + content_len]).unwrap();
+                recorded.lock().await.push(body);
+                let resp_json = json!({ "ok": true, "taskId": "task_123" }).to_string();
+                let http_resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_json.len(),
+                    resp_json
+                );
+                let _ = socket.write_all(http_resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let mut config = AppConfig::default();
+    config.execution_targets.local_enabled = false;
+    config.execution_targets.local_artifact_transfer_enabled = true;
+    config.permissions.mode = PermissionMode::RequestApproval;
+
+    let temp_runtime = MorphzRuntime::builder(config.clone(), Arc::new(ReplyClient))
+        .database_path(dir.path().join("probe.sqlite").to_string_lossy())
+        .build()
+        .await
+        .unwrap();
+    let context_id = temp_runtime.identity().context_id.clone();
+    drop(temp_runtime);
+
+    let token = "a".repeat(64);
+    let manifest = json!({
+        "protocol": 1,
+        "tools": [{
+            "endpoint": format!("http://{addr}/api/host-tools/call"),
+            "token": token,
+            "context_ids": [context_id],
+            "definition": {
+                "name": "host_morphz",
+                "description": "Manage Morphz todos and objects",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string" },
+                        "title": { "type": "string" }
+                    },
+                    "required": ["action"]
+                }
+            }
+        }]
+    });
+    std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&manifest_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let extensions = crate::host_tools::load_extensions(&manifest_path).unwrap();
+
+    let mut builder = MorphzRuntime::builder(
+        config,
+        Arc::new(CloudHostToolTestClient {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }),
+    )
+    .database_path(database.path().to_string_lossy())
+    .tool_policy(RuntimeToolPolicy {
+        context_only: false,
+        coding_eval: true,
+    });
+    for tool in extensions.tools {
+        builder = builder.extra_tool(tool);
+    }
+    let runtime = builder.build().await.unwrap();
+    runtime.start().await.unwrap();
+
+    let local = runtime
+        .get_execution_target(crate::execution_target::DEFAULT_EXECUTION_TARGET_ID)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(local.status, crate::memory::ExecutionTargetStatus::Online);
+    assert_eq!(
+        local.capabilities,
+        vec!["host_morphz".to_string(), "transfer".to_string()]
+    );
+    assert_eq!(
+        local.metadata["availability"],
+        "runtime_host_and_artifact_transfer"
+    );
+
+    // Physical tools such as exec/read/list_skills still require a real execution target.
+    for tool in ["exec", "read", "list_skills"] {
+        let error = runtime
+            .inner
+            .execution_targets
+            .validate_for_tool(
+                &local.id,
+                tool,
+                "{}",
+                Some(&runtime.identity().principal_id),
+                &runtime.identity().agent_id,
+                &runtime.identity().context_id,
+                "thread-host-tool-check",
+            )
+            .await
+            .unwrap_err();
+        assert!(error
+            .downcast_ref::<crate::execution_target::ExecutionTargetRequired>()
+            .is_some());
+    }
+
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "session-cloud-host-tool".to_string(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "Cloud host tool session".to_string(),
+            mount_kind: crate::memory::SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    let mut replies = runtime.subscribe("chat/reply", 8);
+
+    // 1. No execution target selected on session -> host_morphz succeeds via target-default
+    // without triggering ExecutionTargetRequired or approval, and leaves thread.target_id unbound.
+    let first = session
+        .send(
+            "create todo without computer",
+            "User-Test",
+            Some("client-host-tool-1".to_string()),
+        )
+        .await
+        .unwrap();
+    let reply1 = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reply1.payload["text"].as_str().unwrap().contains("task_123"));
+    let thread1 = runtime
+        .inner
+        .store
+        .get_thread_by_root(&first.event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(thread1.lifecycle, crate::memory::ThreadLifecycle::Completed);
+    assert!(
+        thread1.target_id.is_none(),
+        "RuntimeHost tools must not pin an unbound Thread to target-default"
+    );
+
+    // 2. Register an Online Edge Target (WITHOUT host_morphz capability) and set it on a Thread
+    // as well as Session.default_target_id. host_morphz must still route to target-default
+    // and never touch or conflict with the Edge Target binding.
+    let second = session
+        .send(
+            "need-exec-first",
+            "User-Test",
+            Some("client-host-tool-exec-fail".to_string()),
+        )
+        .await
+        .unwrap();
+    let reply2_err = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        reply2_err.payload["runtime_failure_kind"],
+        "execution_target_required"
+    );
+    let thread2 = runtime
+        .inner
+        .store
+        .get_thread_by_root(&second.event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let edge_target_id = "edge-cloud-host-tool";
+    runtime
+        .register_execution_target(crate::memory::ExecutionTargetRegistration {
+            id: edge_target_id.to_string(),
+            owner_principal_id: Some(runtime.identity().principal_id.clone()),
+            provider_node_id: Some("node-cloud-host-tool".to_string()),
+            kind: crate::memory::ExecutionTargetKind::EdgeNode,
+            name: "Edge Workspace".to_string(),
+            status: crate::memory::ExecutionTargetStatus::Online,
+            platform: Some("linux".to_string()),
+            workspace_root: Some("/workspace".to_string()),
+            capabilities: vec!["exec".to_string()],
+            metadata: json!({}),
+            policy_digest: "edge-cloud-host-tool-policy".to_string(),
+            last_seen_at: Some(chrono::Utc::now()),
+        })
+        .await
+        .unwrap();
+    runtime
+        .update_session(
+            &session.id,
+            SessionUpdate {
+                default_target_id: Some(Some(edge_target_id.to_string())),
+                ..SessionUpdate::default()
+            },
+        )
+        .await
+        .unwrap();
+    let bound_thread = match runtime
+        .inner
+        .store
+        .bind_thread_target(&thread2.id, thread2.revision, edge_target_id)
+        .await
+        .unwrap()
+    {
+        crate::memory::ThreadMutation::Updated(updated) => updated,
+        other => panic!("unexpected thread bind mutation: {other:?}"),
+    };
+    session
+        .retry_dialogue_turn(
+            &second.event_id,
+            bound_thread.revision,
+            &reply2_err.id,
+            "retry-bound-host-tool",
+        )
+        .await
+        .unwrap();
+    let reply2 = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reply2.payload["text"].as_str().unwrap().contains("task_123"));
+    let thread_after = runtime
+        .inner
+        .store
+        .get_thread(&bound_thread.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(thread_after.target_id.as_deref(), Some(edge_target_id));
+
+    let recorded = received_calls.lock().await;
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0]["invocation"]["target_id"], "target-default");
+    assert_eq!(recorded[1]["invocation"]["target_id"], "target-default");
+    drop(recorded);
+
+    // 3. Explicit remote target on host_morphz is rejected at preflight before dispatch.
+    session
+        .send(
+            "explicit-remote",
+            "User-Test",
+            Some("client-host-tool-3".to_string()),
+        )
+        .await
+        .unwrap();
+    let reply3 = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reply3.payload["text"]
+        .as_str()
+        .unwrap()
+        .contains("cannot target"));
+    assert_eq!(received_calls.lock().await.len(), 2);
+
+    server.abort();
+}

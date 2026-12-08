@@ -197,7 +197,7 @@ export async function executePlatformOperation(
     if (!dispatch) throw new Error("消息必须通过统一 Session 发送。");
     const result = (await applicationCall("platform.message", command, {
       identityGeneration: identity.csrfToken,
-      signal: AbortSignal.timeout(op.continuation ? 25000 : 12000),
+      signal: AbortSignal.timeout(op.continuation ? 35000 : 25000),
     })) as { entityId: string };
     return done(result.entityId);
   }
@@ -1038,7 +1038,7 @@ export function useWorkspace() {
       try {
         const signal = AbortSignal.any([
           controller.signal,
-          AbortSignal.timeout(15000),
+          AbortSignal.timeout(30000),
         ]);
         const source = await PlatformClient.connect(
           { call: applicationCall },
@@ -1073,7 +1073,13 @@ export function useWorkspace() {
         storageScope(source.boot.centerId, source.boot.principalId);
         const scope = `${source.boot.centerId}:${source.boot.principalId}`;
         const local = scopedStorage(scope);
-        const instances = await source.appViews(signal);
+        let requestedScope = conversationHistory.captureSelection();
+        const [instances, preparedPersonal] = await Promise.all([
+          source.appViews(signal),
+          !catalogCache.current
+            ? source.ensurePersonalSpaces(signal)
+            : Promise.resolve(undefined),
+        ]);
         const savedInputs = localInputDelivery.readSaved(source.boot);
         const preferences = local.readLocal<{
           view?: string;
@@ -1091,10 +1097,6 @@ export function useWorkspace() {
         const recentContentIds = contentVisits(
           local.readLocal<unknown>("recent-content", []),
         ).map((visit) => visit.artifactId);
-        let requestedScope = conversationHistory.captureSelection();
-        const preparedPersonal = !catalogCache.current
-          ? await source.ensurePersonalSpaces(signal)
-          : undefined;
         const navigation = await source.navigationRuntime(
           signal,
           requestedScope,

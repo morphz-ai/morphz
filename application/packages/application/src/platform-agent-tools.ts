@@ -2636,12 +2636,30 @@ export class PlatformAgentTools {
       if (!args.artifactId)
         throw new DomainError("invalid", "需要目录内容 ID。");
       const entry = await content.platform.content(actor, args.artifactId);
+      if (entry.project_id !== projectId || entry.availability !== "available")
+        throw new DomainError("forbidden", "此内容不属于当前内容应用范围。");
       if (
-        entry.project_id !== projectId ||
         entry.instance_id !== content.instanceIds.objects ||
         !["document", "interactive", "image", "pdf"].includes(entry.kind)
-      )
-        throw new DomainError("forbidden", "此内容不属于当前内容应用范围。");
+      ) {
+        if (
+          entry.app_id === "morphz.reader" &&
+          entry.kind === "publication"
+        )
+          throw new DomainError(
+            "invalid",
+            "此内容不属于当前内容应用范围：它是阅读器读物（morphz.reader / publication），不能用根级 read 或 content.read 读取；请改用 operations 调用 reader.contents（传入 artifactId）获取章节目录，再用 reader.read（参数 artifactId、revision、sectionId、offset、limit）按章节读取原文。",
+          );
+        if (entry.app_id === "morphz.script-studio")
+          throw new DomainError(
+            "invalid",
+            "此内容不属于当前内容应用范围：它属于剧本工作室（morphz.script-studio），请改用 script.read-production 或 script.read-item 读取。",
+          );
+        throw new DomainError(
+          "invalid",
+          `此内容不属于当前内容应用范围：该内容由应用 ${entry.app_id}（kind=${entry.kind}）管理，请通过 operations 查找对应应用领域的读取操作。`,
+        );
+      }
       if (entry.kind === "interactive") {
         if (args.page) throw new DomainError("invalid", "交互表格没有页码。");
         const rowOffset = args.rowOffset ?? 0;

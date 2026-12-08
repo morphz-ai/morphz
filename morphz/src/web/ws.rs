@@ -602,7 +602,7 @@ pub(super) async fn handle_ws_connection(
                                 continue;
                             }
                         }
-                        match read_scope.event(&state.runtime,&ev).await {Ok(true)=>{if read_scope.authorized(&state).await.is_err(){break;}},Ok(false)=>continue,Err(_)=>break}
+                        match read_scope.event(&state.runtime,&ev).await {Ok(true)=>{if read_scope.authorized_for_event(&state, &ev).await.is_err(){break;}},Ok(false)=>continue,Err(_)=>break}
                         match websocket_event_text(&ev,changes_only) {
                             Ok(json_str) => if socket.send(WsMessage::Text(json_str)).await.is_err() { break; },
                             Err(error) => {tracing::warn!(%error,event_code="web.websocket.metadata_budget_exceeded","Closing invalidation stream for current-state resynchronization");break;}

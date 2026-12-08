@@ -1512,6 +1512,13 @@ pub(in crate::orchestrator::orchestrator) fn resolve_preview_physical_target(
             Some(transfer.destination.target_id),
         ));
     }
+    if routing == crate::tool::ToolExecutionRouting::RuntimeHost {
+        return Some((
+            crate::execution_target::DEFAULT_EXECUTION_TARGET_ID.to_string(),
+            None,
+            None,
+        ));
+    }
     let effective_target_id = if invocation.explicit_target {
         invocation.target_id
     } else if let Some(bound_target_id) = thread_target_id {

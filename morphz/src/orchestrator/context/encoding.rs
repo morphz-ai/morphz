@@ -182,13 +182,23 @@ impl ContextEngine {
         // versioned snapshots. Keep that large future behind this API boundary
         // so Runtime scheduling futures do not embed its full state machine on
         // every call path.
-        let result = Box::pin(self.build_context_encoding_for_session_inner(
+        let inner_fut = Box::pin(self.build_context_encoding_for_session_inner(
             context_id,
             active_session_id,
             excluded_observation_ids,
             options,
-        ))
-        .await;
+        ));
+        #[cfg(feature = "remote-store")]
+        let result = if let Some(remote) = self.store.as_remote_store() {
+            match remote.with_read_scope(inner_fut).await {
+                Ok(res) => res,
+                Err(err) => Err(err),
+            }
+        } else {
+            inner_fut.await
+        };
+        #[cfg(not(feature = "remote-store"))]
+        let result = inner_fut.await;
         let outcome = if result.is_ok() { "ok" } else { "error" };
         let duration = started.elapsed();
         self.observability

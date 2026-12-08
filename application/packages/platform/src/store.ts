@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Pool } from "pg";
+import type { Pool } from "pg";
 import { z } from "zod";
 import {
   reasoningEffortSchema,
@@ -109,6 +109,7 @@ import {
 } from "./task-run-admission.js";
 import { taskSourceEventSchema, taskSourceReceiptSchema, taskSourceRequest, type TaskSourceEvent, type TaskSourceDestination, type TaskSourceReceipt } from "./task-run-source.js";
 import {
+  acquireSharedPostgresPool,
   postgresQuery,
   safeInteger,
   schemaHash,
@@ -126,7 +127,12 @@ import { sqliteChangeSource, postgresChangeSource, type SqlChangeSource } from "
 
 type Backend =
   | { kind: "sqlite"; database: DatabaseSync; writeGateKey: string | null }
-  | { kind: "postgres"; pool: Pool; schema: string };
+  | {
+      kind: "postgres";
+      pool: Pool;
+      releasePool: () => Promise<void>;
+      schema: string;
+    };
 type ContentFilter = {
   projectId?: string;
   contentIds?: string[];
@@ -2846,17 +2852,16 @@ export class PlatformStore {
   ): Promise<PlatformStore> {
     if (!/^[a-z][a-z0-9_]{0,62}$/.test(options.schema))
       throw new PlatformStorageError("invalid", "数据库 schema 名称无效。");
-    const pool = new Pool({
-      connectionString: options.connectionString,
-      max: 10,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 5_000,
-    });
+    const { pool, release } = acquireSharedPostgresPool(
+      options.connectionString,
+      10,
+    );
     try {
       const store = new PlatformStore(
         {
           kind: "postgres",
           pool,
+          releasePool: release,
           schema: options.schema,
         },
         capabilities,
@@ -2864,7 +2869,7 @@ export class PlatformStore {
       await store.initialize();
       return store;
     } catch (error) {
-      await pool.end();
+      await release();
       throw error;
     }
   }
@@ -2907,18 +2912,18 @@ export class PlatformStore {
       // A read can join authorization, project metadata and membership in
       // several statements. Keep them on one snapshot so a concurrent
       // membership change cannot produce a mixed project view.
-      await client.query(
+      const beginSql =
         mode === "read"
           ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
-          : "BEGIN",
-      );
+          : "BEGIN";
       await client.query(
-        `SET LOCAL search_path TO "${this.backend.schema}", pg_catalog`,
+        `${beginSql}; SET LOCAL search_path TO "${this.backend.schema}", pg_catalog`,
       );
       const q = postgresQuery(client);
       const result = await work(q);
       await prepareSqlCommit(q, this.sqlChanges);
       await client.query("COMMIT");
+      publishSqlCommit(q, this.sqlChanges);
       return result;
     } catch (error) {
       await client.query("ROLLBACK");
@@ -9550,6 +9555,72 @@ export class PlatformStore {
     }, "read");
   }
 
+  /** Bounded, indexed conversation candidates owned/readable by the Human actor,
+   * used to rehydrate Runtime session registrations after container cold start. */
+  async listRuntimeSessionCandidates(
+    access: PlatformActor,
+    options: {
+      projectIds?: readonly string[];
+      limit?: number;
+    } = {},
+  ): Promise<
+    Array<{
+      projectId: string;
+      conversationId: string;
+      sharedDefault: boolean;
+    }>
+  > {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "只有用户可以读取会话列表。");
+    const limit = options.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      throw new PlatformStorageError("invalid", "分页大小无效。");
+    const scopedProjects = options.projectIds
+      ? [...new Set(options.projectIds)].slice(0, 200)
+      : null;
+    return this.transaction(async (q) => {
+      const conditions = [
+        "c.tenant_id=?",
+        "m.principal_id=?",
+        "p.deleted_at IS NULL",
+      ];
+      const params: Array<string | number> = [actor.tenantId, actor.principalId];
+      if (scopedProjects) {
+        if (scopedProjects.length > 0) {
+          const placeholders = scopedProjects.map(() => "?").join(",");
+          conditions.push(
+            `(c.project_id IN (${placeholders}) OR (p.kind='dialogue' AND p.owner_principal_id=? AND c.project_id=c.conversation_id))`,
+          );
+          params.push(...scopedProjects, actor.principalId);
+        } else {
+          conditions.push(
+            "(p.kind='dialogue' AND p.owner_principal_id=? AND c.project_id=c.conversation_id)",
+          );
+          params.push(actor.principalId);
+        }
+      }
+      params.push(limit);
+      const rows = await q.all<{
+        conversation_id: string;
+        project_id: string;
+        kind: string;
+        owner_principal_id: string | null;
+      }>(
+        `SELECT c.conversation_id,c.project_id,p.kind,p.owner_principal_id FROM conversations c JOIN projects p ON p.tenant_id=c.tenant_id AND p.project_id=c.project_id JOIN project_members m ON m.tenant_id=c.tenant_id AND m.project_id=c.project_id WHERE ${conditions.join(" AND ")} ORDER BY c.updated_at DESC,c.conversation_id LIMIT ?`,
+        params,
+      );
+      return rows.map((row) => ({
+        projectId: row.project_id,
+        conversationId: row.conversation_id,
+        sharedDefault:
+          row.kind === "dialogue" &&
+          row.owner_principal_id === actor.principalId &&
+          row.project_id === row.conversation_id,
+      }));
+    }, "read");
+  }
+
   /** Counts for navigation and project cards. Aggregate under the same live
    * membership and active-project scope as listAccessibleTasks; no task body
    * or arbitrary caller-supplied principal is returned. */
@@ -13357,6 +13428,6 @@ export class PlatformStore {
   async close() {
     await this.gate;
     if (this.backend.kind === "sqlite") this.backend.database.close();
-    else await this.backend.pool.end();
+    else await this.backend.releasePool();
   }
 }

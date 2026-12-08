@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createAppServer } from "../apps/service/src/http.js";
+import { WorkspaceStore } from "../packages/application/src/store.js";
+import { openApplicationDomainsHost } from "../packages/application/src/application-domains-host.js";
 import { createServer as createProbe } from "node:net";
 import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
 import {
@@ -820,6 +825,408 @@ test("真实Host outbox首建初始化失败零IO，重启重试必须先持久m
       undefined,
     );
     assert.equal(t.internal.state.deliveries[0]!.rootId, "root-" + inputId);
+  } finally {
+    await t.f.close();
+  }
+});
+
+test("个人云端工作空间在 reason 为 target_selection_required 时自动将 Cloud Sandbox 设为默认执行节点", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-cloud-target-"));
+  const store = new WorkspaceStore(join(directory, "transport.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, store);
+  try {
+    const { RuntimeBridge } = await import(
+      "../packages/application/src/runtime.js"
+    );
+    const { Application } = await import(
+      "../packages/application/src/application.js"
+    );
+    const namespace = randomUUID();
+    const patchCalls: Array<{ path: string; body: unknown }> = [];
+    let defaultTargetId: string | null = null;
+    const cloudBridge = new RuntimeBridge(
+      store,
+      {
+        url: "http://127.0.0.1:1",
+        token: "cloud-test-token",
+        namespace,
+      },
+      undefined,
+      false,
+      {
+        allowCloudOwnerModelSettings: true,
+        request: async (url, init) => {
+          const path = new URL(
+            typeof url === "string"
+              ? url
+              : url instanceof URL
+                ? url.href
+                : url.url,
+          ).pathname;
+          const method = init?.method ?? "GET";
+          const body =
+            typeof init?.body === "string" ? JSON.parse(init.body) : null;
+          const reply = (value: unknown, status = 200) =>
+            new Response(JSON.stringify(value), {
+              status,
+              headers: { "Content-Type": "application/json" },
+            });
+          if (path === "/api/admin/status") {
+            return reply({
+              model: "deepseek-flash",
+              permission_mode: "request_approval",
+              sandbox_mode: "workspace-write",
+              reviewer: "user",
+            });
+          }
+          if (path.endsWith("/execution-targets")) {
+            return reply({
+              session_id: path.split("/")[3]!,
+              selected_target_id: defaultTargetId,
+              effective_target_id: defaultTargetId,
+              ready: false,
+              reason: defaultTargetId
+                ? "selected_target_offline"
+                : "target_selection_required",
+              targets: [
+                {
+                  id: "local",
+                  name: "Runtime Artifact transfer endpoint",
+                  kind: "in_process_local",
+                  provider_node_id: null,
+                  status: "online",
+                  workspace_root: null,
+                },
+                {
+                  id: "target-node_sb1-workspace",
+                  name: "Edge Workspace",
+                  kind: "edge_node",
+                  provider_node_id: "node_sb1",
+                  status: "offline",
+                  workspace_root: "/workspace",
+                },
+              ],
+            });
+          }
+          if (path.endsWith("/policy") && method === "PATCH") {
+            patchCalls.push({ path, body });
+            defaultTargetId = body.default_target_id ?? null;
+            return reply({
+              id: path.split("/")[3]!,
+              context_id: `mw-context-${namespace}`,
+              permission_mode: "request_approval",
+              sandbox_mode: null,
+              default_target_id: defaultTargetId,
+            });
+          }
+          const sessionId = path.split("/")[3]!;
+          return reply({
+            id: sessionId,
+            context_id: `mw-context-${namespace}`,
+            permission_mode: "request_approval",
+            sandbox_mode: null,
+            default_target_id: defaultTargetId,
+          });
+        },
+      },
+    );
+    await cloudBridge.stop();
+    const binding = domains.bindRuntime(cloudBridge);
+    const application = new Application(store, {
+      runtime: cloudBridge,
+      platformWork: domains.work,
+      workspaceChanges: domains.workspaceChanges,
+    });
+    const session = application.session(localAccess);
+    try {
+      await session.createPlatformProject({
+        commandId: randomUUID(),
+        projectId: "cloud-project",
+        title: "Cloud Project",
+      });
+      const { dialogueId } = await session.ensurePlatformSpaces();
+      const first = await session.readSessionPermissions({
+        projectId: "cloud-project",
+        conversationId: dialogueId,
+      });
+      assert.equal(patchCalls.length, 1);
+      assert.deepEqual(patchCalls[0]!.body, {
+        default_target_id: "target-node_sb1-workspace",
+      });
+      assert.equal(first.workspace.targetId, "target-node_sb1-workspace");
+      assert.equal(first.workspace.targetName, "Edge Workspace");
+      assert.equal(first.workspace.reason, "selected_target_offline");
+
+      // Auto-binding runs once per session and never overrides subsequent state.
+      const second = await session.readSessionPermissions({
+        projectId: "cloud-project",
+        conversationId: dialogueId,
+      });
+      assert.equal(patchCalls.length, 1);
+      assert.equal(second.workspace.targetId, "target-node_sb1-workspace");
+    } finally {
+      await domains.unbindRuntime(binding.authority);
+    }
+  } finally {
+    await domains.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("personal cloud workspace picks the Cloud Sandbox node among multiple Edge Workspace targets", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-cloud-multi-target-"));
+  const store = new WorkspaceStore(join(directory, "transport.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, store);
+  try {
+    const { RuntimeBridge } = await import(
+      "../packages/application/src/runtime.js"
+    );
+    const { Application } = await import(
+      "../packages/application/src/application.js"
+    );
+    const namespace = randomUUID();
+    const patchCalls: Array<{ path: string; body: unknown }> = [];
+    let defaultTargetId: string | null = null;
+    const cloudBridge = new RuntimeBridge(
+      store,
+      {
+        url: "http://127.0.0.1:1",
+        token: "cloud-test-token",
+        namespace,
+      },
+      undefined,
+      false,
+      {
+        allowCloudOwnerModelSettings: true,
+        request: async (url, init) => {
+          const path = new URL(
+            typeof url === "string"
+              ? url
+              : url instanceof URL
+                ? url.href
+                : url.url,
+          ).pathname;
+          const method = init?.method ?? "GET";
+          const body =
+            typeof init?.body === "string" ? JSON.parse(init.body) : null;
+          const reply = (value: unknown, status = 200) =>
+            new Response(JSON.stringify(value), {
+              status,
+              headers: { "Content-Type": "application/json" },
+            });
+          if (path === "/api/admin/status") {
+            return reply({
+              model: "deepseek-flash",
+              permission_mode: "request_approval",
+              sandbox_mode: "workspace-write",
+              reviewer: "user",
+            });
+          }
+          if (path === "/api/edge/nodes") {
+            return reply({
+              nodes: [
+                { id: "node_mac", name: "MacBook" },
+                { id: "node_sb2", name: "Cloud Sandbox" },
+              ],
+            });
+          }
+          if (path.endsWith("/execution-targets")) {
+            return reply({
+              session_id: path.split("/")[3]!,
+              selected_target_id: defaultTargetId,
+              effective_target_id: defaultTargetId,
+              ready: Boolean(defaultTargetId),
+              reason: defaultTargetId ? "ready" : "target_selection_required",
+              targets: [
+                {
+                  id: "local",
+                  name: "Runtime Artifact transfer endpoint",
+                  kind: "in_process_local",
+                  provider_node_id: null,
+                  status: "online",
+                  workspace_root: null,
+                },
+                {
+                  id: "target-node_mac-workspace",
+                  name: "Edge Workspace",
+                  kind: "edge_node",
+                  provider_node_id: "node_mac",
+                  status: "online",
+                  workspace_root: "/Users/me",
+                },
+                {
+                  id: "target-node_sb2-workspace",
+                  name: "Edge Workspace",
+                  kind: "edge_node",
+                  provider_node_id: "node_sb2",
+                  status: "online",
+                  workspace_root: "/workspace",
+                },
+              ],
+            });
+          }
+          if (path.endsWith("/policy") && method === "PATCH") {
+            patchCalls.push({ path, body });
+            defaultTargetId = body.default_target_id ?? null;
+            return reply({
+              id: path.split("/")[3]!,
+              context_id: `mw-context-${namespace}`,
+              permission_mode: "request_approval",
+              sandbox_mode: null,
+              default_target_id: defaultTargetId,
+            });
+          }
+          const sessionId = path.split("/")[3]!;
+          return reply({
+            id: sessionId,
+            context_id: `mw-context-${namespace}`,
+            permission_mode: "request_approval",
+            sandbox_mode: null,
+            default_target_id: defaultTargetId,
+          });
+        },
+      },
+    );
+    await cloudBridge.stop();
+    const binding = domains.bindRuntime(cloudBridge);
+    const application = new Application(store, {
+      runtime: cloudBridge,
+      platformWork: domains.work,
+      workspaceChanges: domains.workspaceChanges,
+    });
+    const session = application.session(localAccess);
+    try {
+      await session.createPlatformProject({
+        commandId: randomUUID(),
+        projectId: "cloud-project",
+        title: "Cloud Project",
+      });
+      const { dialogueId } = await session.ensurePlatformSpaces();
+      const first = await session.readSessionPermissions({
+        projectId: "cloud-project",
+        conversationId: dialogueId,
+      });
+      assert.equal(patchCalls.length, 1);
+      assert.deepEqual(patchCalls[0]!.body, {
+        default_target_id: "target-node_sb2-workspace",
+      });
+      assert.equal(first.workspace.targetId, "target-node_sb2-workspace");
+      assert.equal(first.workspace.ready, true);
+    } finally {
+      await domains.unbindRuntime(binding.authority);
+    }
+  } finally {
+    await domains.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("个人云端代理开启 allowCloudOwnerModelSettings 且持 cloudProxyAuth 时允许读写审批模式", async () => {
+  const t = await fixture();
+  const proxyToken = "p".repeat(48);
+  const publicOrigin = "https://my.morphz.ai";
+  const server = createAppServer(t.f.store, {
+    ...t.f.application.options,
+    port: 0,
+    webRoot: "/nonexistent",
+    publicOrigin,
+    allowCloudOwnerModelSettings: true,
+    cloudProxyAuth: {
+      token: proxyToken,
+      internalHosts: ["app.internal"],
+    },
+  });
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", resolve),
+  );
+  const port = (server.address() as { port: number }).port;
+  const origin = `http://127.0.0.1:${port}`;
+  try {
+    await t.seed();
+    const proxyHeaders = {
+      "X-Morphz-Cloud-Proxy-Token": proxyToken,
+    };
+    const bootstrap = await (
+      await fetch(`${origin}/api/platform/bootstrap`, { headers: proxyHeaders })
+    ).json();
+    const query = new URLSearchParams(t.globalScope);
+    const readRes = await fetch(`${origin}/api/session-permissions?${query}`, {
+      headers: proxyHeaders,
+    });
+    assert.equal(readRes.status, 200);
+    const snapshot = sessionPermissionsSnapshotSchema.parse(
+      await readRes.json(),
+    );
+    assert.equal(snapshot.permissionMode, "request_approval");
+    assert.equal(snapshot.canUpdate, true);
+    assert.equal(snapshot.readOnlyReason, null);
+
+    const updateRes = await fetch(`${origin}/api/session-permissions/update`, {
+      method: "POST",
+      headers: {
+        ...proxyHeaders,
+        Origin: publicOrigin,
+        "X-Morphz-Token": bootstrap.csrfToken,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        ...t.globalScope,
+        permissionMode: "auto_review",
+        expectedFingerprint: snapshot.fingerprint,
+      }),
+    });
+    assert.equal(updateRes.status, 200);
+    const updated = sessionPermissionsSnapshotSchema.parse(
+      await updateRes.json(),
+    );
+    assert.equal(updated.permissionMode, "auto_review");
+    assert.equal(updated.canUpdate, true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await t.f.close();
+  }
+});
+
+test("readSessionPermissions 与 readSessionEvaluation 并发读取互不阻塞，写入仍等待活跃读取完成", async () => {
+  const t = await fixture();
+  try {
+    await t.seed();
+    const internal = t.internal as Internals & {
+      runtimeFetch(url: string, init: RequestInit): Promise<Response>;
+    };
+    const originalFetch = internal.runtimeFetch;
+    let releaseTargets!: () => void;
+    const targetsBlocked = new Promise<void>((resolve) => {
+      releaseTargets = resolve;
+    });
+    let evaluationSettledWhileTargetsBlocked = false;
+    internal.runtimeFetch = async (url, init) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith("/execution-targets")) {
+        await targetsBlocked;
+      }
+      return originalFetch(url, init);
+    };
+    const permPromise = t.read();
+    const evalPromise = t.f
+      .session()
+      .readSessionEvaluation(t.globalScope)
+      .then((res) => {
+        evaluationSettledWhileTargetsBlocked = true;
+        return res;
+      });
+    const evalSnapshot = await evalPromise;
+    assert.equal(evalSnapshot.canUpdate, true);
+    assert.equal(evaluationSettledWhileTargetsBlocked, true);
+    releaseTargets();
+    const permSnapshot = await permPromise;
+    assert.equal(permSnapshot.canUpdate, true);
   } finally {
     await t.f.close();
   }

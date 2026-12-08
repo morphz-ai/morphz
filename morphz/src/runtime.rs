@@ -306,6 +306,12 @@ pub struct MorphzRuntime {
     pub(in crate::runtime) inner: Arc<RuntimeInner>,
 }
 
+impl MorphzRuntime {
+    pub(crate) fn store(&self) -> &Arc<dyn RuntimeStore> {
+        &self.inner.store
+    }
+}
+
 #[cfg(test)]
 #[path = "runtime/scheduler_lifecycle_tests.rs"]
 mod scheduler_lifecycle_tests;

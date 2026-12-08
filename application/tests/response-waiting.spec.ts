@@ -549,7 +549,7 @@ test("等待、发送、断线、停止确认与终态不混淆，亮暗和减�
   const f = await setup(page);
   const delivery = f.deliveries[0]!;
   for (const [state, label] of [
-    ["queued", "排队等待…"],
+    ["queued", "等待回复…"],
     ["sending", "正在发送…"],
     ["running", "等待回复…"],
   ] as const) {

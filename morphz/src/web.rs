@@ -1074,7 +1074,13 @@ impl Server {
                 post(handle_mutate_schedule),
             )
             .route("/ws", get(handle_ws_upgrade))
-            .fallback(handle_dashboard_fallback)
+            .fallback(handle_dashboard_fallback);
+        #[cfg(feature = "remote-store")]
+        let app = app.layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            scope_remote_reads,
+        ));
+        let app = app
             .layer(DefaultBodyLimit::max(dashboard_body_limit))
             .layer(middleware::from_fn(normalize_api_error_responses))
             .layer(middleware::from_fn_with_state(
@@ -1130,6 +1136,33 @@ impl Server {
         *self.server_task.lock().await = Some(handle);
 
         Ok(())
+    }
+}
+
+#[cfg(feature = "remote-store")]
+async fn scope_remote_reads(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.method() != axum::http::Method::GET
+        || request.uri().path() == "/ws"
+        || request.uri().path().ends_with("/stream")
+    {
+        return next.run(request).await;
+    }
+    let Some(remote) = state.runtime.store().as_remote_store() else {
+        return next.run(request).await;
+    };
+    match remote
+        .with_read_scope(async move { next.run(request).await })
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &format!("remote runtime store validation failed: {error}"),
+        ),
     }
 }
 

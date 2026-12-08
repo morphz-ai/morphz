@@ -54,6 +54,7 @@ export async function inspectRuntimeConnection(
   signal?: AbortSignal,
   principalId?: string,
   transport: typeof fetch = (...args) => globalThis.fetch(...args),
+  allowTrustedGatewayPersonal = false,
 ): Promise<ConnectionDetails> {
   const result: ConnectionDetails = {
     ...unconfiguredConnection,
@@ -61,10 +62,15 @@ export async function inspectRuntimeConnection(
     checkedAt: new Date().toISOString(),
     message: "无法连接智能体。请确认运行服务已启动，再重试连接。",
   };
-  const request = async (path: string) =>
+  const ownerTrustedGateway =
+    config.identityMode === "trusted_gateway" &&
+    allowTrustedGatewayPersonal &&
+    Boolean(config.operatorToken);
+  const adminToken = ownerTrustedGateway ? config.operatorToken! : config.token;
+  const request = async (path: string, useAdminToken = false) =>
     transport(config.url + path, {
       headers: {
-        Authorization: `Bearer ${config.token}`,
+        Authorization: `Bearer ${useAdminToken ? adminToken : config.token}`,
         ...(principalId ? { "X-Morphz-Principal": principalId } : {}),
       },
       redirect: "error",
@@ -73,8 +79,10 @@ export async function inspectRuntimeConnection(
         : AbortSignal.timeout(5000),
     });
   try {
+    const useSessionsRoute = Boolean(config.identityMode && !ownerTrustedGateway);
     const response = await request(
-      config.identityMode ? "/api/sessions" : "/api/admin/status",
+      useSessionsRoute ? "/api/sessions" : "/api/admin/status",
+      !useSessionsRoute,
     );
     if (response.status === 401 || response.status === 403)
       return {
@@ -90,7 +98,7 @@ export async function inspectRuntimeConnection(
       };
     let status: { model: string; identity_mode?: string };
     try {
-      status = config.identityMode
+      status = useSessionsRoute
         ? (z
             .object({ sessions: z.array(z.unknown()) })
             .parse(await response.json()),
@@ -107,6 +115,7 @@ export async function inspectRuntimeConnection(
     }
     if (
       !config.identityMode &&
+      !allowTrustedGatewayPersonal &&
       status.identity_mode &&
       status.identity_mode !== "default"
     )
@@ -118,12 +127,12 @@ export async function inspectRuntimeConnection(
     result.state = "connected";
     result.model = status.model;
     result.message = "";
-    if (config.identityMode)
+    if (useSessionsRoute)
       return {
         ...result,
         message: "运行服务已连接；模型配置由工作空间管理员管理。",
       };
-    const models = await request("/api/admin/inference");
+    const models = await request("/api/admin/inference", true);
     if (models.status === 401 || models.status === 403)
       return {
         ...result,

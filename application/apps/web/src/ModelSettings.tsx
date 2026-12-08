@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   ArrowLeft,
   ArrowUpRight,
+  Check,
+  Copy,
   Plus,
   RefreshCw,
   Pencil,
@@ -71,6 +73,7 @@ export function ModelSettings({
   const [login, setLogin] = useState<ModelLogin | null>(null);
   const [polling, setPolling] = useState(true);
   const [callback, setCallback] = useState("");
+  const [copiedCode, setCopiedCode] = useState(false);
   const [discovered, setDiscovered] = useState<string[]>([]);
   const [defaultFilter, setDefaultFilter] = useState("");
   const [accountModelFilter, setAccountModelFilter] = useState("");
@@ -98,6 +101,11 @@ export function ModelSettings({
   const returnFocus = useRef<string | true | null>(null);
   activeLogin.current = login;
   const account = snapshot?.accounts.find((a) => a.id === accountId);
+  const isRemoteHost =
+    typeof window !== "undefined" &&
+    !["127.0.0.1", "localhost", "::1", "[::1]"].includes(
+      window.location.hostname,
+    );
   function changed() {
     window.dispatchEvent(new Event("morphz:models-changed"));
     callbacks.current.onChanged();
@@ -996,11 +1004,36 @@ export function ModelSettings({
         {login && (
           <section className="model-login" aria-label="账号授权">
             <h3>等待账号授权</h3>
-            <p className="muted">请在浏览器中完成登录，这里会自动接收结果。</p>
+            <p className="muted">
+              {login.userCode
+                ? "请点击「前往授权」，在打开的页面中输入下方配对码完成登录，这里会自动同步结果。"
+                : login.manualResponse && isRemoteHost
+                  ? "云端工作空间无法直接接收本地回调。完成授权后，如果浏览器跳转到 localhost 显示无法访问，复制地址栏完整网址粘贴到下方即可。"
+                  : "请在浏览器中完成登录，这里会自动接收结果。"}
+            </p>
             {login.userCode && (
-              <p>
-                授权码：
-                <strong className="model-user-code">{login.userCode}</strong>
+              <p className="flex items-center gap-2">
+                <span>
+                  授权码：
+                  <strong className="model-user-code">{login.userCode}</strong>
+                </span>
+                <Button
+                  unstyled
+                  className="secondary-action inline-flex items-center gap-1"
+                  disabled={busy}
+                  onClick={() => {
+                    void navigator.clipboard
+                      ?.writeText(login.userCode ?? "")
+                      .then(() => {
+                        setCopiedCode(true);
+                        setTimeout(() => setCopiedCode(false), 2000);
+                      })
+                      .catch(() => {});
+                  }}
+                >
+                  {copiedCode ? <Check size={13} /> : <Copy size={13} />}
+                  {copiedCode ? "已复制" : "复制配对码"}
+                </Button>
               </p>
             )}
             <div className="dialog-actions">
@@ -1026,6 +1059,7 @@ export function ModelSettings({
                     activeLogin.current = null;
                     setLogin(null);
                     setCallback("");
+                    setCopiedCode(false);
                   });
                 }}
               >
@@ -1046,8 +1080,10 @@ export function ModelSettings({
               )}
             </div>
             {login.manualResponse && (
-              <details>
-                <summary>浏览器没有自动返回？</summary>
+              <details open={isRemoteHost}>
+                <summary>
+                  {isRemoteHost ? "手动完成云端授权" : "浏览器没有自动返回？"}
+                </summary>
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();

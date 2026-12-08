@@ -112,7 +112,7 @@ test("等待区只展示实际模型阶段；新工具和恢复状态按各自�
     modelActivity: "reasoning" as const,
   };
   for (const [phase, label] of [
-    ["queued", "模型请求排队中…"],
+    ["queued", "正在思考…"],
     ["streaming", "等待模型输出…"],
     ["reasoning", "正在思考…"],
     ["waiting_final_output", "思考完成，等待输出…"],
@@ -213,6 +213,50 @@ test("等待区只展示实际模型阶段；新工具和恢复状态按各自�
       }).label,
       "正在执行工具…",
     );
+  for (const staleState of ["queued", "sending"] as const) {
+    assert.equal(
+      responseWaitingPresentation(
+        { ...delivery, state: staleState },
+        [model],
+        true,
+      ).label,
+      "正在思考…",
+    );
+    assert.equal(
+      responseWaitingPresentation(
+        { ...delivery, state: staleState },
+        [recovery],
+        true,
+      ).label,
+      "模型服务暂时中断，自动重试中…",
+    );
+    assert.equal(
+      responseWaitingPresentation(
+        { ...delivery, state: staleState },
+        [],
+        true,
+        false,
+        {
+          available: true,
+          truncated: false,
+          threads: [
+            {
+              ...thread,
+              phase: "running",
+              delegation: {
+                id: "d",
+                requestEventId: "req",
+                parentSessionId: "ps",
+                parentContextId: "pc",
+                parentThreadId: "pt",
+              },
+            },
+          ],
+        },
+      ).label,
+      "正在执行子任务…",
+    );
+  }
 });
 
 test("只有输入精确关联的持久恢复状态才显示重试；已有前缀不误判完成，终止与正常回复仍清除等待", () => {

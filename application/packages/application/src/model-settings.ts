@@ -126,6 +126,7 @@ export class RuntimeModelSettings {
     private configuration: () => RuntimeConfig,
     private readonly transport: typeof fetch = (...args) =>
       globalThis.fetch(...args),
+    private readonly allowCloudOwnerModelSettings: boolean | (() => boolean) = false,
   ) {}
   private async request(
     path: string,
@@ -137,8 +138,13 @@ export class RuntimeModelSettings {
     assertActive();
     signal.throwIfAborted();
     const config = this.configuration();
-    if (config.identityMode)
+    const allowOwner =
+      typeof this.allowCloudOwnerModelSettings === "function"
+        ? this.allowCloudOwnerModelSettings()
+        : this.allowCloudOwnerModelSettings;
+    if (config.identityMode && !(allowOwner && config.operatorToken))
       throw new DomainError("forbidden", "此工作空间的模型由管理员管理。");
+    const authToken = config.identityMode ? config.operatorToken! : config.token;
     let response: Response;
     try {
       response = await this.transport(config.url + path, {
@@ -146,7 +152,7 @@ export class RuntimeModelSettings {
         redirect: "error",
         signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]),
         headers: {
-          Authorization: `Bearer ${config.token}`,
+          Authorization: `Bearer ${authToken}`,
           "Content-Type": "application/json",
         },
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -191,6 +197,21 @@ export class RuntimeModelSettings {
           "conflict",
           "无法删除此账号。它可能仍被其他智能体共用、来自外部配置，或是最后一个可用模型来源。请刷新设置后检查。",
         );
+      if (
+        !response.ok &&
+        path === "/api/admin/providers/oauth/start" &&
+        method === "POST"
+      ) {
+        const detail = await response.text().catch(() => "");
+        if (
+          detail.includes("device-code login") ||
+          detail.includes("not enabled")
+        )
+          throw new DomainError(
+            "invalid",
+            "当前 ChatGPT 账号未开启 Codex 设备码登录。请先在 ChatGPT 设置 → 安全中开启设备码授权后重试。",
+          );
+      }
       // Runtime/provider errors can echo keys, URLs or callback codes.
       throw new DomainError(
         response.status === 409
@@ -435,6 +456,22 @@ export class RuntimeModelSettings {
           route = `${provider}-model`;
         const credential = `${provider}-key`,
           name = `MORPHZ_API_${action.requestId.replaceAll("-", "_").toUpperCase()}`;
+        const secretsInfo = await call(
+          "/api/admin/secrets?collection=backends&limit=1",
+        ).catch(() => null);
+        const secretBackend =
+          secretsInfo &&
+          typeof secretsInfo === "object" &&
+          "default_value_backend" in secretsInfo &&
+          typeof (secretsInfo as { default_value_backend?: unknown })
+            .default_value_backend === "string" &&
+          (
+            secretsInfo as { default_value_backend: string }
+          ).default_value_backend.trim()
+            ? (
+                secretsInfo as { default_value_backend: string }
+              ).default_value_backend.trim()
+            : "morphz_env_file";
         await call("/api/admin/providers/setup", "PUT", {
           provider_id: provider,
           provider: {
@@ -452,7 +489,7 @@ export class RuntimeModelSettings {
           account: {
             auth_adapter: "credential",
             credential_ref: credential,
-            secret_backend: "morphz_env_file",
+            secret_backend: secretBackend,
             provider,
             label: action.label,
             enabled: true,
@@ -463,7 +500,7 @@ export class RuntimeModelSettings {
             name,
             value: action.apiKey,
             scope_kind: "runtime",
-            value_backend: "morphz_env_file",
+            value_backend: secretBackend,
           },
           route_id: route,
           route: {
@@ -592,6 +629,14 @@ export class RuntimeModelSettings {
             "invalid",
             "此账号登录方式当前不可用，请刷新。",
           );
+        const allowOwner =
+          typeof this.allowCloudOwnerModelSettings === "function"
+            ? this.allowCloudOwnerModelSettings()
+            : this.allowCloudOwnerModelSettings;
+        const oauthService =
+          allowOwner && action.service === "codex"
+            ? "codex-device"
+            : action.service;
         const challenge = z
           .object({
             login_id: z.string(),
@@ -606,7 +651,7 @@ export class RuntimeModelSettings {
           })
           .parse(
             await call("/api/admin/providers/oauth/start", "POST", {
-              service: action.service,
+              service: oauthService,
             }),
           );
         this.logins.add(challenge.login_id);

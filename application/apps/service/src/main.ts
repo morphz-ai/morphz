@@ -120,18 +120,42 @@ const store = new WorkspaceStore(database, {
   mode: "transport",
   ...(platformTenantId ? { tenantId: platformTenantId } : {}),
 });
+const bindHost = process.env.MORPHZ_APP_BIND_HOST?.trim() || "127.0.0.1";
+if (!["127.0.0.1", "0.0.0.0"].includes(bindHost))
+  throw new Error("MORPHZ_APP_BIND_HOST 只能为 127.0.0.1 或 0.0.0.0。");
+const publicOrigin = process.env.MORPHZ_APP_PUBLIC_ORIGIN?.trim() || undefined;
+const rawCloudProxyToken = process.env.MORPHZ_APP_CLOUD_PROXY_TOKEN?.trim();
+if (
+  rawCloudProxyToken !== undefined &&
+  (rawCloudProxyToken.length < 32 || !/^[\x21-\x7e]+$/.test(rawCloudProxyToken))
+)
+  throw new Error("MORPHZ_APP_CLOUD_PROXY_TOKEN 至少需要 32 位可见 ASCII 字符。");
+const cloudProxyInternalHosts = (
+  process.env.MORPHZ_APP_CLOUD_INTERNAL_HOSTS ?? "runtime.internal,app.internal"
+)
+  .split(",")
+  .map((item) => item.trim())
+  .filter(Boolean);
 const identity = await loadIdentity(store, dataDirectory());
+if (rawCloudProxyToken && identity)
+  throw new Error("云端个人代理鉴权不能与团队 members.json 同时启用。");
 const config = loadRuntimeConfig(dataDirectory());
-const runtime = config ? new RuntimeBridge(store, config, identity) : undefined;
+const allowCloudOwnerModelSettings = Boolean(rawCloudProxyToken && !identity);
+const runtime = config
+  ? new RuntimeBridge(store, config, identity, true, {
+      allowCloudOwnerModelSettings,
+    })
+  : undefined;
 const domains = await openApplicationDomainsHost(
   dataDirectory(),
   store,
   identity,
   {
     cognitiveApps: cognitiveAppLaunchConfig(),
-    retirementInputCoverage: platformPostgresUrl
-      ? "cross-host-unverified"
-      : "single-host",
+    retirementInputCoverage:
+      platformPostgresUrl && !rawCloudProxyToken
+        ? "cross-host-unverified"
+        : "single-host",
     ...(platformPostgresUrl && platformPostgresSchema
       ? {
           platform: {
@@ -223,6 +247,16 @@ const server = createAppServer(store, {
   port,
   webRoot,
   devOrigin: "http://127.0.0.1:65419",
+  ...(publicOrigin ? { publicOrigin } : {}),
+  ...(rawCloudProxyToken
+    ? {
+        cloudProxyAuth: {
+          token: rawCloudProxyToken,
+          internalHosts: cloudProxyInternalHosts,
+        },
+        allowCloudOwnerModelSettings,
+      }
+    : {}),
   runtime,
   identity,
   browser,
@@ -260,8 +294,8 @@ const server = createAppServer(store, {
         )
       : undefined,
 });
-server.listen(port, "127.0.0.1", () => {
-  console.log(`Morphz 本机中心：http://127.0.0.1:${port}`);
+server.listen(port, bindHost, () => {
+  console.log(`Morphz 本机中心：http://${bindHost}:${port}`);
   console.log(`数据：${database}`);
   console.log(
     runtime

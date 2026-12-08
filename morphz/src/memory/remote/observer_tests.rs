@@ -2603,3 +2603,125 @@ async fn cold_start_batch2_migration_preserves_zero_negative_and_min_i64_rowids(
         expected_state
     );
 }
+
+#[tokio::test]
+async fn read_scope_coalesces_many_reads_into_single_head_rpc() {
+    let (authority, store, _queue) = setup().await;
+    store.append(event("scoped-read-1")).await.unwrap();
+
+    let before_empty = authority.head_calls.load(Ordering::SeqCst);
+    let empty_value = store.with_read_scope(async { 42usize }).await.unwrap();
+    assert_eq!(empty_value, 42);
+    assert_eq!(
+        authority.head_calls.load(Ordering::SeqCst),
+        before_empty,
+        "an empty read scope must issue zero head() RPCs"
+    );
+
+    let before_batch = authority.head_calls.load(Ordering::SeqCst);
+    let batch_count = store
+        .with_read_scope(async {
+            let mut total = 0usize;
+            for _ in 0..8 {
+                let events = store.query(QueryFilter::default()).await.unwrap();
+                total += events.len();
+            }
+            let nested = store
+                .with_read_scope(async {
+                    let a = store.query(QueryFilter::default()).await.unwrap().len();
+                    let b = store.event_tail_checkpoint().await.unwrap();
+                    assert!(b.sequence >= 1);
+                    a
+                })
+                .await
+                .unwrap();
+            total + nested
+        })
+        .await
+        .unwrap();
+    assert_eq!(batch_count, 9);
+    assert_eq!(
+        authority.head_calls.load(Ordering::SeqCst),
+        before_batch + 1,
+        "ten reads across nested read scopes must coalesce into one trailing head() RPC"
+    );
+
+    let before_single = authority.head_calls.load(Ordering::SeqCst);
+    assert_eq!(store.query(QueryFilter::default()).await.unwrap().len(), 1);
+    assert_eq!(
+        authority.head_calls.load(Ordering::SeqCst),
+        before_single + 1,
+        "reads outside a scope must preserve per-call head() validation"
+    );
+}
+
+#[tokio::test]
+async fn read_scope_fails_closed_when_final_head_fails_or_mismatches() {
+    let (authority, store, _queue) = setup().await;
+    store.append(event("scoped-fail-1")).await.unwrap();
+
+    let leaked_or_err = store
+        .with_read_scope(async {
+            let rows = store.query(QueryFilter::default()).await.unwrap();
+            assert_eq!(rows.len(), 1);
+            // Simulate remote revision drift before the single trailing head() check.
+            authority.state.lock().await.head.revision += 1;
+            rows
+        })
+        .await;
+    assert!(
+        leaked_or_err.is_err(),
+        "stale read scope must fail closed instead of returning unvalidated rows"
+    );
+
+    // The failed ReadValidation must also invalidate the speculative replica so
+    // a subsequent read restores from the authoritative state cleanly.
+    let restored_rows = store.query(QueryFilter::default()).await.unwrap();
+    assert_eq!(restored_rows.len(), 1);
+
+    let failed_transport = store
+        .with_read_scope(async {
+            let rows = store.query(QueryFilter::default()).await.unwrap();
+            authority.state.lock().await.owner = None;
+            rows
+        })
+        .await;
+    assert!(
+        failed_transport.is_err(),
+        "read scope must fail closed when final head() transport check is rejected"
+    );
+}
+
+#[tokio::test]
+async fn read_scope_with_interleaved_write_does_not_deadlock() {
+    let (authority, store, _queue) = setup().await;
+    store.append(event("scoped-init")).await.unwrap();
+
+    let before = authority.head_calls.load(Ordering::SeqCst);
+    let before_commits = authority.commit_calls.load(Ordering::SeqCst);
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        store.with_read_scope(async {
+            let initial = store.query(QueryFilter::default()).await.unwrap();
+            assert_eq!(initial.len(), 1);
+            let _ = store.event_tail_checkpoint().await.unwrap();
+            store.append(event("scoped-interleaved")).await.unwrap();
+            let after_write = store.query(QueryFilter::default()).await.unwrap();
+            let second_read = store.query(QueryFilter::default()).await.unwrap();
+            (initial.len(), after_write.len(), second_read.len())
+        }),
+    )
+    .await
+    .expect("interleaved read scope must not deadlock")
+    .unwrap();
+    assert_eq!(result, (1, 2, 2));
+    assert_eq!(
+        authority.commit_calls.load(Ordering::SeqCst),
+        before_commits + 1
+    );
+    assert_eq!(
+        authority.head_calls.load(Ordering::SeqCst),
+        before + 1,
+        "commit validates preceding reads, leaving one trailing head() for post-write reads"
+    );
+}

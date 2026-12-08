@@ -4,8 +4,8 @@ import {
   request as httpRequest,
   createServer as createHttpServer,
 } from "node:http";
-import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -435,5 +435,244 @@ test("没有 Platform 配置也不能恢复旧业务读取、写入或会话订�
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     store.close();
+  }
+});
+
+test("cloudProxyAuth 强制代理密钥鉴权、放行跨站导航并允许个人云端模型配置", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morphz-http-cloud-proxy-"));
+  const webRoot = join(dir, "web");
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(webRoot, { recursive: true });
+  writeFileSync(join(webRoot, "index.html"), "<!doctype html><html><body>ok</body></html>");
+  const store = new WorkspaceStore(join(dir, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const runtimeServer = createHttpServer((request, response) => {
+    response.setHeader("Content-Type", "application/json");
+    if (request.url === "/api/admin/status") {
+      response.end(
+        JSON.stringify({
+          model: "default-model",
+          identity_mode: "trusted_gateway",
+          default_principal_id: "host-local-operator",
+        }),
+      );
+      return;
+    }
+    if (request.url === "/api/admin/providers") {
+      response.end(
+        JSON.stringify({
+          auth_adapters: [],
+          provider_instances: {},
+          auth_accounts: {},
+          model_routes: {},
+          discovered_models: [],
+        }),
+      );
+      return;
+    }
+    if (request.url === "/api/admin/inference") {
+      if (request.method === "GET") {
+        response.end(
+          JSON.stringify({
+            model: "default-model",
+            models: ["default-model"],
+          }),
+        );
+        return;
+      }
+      response.end(
+        JSON.stringify({
+          model: "default-model",
+          models: ["default-model"],
+        }),
+      );
+      return;
+    }
+    if (request.url === "/api/admin/providers/oauth/services") {
+      response.end(JSON.stringify({ services: [] }));
+      return;
+    }
+    if (request.url === "/api/admin/response-annotations") {
+      response.end(JSON.stringify({ mode: "off" }));
+      return;
+    }
+    response.writeHead(404);
+    response.end("{}");
+  });
+  await new Promise<void>((resolve) =>
+    runtimeServer.listen(0, "127.0.0.1", resolve),
+  );
+  const runtimePort = (runtimeServer.address() as { port: number }).port;
+  const runtime = new RuntimeBridge(
+    store,
+    {
+      url: `http://127.0.0.1:${runtimePort}`,
+      token: "runtime-token",
+      namespace: randomUUID(),
+    },
+    undefined,
+    true,
+    { allowCloudOwnerModelSettings: true },
+  );
+  const proxyToken = "c".repeat(48);
+  const publicOrigin = "https://my.morphz.ai";
+  const server = createAppServer(store, {
+    port: 0,
+    webRoot,
+    publicOrigin,
+    runtime,
+    allowCloudOwnerModelSettings: true,
+    cloudProxyAuth: {
+      token: proxyToken,
+      internalHosts: ["app.internal"],
+    },
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  const rawGet = (
+    path: string,
+    headers: Record<string, string>,
+  ): Promise<{ status: number; body: string }> =>
+    new Promise((resolve, reject) => {
+      const req = httpRequest(
+        { host: "127.0.0.1", port, path, method: "GET", headers },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk) => chunks.push(chunk));
+          res.on("end", () =>
+            resolve({
+              status: res.statusCode ?? 0,
+              body: Buffer.concat(chunks).toString("utf8"),
+            }),
+          );
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+  try {
+    const origin = `http://127.0.0.1:${port}`;
+    // 1. /api/health bypasses proxy token
+    const health = await fetch(origin + "/api/health");
+    assert.equal(health.status, 200);
+
+    // 2. Missing or invalid proxy token returns 401
+    const unauth = await fetch(origin + "/api/platform/bootstrap");
+    assert.equal(unauth.status, 401);
+    const badAuth = await fetch(origin + "/api/platform/bootstrap", {
+      headers: { "x-morphz-cloud-proxy-token": "wrong-token" },
+    });
+    assert.equal(badAuth.status, 401);
+
+    // 3. Valid proxy token + internal host returns deterministic CSRF & modelSettings capability
+    const bootRes = await rawGet("/api/platform/bootstrap", {
+      Host: "app.internal",
+      "x-morphz-cloud-proxy-token": proxyToken,
+    });
+    assert.equal(bootRes.status, 200);
+    const boot = JSON.parse(bootRes.body);
+    const expectedCsrf = createHash("sha256")
+      .update(`${proxyToken}:csrf`)
+      .digest("hex");
+    assert.equal(boot.csrfToken, expectedCsrf);
+    assert.equal(boot.capabilities.modelSettings, true);
+
+    // 4. Cross-site top-level GET navigation allowed with navigate mode; API calls still blocked
+    const navRes = await rawGet("/", {
+      Host: "app.internal",
+      "x-morphz-cloud-proxy-token": proxyToken,
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-mode": "navigate",
+    });
+    assert.equal(navRes.status, 200);
+    const crossSiteApi = await rawGet("/api/platform/bootstrap", {
+      Host: "app.internal",
+      "x-morphz-cloud-proxy-token": proxyToken,
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-mode": "cors",
+    });
+    assert.equal(crossSiteApi.status, 403);
+
+    // 5. POST /api/connection/check exposes modelSettingsAvailable=true
+    const checkRes = await fetch(origin + "/api/connection/check", {
+      method: "POST",
+      headers: {
+        Origin: publicOrigin,
+        "x-morphz-cloud-proxy-token": proxyToken,
+        "X-Morphz-Token": expectedCsrf,
+      },
+    });
+    assert.equal(checkRes.status, 200);
+    const checkBody = await checkRes.json();
+    assert.equal(checkBody.modelSettingsAvailable, true);
+
+    // 6. POST /api/model-settings/read and /api/model-settings/update are permitted (not 403)
+    const readSettings = await fetch(origin + "/api/model-settings/read", {
+      method: "POST",
+      headers: {
+        Origin: publicOrigin,
+        "x-morphz-cloud-proxy-token": proxyToken,
+        "X-Morphz-Token": expectedCsrf,
+      },
+    });
+    assert.equal(readSettings.status, 200);
+    const updateSettings = await fetch(origin + "/api/model-settings/update", {
+      method: "POST",
+      headers: {
+        Origin: publicOrigin,
+        "Content-Type": "application/json",
+        "x-morphz-cloud-proxy-token": proxyToken,
+        "X-Morphz-Token": expectedCsrf,
+      },
+      body: JSON.stringify({ action: "selectModel", model: "default-model" }),
+    });
+    assert.notEqual(updateSettings.status, 403);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => runtimeServer.close(() => resolve()));
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SSE 订阅端点返回 UTF-8 text/event-stream 与 no-transform 防缓冲响应头", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-http-sse-"));
+  const store = new WorkspaceStore(join(directory, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, store);
+  const server = createAppServer(store, {
+    port: 0,
+    webRoot: "/nonexistent",
+    workspaceChanges: domains.workspaceChanges,
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const controller = new AbortController();
+  try {
+    const res = await fetch(origin + "/api/platform/workspace/stream", {
+      headers: { Origin: origin },
+      signal: controller.signal,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(
+      res.headers.get("content-type"),
+      "text/event-stream; charset=utf-8",
+    );
+    assert.equal(
+      res.headers.get("cache-control"),
+      "no-cache, no-store, no-transform",
+    );
+    controller.abort();
+  } finally {
+    controller.abort();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await domains.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
   }
 });

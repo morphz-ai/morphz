@@ -763,3 +763,120 @@ test("expired OAuth cancellation is idempotent and does not trap the dialog", as
     await f.close();
   }
 });
+
+test("connect-api uses Runtime default_value_backend and cloud owner Codex uses codex-device", async () => {
+  const requests: { url: string; method: string; body: any }[] = [];
+  let deviceDisabled = false;
+  const secret = "cloud-fixture-secret";
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const parsed = body ? JSON.parse(body) : undefined;
+    requests.push({ url: req.url ?? "", method: req.method ?? "", body: parsed });
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/admin/secrets?collection=backends&limit=1") {
+      return res.end(
+        JSON.stringify({
+          collection: "backends",
+          default_value_backend: "cloud_agent_cell",
+          backends: [{ id: "cloud_agent_cell" }],
+        }),
+      );
+    }
+    if (req.url === "/api/admin/providers/setup" && req.method === "PUT") {
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    if (req.url === "/api/admin/providers/oauth/services") {
+      return res.end(
+        JSON.stringify({
+          services: [{ id: "codex", auth_adapter: "codex-oauth" }],
+        }),
+      );
+    }
+    if (req.url === "/api/admin/providers/oauth/start" && req.method === "POST") {
+      if (deviceDisabled) {
+        res.writeHead(400);
+        return res.end(
+          JSON.stringify({
+            error: {
+              message:
+                "the current ChatGPT account or workspace has not enabled Codex device-code login",
+            },
+          }),
+        );
+      }
+      res.writeHead(201);
+      return res.end(
+        JSON.stringify({
+          login_id: "device-login-1",
+          account_id: "new-codex-account",
+          verification_uri: "https://auth.openai.com/codex/device",
+          user_code: "ABCD-1234",
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          poll_interval_secs: 5,
+          flow: "device_code",
+        }),
+      );
+    }
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const config = {
+      url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+      token: secret,
+      namespace: randomUUID(),
+    };
+    const settings = new RuntimeModelSettings(
+      () => config,
+      undefined,
+      true,
+    );
+    const saved = await settings.apply(
+      {
+        action: "connect-api",
+        requestId: "11111111-1111-4111-8111-111111111111",
+        label: "DeepSeek",
+        protocol: "openai-chat",
+        baseUrl: "https://api.deepseek.com/v1",
+        apiKey: "sk-test-value",
+        model: "deepseek-chat",
+      },
+      AbortSignal.timeout(5000),
+      () => {},
+    );
+    assert.equal(saved.kind, "saved");
+    const setupReq = requests.find((r) => r.url === "/api/admin/providers/setup");
+    assert.ok(setupReq);
+    assert.equal(setupReq.body.account.secret_backend, "cloud_agent_cell");
+    assert.equal(setupReq.body.managed_secret.value_backend, "cloud_agent_cell");
+
+    const login = await settings.apply(
+      { action: "oauth-start", service: "codex" },
+      AbortSignal.timeout(5000),
+      () => {},
+    );
+    assert.equal(login.kind, "login");
+    if (login.kind === "login") {
+      assert.equal(login.login.userCode, "ABCD-1234");
+      assert.equal(login.login.manualResponse, false);
+    }
+    const startReq = requests.find(
+      (r) => r.url === "/api/admin/providers/oauth/start",
+    );
+    assert.equal(startReq?.body.service, "codex-device");
+
+    deviceDisabled = true;
+    await assert.rejects(
+      settings.apply(
+        { action: "oauth-start", service: "codex" },
+        AbortSignal.timeout(5000),
+        () => {},
+      ),
+      /未开启 Codex 设备码登录/,
+    );
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

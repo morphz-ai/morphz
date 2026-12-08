@@ -466,6 +466,10 @@ pub enum ToolExecutionRouting {
     ThreadTarget,
     TargetInspection,
     ArtifactTransfer,
+    /// Host-owned extensions (`host_*` from `MORPHZ_HOST_TOOLS_FILE`) always
+    /// execute on `target-default` inside the Runtime host, never on an
+    /// Edge/SSH node and without reading or binding Thread target affinity.
+    RuntimeHost,
 }
 
 pub struct Registry {
@@ -541,7 +545,9 @@ impl Registry {
                         ToolExecutionRouting::TargetInspection => Some(
                             "Optional Execution Target ID to inspect (including 'target-default' for the Runtime host or any authorized Edge/SSH Target). Omitting it inspects the current Thread's bound Target, then the Session's default Target, then 'target-default'. Inspecting another Target never rebinds the current Thread.",
                         ),
-                        ToolExecutionRouting::ArtifactTransfer => None,
+                        ToolExecutionRouting::ArtifactTransfer | ToolExecutionRouting::RuntimeHost => {
+                            None
+                        }
                     };
                     if let Some(description) = target_description {
                         if let Some(properties) = definition
@@ -573,6 +579,24 @@ impl Registry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter(|(_, entry)| entry.tool.execution_class() == ToolExecutionClass::PhysicalJob)
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    /// Physical host-extension tools (`RuntimeHost`) always routed to
+    /// `target-default` even when `local_enabled = false`.
+    pub fn runtime_host_tool_names(&self) -> Vec<String> {
+        let mut names = self
+            .tools
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(_, entry)| {
+                entry.tool.execution_class() == ToolExecutionClass::PhysicalJob
+                    && entry.tool.execution_routing() == ToolExecutionRouting::RuntimeHost
+            })
             .map(|(name, _)| name.clone())
             .collect::<Vec<_>>();
         names.sort();
