@@ -12631,6 +12631,67 @@ where
 }
 
 #[tokio::test]
+async fn sqlite_target_authorization_waits_for_a_peer_writer() {
+    use sqlx::{sqlite::SqliteConnectOptions, Connection, SqliteConnection};
+    use std::time::Duration;
+
+    let database = TempSqliteDb::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::new(database.path().to_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    assert_execution_target_conformance(Arc::clone(&store)).await;
+    let mut peer =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(database.path()))
+            .await
+            .unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut peer)
+        .await
+        .unwrap();
+
+    let mut requests = Box::pin(async {
+        let authorize = |id: &str| {
+            store.authorize_execution_target(NewExecutionTargetAuthorization {
+                id: id.to_string(),
+                target_id: "conformance-edge-target".to_string(),
+                owner_principal_id: "principal:conformance".to_string(),
+                scope: ExecutionTargetAuthorizationScope::Thread,
+                scope_id: "writer-contention-thread".to_string(),
+            })
+        };
+        tokio::join!(
+            authorize("writer-contention-a"),
+            authorize("writer-contention-b")
+        )
+    });
+    let before_commit = tokio::time::timeout(Duration::from_millis(250), &mut requests).await;
+    sqlx::query("COMMIT").execute(&mut peer).await.unwrap();
+    assert!(
+        before_commit.is_err(),
+        "authorization must wait for the peer writer, got {before_commit:?}"
+    );
+    let (first, second) = tokio::time::timeout(Duration::from_secs(3), requests)
+        .await
+        .expect("authorizations must resume after the peer commits");
+    let (created, existing) = match (first.unwrap(), second.unwrap()) {
+        (
+            ExecutionTargetAuthorizationMutation::Created(created),
+            ExecutionTargetAuthorizationMutation::Existing(existing),
+        )
+        | (
+            ExecutionTargetAuthorizationMutation::Existing(existing),
+            ExecutionTargetAuthorizationMutation::Created(created),
+        ) => (created, existing),
+        other => panic!("expected a single create and its idempotent receipt, got {other:?}"),
+    };
+    assert_eq!(created.id, existing.id);
+    assert_eq!(created.revision, 1);
+    assert_eq!(existing.revision, created.revision);
+}
+
+#[tokio::test]
 async fn sqlite_runtime_store_satisfies_context_transaction_conformance() {
     let database = TempSqliteDb::new().unwrap();
     let store = Arc::new(

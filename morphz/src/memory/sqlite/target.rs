@@ -253,7 +253,10 @@ impl ExecutionTargetAuthorizationStore for SqliteStore {
         {
             return Err("Execution Target authorization 字段不能为空".into());
         }
-        let mut tx = self.pool.begin().await?;
+        // Reserve the WAL writer before reading the owner and scoped grant.
+        // SQLite cannot wait out a deferred read-to-write upgrade once a
+        // peer holds the writer slot or has invalidated the read snapshot.
+        let mut tx = begin_immediate_sqlite_transaction(&self.pool).await?;
         let target = sqlx::query("SELECT owner_principal_id FROM execution_targets WHERE id = ?")
             .bind(&authorization.target_id)
             .fetch_optional(&mut *tx)
