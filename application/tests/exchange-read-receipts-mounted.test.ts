@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import { build } from "esbuild";
-import { chromium, expect, type Browser } from "@playwright/test";
+import { chromium, expect, type BrowserServer } from "@playwright/test";
 import { mountedAppAssets } from "./fixtures/mounted-app-assets.js";
 import { currentAppCSSImports } from "./fixtures/current-app-css.js";
 import { mountedFixtureObservation } from "./fixtures/mounted-fixture-observation.js";
@@ -106,11 +106,14 @@ async function mountReceiptFixture(
     context,
     "exchange-read-receipts",
   );
-  let server: Server | undefined, browser: Browser | undefined;
+  let server: Server | undefined, browserServer: BrowserServer | undefined;
   let closingBrowser: Promise<void> | undefined;
+  let killingBrowser: Promise<void> | undefined;
   let closingServer: Promise<void> | undefined;
   const closeBrowser = () =>
-    browser ? (closingBrowser ??= browser.close()) : undefined;
+    browserServer ? (closingBrowser ??= browserServer.close()) : undefined;
+  const killBrowser = () =>
+    browserServer ? (killingBrowser ??= browserServer.kill()) : undefined;
   const closeServer = () => {
     const owned = server;
     if (owned?.listening)
@@ -122,20 +125,21 @@ async function mountReceiptFixture(
   };
   const onAbort = () => {
     observation.report("test-aborted");
-    // Stop both owned resources on the Node deadline, even while Playwright
-    // is still waiting on navigation or a renderer command.
-    void closeBrowser()?.catch(() =>
-      observation.report("browser-close-failed"),
-    );
+    // A stalled Chromium may also ignore Browser.close. Reap only the owned
+    // process tree on abort so it cannot outlive the test's wall deadline.
+    void killBrowser()?.catch(() => observation.report("browser-kill-failed"));
     void closeServer()?.catch(() => observation.report("server-close-failed"));
   };
   context.signal.addEventListener("abort", onAbort, { once: true });
   context.after(async () => {
-    context.signal.removeEventListener("abort", onAbort);
     try {
-      await closeBrowser();
+      await (context.signal.aborted ? killBrowser() : closeBrowser());
     } finally {
-      await closeServer();
+      try {
+        await closeServer();
+      } finally {
+        context.signal.removeEventListener("abort", onAbort);
+      }
     }
   });
   observation.stage("cold fixture bundle compilation");
@@ -233,13 +237,17 @@ async function mountReceiptFixture(
   observation.stage(
     nativeWindows ? "launch native browser" : "launch headless browser",
   );
-  browser = await chromium.launch({
+  browserServer = await chromium.launchServer({
+    host: "127.0.0.1",
     executablePath: executable || undefined,
     headless: !nativeWindows,
     // Reap a failed Chromium startup before the outer test's deadline.
     timeout: 15_000,
   });
   context.signal.throwIfAborted();
+  const browser = await chromium.connect(browserServer.wsEndpoint(), {
+    timeout: 5000,
+  });
   observation.stage("prepare initial browser page");
   const browserContext = await browser.newContext();
   const page = await browserContext.newPage();
@@ -321,13 +329,16 @@ async function mountReceiptFixture(
     parity(value);
     return value;
   };
-  const run = async (action: string, value: unknown = null) => {
+  const perform = async (action: string, value: unknown = null) => {
     phase = action + ":" + JSON.stringify(value);
     await page.evaluate(
       ({ action, value }) =>
         Reflect.get(window, "receiptFixture").run(action, value),
       { action, value },
     );
+  };
+  const run = async (action: string, value: unknown = null) => {
+    await perform(action, value);
     return settled();
   };
   return {
@@ -337,10 +348,13 @@ async function mountReceiptFixture(
     errors,
     queries,
     report,
+    parity,
+    perform,
     settled,
     run,
     setPhase(value: string) {
       phase = value;
+      observation.stage(value);
     },
     finish() {
       complete = true;
@@ -619,8 +633,9 @@ test(
       browserContext,
       errors,
       queries,
-      settled,
-      run,
+      report,
+      parity,
+      perform,
       setPhase,
       finish,
     } = await mountReceiptFixture(context, { nativeWindows: true });
@@ -637,10 +652,32 @@ test(
     );
     await page.locator("#focus-production").click();
     assert.equal(await page.evaluate(() => document.hasFocus()), true);
-    let current = await settled();
+    let current = await report();
+    parity(current);
     assert.equal(current.production.unread, false);
-    current = await run("show", true);
+    await perform("show", true);
+    setPhase("native conversation mounted and acknowledged");
+    // Wait for actual committed rows and read events in both lanes. A
+    // headful background/occluded renderer need not deliver animation frames
+    // even after React commits; a two-frame fence can hang a healthy page.
+    const rendered = (mode: "fixed" | "production", id: string) =>
+      page.locator(`#lane-${mode} [data-message-id="${id}"]`);
+    for (const lane of ["fixed", "production"] as const)
+      await expect(rendered(lane, "known-15")).toBeAttached();
+    await expect
+      .poll(async () => {
+        const value = await report();
+        return [value.fixed, value.production].every((lane) =>
+          lane.events.some(
+            (entry) => Array.isArray(entry) && entry[0] === "visible-read",
+          ),
+        );
+      })
+      .toBe(true);
+    current = await report();
+    parity(current);
     assert.equal(current.production.unread, false);
+    assert.deepEqual(current.production.saved, current.production.seen);
     // A second tab may leave the receipt page hidden; headless pages can
     // instead both claim focus. Use a separate native Chromium window so
     // the original document becomes unfocused while remaining visible.
@@ -683,11 +720,26 @@ test(
       await page.evaluate(() => document.visibilityState),
       "visible",
     );
-    current = await run("message", {
+    const foregroundReadCount = current.production.events.filter(
+      (entry) => Array.isArray(entry) && entry[0] === "visible-read",
+    ).length;
+    await perform("message", {
       id: "background",
       text: "TEST background unread",
     });
+    setPhase("native background reply committed without reading");
+    for (const lane of ["fixed", "production"] as const)
+      await expect(rendered(lane, "background")).toBeAttached();
+    current = await report();
+    parity(current);
+    assert.equal(await page.evaluate(() => document.hasFocus()), false);
     assert.equal(current.production.unread, true);
+    assert.equal(
+      current.production.events.filter(
+        (entry) => Array.isArray(entry) && entry[0] === "visible-read",
+      ).length,
+      foregroundReadCount,
+    );
     assert.equal(current.production.seen["reply:background"], undefined);
     assert.deepEqual(current.production.saved, current.production.seen);
     await other.close();
@@ -705,7 +757,19 @@ test(
       await page.evaluate(() => document.activeElement?.id),
       "focus-fixed",
     );
-    current = await settled();
+    setPhase("native foreground reply durably acknowledged");
+    await expect
+      .poll(async () => {
+        const value = await report();
+        return [value.fixed, value.production].every(
+          (lane) =>
+            lane.seen["reply:background"] !== undefined &&
+            lane.seen["reply:background"] === lane.saved["reply:background"],
+        );
+      })
+      .toBe(true);
+    current = await report();
+    parity(current);
     assert.equal(current.production.unread, false);
     assert(current.production.seen["reply:background"]);
     assert.deepEqual(current.production.saved, current.production.seen);
