@@ -33,8 +33,19 @@ let fixture: Awaited<ReturnType<typeof profileActualTransportFixture>>;
 test.beforeEach(async () => {
   fixture = await profileActualTransportFixture();
 });
-test.afterEach(async () => {
-  await fixture?.close();
+test.afterEach(async ({ page }) => {
+  // A final committed Profile update can queue navigation after the last UI
+  // assertion. Finish intercepted reads while their real Host still exists,
+  // then retire the browser document before closing that Host.
+  try {
+    await page.unrouteAll({ behavior: "wait" });
+  } finally {
+    try {
+      await page.close();
+    } finally {
+      await fixture?.close();
+    }
+  }
 });
 async function enter(page: Page) {
   await page.goto(fixture.origin);
