@@ -1,4 +1,24 @@
 import { expect, type Page } from "@playwright/test";
+
+export async function openApplicationLauncher(page: Page) {
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("button", { name: "工作台", exact: true })
+    .click();
+  const launcher = page.getByRole("button", {
+    name: "应用启动台",
+    exact: true,
+  });
+  const exit = page.getByRole("button", { name: "返回工作空间", exact: true });
+  // A restored immersive app can hide the strip. The startup shell's
+  // wordmark is already visible before either real control is mounted.
+  await expect(
+    launcher.or(exit).filter({ visible: true }).first(),
+  ).toBeVisible();
+  if (await exit.isVisible()) await exit.click();
+  await launcher.click();
+}
+
 export async function openLibrary(page: Page) {
   const contentToolbar = page.getByRole("banner", { name: "内容库工具栏" });
   if (await contentToolbar.isVisible()) {

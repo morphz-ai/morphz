@@ -1,6 +1,6 @@
 import { openSettings } from "./settings-helpers.js";
 import { test, expect } from "@playwright/test";
-import { openLibrary } from "./application-helpers.js";
+import { openApplicationLauncher, openLibrary } from "./application-helpers.js";
 import { openInput, composerAction } from "./interaction-helpers.js";
 
 test("工作台与项目拥有独立空间；白净画布、应用恢复、对话归属和窗口尺寸保持", async ({
@@ -8,13 +8,8 @@ test("工作台与项目拥有独立空间；白净画布、应用恢复、对�
 }) => {
   await page.goto("/");
   await expect(page.locator(".wordmark")).toHaveText("Morphz");
-  const returnToWorkspace = page.getByRole("button", {
-    name: "返回工作空间",
-    exact: true,
-  });
-  if (await returnToWorkspace.isVisible()) await returnToWorkspace.click();
   const nav = page.getByRole("navigation", { name: "主导航" });
-  await page.getByRole("button", { name: "应用启动台", exact: true }).click();
+  await openApplicationLauncher(page);
   await expect(
     page.getByRole("heading", { name: "工作台", exact: true }),
   ).toBeVisible();
