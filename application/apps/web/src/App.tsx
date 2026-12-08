@@ -17,6 +17,7 @@ import {
 import { flushSync } from "react-dom";
 import {
   ArrowUp,
+  Home,
   MessageSquareText,
   Plus,
   X,
@@ -61,6 +62,11 @@ import { ComposerContextCapacity } from "./ComposerContextCapacity.js";
 import { ConnectionDetails } from "./ConnectionDetails.js";
 import { SettingsDialog, type SettingsSection } from "./SettingsDialog.js";
 import { ProfileMenu } from "./ProfileMenu.js";
+import {
+  hostedWebsiteHomeHref,
+  hostedWebsiteLogoutTarget,
+  logoutHostedWebWorkspace,
+} from "./hosted-website-navigation.js";
 import type { DesktopCloudState } from "./desktop.js";
 import { useProfile } from "./useProfile.js";
 import { useSessionEvaluation } from "./useSessionEvaluation.js";
@@ -2961,6 +2967,21 @@ function WorkspaceApp({
       ? profile.snapshot.human.data.name
       : undefined) ?? actorName(state, client.boot!.actantId);
   const connected = client.online && client.boot!.runtime.connected;
+  const websiteContext =
+    typeof window !== "undefined"
+      ? {
+          pathname: window.location.pathname,
+          cloudWorkspaceProjection:
+            client.boot!.capabilities.cloudWorkspaceProjection,
+          hasDesktopBridge: Boolean(window.morphzDesktop),
+        }
+      : null;
+  const websiteHomeHref = websiteContext
+    ? hostedWebsiteHomeHref(websiteContext)
+    : undefined;
+  const websiteLogoutTarget = websiteContext
+    ? hostedWebsiteLogoutTarget(websiteContext)
+    : undefined;
   const profileMenu = {
     name: identityLabel,
     avatarSrc: profile.media.human?.original,
@@ -2978,6 +2999,9 @@ function WorkspaceApp({
       setSettingsSection(
         client.boot!.capabilities.modelSettings ? "models" : "appearance",
       ),
+    onHome: websiteHomeHref
+      ? () => window.location.assign(websiteHomeHref)
+      : undefined,
     onCloudWorkspace:
       typeof window !== "undefined" && window.morphzDesktop?.cloud
         ? () => setSettingsSection("cloud")
@@ -2990,7 +3014,14 @@ function WorkspaceApp({
       : undefined,
     onLogout: client.boot!.capabilities.teamAuthentication
       ? () => void client.logout().catch((e) => setNotice(e.message))
-      : undefined,
+      : websiteLogoutTarget
+        ? () =>
+            void logoutHostedWebWorkspace(websiteLogoutTarget).catch((e) =>
+              setNotice(
+                e instanceof Error ? e.message : "退出登录失败，请稍后重试。",
+              ),
+            )
+        : undefined,
   };
   const applicationCompose = createApplicationComposePreparation({
     render: {
@@ -3145,6 +3176,16 @@ function WorkspaceApp({
             onOpen={openSubjectFromLogo}
           />
           <div className="sidebar-tools">
+            {websiteHomeHref && (
+              <a
+                href={websiteHomeHref}
+                className="icon-button sidebar-home-link"
+                aria-label="返回官网"
+                title="返回官网"
+              >
+                <Home aria-hidden="true" />
+              </a>
+            )}
             <AppearanceMenu
               prefs={prefs}
               onPreference={prefer}

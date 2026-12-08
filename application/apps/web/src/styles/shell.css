@@ -58,8 +58,12 @@
     min-height: 52px;
     flex-shrink: 0;
     gap: 8px;
-    margin-top: 47px;
+    margin-top: 8px;
     margin-bottom: 6px;
+  }
+
+  .app[data-desktop="mac"] .sidebar-header {
+    margin-top: 47px;
   }
 
   .app[data-desktop="mac"] .sidebar-header .wordmark {
@@ -116,6 +120,32 @@
     align-items: center;
     gap: 2px;
     flex-shrink: 0;
+  }
+
+  .sidebar-home-link {
+    border: 0;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--studio-muted);
+    text-decoration: none;
+    transition:
+      background-color var(--motion-feedback) ease,
+      color var(--motion-feedback) ease;
+  }
+
+  .sidebar-home-link:hover {
+    background: var(--studio-hover);
+    color: var(--studio-ink);
+  }
+
+  .sidebar-home-link:focus-visible {
+    outline: 2px solid var(--studio-accent);
+    outline-offset: 2px;
+  }
+
+  .sidebar-home-link svg {
+    width: 16px;
+    height: 16px;
   }
 
   .wordmark {
@@ -1442,7 +1472,7 @@
   }
   .app.sidebar-compact
     .sidebar-tools
-    > :is(.appearance-trigger, .notification-trigger, .profile-controls) {
+    > :is(.sidebar-home-link, .appearance-trigger, .notification-trigger, .profile-controls) {
     display: none;
   }
 }

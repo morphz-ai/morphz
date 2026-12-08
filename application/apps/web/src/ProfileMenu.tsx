@@ -2,6 +2,7 @@ import {
   Bell,
   ChevronsUpDown,
   Cloud,
+  Home,
   LogOut,
   Palette,
   Search,
@@ -22,6 +23,7 @@ export function ProfileMenu({
   onAppearance,
   onNotifications,
   onSettings,
+  onHome,
   onCloudWorkspace,
   cloudLabel,
   cloudBadge,
@@ -43,6 +45,7 @@ export function ProfileMenu({
   onAppearance?: () => void;
   onNotifications?: () => void;
   onSettings: () => void;
+  onHome?: () => void;
   onCloudWorkspace?: () => void;
   cloudLabel?: string;
   cloudBadge?: string;
@@ -144,6 +147,16 @@ export function ProfileMenu({
         ]
       : []),
     { label: "设置", icon: <Settings />, onSelect: onSettings },
+    ...(onHome
+      ? [
+          {
+            label: "返回官网",
+            text: "官网",
+            icon: <Home />,
+            onSelect: onHome,
+          },
+        ]
+      : []),
     ...(onLogout
       ? [
           {
