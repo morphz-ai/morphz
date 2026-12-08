@@ -46,6 +46,7 @@ test("background activity reads keep terminal history off the hot path and discl
     const activity = x.read();
     assert.equal(activity.available, true);
     assert.equal(activity.openWorkComplete, true);
+    assert.equal(activity.objectivesTruncated, false);
     assert.deepEqual(activity.threads.map((thread) => thread.id).sort(), [
       "current",
       "finished",
@@ -1548,5 +1549,87 @@ test("新用户零会话时 refreshPlatformActivity 返回诚实空活动；断�
     assert.equal(internal.state.activity, undefined);
   } finally {
     await f.close();
+  }
+});
+
+test("in-flight same-context refreshActivity queues a coalesced follow-up instead of dropping newer transitions", async () => {
+  const x = await fixture();
+  try {
+    let entered!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let currentCalls = 0;
+    let historyCalls = 0;
+    x.internal.request = async (path: string) => {
+      if (path.startsWith("/api/admin/delegations?"))
+        return { delegations: [], has_more: false };
+      if (path.includes("include_terminal=false")) {
+        currentCalls++;
+        return x.view([
+          x.thread(currentCalls === 1 ? "before-update" : "after-update"),
+        ]);
+      }
+      if (path.includes("include_terminal=true")) {
+        historyCalls++;
+        entered();
+        await gate;
+        return x.view([x.thread("finished", "completed")]);
+      }
+      throw new Error(`unexpected request: ${path}`);
+    };
+    const first = x.internal.refreshActivity(
+      true,
+      new Set([x.delivery.sessionId]),
+    );
+    await started;
+    const second = x.internal.refreshActivity(
+      false,
+      new Set([x.delivery.sessionId]),
+    );
+    release();
+    await Promise.all([first, second]);
+    assert.equal(currentCalls, 2);
+    assert.equal(historyCalls, 1);
+    assert.ok(
+      x.read().threads.some((t) => t.id === "after-update"),
+      "follow-up same-context current read must publish the newer thread state",
+    );
+  } finally {
+    await x.f.close();
+  }
+});
+
+test("selected conversation historyVersion stays immune to cursor catch-up and unrelated project sessions", async () => {
+  const x = await fixture();
+  try {
+    const other = addContext(x, 701);
+    const scope = {
+      projectId: x.f.projectId,
+      conversationId: x.delivery.platformSource.conversationId,
+    };
+    x.internal.request = async (path: string) => {
+      if (path.includes("/events?"))
+        return { events: [], latest_sequence: 10 };
+      if (path.startsWith("/api/admin/delegations?"))
+        return { delegations: [], has_more: false };
+      return x.view([x.thread("current")]);
+    };
+    const before = await x.f.session().platformRuntimeNavigation(scope);
+    assert.match(before.historyVersion ?? "", /^[a-f0-9]{64}$/);
+
+    // Catching up selected session's durable cursor to the already-observed head,
+    // or mutating an unrelated project's session cursor, must not invalidate.
+    x.internal.state.sessions[x.delivery.sessionId].cursor = 10;
+    x.internal.state.sessions[other.sessionId].cursor = 999;
+
+    const after = await x.f.session().platformRuntimeNavigation(scope);
+    assert.equal(after.historyVersion, before.historyVersion);
+  } finally {
+    await x.f.close();
   }
 });

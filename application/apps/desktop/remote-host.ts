@@ -55,6 +55,12 @@ import {
   type WorkspaceChange,
 } from "../../packages/core/src/workspace-changes.js";
 import {
+  runtimeStatusScopeSchema,
+  runtimeStatusFrameSchema,
+  type RuntimeStatusFrame,
+} from "../../packages/core/src/runtime-status-stream.js";
+import { discussionReplyNoticeScopeSchema } from "../../packages/core/src/comment-discussions.js";
+import {
   browserWatchSchema,
   browserWakeSchema,
   type BrowserWake,
@@ -780,7 +786,11 @@ export class RemoteApplicationConnection {
     rawScope: unknown,
     generation: unknown,
     emit: (
-      value: ConversationStream | WorkspaceChange | TerminalChange,
+      value:
+        | ConversationStream
+        | WorkspaceChange
+        | RuntimeStatusFrame
+        | TerminalChange,
     ) => void,
     close: () => void,
   ) {
@@ -789,7 +799,9 @@ export class RemoteApplicationConnection {
       scope = z
         .union([
           workspaceChangeScopeSchema,
+          runtimeStatusScopeSchema,
           terminalChangeScopeSchema,
+          discussionReplyNoticeScopeSchema,
           z
             .object({
               kind: z.literal("platform"),
@@ -816,13 +828,20 @@ export class RemoteApplicationConnection {
         close();
       }
     };
+    if (scope.kind === "discussion-replies") {
+      if (controller.signal.aborted) finish();
+      else controller.signal.addEventListener("abort", finish, { once: true });
+      return;
+    }
     const run = async () => {
       const streamPath =
         scope.kind === "workspace"
           ? "/api/platform/workspace/stream"
-          : scope.kind === "terminal"
-            ? `/api/platform/terminal/stream?scope=${encodeURIComponent(JSON.stringify(scope))}`
-            : `/api/platform/projects/${encodeURIComponent(scope.projectId)}/conversations/${encodeURIComponent(scope.conversationId)}/stream`;
+          : scope.kind === "runtime-status"
+            ? "/api/platform/runtime/stream"
+            : scope.kind === "terminal"
+              ? `/api/platform/terminal/stream?scope=${encodeURIComponent(JSON.stringify(scope))}`
+              : `/api/platform/projects/${encodeURIComponent(scope.projectId)}/conversations/${encodeURIComponent(scope.conversationId)}/stream`;
       const response = await this.request(this.origin + streamPath, {
         credentials: "include",
         redirect: "error",
@@ -872,6 +891,15 @@ export class RemoteApplicationConnection {
               if (epoch !== this.epoch || controller.signal.aborted) break;
               if (parsed.sequence <= workspaceSequence)
                 throw new Error("远端工作区通知顺序无效。");
+              workspaceSequence = parsed.sequence;
+              emit(parsed);
+              continue;
+            }
+            if (scope.kind === "runtime-status") {
+              const parsed = runtimeStatusFrameSchema.parse(JSON.parse(data));
+              if (epoch !== this.epoch || controller.signal.aborted) break;
+              if (parsed.sequence <= workspaceSequence)
+                throw new Error("远端运行状态通知顺序无效。");
               workspaceSequence = parsed.sequence;
               emit(parsed);
               continue;

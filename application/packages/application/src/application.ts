@@ -43,6 +43,7 @@ import {
   sessionEvaluationScopeSchema,
   sessionEvaluationUpdateSchema,
 } from "../../core/src/session-evaluation.js";
+import type { RuntimeStatusFrame } from "../../core/src/runtime-status-stream.js";
 import { sessionContextBudgetUpdateSchema } from "../../core/src/session-context-budget.js";
 import {
   sessionPermissionsReadSchema,
@@ -870,6 +871,64 @@ export class ApplicationSession {
       },
     };
   }
+  async platformBootstrapWithStartup(identityGeneration: string) {
+    const boot = this.platformBootstrap(identityGeneration);
+    if (!this.options.platformWork || !this.options.uiPackages) return boot;
+    const personal = await this.ensurePlatformSpaces();
+    const navigation = await this.platformRuntimeNavigation({});
+    const [
+      appViews,
+      projects,
+      conversations,
+      taskCounts,
+      headContents,
+      contentCounts,
+      taskOrder,
+      uiPackages,
+      cognitiveApps,
+    ] = await Promise.all([
+      this.listPlatformAppViews(),
+      this.listPlatformProjects({ status: "all", limit: 100 }),
+      this.listAccessiblePlatformConversations({ limit: 100 }),
+      this.platformTaskCounts(),
+      this.listPlatformContent({ limit: 50 }),
+      this.listPlatformContentCounts({}),
+      this.getPlatformTaskOrder({}),
+      this.listUiPackages(),
+      this.options.cognitiveApps
+        ? this.cognitiveApp("list", { limit: 100 })
+        : Promise.resolve(undefined),
+    ]);
+    this.active();
+    const after = await this.work((service, actor) =>
+      service.conversationNavigation(actor),
+    );
+    if (
+      after.catalogVersion !== navigation.catalogVersion ||
+      after.revisions.projects !== navigation.revisions.projects ||
+      after.revisions.conversations !== navigation.revisions.conversations ||
+      after.revisions.tasks !== navigation.revisions.tasks ||
+      after.revisions.access !== navigation.revisions.access
+    ) {
+      return boot;
+    }
+    return {
+      ...boot,
+      startup: {
+        personal,
+        appViews,
+        navigation,
+        projects,
+        conversations,
+        taskCounts,
+        headContents,
+        contentCounts,
+        taskOrder,
+        uiPackages,
+        ...(cognitiveApps !== undefined ? { cognitiveApps } : {}),
+      },
+    };
+  }
   private profileDomain() {
     this.active();
     const domain = this.options.profiles;
@@ -948,45 +1007,66 @@ export class ApplicationSession {
             conversationId: request.conversationId,
           }
         : undefined;
-    let { projectIds, catalogVersion, revisions } = await this.work(
-      (service, actor) => service.conversationNavigation(actor),
-    );
+    let projectIds: string[];
+    let catalogVersion: number;
+    let revisions: {
+      projects: number;
+      conversations: number;
+      tasks: number;
+      access: number;
+    };
     let activityPage:
       Awaited<ReturnType<RuntimeBridge["refreshPlatformActivity"]>> | undefined;
-    if (
-      (request.refreshActivity || request.loadMoreApprovals) &&
-      this.options.runtime
-    ) {
-      if (request.loadMoreApprovals)
-        await this.options.runtime.loadMorePlatformApprovals();
-      if (request.refreshActivity)
-        activityPage = await this.options.runtime.refreshPlatformActivity(
-          this.access,
-          projectIds,
-          request.activityCursor,
-        );
-      // A read may finish after membership/identity changes. Re-read the
-      // current Human's project grant before publishing the new inventory.
-      ({ projectIds, catalogVersion, revisions } = await this.work(
-        (service, actor) => service.conversationNavigation(actor),
-      ));
-    }
     let head:
       | Awaited<ReturnType<RuntimeBridge["platformConversationHead"]>>
       | undefined;
-    if (scope && projectIds.includes(scope.projectId) && this.options.runtime) {
-      try {
-        head = await this.options.runtime.platformConversationHead(
-          scope,
-          this.access,
-        );
-      } catch (error) {
-        // The selected conversation can disappear while the catalog refreshes.
-        if (
-          !(error instanceof DomainError) ||
-          !["forbidden", "not_found"].includes(error.code)
-        )
+    const readHead = () =>
+      this.options.runtime!.platformConversationHead(scope!, this.access).catch(
+        (error) => {
+          if (
+            error instanceof DomainError &&
+            ["forbidden", "not_found"].includes(error.code)
+          ) {
+            return undefined;
+          }
           throw error;
+        },
+      );
+    if (
+      !request.refreshActivity &&
+      !request.loadMoreApprovals &&
+      scope &&
+      this.options.runtime
+    ) {
+      [{ projectIds, catalogVersion, revisions }, head] = await Promise.all([
+        this.work((service, actor) => service.conversationNavigation(actor)),
+        readHead(),
+      ]);
+      if (!projectIds.includes(scope.projectId)) head = undefined;
+    } else {
+      ({ projectIds, catalogVersion, revisions } = await this.work(
+        (service, actor) => service.conversationNavigation(actor),
+      ));
+      if (
+        (request.refreshActivity || request.loadMoreApprovals) &&
+        this.options.runtime
+      ) {
+        if (request.loadMoreApprovals)
+          await this.options.runtime.loadMorePlatformApprovals();
+        if (request.refreshActivity)
+          activityPage = await this.options.runtime.refreshPlatformActivity(
+            this.access,
+            projectIds,
+            request.activityCursor,
+          );
+        // A read may finish after membership/identity changes. Re-read the
+        // current Human's project grant before publishing the new inventory.
+        ({ projectIds, catalogVersion, revisions } = await this.work(
+          (service, actor) => service.conversationNavigation(actor),
+        ));
+      }
+      if (scope && projectIds.includes(scope.projectId) && this.options.runtime) {
+        head = await readHead();
       }
     }
     // Read the connection projection after the Runtime head. A Runtime-only
@@ -995,6 +1075,7 @@ export class ApplicationSession {
     const value = this.options.runtime?.platformNavigationSnapshot(
       this.access,
       projectIds,
+      head,
     ) ?? {
       runtime: disconnectedRuntime,
       activityByProject: {} as Record<string, string>,
@@ -2816,41 +2897,71 @@ export class ApplicationSession {
       { before, limit, requireAvailable: true },
     );
     this.active();
-    if (!this.options.platformScripts || !history.inputs.length)
-      return { ...history, scriptOutputs: [] };
-    const scriptOutputs = await this.script(async (domain, actor) => {
-      const inputIds = history.inputs.map((input) => input.id);
-      const productionIds = await domain.studio.inputDeliveryProductions(
-        domain.authority.tenantId,
-        inputIds,
-      );
-      const visibleIds: string[] = [];
-      for (let start = 0; start < productionIds.length; start += 50) {
-        const batch = productionIds.slice(start, start + 50);
-        const entries = await domain.platform.listContent(actor, {
-          appId: "morphz.script-studio",
-          appObjectIds: batch,
-          availability: "available",
-          limit: batch.length,
-        });
-        visibleIds.push(
-          ...entries
-            .filter(
-              (entry) =>
-                entry.instance_id === domain.instanceIds.scriptStudio &&
-                entry.kind === "script",
-            )
-            .map((entry) => entry.app_object_id),
+    const readContentDeliveries = async () => {
+      if (!this.options.platformWork) return undefined;
+      if (!history.inputs.length) return [];
+      const uniqueInputIds = [...new Set(history.inputs.map((input) => input.id))];
+      const deliveries: Awaited<
+        ReturnType<PlatformWorkService["contentDeliveries"]>
+      > = [];
+      for (let offset = 0; offset < uniqueInputIds.length; offset += 50) {
+        const batch = uniqueInputIds.slice(offset, offset + 50);
+        const page = await this.work((service, actor) =>
+          service.contentDeliveries(actor, { inputIds: batch, limit: 100 }),
         );
+        if (page.length >= 100) return undefined;
+        deliveries.push(...page);
       }
-      return domain.studio.listInputDeliveries({
-        credential: actor.credential,
-        inputIds,
-        productionIds: visibleIds,
+      return deliveries.sort(
+        (a, b) =>
+          a.committedAt.localeCompare(b.committedAt) ||
+          a.commandId.localeCompare(b.commandId),
+      );
+    };
+    const readScriptOutputs = async () => {
+      if (!this.options.platformScripts || !history.inputs.length) return [];
+      return this.script(async (domain, actor) => {
+        const inputIds = history.inputs.map((input) => input.id);
+        const productionIds = await domain.studio.inputDeliveryProductions(
+          domain.authority.tenantId,
+          inputIds,
+        );
+        const visibleIds: string[] = [];
+        for (let start = 0; start < productionIds.length; start += 50) {
+          const batch = productionIds.slice(start, start + 50);
+          const entries = await domain.platform.listContent(actor, {
+            appId: "morphz.script-studio",
+            appObjectIds: batch,
+            availability: "available",
+            limit: batch.length,
+          });
+          visibleIds.push(
+            ...entries
+              .filter(
+                (entry) =>
+                  entry.instance_id === domain.instanceIds.scriptStudio &&
+                  entry.kind === "script",
+              )
+              .map((entry) => entry.app_object_id),
+          );
+        }
+        return domain.studio.listInputDeliveries({
+          credential: actor.credential,
+          inputIds,
+          productionIds: visibleIds,
+        });
       });
-    });
+    };
+    const [scriptOutputs, contentDeliveries] = await Promise.all([
+      readScriptOutputs(),
+      readContentDeliveries(),
+    ]);
     this.active();
-    return { ...history, scriptOutputs };
+    return {
+      ...history,
+      scriptOutputs,
+      ...(contentDeliveries !== undefined ? { contentDeliveries } : {}),
+    };
   }
   async sendInput(inputId: unknown) {
     this.active();
@@ -4390,6 +4501,104 @@ export class ApplicationSession {
     }
   }
 
+  async observeRuntimeStatus(
+    emit: (value: RuntimeStatusFrame) => void,
+    onClose: () => void,
+    signal?: AbortSignal,
+  ): Promise<() => void> {
+    this.active();
+    signal?.throwIfAborted();
+    let closed = false,
+      ready = false,
+      draining = false,
+      dirty = false,
+      sequence = 0,
+      lastFingerprint = "";
+    let disposeRuntime: (() => void) | undefined;
+    let disposeAccess: (() => void) | undefined;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      signal?.removeEventListener("abort", close);
+      disposeRuntime?.();
+      disposeAccess?.();
+      onClose();
+    };
+    signal?.addEventListener("abort", close, { once: true });
+    const drain = async () => {
+      if (!ready || closed || draining) return;
+      draining = true;
+      try {
+        while (dirty && !closed) {
+          dirty = false;
+          this.active();
+          const { projectIds } = await this.work((service, actor) =>
+            service.conversationNavigation(actor),
+          );
+          if (closed) break;
+          this.active();
+          const runtime =
+            this.options.runtime?.platformNavigationSnapshot(
+              this.access,
+              projectIds,
+            ).runtime ?? disconnectedRuntime;
+          const fingerprint = createHash("sha256")
+            .update(
+              JSON.stringify(runtime, (key, value) =>
+                key === "checkedAt" ? undefined : value,
+              ),
+            )
+            .digest("hex");
+          if (sequence === 0 || fingerprint !== lastFingerprint) {
+            lastFingerprint = fingerprint;
+            emit({
+              kind: "runtime-status",
+              sequence: ++sequence,
+              runtime,
+            });
+          }
+        }
+      } catch {
+        close();
+      } finally {
+        draining = false;
+        if (dirty && !closed) void drain();
+      }
+    };
+    const wake = () => {
+      if (closed) return;
+      dirty = true;
+      void drain();
+    };
+    try {
+      disposeRuntime = this.options.runtime?.observeWorkspaceChanges(() =>
+        wake(),
+      );
+      if (this.options.workspaceChanges) {
+        disposeAccess = await this.observeWorkspaceChanges(
+          (change) => {
+            if (change.accessChanged) {
+              close();
+              return;
+            }
+            if (change.reason === "resync" && change.sequence > 1) wake();
+          },
+          close,
+          signal,
+          { accessOnly: true },
+        );
+      }
+      if (closed) return close;
+      this.active();
+      ready = true;
+      wake();
+      return close;
+    } catch (error) {
+      close();
+      throw error;
+    }
+  }
+
   observeDiscussionReplies(
     { projectId, conversationId }: DiscussionReplyNoticeScope,
     emit: (value: DiscussionReplyNotices) => void,
@@ -4483,7 +4692,11 @@ export function invokeApplication(
   if (view) return session.cognitiveAppView(view.method, params);
   switch (method) {
     case "platform.bootstrap":
-      return session.platformBootstrap(identityGeneration);
+      return params &&
+        typeof params === "object" &&
+        (params as { includeStartup?: unknown }).includeStartup === true
+        ? session.platformBootstrapWithStartup(identityGeneration)
+        : session.platformBootstrap(identityGeneration);
     case "profile.read":
       return session.readProfile();
     case "profile.update":

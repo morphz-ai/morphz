@@ -976,7 +976,7 @@ test("个人云端工作空间在 reason 为 target_selection_required 时自动
   }
 });
 
-test("personal cloud workspace picks the Cloud Sandbox node among multiple Edge Workspace targets", async () => {
+test("personal cloud workspace prefers an online local Edge node over Cloud Sandbox and allows switching back", async () => {
   const directory = mkdtempSync(join(tmpdir(), "morphz-cloud-multi-target-"));
   const store = new WorkspaceStore(join(directory, "transport.sqlite"), {
     mode: "transport",
@@ -1113,10 +1113,43 @@ test("personal cloud workspace picks the Cloud Sandbox node among multiple Edge 
       });
       assert.equal(patchCalls.length, 1);
       assert.deepEqual(patchCalls[0]!.body, {
+        default_target_id: "target-node_mac-workspace",
+      });
+      assert.equal(first.workspace.targetId, "target-node_mac-workspace");
+      assert.equal(first.workspace.targetName, "MacBook");
+      assert.equal(first.workspace.ready, true);
+      assert.equal(first.targets.length, 3);
+      assert.equal(
+        first.targets.find((t) => t.id === "target-node_sb2-workspace")?.name,
+        "Cloud Sandbox",
+      );
+
+      const switchedToCloud = await session.updateSessionPermissions({
+        projectId: "cloud-project",
+        conversationId: dialogueId,
+        defaultTargetId: "target-node_sb2-workspace",
+        expectedFingerprint: first.fingerprint!,
+      });
+      assert.equal(
+        switchedToCloud.workspace.targetId,
+        "target-node_sb2-workspace",
+      );
+      assert.equal(switchedToCloud.workspace.targetName, "Cloud Sandbox");
+      assert.equal(patchCalls.length, 2);
+      assert.deepEqual(patchCalls[1]!.body, {
         default_target_id: "target-node_sb2-workspace",
       });
-      assert.equal(first.workspace.targetId, "target-node_sb2-workspace");
-      assert.equal(first.workspace.ready, true);
+
+      const switchedBackLocal = await session.updateSessionPermissions({
+        projectId: "cloud-project",
+        conversationId: dialogueId,
+        defaultTargetId: "target-node_mac-workspace",
+        expectedFingerprint: switchedToCloud.fingerprint!,
+      });
+      assert.equal(
+        switchedBackLocal.workspace.targetId,
+        "target-node_mac-workspace",
+      );
     } finally {
       await domains.unbindRuntime(binding.authority);
     }
@@ -1229,5 +1262,295 @@ test("readSessionPermissions 与 readSessionEvaluation 并发读取互不阻塞�
     assert.equal(permSnapshot.canUpdate, true);
   } finally {
     await t.f.close();
+  }
+});
+
+test("personal cloud workspace falls back to Cloud Sandbox when local Edge node is offline", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-cloud-fallback-target-"));
+  const store = new WorkspaceStore(join(directory, "transport.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, store);
+  try {
+    const { RuntimeBridge } = await import(
+      "../packages/application/src/runtime.js"
+    );
+    const { Application } = await import(
+      "../packages/application/src/application.js"
+    );
+    const namespace = randomUUID();
+    const patchCalls: Array<{ path: string; body: unknown }> = [];
+    let defaultTargetId: string | null = null;
+    const cloudBridge = new RuntimeBridge(
+      store,
+      {
+        url: "http://127.0.0.1:1",
+        token: "cloud-test-token",
+        namespace,
+      },
+      undefined,
+      false,
+      {
+        allowCloudOwnerModelSettings: true,
+        request: async (url, init) => {
+          const path = new URL(
+            typeof url === "string"
+              ? url
+              : url instanceof URL
+                ? url.href
+                : url.url,
+          ).pathname;
+          const method = init?.method ?? "GET";
+          const body =
+            typeof init?.body === "string" ? JSON.parse(init.body) : null;
+          const reply = (value: unknown, status = 200) =>
+            new Response(JSON.stringify(value), {
+              status,
+              headers: { "Content-Type": "application/json" },
+            });
+          if (path === "/api/admin/status") {
+            return reply({
+              model: "deepseek-flash",
+              permission_mode: "request_approval",
+              sandbox_mode: "workspace-write",
+              reviewer: "user",
+            });
+          }
+          if (path === "/api/edge/nodes") {
+            return reply({
+              nodes: [
+                { id: "node_mac", name: "MacBook" },
+                { id: "node_sb2", name: "Cloud Sandbox" },
+              ],
+            });
+          }
+          if (path.endsWith("/execution-targets")) {
+            return reply({
+              session_id: path.split("/")[3]!,
+              selected_target_id: defaultTargetId,
+              effective_target_id: defaultTargetId,
+              ready: Boolean(defaultTargetId),
+              reason: defaultTargetId ? "ready" : "target_selection_required",
+              targets: [
+                {
+                  id: "target-node_mac-workspace",
+                  name: "Edge Workspace",
+                  kind: "edge_node",
+                  provider_node_id: "node_mac",
+                  status: "offline",
+                  workspace_root: "/Users/me",
+                },
+                {
+                  id: "target-node_sb2-workspace",
+                  name: "Edge Workspace",
+                  kind: "edge_node",
+                  provider_node_id: "node_sb2",
+                  status: "online",
+                  workspace_root: "/workspace",
+                },
+              ],
+            });
+          }
+          if (path.endsWith("/policy") && method === "PATCH") {
+            patchCalls.push({ path, body });
+            defaultTargetId = body.default_target_id ?? null;
+            return reply({
+              id: path.split("/")[3]!,
+              context_id: `mw-context-${namespace}`,
+              permission_mode: "request_approval",
+              sandbox_mode: null,
+              default_target_id: defaultTargetId,
+            });
+          }
+          const sessionId = path.split("/")[3]!;
+          return reply({
+            id: sessionId,
+            context_id: `mw-context-${namespace}`,
+            permission_mode: "request_approval",
+            sandbox_mode: null,
+            default_target_id: defaultTargetId,
+          });
+        },
+      },
+    );
+    await cloudBridge.stop();
+    const binding = domains.bindRuntime(cloudBridge);
+    const application = new Application(store, {
+      runtime: cloudBridge,
+      platformWork: domains.work,
+      workspaceChanges: domains.workspaceChanges,
+    });
+    const session = application.session(localAccess);
+    try {
+      await session.createPlatformProject({
+        commandId: randomUUID(),
+        projectId: "cloud-project-fallback",
+        title: "Cloud Project",
+      });
+      const { dialogueId } = await session.ensurePlatformSpaces();
+      const first = await session.readSessionPermissions({
+        projectId: "cloud-project-fallback",
+        conversationId: dialogueId,
+      });
+      assert.equal(patchCalls.length, 1);
+      assert.deepEqual(patchCalls[0]!.body, {
+        default_target_id: "target-node_sb2-workspace",
+      });
+      assert.equal(first.workspace.targetId, "target-node_sb2-workspace");
+      assert.equal(first.workspace.targetName, "Cloud Sandbox");
+    } finally {
+      await domains.unbindRuntime(binding.authority);
+    }
+  } finally {
+    await domains.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("sessionPermissions 过滤已移除（revoked）的节点目标并在其仍为当前有效目标时标记不可用", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-revoked-target-filter-"));
+  const store = new WorkspaceStore(join(directory, "transport.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, store);
+  try {
+    const { RuntimeBridge } = await import(
+      "../packages/application/src/runtime.js"
+    );
+    const { Application } = await import(
+      "../packages/application/src/application.js"
+    );
+    const namespace = randomUUID();
+    const cloudBridge = new RuntimeBridge(
+      store,
+      {
+        url: "http://127.0.0.1:1",
+        token: "cloud-test-token",
+        namespace,
+      },
+      undefined,
+      false,
+      {
+        allowCloudOwnerModelSettings: true,
+        request: async (url) => {
+          const path = new URL(
+            typeof url === "string"
+              ? url
+              : url instanceof URL
+                ? url.href
+                : url.url,
+          ).pathname;
+          const reply = (value: unknown, status = 200) =>
+            new Response(JSON.stringify(value), {
+              status,
+              headers: { "Content-Type": "application/json" },
+            });
+          if (path === "/api/admin/status") {
+            return reply({
+              model: "deepseek-flash",
+              permission_mode: "request_approval",
+              sandbox_mode: "workspace-write",
+              reviewer: "user",
+            });
+          }
+          if (path === "/api/edge/nodes") {
+            return reply({
+              nodes: [
+                { id: "node_online", name: "mini-m2", status: "online" },
+                { id: "node_offline", name: "studio-m3", status: "offline" },
+                { id: "node_revoked", name: "mini-m4", status: "revoked" },
+              ],
+            });
+          }
+          if (path.endsWith("/execution-targets")) {
+            return reply({
+              session_id: path.split("/")[3]!,
+              selected_target_id: "target-node_revoked-workspace",
+              effective_target_id: "target-node_revoked-workspace",
+              ready: false,
+              reason: "selected_target_offline",
+              targets: [
+                {
+                  id: "target-node_online-workspace",
+                  name: "Edge Workspace",
+                  kind: "edge_node",
+                  provider_node_id: "node_online",
+                  status: "online",
+                  workspace_root: "/Users/me/.morphz/workspace",
+                },
+                {
+                  id: "target-node_offline-workspace",
+                  name: "studio-m3",
+                  kind: "edge_node",
+                  provider_node_id: "node_offline",
+                  status: "offline",
+                  workspace_root: "/Users/me/.morphz/workspace",
+                },
+                {
+                  id: "target-node_revoked-workspace",
+                  name: "mini-m4",
+                  kind: "edge_node",
+                  provider_node_id: "node_revoked",
+                  status: "offline",
+                  workspace_root: "/Users/me/.morphz/workspace",
+                },
+              ],
+            });
+          }
+          const sessionId = path.split("/")[3]!;
+          return reply({
+            id: sessionId,
+            context_id: `mw-context-${namespace}`,
+            permission_mode: "request_approval",
+            sandbox_mode: null,
+            default_target_id: "target-node_revoked-workspace",
+          });
+        },
+      },
+    );
+    await cloudBridge.stop();
+    const binding = domains.bindRuntime(cloudBridge);
+    const application = new Application(store, {
+      runtime: cloudBridge,
+      platformWork: domains.work,
+      workspaceChanges: domains.workspaceChanges,
+    });
+    const session = application.session(localAccess);
+    try {
+      const { dialogueId } = await session.ensurePlatformSpaces();
+      const snapshot = await session.readSessionPermissions({
+        projectId: dialogueId,
+        conversationId: dialogueId,
+      });
+      assert.deepEqual(
+        snapshot.targets.map((target) => ({
+          id: target.id,
+          name: target.name,
+          status: target.status,
+        })),
+        [
+          {
+            id: "target-node_online-workspace",
+            name: "mini-m2",
+            status: "online",
+          },
+          {
+            id: "target-node_offline-workspace",
+            name: "studio-m3",
+            status: "offline",
+          },
+        ],
+      );
+      assert.equal(snapshot.workspace.targetId, null);
+      assert.equal(snapshot.workspace.ready, false);
+      assert.equal(snapshot.workspace.reason, "selected_target_unavailable");
+    } finally {
+      await domains.unbindRuntime(binding.authority);
+    }
+  } finally {
+    await domains.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
   }
 });

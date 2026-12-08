@@ -123,6 +123,7 @@ import {
   type CognitiveAppApplicationTarget,
 } from "../../core/src/cognitive-app-application-target.js";
 import {
+  activityIntentTitle,
   authoredMessageText,
   textQuotesSchema,
 } from "../../core/src/text-quotes.js";
@@ -473,6 +474,9 @@ const sessionTargetsSchema = z.object({
     z.object({
       id: z.string(),
       name: z.string(),
+      kind: z.string().optional(),
+      provider_node_id: z.string().nullable().optional(),
+      status: z.string().optional(),
       workspace_root: z.string().nullable(),
     }),
   ),
@@ -1104,6 +1108,7 @@ export class RuntimeBridge {
         ready: false,
         reason: "not_started",
       },
+      targets: [],
     });
     let session: z.infer<typeof permissionSessionSchema>;
     try {
@@ -1242,21 +1247,57 @@ export class RuntimeBridge {
     }
     if (targets.session_id !== route.id)
       throw new DomainError("forbidden", "执行节点的会话范围不匹配。");
-    const target = targets.targets.find(
+    const hasEdgeTargets = targets.targets.some(
+      (item) => item.kind === "edge_node" || item.provider_node_id != null,
+    );
+    const edgeNodesById = hasEdgeTargets
+      ? await this.readEdgeNodesById(access)
+      : new Map<string, { name: string | null; status: string | null }>();
+    const isRevokedTarget = (item: (typeof targets.targets)[number]) =>
+      item.status === "revoked" ||
+      (item.provider_node_id != null &&
+        edgeNodesById.get(item.provider_node_id)?.status === "revoked");
+    const visibleTargets = targets.targets.filter((item) => !isRevokedTarget(item));
+    const resolveTargetName = (
+      item: (typeof targets.targets)[number] | undefined,
+    ): string | null => {
+      if (!item) return null;
+      if (item.name && item.name !== "Edge Workspace") return item.name;
+      if (item.provider_node_id) {
+        return edgeNodesById.get(item.provider_node_id)?.name ?? item.name;
+      }
+      return item.name;
+    };
+    const effectiveRawTarget = targets.targets.find(
       (item) => item.id === targets.effective_target_id,
     );
-    const workspace = {
-      targetId: targets.effective_target_id,
-      targetName: target?.name ?? null,
-      workspaceRoot: target?.workspace_root ?? null,
-      ready: targets.ready,
-      reason:
-        targets.reason === "ready"
-          ? target?.workspace_root
-            ? null
-            : "workspace_root_unavailable"
-          : targets.reason,
-    };
+    const effectiveTargetRevoked =
+      !!effectiveRawTarget && isRevokedTarget(effectiveRawTarget);
+    const target = effectiveTargetRevoked
+      ? undefined
+      : visibleTargets.find(
+          (item) => item.id === targets.effective_target_id,
+        );
+    const workspace = effectiveTargetRevoked
+      ? {
+          targetId: null,
+          targetName: null,
+          workspaceRoot: null,
+          ready: false,
+          reason: "selected_target_unavailable",
+        }
+      : {
+          targetId: targets.effective_target_id,
+          targetName: resolveTargetName(target),
+          workspaceRoot: target?.workspace_root ?? null,
+          ready: targets.ready,
+          reason:
+            targets.reason === "ready"
+              ? target?.workspace_root
+                ? null
+                : "workspace_root_unavailable"
+              : targets.reason,
+        };
     const fingerprint = createHash("sha256")
       .update(
         JSON.stringify([
@@ -1289,6 +1330,14 @@ export class RuntimeBridge {
       readOnlyReason: canUpdate ? null : "team_managed",
       fingerprint,
       workspace,
+      targets: visibleTargets.map((item) => ({
+        id: item.id,
+        name: resolveTargetName(item) ?? item.name,
+        kind: item.kind ?? null,
+        providerNodeId: item.provider_node_id ?? null,
+        status: item.status ?? null,
+        workspaceRoot: item.workspace_root ?? null,
+      })),
     });
   }
   async updateSessionPermissions(
@@ -1331,22 +1380,32 @@ export class RuntimeBridge {
         );
       // Runtime switches the whole preset and clears a legacy sandbox override.
       // This is not Runtime CAS: other Runtime clients can still race the PATCH.
+      const patchBody: Record<string, string> = {};
+      if (request.permissionMode !== undefined) {
+        patchBody.permission_mode = request.permissionMode;
+      }
+      if (request.defaultTargetId !== undefined) {
+        patchBody.default_target_id = request.defaultTargetId;
+      }
       await this.request(
         `/api/sessions/${route.id}/policy`,
         "PATCH",
-        { permission_mode: request.permissionMode },
+        patchBody,
         access,
       );
       const after = await this.readSessionPolicy(scope, access, route);
       await authorizeWrite();
       if (
         !after.canUpdate ||
-        after.permissionMode !== request.permissionMode ||
-        after.source !== "runtime"
+        after.source !== "runtime" ||
+        (request.permissionMode !== undefined &&
+          after.permissionMode !== request.permissionMode) ||
+        (request.defaultTargetId !== undefined &&
+          after.workspace.targetId !== request.defaultTargetId)
       )
         throw new DomainError(
           "conflict",
-          "审批方式写入结果未确认，请重新读取；未报告成功。",
+          "审批方式或执行节点写入结果未确认，请重新读取；未报告成功。",
         );
       return after;
     });
@@ -3148,6 +3207,8 @@ export class RuntimeBridge {
   private executionChangeVersions = new Map<string, number>();
   private started = false;
   private wakeTimer?: ReturnType<typeof setTimeout>;
+  private wakeBurstStartedAt = 0;
+  private pendingExecutionChangePublish = false;
   private retryTimer?: ReturnType<typeof setTimeout>;
   private failedSessionReads = new Set<string>();
   private retryAttempts = 0;
@@ -3224,8 +3285,13 @@ export class RuntimeBridge {
             )
               this.activityHintSessions.add(sessionId);
           }
-          this.scheduleChangedSessions();
-          this.publishWorkspaceChange();
+          if (this.started) {
+            this.pendingExecutionChangePublish = true;
+            this.scheduleChangedSessions();
+          } else {
+            this.scheduleChangedSessions();
+            this.publishWorkspaceChange();
+          }
         },
       });
       this.executionObserverSessions = this.activeSessions()
@@ -3235,14 +3301,24 @@ export class RuntimeBridge {
     }
   }
   private scheduleChangedSessions() {
-    if (!this.started || this.stopped || this.wakeTimer) return;
-    // Coalesce committed event bursts, never a periodic data read.
+    if (!this.started || this.stopped) return;
+    // Coalesce committed event bursts with a short trailing window so rapid
+    // runtime transitions settle before waking clients.
+    const now = Date.now();
+    if (!this.wakeBurstStartedAt) this.wakeBurstStartedAt = now;
+    const remainingCap = Math.max(0, 350 - (now - this.wakeBurstStartedAt));
+    const delay = Math.min(120, remainingCap);
+    if (this.wakeTimer) {
+      if (remainingCap === 0) return;
+      clearTimeout(this.wakeTimer);
+    }
     this.wakeTimer = setTimeout(() => {
       this.wakeTimer = undefined;
+      this.wakeBurstStartedAt = 0;
       const changed = this.changedSessions;
       this.changedSessions = new Set();
       if (changed.size) void this.reconcile(changed);
-    }, 100);
+    }, delay);
     this.wakeTimer.unref?.();
   }
   /** Ephemeral, authorization-scoped invalidation only. Neither a Runtime
@@ -5811,7 +5887,14 @@ export class RuntimeBridge {
         : body === undefined
           ? undefined
           : JSON.stringify(body),
-      signal: AbortSignal.timeout(responseType === "bytes" ? 30000 : 8000),
+      signal: AbortSignal.timeout(
+        responseType === "bytes"
+          ? 30000
+          : method === "POST" &&
+              (path.endsWith("/io/messages") || path.endsWith("/messages"))
+            ? 20000
+            : 8000,
+      ),
       redirect: "error",
     });
     if (!response.ok) {
@@ -6055,6 +6138,57 @@ export class RuntimeBridge {
           (state === "running" &&
             !!this.state.sessions[sessionId]?.turnControl)),
     };
+  }
+
+  private reconcileAcceptedDelivery(
+    delivery: StoredDelivery,
+    eventId: string,
+    terminalOutcome?:
+      | { state: "completed" }
+      | { state: "cancelled" }
+      | { state: "failed"; error: string },
+  ): boolean {
+    if (!delivery.platformSource) return false;
+    if (isDirectedContinuation(delivery.platformSource.continuation)) {
+      if (!delivery.acceptedEventId) {
+        delivery.acceptedEventId = eventId;
+        delivery.supplement = "delivered";
+        delivery.rejection = undefined;
+        delivery.state = "completed";
+        delivery.error = null;
+        this.save(delivery);
+        return true;
+      }
+      return false;
+    }
+    if (!delivery.rootId) {
+      delivery.rootId = eventId;
+      delivery.rejection = undefined;
+      delivery.cancelRequested = false;
+      if (terminalOutcome) {
+        delivery.state = terminalOutcome.state;
+        delivery.error =
+          terminalOutcome.state === "failed" ? terminalOutcome.error : null;
+      } else {
+        delivery.state = "running";
+        delivery.error = null;
+      }
+      this.save(delivery);
+      return true;
+    }
+    if (
+      delivery.rootId === eventId &&
+      delivery.state === "running" &&
+      terminalOutcome
+    ) {
+      delivery.cancelRequested = false;
+      delivery.state = terminalOutcome.state;
+      delivery.error =
+        terminalOutcome.state === "failed" ? terminalOutcome.error : null;
+      this.save(delivery);
+      return true;
+    }
+    return false;
   }
 
   private findDeliveryByInputId(inputId: string): StoredDelivery | undefined {
@@ -7286,6 +7420,16 @@ export class RuntimeBridge {
     const limit = Math.min(Math.max(page.limit ?? 100, 1), 100);
     const accepted: HistoryEntry[] = [];
     const pageMessageSources = new Map<string, SessionTimelineItem>();
+    const acceptedRuntimeProofs = new Map<
+      string,
+      {
+        eventId: string;
+        terminalOutcome?:
+          | { state: "completed" }
+          | { state: "cancelled" }
+          | { state: "failed"; error: string };
+      }
+    >();
     let before = page.before
       ? {
           visible_at_micros: historyTimeMicros(page.before.createdAt),
@@ -7357,6 +7501,42 @@ export class RuntimeBridge {
           accepted.push(mapped);
           if (mapped.kind === "message")
             pageMessageSources.set(mapped.id, item);
+          if (item.input_event && item.root_turn_id === item.input_event.id) {
+            const proofInputId = payloadString(
+              item.input_event,
+              "client_message_id",
+            );
+            if (proofInputId) {
+              const proof = acceptedRuntimeProofs.get(proofInputId) ?? {
+                eventId: item.input_event.id,
+              };
+              if (
+                item.final_event === true &&
+                item.event.topic === "chat/cancelled"
+              ) {
+                proof.terminalOutcome = { state: "cancelled" };
+              } else if (
+                item.final_event === true &&
+                item.display_kind === "reply" &&
+                item.event.topic !== "chat/progress" &&
+                item.event.topic !== "runtime/model_public_output"
+              ) {
+                proof.terminalOutcome = { state: "completed" };
+              } else if (
+                item.final_event === true &&
+                item.display_kind === "error"
+              ) {
+                proof.terminalOutcome = {
+                  state: "failed",
+                  error:
+                    payloadString(item.event, "error") ??
+                    payloadString(item.event, "message") ??
+                    "本次执行未完成。",
+                };
+              }
+              acceptedRuntimeProofs.set(proofInputId, proof);
+            }
+          }
         }
         if (accepted.length > limit) break;
       }
@@ -7503,6 +7683,22 @@ export class RuntimeBridge {
       )
     )
       throw new DomainError("forbidden", "对话读取授权已变化，请重试。");
+    for (const delivery of local) {
+      if (
+        delivery.sessionId !== sessionId ||
+        !delivery.platformSource ||
+        isDirectedContinuation(delivery.platformSource.continuation)
+      )
+        continue;
+      const proof = acceptedRuntimeProofs.get(delivery.inputId);
+      if (proof) {
+        this.reconcileAcceptedDelivery(
+          delivery,
+          proof.eventId,
+          proof.terminalOutcome,
+        );
+      }
+    }
     const visibleInputs = new Set(
       pageItems.filter((item) => item.kind === "input").map((item) => item.id),
     );
@@ -7604,7 +7800,8 @@ export class RuntimeBridge {
         .object({ latest_sequence: z.number().int().nonnegative().nullable() })
         .parse(
           await this.request(
-            `/api/sessions/${encodeURIComponent(sessionId)}/events?limit=1`,
+            `/api/sessions/${encodeURIComponent(sessionId)}/events?limit=1` +
+              (this.supportsCommentDiscussions ? "&head_only=true" : ""),
             "GET",
             undefined,
             access,
@@ -7795,6 +7992,7 @@ export class RuntimeBridge {
   platformNavigationSnapshot(
     access: AccessContext,
     projectIds: readonly string[],
+    selectedSession?: { sessionId: string; latestSequence: number | null },
   ): {
     runtime: ConversationRuntime;
     activityByProject: Record<string, string>;
@@ -7842,25 +8040,48 @@ export class RuntimeBridge {
     // are identical. A shared default Session may contain several projects.
     const historyVersion = createHash("sha256")
       .update(
-        JSON.stringify({
-          principalId: access.principalId,
-          projects: [...readable].sort(),
-          sessions: [...deliveriesBySession.entries()]
-            .sort(([left], [right]) => left.localeCompare(right))
-            .map(([sessionId, deliveries]) => ({
-              sessionId,
-              cursor: this.state.sessions[sessionId]?.cursor ?? 0,
-              deliveries: deliveries.map((delivery) => [
-                delivery.inputId,
-                delivery.state,
-                delivery.rootId,
-                delivery.acceptedEventId ?? null,
-                delivery.error,
-                delivery.cancelRequested,
-                delivery.platformHeld,
-              ]),
-            })),
-        }),
+        JSON.stringify(
+          selectedSession
+            ? {
+                principalId: access.principalId,
+                projects: [...readable].sort(),
+                selectedSessionId: selectedSession.sessionId,
+                cursor: Math.max(
+                  this.state.sessions[selectedSession.sessionId]?.cursor ?? 0,
+                  selectedSession.latestSequence ?? 0,
+                ),
+                deliveries: (
+                  deliveriesBySession.get(selectedSession.sessionId) ?? []
+                ).map((delivery) => [
+                  delivery.inputId,
+                  delivery.state,
+                  delivery.rootId,
+                  delivery.acceptedEventId ?? null,
+                  delivery.error,
+                  delivery.cancelRequested,
+                  delivery.platformHeld,
+                ]),
+              }
+            : {
+                principalId: access.principalId,
+                projects: [...readable].sort(),
+                sessions: [...deliveriesBySession.entries()]
+                  .sort(([left], [right]) => left.localeCompare(right))
+                  .map(([sessionId, deliveries]) => ({
+                    sessionId,
+                    cursor: this.state.sessions[sessionId]?.cursor ?? 0,
+                    deliveries: deliveries.map((delivery) => [
+                      delivery.inputId,
+                      delivery.state,
+                      delivery.rootId,
+                      delivery.acceptedEventId ?? null,
+                      delivery.error,
+                      delivery.cancelRequested,
+                      delivery.platformHeld,
+                    ]),
+                  })),
+              },
+        ),
       )
       .digest("hex");
     return {
@@ -7939,8 +8160,13 @@ export class RuntimeBridge {
     >
   >();
   private activityRefresh: Promise<void> | null = null;
-  private activityRefreshIncludesHistory = true;
-  private activityRefreshContexts = new Set<string>();
+  private activityRefreshPending: {
+    includeHistory: boolean;
+    sessions: Set<string> | null;
+    promise: Promise<void>;
+    resolve: () => void;
+    reject: (error: unknown) => void;
+  } | null = null;
   private activityControlVersion = 0;
   private activityControlRefreshSessions = new Set<string>();
   private activityControlRefresh: Promise<void> | null = null;
@@ -8066,34 +8292,46 @@ export class RuntimeBridge {
       return this.activityRefresh.then(() =>
         this.refreshActivity(includeHistory, changedSessions, demand),
       );
-    const contexts = new Set(
-      this.activeSessions()
-        .filter(
-          (session) => !changedSessions || changedSessions.has(session.id),
-        )
-        .map((session) => this.contextId(session.projectId)),
-    );
-    if (
-      this.activityRefresh &&
-      ((includeHistory && !this.activityRefreshIncludesHistory) ||
-        [...contexts].some(
-          (context) => !this.activityRefreshContexts.has(context),
-        ))
-    )
-      return this.activityRefresh.then(() =>
-        this.refreshActivity(includeHistory, changedSessions),
-      );
-    if (!this.activityRefresh) {
-      this.activityRefreshIncludesHistory = includeHistory;
-      this.activityRefreshContexts = contexts;
-      this.activityRefresh = this.refreshActivityNow(
-        includeHistory,
-        changedSessions,
-        demand,
-      ).finally(() => {
-        this.activityRefresh = null;
-      });
+    if (this.activityRefresh) {
+      if (!this.activityRefreshPending) {
+        let resolve!: () => void;
+        let reject!: (error: unknown) => void;
+        const promise = new Promise<void>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        this.activityRefreshPending = {
+          includeHistory,
+          sessions: changedSessions ? new Set(changedSessions) : null,
+          promise,
+          resolve,
+          reject,
+        };
+      } else {
+        this.activityRefreshPending.includeHistory ||= includeHistory;
+        if (!changedSessions) {
+          this.activityRefreshPending.sessions = null;
+        } else if (this.activityRefreshPending.sessions) {
+          for (const id of changedSessions)
+            this.activityRefreshPending.sessions.add(id);
+        }
+      }
+      return this.activityRefreshPending.promise;
     }
+    this.activityRefresh = this.refreshActivityNow(
+      includeHistory,
+      changedSessions,
+      demand,
+    ).finally(() => {
+      this.activityRefresh = null;
+      const pending = this.activityRefreshPending;
+      if (!pending) return;
+      this.activityRefreshPending = null;
+      void this.refreshActivity(
+        pending.includeHistory,
+        pending.sessions ?? undefined,
+      ).then(pending.resolve, pending.reject);
+    });
     return this.activityRefresh;
   }
   /** An explicit inventory read never dispatches the outbox or creates work. */
@@ -8746,6 +8984,7 @@ export class RuntimeBridge {
         currentComplete: boolean;
         currentSchedulesAvailable: boolean;
         historyAvailable: boolean;
+        hasCachedHistory: boolean;
         historyRetained?: boolean;
         active: z.infer<typeof schema>;
         history: z.infer<typeof schema>;
@@ -8979,6 +9218,7 @@ export class RuntimeBridge {
                   ?.schedulesAvailable
               : active.schedules !== undefined),
           historyAvailable,
+          hasCachedHistory: previousHistory.success,
           ...(!readHistory && !denied ? { historyRetained: true } : {}),
           active,
           history,
@@ -9125,8 +9365,10 @@ export class RuntimeBridge {
         active,
         history,
         historyAvailable,
+        historyRetained,
+        hasCachedHistory,
       } of snapshots) {
-        if (!historyAvailable) {
+        if (!historyAvailable && !(historyRetained && hasCachedHistory)) {
           activity.truncated = true;
           activity.objectivesTruncated = true;
         }
@@ -9189,7 +9431,7 @@ export class RuntimeBridge {
           const threadTitle =
             t.executor_kind === "plan_infer"
               ? ""
-              : value.intent?.trim() || source?.body || "后台执行";
+              : activityIntentTitle(value.intent, source) || "后台执行";
           activity.threads.push({
             id: t.id,
             kind: t.kind,
@@ -9575,6 +9817,19 @@ export class RuntimeBridge {
           this.activityPublishedScopes.delete(contextId);
       this.state.activity = activity;
       this.activitySources = sources;
+      if (changedContexts.size > 0 && this.started && !this.stopped && !demand) {
+        const healSessions = finalSessions.filter((session) =>
+          changedContexts.has(this.contextId(session.projectId)),
+        );
+        if (healSessions.length > 0) {
+          for (const session of healSessions) {
+            this.changedSessions.add(session.id);
+            this.activityHintSessions.add(session.id);
+          }
+          this.pendingExecutionChangePublish = true;
+          this.scheduleChangedSessions();
+        }
+      }
       for (const thread of activity.threads)
         if (
           !thread.delegation &&
@@ -9836,7 +10091,7 @@ export class RuntimeBridge {
               title:
                 t.executor_kind === "plan_infer"
                   ? ""
-                  : value.intent?.trim() || record.task,
+                  : activityIntentTitle(value.intent) || record.task,
               ...(value.execution_model
                 ? { executionModel: value.execution_model }
                 : {}),
@@ -11603,6 +11858,51 @@ export class RuntimeBridge {
   }
   /** Auto-bind Cloud Sandbox as the default execution target for unconfigured
    * sessions in Personal Cloud Workspaces without overwriting user choices. */
+  private async readEdgeNodesById(access?: AccessContext) {
+    const byId = new Map<string, { name: string | null; status: string | null }>();
+    const schema = z.object({
+      nodes: z.array(
+        z.object({
+          id: z.string(),
+          name: z.string().nullable().optional(),
+          status: z.string().nullable().optional(),
+        }),
+      ),
+      has_more: z.boolean().optional(),
+      next_cursor: z.string().nullable().optional(),
+    });
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    try {
+      for (let pageIndex = 0; pageIndex < 20; pageIndex++) {
+        const path = cursor
+          ? `/api/edge/nodes?limit=50&cursor=${encodeURIComponent(cursor)}`
+          : "/api/edge/nodes?limit=50";
+        const parsed = schema.parse(
+          await this.request(path, "GET", undefined, access),
+        );
+        for (const node of parsed.nodes) {
+          const trimmedName = node.name?.trim();
+          byId.set(node.id, {
+            name: trimmedName ? trimmedName : null,
+            status: node.status ?? null,
+          });
+        }
+        if (
+          !parsed.has_more ||
+          !parsed.next_cursor ||
+          seenCursors.has(parsed.next_cursor)
+        )
+          break;
+        seenCursors.add(parsed.next_cursor);
+        cursor = parsed.next_cursor;
+      }
+    } catch {
+      return byId;
+    }
+    return byId;
+  }
+
   private async ensureCloudDefaultExecutionTarget(
     sessionId: string,
     session: z.infer<typeof permissionSessionSchema>,
@@ -11651,59 +11951,62 @@ export class RuntimeBridge {
         this.autoBoundDefaultTargets.add(sessionId);
         return targets.selected_target_id ?? targets.effective_target_id ?? null;
       }
-      const userTargets = targets.targets.filter(
+      const rawUserTargets = targets.targets.filter(
         (target) => target.kind !== "in_process_local" && target.id !== "local",
       );
       if (
         targets.reason !== "target_selection_required" ||
-        userTargets.length === 0
+        rawUserTargets.length === 0
       ) {
         return undefined;
       }
-      const pickPreferred = <T extends { status?: string }>(items: T[]) =>
-        items.find(
-          (item) => item.status === "online" || item.status === "ready",
-        ) ?? items[0];
-      let preferred = pickPreferred(
-        userTargets.filter((target) => target.name === "Cloud Sandbox"),
+      const needsEdgeLookup = rawUserTargets.some(
+        (target) =>
+          target.kind === "edge_node" || target.provider_node_id != null,
       );
+      const edgeNodesById = needsEdgeLookup
+        ? await this.readEdgeNodesById(access)
+        : new Map<string, { name: string | null; status: string | null }>();
+      const userTargets = rawUserTargets.filter(
+        (target) =>
+          target.status !== "revoked" &&
+          (target.provider_node_id == null ||
+            edgeNodesById.get(target.provider_node_id)?.status !== "revoked"),
+      );
+      if (userTargets.length === 0) {
+        return undefined;
+      }
+      const isOnline = (item: { status?: string }) =>
+        item.status === "online" || item.status === "ready";
+      const pickPreferred = <T extends { status?: string }>(items: T[]) =>
+        items.find(isOnline) ?? items[0];
+      const namedSandboxTargets = userTargets.filter(
+        (target) => target.name === "Cloud Sandbox",
+      );
+      const sandboxNodeIds = new Set(
+        [...edgeNodesById.entries()]
+          .filter(([, node]) => node.name === "Cloud Sandbox")
+          .map(([id]) => id),
+      );
+      const isSandboxTarget = (target: (typeof userTargets)[number]) =>
+        target.name === "Cloud Sandbox" ||
+        (target.provider_node_id != null &&
+          sandboxNodeIds.has(target.provider_node_id));
+      const localEdgeTargets = userTargets.filter(
+        (target) => !isSandboxTarget(target),
+      );
+      const sandboxTargets =
+        namedSandboxTargets.length > 0
+          ? namedSandboxTargets
+          : userTargets.filter(isSandboxTarget);
+      // Local-first default: prefer an online local Edge target when present,
+      // falling back to Cloud Sandbox when no local target is online.
+      let preferred = localEdgeTargets.find(isOnline);
+      if (!preferred) {
+        preferred = pickPreferred(sandboxTargets);
+      }
       if (!preferred && userTargets.length === 1) {
         preferred = userTargets[0];
-      }
-      if (!preferred) {
-        const edgeNodes = await this.request(
-          "/api/edge/nodes?limit=50",
-          "GET",
-          undefined,
-          access,
-        )
-          .then((data) =>
-            z
-              .object({
-                nodes: z.array(
-                  z.object({
-                    id: z.string(),
-                    name: z.string().nullable().optional(),
-                  }),
-                ),
-              })
-              .parse(data),
-          )
-          .catch(() => null);
-        const sandboxNodeIds = new Set(
-          (edgeNodes?.nodes ?? [])
-            .filter((node) => node.name === "Cloud Sandbox")
-            .map((node) => node.id),
-        );
-        if (sandboxNodeIds.size > 0) {
-          preferred = pickPreferred(
-            userTargets.filter(
-              (target) =>
-                target.provider_node_id != null &&
-                sandboxNodeIds.has(target.provider_node_id),
-            ),
-          );
-        }
       }
       if (!preferred) return undefined;
       await this.request(
@@ -12173,7 +12476,15 @@ export class RuntimeBridge {
     this.stopped = true;
     this.started = false;
     clearTimeout(this.wakeTimer);
+    this.wakeTimer = undefined;
+    this.wakeBurstStartedAt = 0;
+    this.pendingExecutionChangePublish = false;
     clearTimeout(this.retryTimer);
+    if (this.activityRefreshPending) {
+      const pending = this.activityRefreshPending;
+      this.activityRefreshPending = null;
+      pending.resolve();
+    }
     this.executionObserver?.close();
     this.executionObserver = undefined;
     for (const feed of this.feeds) feed.close();
@@ -12185,6 +12496,9 @@ export class RuntimeBridge {
     // Explicit waiters join the current immutable pass. New work/events use
     // reconcile() directly so only an actual mutation queues a later pass.
     return this.reconciliation ?? this.reconcile();
+  }
+  refreshCapabilities(): Promise<void> {
+    return this.reconcile();
   }
   private reconcile(sessions?: ReadonlySet<string>): Promise<void> {
     if (this.stopped) return Promise.resolve();
@@ -12222,6 +12536,9 @@ export class RuntimeBridge {
     this.activityHintSessions = new Set();
     const attentionHintPending = this.attentionHintPending;
     this.attentionHintPending = false;
+    const publishExecutionChange = this.pendingExecutionChangePublish;
+    this.pendingExecutionChangePublish = false;
+    let harnessesChanged = false;
     let complete!: () => void;
     this.busyCompletion = new Promise<void>((resolve) => {
       complete = resolve;
@@ -12239,6 +12556,10 @@ export class RuntimeBridge {
       this.state.error = "";
       let clientMetadataCapability:
         "supported" | "unsupported" | "unavailable" = "unavailable";
+      const previousHarnessesKey = JSON.stringify([
+        this.loadedHarnesses,
+        this.retainedHarnesses,
+      ]);
       try {
         const io = z
           .object({
@@ -12299,6 +12620,9 @@ export class RuntimeBridge {
         this.loadedHarnesses = null;
         this.retainedHarnesses = null;
       }
+      harnessesChanged =
+        JSON.stringify([this.loadedHarnesses, this.retainedHarnesses]) !==
+        previousHarnessesKey;
       if (
         !this.teamIdentity &&
         !changedSessions &&
@@ -12549,6 +12873,9 @@ export class RuntimeBridge {
           }
           delivery.error = null;
         } catch (error) {
+          if (delivery.rootId || delivery.acceptedEventId) {
+            continue;
+          }
           // Confirmation reads this same live delivery while the authoritative
           // thread recheck awaits. Publish the final rejection and its message
           // together, never the provisional "invalid" classification.
@@ -12613,7 +12940,14 @@ export class RuntimeBridge {
         if (changedSessions && !changedSessions.has(session.id)) continue;
         if (
           !session.hasWork &&
-          !currentDeliveries.some((d) => d.sessionId === session.id && d.rootId)
+          !currentDeliveries.some(
+            (d) =>
+              d.sessionId === session.id &&
+              (d.rootId ||
+                (d.runtimePostAttempted &&
+                  !d.acceptedEventId &&
+                  ["sending", "failed"].includes(d.state))),
+          )
         )
           continue;
         this.failedSessionReads.delete(session.id);
@@ -12682,8 +13016,22 @@ export class RuntimeBridge {
             // nor does a cold maintenance handoff have a model future to emit
             // a cancelled attempt. A new committed input only queues exact,
             // authorized root reads; it is not itself a cancellation receipt.
-            if (event.topic === "chat/user_message")
+            if (event.topic === "chat/user_message") {
+              const clientMessageId = payloadString(event, "client_message_id");
+              if (clientMessageId) {
+                const matched = this.findDeliveryByInputId(clientMessageId);
+                if (
+                  matched &&
+                  matched.sessionId === session.id &&
+                  !matched.rootId &&
+                  !matched.acceptedEventId &&
+                  matched.platformSource
+                ) {
+                  this.reconcileAcceptedDelivery(matched, event.id);
+                }
+              }
               this.queueRootCancellationChecks(session.id);
+            }
             if (
               terminal.has(event.topic) ||
               ["runtime/thread_result", "chat/progress"].includes(event.topic)
@@ -12812,6 +13160,8 @@ export class RuntimeBridge {
         await this.refreshActivity(false, activityOwners);
       if (!changedSessions || attentionHintPending)
         await this.refreshAttention();
+      if (publishExecutionChange || harnessesChanged)
+        this.publishWorkspaceChange();
     } catch (error) {
       try {
         this.host.reportFailure?.("runtime.reconcile", error);

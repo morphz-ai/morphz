@@ -14,6 +14,7 @@ import { z, ZodError } from "zod";
 import { DomainError, localAccess } from "../../../packages/core/src/model.js";
 import type { ConversationStream } from "../../../packages/core/src/live-conversation.js";
 import type { WorkspaceChange } from "../../../packages/core/src/workspace-changes.js";
+import type { RuntimeStatusFrame } from "../../../packages/core/src/runtime-status-stream.js";
 import { maxPdfBytes } from "../../../packages/core/src/pdf.js";
 import { maxReadingFileBytes } from "../../../packages/core/src/reader.js";
 import { maxSpeechSegmentBytes } from "../../../packages/core/src/audio.js";
@@ -569,7 +570,14 @@ export function createAppServer(
         }
         if (url.pathname === "/api/platform/bootstrap") {
           platformQuery(url, []);
-          json(res, 200, business.platformBootstrap(requestToken));
+          const includeStartup = req.headers["x-morphz-startup"] === "1";
+          json(
+            res,
+            200,
+            includeStartup
+              ? await business.platformBootstrapWithStartup(requestToken)
+              : business.platformBootstrap(requestToken),
+          );
           return;
         }
         if (url.pathname === "/api/profile") {
@@ -1645,6 +1653,66 @@ export function createAppServer(
           };
           try {
             dispose = await business.observeWorkspaceChanges(
+              send,
+              close,
+              controller.signal,
+            );
+            if (closed) dispose();
+          } catch (error) {
+            clearInterval(heartbeat);
+            streams.delete(close);
+            res.off("close", close);
+            if (res.headersSent || res.writableEnded) close();
+            else throw error;
+          }
+          return;
+        }
+        if (url.pathname === "/api/platform/runtime/stream") {
+          platformQuery(url, []);
+          const controller = new AbortController();
+          let closed = false,
+            dispose: (() => void) | undefined;
+          const close = () => {
+            if (closed) return;
+            closed = true;
+            controller.abort();
+            clearInterval(heartbeat);
+            streams.delete(close);
+            dispose?.();
+            if (!res.destroyed && !res.writableEnded) {
+              if (res.headersSent) res.end();
+              else
+                json(res, 503, {
+                  code: "unavailable",
+                  message: "运行状态推送暂不可用，请重新连接。",
+                });
+            }
+          };
+          // Transport keepalive only: no query, snapshot or state polling.
+          const heartbeat = setInterval(() => {
+            if (!closed && res.headersSent) res.write(": keepalive\n\n");
+          }, 15_000);
+          res.on("close", close);
+          streams.add(close);
+          const send = (value: RuntimeStatusFrame) => {
+            if (closed) return;
+            if (!res.headersSent) {
+              res.writeHead(200, {
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-cache, no-store, no-transform",
+                "X-Accel-Buffering": "no",
+                Connection: "keep-alive",
+              });
+              res.flushHeaders();
+            }
+            if (res.writableLength > 4 * 1024 * 1024) {
+              close();
+              return;
+            }
+            res.write(`data: ${JSON.stringify(value)}\n\n`);
+          };
+          try {
+            dispose = await business.observeRuntimeStatus(
               send,
               close,
               controller.signal,

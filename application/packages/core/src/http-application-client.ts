@@ -201,6 +201,13 @@ export class HttpApplicationClient {
         break;
       case "platform.bootstrap":
         path = "/api/platform/bootstrap";
+        if (
+          params &&
+          typeof params === "object" &&
+          (params as { includeStartup?: unknown }).includeStartup === true
+        ) {
+          headers["X-Morphz-Startup"] = "1";
+        }
         break;
       case "profile.read":
         path = "/api/profile";

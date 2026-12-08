@@ -180,3 +180,52 @@ test("应用执行包未加载或无法核实时不发送；加载精确版本�
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test("refreshCapabilities() immediately updates loadedHarnesses and notifies workspace observers", async () => {
+  let harnesses: { id: string; version: string; title?: string }[] = [];
+  const server = createServer((request, response) => {
+    const path = new URL(request.url!, "http://localhost").pathname;
+    const send = (code: number, value: unknown) => {
+      response.writeHead(code, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(value));
+    };
+    if (path === "/api/admin/status") return send(200, { model: "synthetic" });
+    if (path === "/api/session-io/capabilities")
+      return send(200, {
+        enabled: true,
+        client_metadata: true,
+        harnesses,
+        retained_harnesses: [],
+      });
+    return send(404, {});
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const f = await platformRuntimeHostFixture({
+    url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    token: "synthetic",
+    namespace: randomUUID(),
+  });
+  try {
+    await f.enableDispatch();
+    await f.runtime.tick();
+    assert.deepEqual(f.runtime.platformStatus().harnesses, []);
+
+    let workspaceChanges = 0;
+    const stopObserving = f.runtime.observeWorkspaceChanges(() => {
+      workspaceChanges += 1;
+    });
+    try {
+      harnesses = [{ ...scriptStudioApplication.harness!, title: "剧本创作" }];
+      await f.runtime.refreshCapabilities();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.deepEqual(f.runtime.platformStatus().harnesses, harnesses);
+      assert.ok(workspaceChanges >= 1);
+    } finally {
+      stopObserving();
+    }
+  } finally {
+    await f.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
