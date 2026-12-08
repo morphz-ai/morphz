@@ -157,7 +157,10 @@ jobs:
     # PostgreSQL 16 packages are part of this tested LTS image. The moving
     # ubuntu-latest alias now selects 26.04, which no longer supplies them.
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Cold dependency acquisition took over 16 minutes before the browser
+    # inventory in 48082624173/147581633639. Leave finite room for all three
+    # test phases and failure evidence; test/assertion deadlines stay intact.
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: application

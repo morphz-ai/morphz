@@ -31,6 +31,7 @@ function jobSource(source, name) {
 
 function verifyTimingStability(source) {
   const job = jobSource(source, "linux-native-regressions");
+  assert.match(job, /^    timeout-minutes: 35$/m, "the runner budget includes cold browser setup");
   const step = job.split("\n      - ").find(part => part.includes("name: Require five consecutive timing and healthy-idle passes without retries"));
   assert.ok(step, "mandatory timing stability step");
   for (const file of ["tests/conversation-performance.spec.ts", "tests/platform-history-cache.spec.ts", "tests/search-panel.spec.ts", "tests/exchange-controller.spec.ts"])
@@ -107,6 +108,7 @@ test("the latest commit must pass every timing and healthy-idle case five times,
   const source = readFileSync(new URL("../../.github/workflows/application-native-regressions.yml", import.meta.url), "utf8");
   verifyTimingStability(source);
   for (const changed of [
+    source.replace("timeout-minutes: 35", "timeout-minutes: 20"),
     source.replace("--repeat-each=5", "--repeat-each=1"),
     source.replace("            tests/platform-history-cache.spec.ts \\\n", ""),
     source.replace("            tests/search-panel.spec.ts \\\n", ""),
