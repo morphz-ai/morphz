@@ -40,9 +40,35 @@ use tokio::sync::Mutex;
 
 struct ActiveReadScope {
     store_id: usize,
-    pinned: Option<(u64, String, u64, u64)>,
-    dirty_reads: usize,
+    pinned: Option<ReadScopeSnapshot>,
+    unvalidated_reads: bool,
     inconsistent: bool,
+}
+
+#[derive(Clone)]
+struct ReadScopeSnapshot {
+    generation: u64,
+    schema: String,
+    revision: u64,
+    sequence: u64,
+}
+
+impl ReadScopeSnapshot {
+    fn from_replica(replica: &Replica) -> Self {
+        Self {
+            generation: replica.generation,
+            schema: replica.schema.clone(),
+            revision: replica.revision,
+            sequence: replica.sequence,
+        }
+    }
+
+    fn matches(&self, replica: &Replica) -> bool {
+        self.generation == replica.generation
+            && self.schema == replica.schema
+            && self.revision == replica.revision
+            && self.sequence == replica.sequence
+    }
 }
 
 tokio::task_local! {
@@ -719,7 +745,8 @@ impl RemoteRuntimeStore {
     /// Batch multiple read-only Store calls into a single live-fenced `head()`
     /// validation performed after all local reads complete and before any
     /// value escapes. Never holds `ReadBarrier` across inner awaits (no writer
-    /// deadlock); fails closed if replica generation changes or `head()` fails.
+    /// deadlock). Only a successful commit in this scope, based on the exact
+    /// pinned snapshot, can validate preceding reads and advance the scope.
     pub async fn with_read_scope<T, F>(&self, fut: F) -> Result<T, StoreError>
     where
         F: Future<Output = T>,
@@ -734,7 +761,7 @@ impl RemoteRuntimeStore {
         let scope = Arc::new(std::sync::Mutex::new(ActiveReadScope {
             store_id,
             pinned: None,
-            dirty_reads: 0,
+            unvalidated_reads: false,
             inconsistent: false,
         }));
         let output = ACTIVE_READ_SCOPE.scope(Arc::clone(&scope), fut).await;
@@ -746,17 +773,17 @@ impl RemoteRuntimeStore {
         &self,
         scope: &Arc<std::sync::Mutex<ActiveReadScope>>,
     ) -> Result<(), StoreError> {
-        let (dirty_reads, pinned, inconsistent) = {
+        let (unvalidated_reads, pinned, inconsistent) = {
             let s = scope.lock().unwrap_or_else(|e| e.into_inner());
-            (s.dirty_reads, s.pinned.clone(), s.inconsistent)
+            (s.unvalidated_reads, s.pinned.clone(), s.inconsistent)
         };
         if inconsistent {
             return Err("remote RuntimeStore read scope was invalidated".into());
         }
-        if dirty_reads == 0 {
+        if !unvalidated_reads {
             return Ok(());
         }
-        let Some((pinned_gen, pinned_schema, pinned_rev, _pinned_seq)) = pinned else {
+        let Some(pinned) = pinned else {
             return Err("remote RuntimeStore read scope missing snapshot".into());
         };
         let slot = self.replica.lock().await;
@@ -770,23 +797,18 @@ impl RemoteRuntimeStore {
         let Some(replica) = slot.as_ref() else {
             return Err("remote RuntimeStore replica unavailable during read scope".into());
         };
-        if replica.generation != pinned_gen
-            || replica.schema != pinned_schema
-            || replica.revision < pinned_rev
-        {
+        if !pinned.matches(replica) {
             return Err("remote RuntimeStore replica changed during read scope".into());
         }
         let mut validation = self.reads.begin(&self.replica)?;
-        let (schema, revision, sequence) =
-            (replica.schema.clone(), replica.revision, replica.sequence);
         drop(slot);
         let head = self.transport.head(&self.fence).await?;
-        self.validate_head(&head, &schema)?;
-        if head.revision != revision || head.sequence != sequence {
+        self.validate_head(&head, &pinned.schema)?;
+        if head.revision != pinned.revision || head.sequence != pinned.sequence {
             return Err("remote RuntimeStore changed during read".into());
         }
         validation.validated();
-        self.notify_validated_revision(revision);
+        self.notify_validated_revision(pinned.revision);
         Ok(())
     }
 
@@ -808,18 +830,24 @@ impl RemoteRuntimeStore {
         }
         timing.mark(timing::Stage::Restore);
         self.ensure_owned()?;
+        if let Some(scope) = &active_scope {
+            let mut s = scope.lock().unwrap_or_else(|e| e.into_inner());
+            if s.inconsistent
+                || s.pinned.as_ref().is_some_and(|pinned| {
+                    self.reads.invalidated()
+                        || !slot.as_ref().is_some_and(|replica| pinned.matches(replica))
+                })
+            {
+                // Reject before running the operation. Replacing a stale pin
+                // with the current replica would also let a scoped mutation
+                // commit using decisions made from older, speculative reads.
+                s.inconsistent = true;
+                return Err("remote RuntimeStore replica changed during read scope".into());
+            }
+        }
         if slot.is_none() || self.reads.invalidated() {
-            let reads_invalidated = self.reads.invalidated();
             self.reads.wait().await;
             self.ensure_owned()?;
-            if reads_invalidated {
-                if let Some(scope) = &active_scope {
-                    let mut s = scope.lock().unwrap_or_else(|e| e.into_inner());
-                    if s.pinned.is_some() {
-                        s.inconsistent = true;
-                    }
-                }
-            }
             *slot = None;
             self.reads.reset()?;
         }
@@ -841,43 +869,14 @@ impl RemoteRuntimeStore {
         let changes = replica.changes().await?;
         if changes.is_empty() {
             if let Some(scope) = &active_scope {
-                let valid = {
+                {
                     let mut s = scope.lock().unwrap_or_else(|e| e.into_inner());
-                    if s.inconsistent {
-                        false
-                    } else if let Some((pinned_gen, ref pinned_schema, pinned_rev, _)) = s.pinned {
-                        if replica.generation != pinned_gen
-                            || replica.schema != *pinned_schema
-                            || replica.revision < pinned_rev
-                        {
-                            s.inconsistent = true;
-                            false
-                        } else {
-                            s.pinned = Some((
-                                replica.generation,
-                                replica.schema.clone(),
-                                replica.revision,
-                                replica.sequence,
-                            ));
-                            s.dirty_reads += 1;
-                            true
-                        }
-                    } else {
-                        s.pinned = Some((
-                            replica.generation,
-                            replica.schema.clone(),
-                            replica.revision,
-                            replica.sequence,
-                        ));
-                        s.dirty_reads += 1;
-                        true
-                    }
-                };
+                    s.pinned
+                        .get_or_insert_with(|| ReadScopeSnapshot::from_replica(&replica));
+                    s.unvalidated_reads = true;
+                }
                 *slot = Some(replica);
                 drop(slot);
-                if !valid {
-                    return Err("remote RuntimeStore replica changed during read scope".into());
-                }
                 timing.read();
                 timing.validated();
                 return Ok(result);
@@ -939,18 +938,12 @@ impl RemoteRuntimeStore {
         replica.clear_journal().await?;
         replica.revision = head.revision;
         replica.sequence = head.sequence;
-        let next_generation = replica.generation;
-        let next_schema = replica.schema.clone();
-        *slot = Some(replica);
         if let Some(scope) = &active_scope {
             let mut s = scope.lock().unwrap_or_else(|e| e.into_inner());
-            if !s.inconsistent && s.pinned.as_ref().is_none_or(|(g, _, _, _)| *g == next_generation) {
-                s.pinned = Some((next_generation, next_schema, head.revision, head.sequence));
-                s.dirty_reads = 0;
-            } else {
-                s.inconsistent = true;
-            }
+            s.pinned = Some(ReadScopeSnapshot::from_replica(&replica));
+            s.unvalidated_reads = false;
         }
+        *slot = Some(replica);
         timing.validated();
         self.notify_validated_revision(head.revision);
         Ok(result)

@@ -2693,6 +2693,59 @@ async fn read_scope_fails_closed_when_final_head_fails_or_mismatches() {
 }
 
 #[tokio::test]
+async fn read_scope_does_not_validate_old_rows_with_a_new_local_revision() {
+    for read_again in [false, true] {
+        let (_, store, _) = setup().await;
+        store.append(event("scoped-before")).await.unwrap();
+        let result = store
+            .with_read_scope(async {
+                let initial = store.query(QueryFilter::default()).await.unwrap();
+                assert_eq!(initial.len(), 1);
+                let writer = Arc::clone(&store);
+                tokio::spawn(async move { writer.append(event("scoped-outside")).await })
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if read_again {
+                    let _ = store.query(QueryFilter::default()).await;
+                }
+                initial
+            })
+            .await;
+        assert!(
+            result.is_err(),
+            "an independent write cannot validate earlier scoped rows (read_again={read_again})"
+        );
+        assert_eq!(store.query(QueryFilter::default()).await.unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn read_scope_does_not_commit_from_a_changed_base() {
+    let (authority, store, _) = setup().await;
+    store.append(event("scoped-before")).await.unwrap();
+    let before = authority.commit_calls.load(Ordering::SeqCst);
+    let result = store
+        .with_read_scope(async {
+            assert_eq!(store.query(QueryFilter::default()).await.unwrap().len(), 1);
+            let writer = Arc::clone(&store);
+            tokio::spawn(async move { writer.append(event("scoped-outside")).await })
+                .await
+                .unwrap()
+                .unwrap();
+            store.append(event("scoped-must-not-commit")).await
+        })
+        .await;
+    assert_eq!(
+        authority.commit_calls.load(Ordering::SeqCst),
+        before + 1,
+        "only the independent writer may commit; the scoped write has a stale base"
+    );
+    assert!(result.is_err());
+    assert_eq!(store.query(QueryFilter::default()).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn read_scope_with_interleaved_write_does_not_deadlock() {
     let (authority, store, _queue) = setup().await;
     store.append(event("scoped-init")).await.unwrap();
