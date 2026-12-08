@@ -20,12 +20,7 @@ export type DocumentViewAuthorReceipt = {
 declare global {
   interface Window {
     documentViewSource(): Promise<CognitiveAppViewUi>;
-    documentViewCall(
-      id: string,
-      method: string,
-      parameters: unknown,
-    ): Promise<unknown>;
-    documentViewAbort(id: string): Promise<void>;
+    documentViewLocalEndpoint: string;
     documentViewAuthorObserved(
       receipt: DocumentViewAuthorReceipt,
     ): Promise<void>;
@@ -38,6 +33,24 @@ const records = { draft: "原草稿 😀", preferences: "原应用现场" };
 for (const [key, value] of Object.entries(records))
   localStorage.setItem("document-view-" + key, value);
 const initialSource = await window.documentViewSource();
+async function localCall(
+  method: string,
+  parameters: unknown,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const response = await fetch(window.documentViewLocalEndpoint, {
+    method: "POST",
+    mode: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ method, parameters }),
+    signal,
+  });
+  const result = await response.json();
+  if (!response.ok)
+    throw new Error("Document fixture port rejected the request");
+  if (result.ok !== true) throw { code: result.code };
+  return result.value;
+}
 const ownerValidity = new Map<string, boolean>([
   ["owner-1", window.documentViewSettings.initiallyValid !== false],
 ]);
@@ -121,17 +134,15 @@ const ports: CognitiveBrowserRouterPorts = {
       done: false,
     };
     calls.push(item);
-    const id = crypto.randomUUID();
     const abort = () => {
       item.aborted = true;
       actions.abort++;
-      void window.documentViewAbort(id);
     };
     options.signal?.addEventListener("abort", abort, { once: true });
     try {
       if (method === "cognitive-app-views.read-ui" && holdAuthorize)
         await new Promise<void>((resolve) => waiting.push(resolve));
-      return await window.documentViewCall(id, method, parameters);
+      return await localCall(method, parameters, options.signal);
     } finally {
       item.done = true;
       options.signal?.removeEventListener("abort", abort);
@@ -254,15 +265,11 @@ function controls() {
         .length;
     },
     async replaceSource() {
-      const latest = (await window.documentViewCall(
-        crypto.randomUUID(),
-        "cognitive-app-views.read-ui",
-        {
-          viewId: initialSource.view.id,
-          expectedViewRevision: 2,
-          expectedBindingRevision: initialSource.binding.revision,
-        },
-      )) as CognitiveAppViewUi;
+      const latest = (await localCall("cognitive-app-views.read-ui", {
+        viewId: initialSource.view.id,
+        expectedViewRevision: 2,
+        expectedBindingRevision: initialSource.binding.revision,
+      })) as CognitiveAppViewUi;
       const owner = "owner-" + ++serial;
       ownerValidity.set(owner, true);
       flushSync(() =>

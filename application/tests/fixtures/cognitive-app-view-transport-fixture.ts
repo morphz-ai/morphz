@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { once } from "node:events";
 import { createServer } from "node:net";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { Pool } from "pg";
 import {
@@ -265,6 +266,8 @@ async function openViewTransport(
     server.listen(port, "127.0.0.1");
     await once(server, "listening");
     const origin = `http://127.0.0.1:${port}`;
+    const ownedServer = server;
+    let installedFixtureEndpoint = false;
     let cookie: string | undefined;
     const requests: Array<{
       path: string;
@@ -320,6 +323,26 @@ async function openViewTransport(
       remoteCsrf,
       q,
       origin,
+      // The mounted test alone may attach one nonce-scoped route to this
+      // disposable service. Every other request still reaches the real app.
+      mountFixtureEndpoint(
+        path: string,
+        handle: (request: IncomingMessage, response: ServerResponse) => void,
+      ) {
+        assert.match(path, /^\/__morphz-test-document\/[0-9a-f-]{36}$/);
+        assert.equal(installedFixtureEndpoint, false);
+        const [appRequest] = ownedServer.listeners("request") as Array<
+          (request: IncomingMessage, response: ServerResponse) => void
+        >;
+        assert.equal(ownedServer.listenerCount("request"), 1);
+        assert.ok(appRequest);
+        installedFixtureEndpoint = true;
+        ownedServer.removeListener("request", appRequest);
+        ownedServer.on("request", (request, response) => {
+          if (request.url === path) handle(request, response);
+          else Reflect.apply(appRequest, ownedServer, [request, response]);
+        });
+      },
       control,
       requests,
       cookie: () => cookie,

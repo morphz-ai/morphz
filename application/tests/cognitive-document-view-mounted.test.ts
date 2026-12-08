@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { build } from "esbuild";
 import { chromium, expect, type Page, type Frame } from "@playwright/test";
 import { appContentSecurityPolicy } from "../packages/core/src/resource-policy.js";
 import type { CognitiveAppViewUi } from "../packages/core/src/cognitive-app-view-api.js";
+import { ApplicationRequestError } from "../packages/core/src/application-api.js";
 import { withViewTransport } from "./fixtures/cognitive-app-view-transport-fixture.js";
 import type { DocumentViewAuthorReceipt } from "./fixtures/cognitive-document-view-mounted.js";
 
@@ -183,6 +185,7 @@ test(
     const browser = await chromium.launch({
       headless: true,
       executablePath: executable,
+      timeout: 15_000,
     });
     t.after(() => browser.close());
     async function run(
@@ -249,9 +252,9 @@ test(
                 waiter.check(receipt);
             },
           );
-          const pending = new Map<string, AbortController>();
+          const pending = new Set<AbortController>();
           const activePorts = new Map<
-            string,
+            AbortController,
             { method: string; started: number }
           >();
           const portTimings: Array<{
@@ -271,52 +274,111 @@ test(
           });
           page.on("pageerror", (error) => errors.push(error.message));
           await page.exposeFunction("documentViewSource", () => source);
-          await page.exposeFunction("documentViewAbort", (id: string) =>
-            pending.get(id)?.abort(),
-          );
-          await page.exposeFunction(
-            "documentViewCall",
-            async (id: string, method: string, parameters: unknown) => {
-              assert.ok(
-                method === "cognitive-app-views.read-ui" ||
-                  method === "cognitive-app-views.save",
-                "No author business or close/launch may reach this test port",
-              );
-              const controller = new AbortController();
-              pending.set(id, controller);
+          const localEndpoint = `/__morphz-test-document/${randomUUID()}`;
+          // The browser must not go through an automation evaluation to execute
+          // each service call. This test-only loopback carrier still invokes the
+          // actual Local connection, including session, parsing, authorization,
+          // cancellation, transaction/CAS, and receipt. The Document and SDK
+          // retain their real iframe and MessagePort protocol.
+          f.mountFixtureEndpoint(localEndpoint, (request, response) => {
+            response.setHeader("Cache-Control", "no-store");
+            response.setHeader("Content-Type", "application/json");
+            const send = (status: number, value: unknown) => {
+              if (response.destroyed || response.writableEnded) return;
+              response.writeHead(status);
+              response.end(JSON.stringify(value));
+            };
+            if (
+              request.method !== "POST" ||
+              request.headers.host !== new URL(f.origin).host ||
+              request.headers.origin !== f.origin ||
+              request.headers["content-type"] !== "application/json" ||
+              !request.headers.cookie?.split(/;\s*/).includes(cookie)
+            ) {
+              send(403, { ok: false, code: "forbidden" });
+              return;
+            }
+            if (pending.size >= 16) {
+              send(429, { ok: false, code: "busy" });
+              return;
+            }
+            const controller = new AbortController();
+            pending.add(controller);
+            const abort = () => {
+              if (!response.writableEnded) controller.abort();
+            };
+            response.once("close", abort);
+            void (async () => {
+              const buffer: Buffer[] = [];
+              let bytes = 0;
+              for await (const chunk of request) {
+                bytes += chunk.length;
+                if (bytes > 64 * 1024) {
+                  send(413, { ok: false, code: "invalid" });
+                  return;
+                }
+                buffer.push(chunk);
+              }
+              const { method, parameters } = JSON.parse(
+                new TextDecoder("utf-8", { fatal: true }).decode(
+                  Buffer.concat(buffer),
+                ),
+              ) as { method: unknown; parameters: unknown };
+              if (
+                method !== "cognitive-app-views.read-ui" &&
+                method !== "cognitive-app-views.save"
+              ) {
+                send(400, { ok: false, code: "invalid" });
+                return;
+              }
+              if (controller.signal.aborted) return;
               const started = performance.now();
-              activePorts.set(id, { method, started });
+              activePorts.set(controller, { method, started });
               let completed = false;
               try {
-                const value = await f.local.call(method, parameters as never, {
+                const value = await f.local.call(method, parameters, {
                   signal: controller.signal,
                   identityGeneration: f.localCsrf,
                 });
                 completed = true;
-                return value;
+                send(200, { ok: true, value });
               } catch (error) {
-                console.error(
-                  "Actual document component Local port failure",
-                  method,
-                  parameters,
-                  error,
-                );
-                throw error;
+                if (!controller.signal.aborted)
+                  console.error(
+                    "Actual document component Local port failure",
+                    method,
+                    error,
+                  );
+                send(200, {
+                  ok: false,
+                  code:
+                    error instanceof ApplicationRequestError
+                      ? (error.code ?? "unavailable")
+                      : "unavailable",
+                });
               } finally {
                 portTimings.push({
                   method,
                   elapsedMs: Math.round(performance.now() - started),
                   completed,
                 });
-                activePorts.delete(id);
-                pending.delete(id);
               }
+            })()
+              .catch(() => send(400, { ok: false, code: "invalid" }))
+              .finally(() => {
+                response.removeListener("close", abort);
+                activePorts.delete(controller);
+                pending.delete(controller);
+              });
+          });
+          await page.addInitScript(
+            ({ settings, localEndpoint }) => {
+              Reflect.set(window, "documentViewSettings", settings);
+              Reflect.set(window, "documentViewLocalEndpoint", localEndpoint);
+              if (settings.pausePaint) window.requestAnimationFrame = () => 0;
             },
+            { settings, localEndpoint },
           );
-          await page.addInitScript((settings) => {
-            Reflect.set(window, "documentViewSettings", settings);
-            if (settings.pausePaint) window.requestAnimationFrame = () => 0;
-          }, settings);
           // Only the controlled React parent is served by the fixture; fixed
           // Document bytes/security headers remain the actual authenticated service.
           await page.route(f.origin + "/", (route) =>
@@ -403,7 +465,7 @@ test(
             assert.deepEqual(errors, []);
             assert.equal(authorReceipts.pending.size, 0);
           } finally {
-            for (const controller of pending.values()) controller.abort();
+            for (const controller of pending) controller.abort();
             authorObservationReceipts.delete(page);
             await context.close();
             t.diagnostic(
@@ -541,12 +603,13 @@ test(
         },
       );
     await t.test(
-      "real saved acknowledgment bypasses a held observation evaluation reply within the same 5s wall deadline",
+      "real saved acknowledgment bypasses held automation calls and observation replies within the same 5s wall deadline",
       async () => {
         await run("sqlite", async (page) => {
           const guest = await connected(page);
           let parked = false;
           let responseReturned = false;
+          let legacyCalls = 0;
           let releaseReply!: () => void;
           const heldReply = new Promise<void>((resolve) => {
             releaseReply = resolve;
@@ -557,6 +620,26 @@ test(
           await page.exposeFunction("documentViewHoldReadReply", async () => {
             parked = true;
             await heldReply;
+          });
+          await page.exposeFunction("documentViewHoldLegacyPort", async () => {
+            legacyCalls++;
+            await heldReply;
+          });
+          await page.evaluate(() => {
+            // Park the old test-only Playwright service bridge, if installed.
+            // An actual service read or save must reach the Local port without
+            // this unrelated automation exchange or the parked snapshot below.
+            const legacy = Reflect.get(window, "documentViewCall");
+            Reflect.set(
+              window,
+              "documentViewCall",
+              async (...args: unknown[]) => {
+                await Reflect.get(window, "documentViewHoldLegacyPort")();
+                if (typeof legacy !== "function")
+                  throw new Error("Retired test port");
+                return Reflect.apply(legacy, window, args);
+              },
+            );
           });
           const observation = page
             .evaluate(async () => {
@@ -576,6 +659,7 @@ test(
               ),
             ]);
             assert.ok(acknowledgmentMs <= 5_000);
+            assert.equal(legacyCalls, 0);
             assert.equal(
               responseReturned,
               false,
@@ -595,6 +679,7 @@ test(
                 acknowledgmentMs,
                 wallDeadlineMs: 5_000,
                 evaluationReplyHeld: true,
+                legacyAutomationCalls: legacyCalls,
               }),
             );
           } finally {
