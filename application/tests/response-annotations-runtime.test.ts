@@ -841,11 +841,17 @@ test(
         f.options,
       );
       const first = await f.waitRequest(marker);
-      assert.ok(
-        JSON.stringify(first).includes(
-          "Session IO: the frozen evaluation-environment.session-io-return binding owns interpretation",
-        ),
+      const binding = profileFixtureReturnBinding(first);
+      assert.ok(binding, "Runtime must bind the real Evaluation return");
+      assert.equal(binding.carrier, "native_v3");
+      assert.equal(binding.annotations_enabled, true);
+      assert.deepEqual(
+        binding.format,
+        { id: "morphz.chat", version: "1", encoding: "utf8" },
+        "An annotated work turn still returns its ordinary Chat body",
       );
+      assert.match(binding.delivery_id, /^return_[a-f0-9]{64}$/);
+      assert.deepEqual(binding.annotation_observation_refs, []);
       const toolDefinitions = first.tools as Array<{
         function: {
           name: string;
