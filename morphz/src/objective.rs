@@ -192,37 +192,36 @@ impl Tool for ObjectiveCreateTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "objective_create".to_string(),
-            description: "Create a durable first-class Objective for work in the current Session that genuinely must span multiple Evaluations, asynchronous waits, or Runtime restarts. Do not use it for ordinary questions, work that fits in one Evaluation, recording a todo, or merely extending execution time. The Runtime binds the current Agent, Context, and Session and generates the ID. Continue the current work after creation and do not duplicate the same Objective. A child Objective may be created explicitly, but parent_objective_id must be the Objective currently being evaluated.".to_string(),
+            description: "Create a durable first-class Objective for work spanning multiple Evaluations, async waits, or restarts (not for ordinary one-shot tasks or todos). Child Objectives must set parent_objective_id to the active Objective ID.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "stated_objective": {
                         "type": "string",
-                        "description": "A stable, complete, auditable long-term objective statement preserving the user's requirements, scope, and completion criteria rather than only the next action"
+                        "description": "Goal, scope, completion criteria"
                     },
                     "reason": {
                         "type": "string",
-                        "description": "Why this work needs a first-class Objective instead of completion in the current ordinary Evaluation"
+                        "description": "Why multi-Evaluation needed"
                     },
                     "source_refs": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Current Context Event refs, such as @e27 for the user request or evidence forming the objective. The Runtime verifies existence; pass an empty array when no suitable ref exists"
+                        "description": "@eN refs (or [])"
                     },
                     "parent_objective_id": {
                         "type": "string",
-                        "description": "Set only for a child Objective, and exactly to the Objective ID currently being evaluated; omit for an independent Objective"
+                        "description": "Active Objective ID (child only)"
                     },
                     "token_budget": {
                         "type": "integer",
-                        "minimum": 1,
-                        "description": "Optional Prompt Token budget; omission uses the Runtime policy with no explicit Objective budget"
+                        "minimum": 1
                     },
-                    "model": {"type": "string", "enum": self.context_engine.agent_allowed_evaluation_models(), "description": "Model route for this Objective and its continuations; omit to inherit"},
+                    "model": {"type": "string", "enum": self.context_engine.agent_allowed_evaluation_models()},
                     "reasoning_effort": crate::model_selection::reasoning_effort_schema(),
                     "harness": {
                         "type": "object",
-                        "description": "Optional default Objective Harness. Set it only when this long-term objective clearly requires an installed Harness; use harness_list to discover the exact version first. Every Evaluation materializes its own immutable binding.",
+                        "description": "Default Harness (see harness_list)",
                         "properties": {
                             "id": { "type": "string", "minLength": 1 },
                             "version": { "type": "string", "minLength": 1 }
@@ -695,7 +694,7 @@ fn parse_objective_wait_condition_argument(
 fn objective_wait_condition_schema() -> JsonValue {
     json!({
         "type": "object",
-        "description": "A deterministic wake condition used only with status=active. Pass this as a native JSON object, never as a JSON-encoded string. Select kind and provide exactly its matching field: tool_task/task_id, delegation/delegation_id, thread_group/group_id, timer/deadline, permission/request_id, user_input/session_id, external_event/topic+correlation_id, or resource_available/resource. The Runtime does not poll after submission and resumes automatically when the event is satisfied.",
+        "description": "Active wait (native object): tool_task/task_id, delegation/delegation_id, thread_group/group_id, timer/deadline, permission/request_id, user_input/session_id, external_event/topic+correlation_id, resource_available/resource.",
         "properties": {
             "kind": {
                 "type": "string",
@@ -710,19 +709,13 @@ fn objective_wait_condition_schema() -> JsonValue {
                     "resource_available"
                 ]
             },
-            "task_id": {
-                "type": "string",
-                "description": "For kind=tool_task, use only the exact task_id returned by exec with execution=background."
-            },
+            "task_id": { "type": "string" },
             "delegation_id": { "type": "string" },
-            "group_id": {
-                "type": "string",
-                "description": "For kind=thread_group, use a Thread Group ID supervised by the current Objective."
-            },
+            "group_id": { "type": "string" },
             "deadline": {
                 "type": "string",
                 "format": "date-time",
-                "description": "For kind=timer, use an absolute RFC 3339 time with an explicit offset."
+                "description": "Local RFC3339+offset"
             },
             "request_id": { "type": "string" },
             "session_id": { "type": "string" },
@@ -769,31 +762,24 @@ impl Tool for ObjectiveUpdateTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "objective_update".to_string(),
-            description: "Explicitly submit Runtime control state for the current long-term Objective. completed first persists finalizing intent, then the Runtime asks you for a complete final reply in the same Activation; the Objective, Activation, and Thread complete atomically only when that reply is committed. completed requires a truthful reason and existing evidence refs. Keep status active with wait_condition when waiting for a definite event. If the task, delegation, or group has already ended, the update succeeds without waiting and returns resolved_wait; consume that result and continue the Objective. Use blocked only after the same genuine blocker has been confirmed in at least three consecutive Objective Evaluations and the Runtime cannot wait automatically and no reliable progress path remains. The Agent cannot pause or cancel through this tool.".to_string(),
+            description: "Submit Objective state (`active` with optional `wait_condition`, `blocked` after >=3 confirmed stuck Evaluations, or `completed` requiring truthful `evidence_refs` before final reply). Cannot pause or cancel.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "objective_id": {
-                        "type": "string",
-                        "description": "The stable ID of the current Objective from kernel.objectives"
-                    },
-                    "base_revision": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "The Objective revision visible in this Context Encoding; reread current state after a conflict"
-                    },
+                    "objective_id": { "type": "string" },
+                    "base_revision": { "type": "integer", "minimum": 1 },
                     "status": {
                         "type": "string",
                         "enum": ["active", "blocked", "completed"]
                     },
                     "reason": {
                         "type": "string",
-                        "description": "Why this state matches current objective evidence; Context pressure, an almost exhausted budget, or a desire to end the response are not completion reasons"
+                        "description": "Evidence-based rationale"
                     },
                     "evidence_refs": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Current Context Event refs such as @e27 supporting the decision. The Runtime verifies existence, not business sufficiency"
+                        "description": "@eN refs"
                     },
                     "wait_condition": objective_wait_condition_schema()
                 },
@@ -1030,33 +1016,18 @@ impl Tool for ObjectiveAmendTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Amend an existing Objective only when the current DialogueTurn was initiated by the Objective owner's user message. This changes the durable completion contract with revision CAS and queues the correction on the Objective's primary Thread. It preserves lifecycle status, waits, and already-running child work. Objective-bound Evaluations cannot call this tool; they may only use objective_update for lifecycle state.".to_string(),
+            description: "Amend an Objective's stated_objective with base_revision CAS when initiated by the Objective owner's user message (preserves lifecycle/waits/children; unavailable inside Objective-bound Evaluations).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "objective_id": {
-                        "type": "string",
-                        "description": "The exact Objective ID named by the user's correction"
-                    },
-                    "base_revision": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "The latest visible Objective revision"
-                    },
-                    "stated_objective": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "The complete corrected objective, not a patch fragment"
-                    },
-                    "reason": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Why the current user message changes the Objective contract"
-                    },
+                    "objective_id": { "type": "string" },
+                    "base_revision": { "type": "integer", "minimum": 1 },
+                    "stated_objective": { "type": "string", "minLength": 1 },
+                    "reason": { "type": "string", "minLength": 1 },
                     "evidence_refs": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Optional current Context Event refs supporting the correction"
+                        "description": "@eN refs"
                     }
                 },
                 "required": ["objective_id", "base_revision", "stated_objective", "reason", "evidence_refs"],

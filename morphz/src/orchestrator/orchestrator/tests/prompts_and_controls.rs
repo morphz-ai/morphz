@@ -141,6 +141,7 @@ fn context_encoding_mounts_exact_harness_as_stable_profile_and_dynamic_binding()
             harness_binding: Some(&rendered.binding),
             return_binding: None,
             runtime_directive: Some(("work", "继续执行")),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -292,6 +293,8 @@ fn native_result_refs_replace_only_the_runtime_return_slot_in_both_context_trans
             source_sequence: 42,
             observation_id: "actual-result".into(),
             source_observation_id: None,
+            kind: PromptCacheDeltaKind::ToolOutput,
+            covered_assistant_call_id: None,
             text: "(context-delta (observation (ref @e42)))".into(),
         }],
     )
@@ -1017,6 +1020,11 @@ fn semantic_vm_prompt_is_a_parseable_third_profile_with_shared_rules() {
     assert_ne!(semantic, baseline);
     assert_ne!(semantic, cognitive);
     assert!(semantic.starts_with("(system-prompt morphz"));
+    assert!(
+        semantic.len() <= 14_500,
+        "compact SemanticSexprVm system prompt exceeded budget: {} bytes",
+        semantic.len()
+    );
     crate::sexpr::parse(semantic).expect("semantic profile must be one S-expression");
     assert!(semantic.contains(crate::sexpr_vm_contract::MORPHZ_MACHINE_NAME_EN));
     assert!(semantic.contains("nondeterministic semantic processor"));
@@ -2622,4 +2630,158 @@ async fn action_group_recovery_converges_from_durable_member_results_without_res
         0,
         "convergence replay must be idempotent"
     );
+}
+
+#[test]
+fn large_mind_emits_candidate_boundary_and_preserves_prefix_on_return_binding_replace() {
+    let prefix = "Runtime Context:";
+    let long_fact = "shared-memory-entry ".repeat(80);
+    let base = format!(
+        "(context (protocol (version 35)) (evaluation-profile none) (inbox (observation (ref @e1) (seq 1))) (observation-state) (mind (frame (id f1) (note \"{long_fact}\"))) (session-directory) (kernel) (evaluation-environment) (evaluate (root-input test)))"
+    );
+    let mut binding =
+        crate::session_io::response::ReturnBinding::new("thread-1", 1, "eval-1", true);
+    let msg = compose_segmented_context_message(
+        prefix,
+        &base,
+        EvaluationContextOverlay {
+            return_binding: Some(&binding),
+            runtime_directive: Some(("work", "continue")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let segmented = segmented_model_text(&msg).unwrap();
+    assert_eq!(segmented.parts.len(), 5);
+    assert!(segmented.parts[3].cache_boundary_candidate_after);
+    assert!(!segmented.parts[3].cache_boundary_after);
+    assert!(segmented.parts[3].text.contains("(mind (frame (id f1)"));
+    assert!(segmented.parts[4].text.starts_with(" (session-directory)"));
+
+    binding.annotation_observation_refs = vec!["@e1".into()];
+    let replaced = super::replace_context_return_binding(&msg, prefix, &binding).unwrap();
+    let after = segmented_model_text(&replaced).unwrap();
+    assert_eq!(&segmented.parts[..4], &after.parts[..4]);
+    assert!(after.parts[4]
+        .text
+        .contains("(annotation_observation_refs @e1)"));
+    assert!(after.parts[4].text.starts_with(" (session-directory)"));
+    assert!(crate::sexpr::parse(
+        model_visible_message_text(&replaced)
+            .strip_prefix(&format!("{prefix}\n"))
+            .unwrap()
+    )
+    .is_ok());
+}
+
+#[test]
+fn chat_posture_prompt_and_protocol_preserve_memory_contracts_and_morph_primitive() {
+    let chat_prompt = semantic_sexpr_vm_chat_system_prompt();
+    let work_prompt = semantic_sexpr_vm_system_prompt();
+    assert!(crate::sexpr::parse(chat_prompt).is_ok());
+    assert!(chat_prompt.len() * 2 < work_prompt.len());
+    assert!(!chat_prompt.contains("layer-1-work"));
+    assert!(chat_prompt.contains("layer-0-chat"));
+    assert!(chat_prompt.contains("morph"));
+    assert!(chat_prompt.contains("context_tx"));
+    assert!(chat_prompt.contains("recall"));
+    assert!(chat_prompt.contains("runtime-contracts"));
+
+    let morph_tool = morph_tool_definition();
+    assert_eq!(morph_tool.name, MORPH_TOOL_NAME);
+    let native_wrapped =
+        crate::session_io::native::model_tools(&[morph_tool, no_reply_tool_definition()]).unwrap();
+    let native_morph = native_wrapped
+        .iter()
+        .find(|tool| tool.name == MORPH_TOOL_NAME)
+        .unwrap();
+    assert!(native_morph.parameters["properties"]["_morphz"].is_null());
+    let native_no_reply = native_wrapped
+        .iter()
+        .find(|tool| tool.name == NO_REPLY_TOOL_NAME)
+        .unwrap();
+    assert!(native_no_reply.parameters["properties"]["_morphz"].is_object());
+
+    let valid_morph = crate::llm::Response {
+        content: String::new(),
+        tool_calls: vec![crate::llm::ToolCallRepr {
+            id: "call_morph_1".into(),
+            r#type: "function".into(),
+            func_name: MORPH_TOOL_NAME.into(),
+            arguments: r#"{"to":"work","reason":"need to read Cargo.toml"}"#.into(),
+        }],
+    };
+    assert_eq!(
+        classify_morph_call(&valid_morph, true).unwrap(),
+        Some("need to read Cargo.toml".to_string())
+    );
+
+    let invalid_json_morph = crate::llm::Response {
+        tool_calls: vec![crate::llm::ToolCallRepr {
+            id: "call_morph_bad".into(),
+            r#type: "function".into(),
+            func_name: MORPH_TOOL_NAME.into(),
+            arguments: "{not json".into(),
+        }],
+        ..valid_morph.clone()
+    };
+    assert!(classify_morph_call(&invalid_json_morph, true).is_err());
+
+    let empty_reason_morph = crate::llm::Response {
+        tool_calls: vec![crate::llm::ToolCallRepr {
+            id: "call_morph_empty".into(),
+            r#type: "function".into(),
+            func_name: MORPH_TOOL_NAME.into(),
+            arguments: r#"{"to":"work","reason":"   "}"#.into(),
+        }],
+        ..valid_morph
+    };
+    assert!(classify_morph_call(&empty_reason_morph, true).is_err());
+
+    let base_context = "(context (protocol (version 35) (objective-contract (creation old))) (evaluation-profile none) (inbox (observation (ref @e1) (seq 1))) (observation-state) (mind) (session-directory) (kernel (context ctx-1) (execution-targets (target local)) (frame-retirement-policy (clock cognitive-activity) (cooling-ticks 8)) (in-flight-activations 0) (thread-scheduler (threads (thread (id t1) (kind dialogue_turn) (status settled)))) (session-working-set (excluded (archived 0) (retired 0) (isolated 0) (outside-window 0) (over-count 0) (token-budget 0))) (cognitive-clock (tick 1))) (application-format-definitions (format-definition (ref r1) (format (id \"morphz.chat\")))) (evaluation-environment) (evaluate (root-input test)))";
+    let chat_context = compose_context_encoding(
+        base_context,
+        EvaluationContextOverlay {
+            omit_language_card: true,
+            posture: SessionPosture::Chat,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let work_context = compose_context_encoding(
+        base_context,
+        EvaluationContextOverlay {
+            omit_language_card: true,
+            posture: SessionPosture::Work,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(chat_context.contains("(context-tx-contract"));
+    assert!(chat_context.contains("(morph (rule"));
+    assert!(!chat_context.contains("(objective-contract"));
+    assert!(!chat_context.contains("(skill-discovery-contract"));
+    assert!(!chat_context.contains("(execution-targets"));
+    assert!(!chat_context.contains("(frame-retirement-policy (clock"));
+    assert!(!chat_context.contains("(in-flight-activations 0)"));
+    assert!(!chat_context.contains("(thread-scheduler"));
+    assert!(!chat_context.contains("(session-working-set"));
+    assert!(!chat_context.contains("(application-format-definitions"));
+    assert!(work_context.contains("(objective-contract"));
+    assert!(work_context.contains("(execution-targets"));
+    assert!(work_context.contains("(thread-scheduler"));
+    assert!(work_context.contains("(session-working-set"));
+    assert!(work_context.contains("(application-format-definitions"));
+
+    let isolated_context = "(context (protocol (version 35)) (evaluation-profile none) (inbox) (observation-state) (mind) (session-directory) (kernel (context ctx-1) (session-working-set (excluded (archived 0) (retired 0) (isolated 1) (outside-window 0) (over-count 0) (token-budget 0)))) (evaluation-environment) (evaluate (root-input test)))";
+    let isolated_chat = compose_context_encoding(
+        isolated_context,
+        EvaluationContextOverlay {
+            omit_language_card: true,
+            posture: SessionPosture::Chat,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(isolated_chat.contains("(isolated 1)"));
 }

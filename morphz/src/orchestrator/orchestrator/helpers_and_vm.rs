@@ -267,7 +267,7 @@ pub(in crate::orchestrator::orchestrator) fn event_contains_physical_tool_plan(
                             .and_then(|value| value.get("name"))
                             .and_then(|value| value.as_str())
                     });
-                name.is_some_and(|name| name != "context_tx" && name != "no_reply")
+                name.is_some_and(|name| !is_chat_cognitive_tool(name))
             })
         })
 }

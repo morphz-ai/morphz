@@ -71,6 +71,19 @@ impl ReadScopeSnapshot {
     }
 }
 
+/// A local committed writer advanced the replica between speculative reads.
+/// Only callers that can rebuild the complete projection may retry it.
+#[derive(Debug)]
+pub(crate) struct ReadScopeAdvanced;
+
+impl std::fmt::Display for ReadScopeAdvanced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("remote RuntimeStore replica changed during read scope")
+    }
+}
+
+impl std::error::Error for ReadScopeAdvanced {}
+
 tokio::task_local! {
     static ACTIVE_READ_SCOPE: Arc<std::sync::Mutex<ActiveReadScope>>;
 }
@@ -778,7 +791,7 @@ impl RemoteRuntimeStore {
             (s.unvalidated_reads, s.pinned.clone(), s.inconsistent)
         };
         if inconsistent {
-            return Err("remote RuntimeStore read scope was invalidated".into());
+            return Err(ReadScopeAdvanced.into());
         }
         if !unvalidated_reads {
             return Ok(());
@@ -798,7 +811,7 @@ impl RemoteRuntimeStore {
             return Err("remote RuntimeStore replica unavailable during read scope".into());
         };
         if !pinned.matches(replica) {
-            return Err("remote RuntimeStore replica changed during read scope".into());
+            return Err(ReadScopeAdvanced.into());
         }
         let mut validation = self.reads.begin(&self.replica)?;
         drop(slot);
@@ -832,17 +845,20 @@ impl RemoteRuntimeStore {
         self.ensure_owned()?;
         if let Some(scope) = &active_scope {
             let mut s = scope.lock().unwrap_or_else(|e| e.into_inner());
-            if s.inconsistent
-                || s.pinned.as_ref().is_some_and(|pinned| {
-                    self.reads.invalidated()
-                        || !slot.as_ref().is_some_and(|replica| pinned.matches(replica))
-                })
-            {
-                // Reject before running the operation. Replacing a stale pin
-                // with the current replica would also let a scoped mutation
-                // commit using decisions made from older, speculative reads.
-                s.inconsistent = true;
-                return Err("remote RuntimeStore replica changed during read scope".into());
+            if s.inconsistent {
+                return Err(ReadScopeAdvanced.into());
+            }
+            if let Some(pinned) = &s.pinned {
+                if self.reads.invalidated() || slot.is_none() {
+                    return Err("remote RuntimeStore read snapshot was invalidated".into());
+                }
+                if !slot.as_ref().is_some_and(|replica| pinned.matches(replica)) {
+                    // Reject before running the operation. Replacing a stale pin
+                    // with the current replica would also let a scoped mutation
+                    // commit using decisions made from older, speculative reads.
+                    s.inconsistent = true;
+                    return Err(ReadScopeAdvanced.into());
+                }
             }
         }
         if slot.is_none() || self.reads.invalidated() {

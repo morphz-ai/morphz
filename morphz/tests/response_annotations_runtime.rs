@@ -1266,6 +1266,7 @@ impl Fixture {
         let arguments = Arc::new(Mutex::new(vec![]));
         let invocations = Arc::new(AtomicUsize::new(0));
         let mut config = AppConfig::default();
+        config.orchestrator.session_posture.enabled = false;
         config.llm.model = "annotations-fixture".into();
         config.permissions.workspace_root = temp.path().to_string_lossy().into_owned();
         config.background_task.artifact_dir =
@@ -1503,7 +1504,7 @@ async fn default_and_explicit_off_preserve_complete_system_and_tool_schema_bytes
     );
     assert!(!a.tools.iter().any(|t| t.name == "reply"));
     assert!(systems(&a).iter().any(|s| String::from_utf8_lossy(s)
-        .contains("Session IO: the frozen evaluation-environment.session-io-return binding owns interpretation")));
+        .contains("Session IO: evaluation-environment.session-io-return owns interpretation")));
     assert_eq!(a.binding.protocol, "openai-responses");
     assert_eq!(a.options, b.options);
     for (fixture, root) in [(&default, root), (&explicit, other_root)] {
@@ -4410,9 +4411,9 @@ async fn enabled_final_reply_is_ordinary_text_and_work_metadata_stays_on_actual_
                 .messages
                 .iter()
                 .any(|message| message.role == "system"
-                    && message
-                        .content
-                        .contains("Session IO: the frozen evaluation-environment.session-io-return binding owns interpretation")));
+                    && message.content.contains(
+                        "Session IO: evaluation-environment.session-io-return owns interpretation"
+                    )));
             let schema = &request
                 .tools
                 .iter()
@@ -4716,9 +4717,9 @@ async fn every_new_infer_has_scoped_metadata_and_stable_tools_without_extra_requ
             .messages
             .iter()
             .filter(|message| message.role == "system")
-            .any(|message| message
-                .content
-                .contains("Session IO: the frozen evaluation-environment.session-io-return binding owns interpretation")));
+            .any(|message| message.content.contains(
+                "Session IO: evaluation-environment.session-io-return owns interpretation"
+            )));
     }
     assert_eq!(
         serde_json::to_vec(&captured[1].tools).unwrap(),

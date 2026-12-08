@@ -136,6 +136,7 @@ async fn assert_read_status(case: ReadCase) {
         receipt: Mutex::new(None),
     });
     let mut config = AppConfig::default();
+    config.orchestrator.session_posture.enabled = false;
     config.llm.model = "read-status-fixture".into();
     config.permissions.mode = PermissionMode::FullAccess;
     config.permissions.workspace_root = temp.path().to_string_lossy().into_owned();

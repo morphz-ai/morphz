@@ -117,17 +117,16 @@ impl Tool for ListTasksTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "List Runtime-managed background Shell tasks in the current Cognitive Context. Returns authoritative run state, effective network/sandbox boundary, last output time, and archive path. Do not infer task state with ps.".to_string(),
+            description: "List managed background Shell tasks in this Context with run state and boundaries (prefer over exec ps).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "include_finished": {
                         "type": "boolean",
-                        "description": "Whether to include recently retained terminal tasks; default false."
+                        "description": "Default false"
                     },
                     "session_id": {
-                        "type": "string",
-                        "description": "Optional: include only tasks started by one Session."
+                        "type": "string"
                     }
                 },
                 "additionalProperties": false
@@ -210,14 +209,11 @@ impl Tool for TaskStatusTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Read authoritative state for one Runtime-managed background task. Use it to confirm whether the task is actually running, has the required network boundary, has stalled without output, and what terminal exit code it produced.".to_string(),
+            description: "Read authoritative state, effective boundary, and exit code for one managed background task.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "task_id": {
-                        "type": "string",
-                        "description": "Background task ID returned by exec."
-                    }
+                    "task_id": { "type": "string" }
                 },
                 "required": ["task_id"],
                 "additionalProperties": false
@@ -267,19 +263,16 @@ impl Tool for CheckTaskAfterTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Schedule one future checkpoint for a background task only when a real deadline or stall supervision is needed. Task completion already wakes the Runtime, so do not use this for ordinary waiting. It does not poll, consume an LLM call, or terminate the task. At the checkpoint, continue waiting from facts or call kill_task.".to_string(),
+            description: "Schedule one future stall-supervision checkpoint for a background task (completion wakes Runtime automatically; zero polling).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "task_id": {
-                        "type": "string",
-                        "description": "Background task ID to supervise."
-                    },
+                    "task_id": { "type": "string" },
                     "check_after_secs": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": MAX_TASK_WAIT_SECS,
-                        "description": "Seconds before waking the Agent to inspect the task; omit to use the configured supervision interval."
+                        "description": "Omit=default"
                     }
                 },
                 "required": ["task_id"],
@@ -396,19 +389,15 @@ impl Tool for KillTaskTool {
         let params_json = serde_json::json!({
             "type": "object",
             "properties": {
-                "task_id": {
-                    "type": "string",
-                    "description": "Background task ID to force-kill, for example task_1719234560"
-                }
+                "task_id": { "type": "string" }
             },
             "required": ["task_id"]
         });
 
         ToolDefinition {
             name: "kill_task".to_string(),
-            description:
-                "Force-terminate an out-of-control or no-longer-needed managed background shell task, including its process tree and physical resources."
-                    .to_string(),
+            description: "Force-terminate a managed background task and its process tree."
+                .to_string(),
             parameters: params_json,
         }
     }
@@ -560,30 +549,25 @@ impl Tool for DelegateTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "delegate".to_string(),
-            description: "Delegate a substantial task to a cognitively isolated Sub Agent. This does not create a new container, process, or physical sandbox: parent and child share the Runtime workspace, filesystem, and permission boundary, and Runtime configuration changes cannot create isolation. The default mode is attached: the Runtime suspends the current evaluation, does not wake it with the queued receipt as a new Observation, and resumes the current Session with the delegate result only after the Sub Agent finishes; do not poll recall. Use detached only when the task should explicitly continue in the background beyond the current turn. context_scope selects inherited cognition: current_session copies Mind and current Session evidence; mind_only copies only Mind; blank starts without inherited Mind, historical Observations, or Agent/Principal Custom. For an independent blind review use blank and supply only the review material and neutral criteria in task. New task Observations and tools remain available. The Sub Agent cannot directly modify the parent Mind; verify, report, or integrate its result yourself.".to_string(),
+            description: "Delegate work to a cognitively isolated Sub Agent (shares workspace/filesystem/permissions with parent; cannot edit parent Mind). attached (default) suspends this evaluation until Sub Agent finishes (do not poll recall); detached continues in background. context_scope: current_session (Mind+Session), mind_only (Mind), blank (clean review, no Custom).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "model": {"type": "string", "description": "Agent-authorized model route for the delegated task; omit to inherit", "enum": self.evaluation_model_policy.as_ref().map(|policy| policy.agent_allowed_evaluation_models()).unwrap_or_default()},
+                    "model": {"type": "string", "enum": self.evaluation_model_policy.as_ref().map(|policy| policy.agent_allowed_evaluation_models()).unwrap_or_default()},
                     "reasoning_effort": crate::model_selection::reasoning_effort_schema(),
-                    "task": {
-                        "type": "string",
-                        "description": "The complete task for the Sub Agent"
-                    },
+                    "task": { "type": "string" },
                     "success_when": {
                         "type": "string",
-                        "description": "A verifiable completion condition"
+                        "description": "Completion condition"
                     },
                     "context_scope": {
                         "type": "string",
                         "enum": ["current_session", "mind_only", "blank"],
-                        "description": "current_session inherits Mind and current Session evidence; mind_only inherits only Mind; blank inherits neither Mind, historical Observations, nor Agent/Principal Custom. All scopes keep the same tools and physical permission boundary",
                         "default": "current_session"
                     },
                     "mode": {
                         "type": "string",
                         "enum": ["attached", "detached"],
-                        "description": "attached waits for the Sub Agent result before resuming the current evaluation; detached returns a queued receipt immediately and lets the current turn continue",
                         "default": "attached"
                     }
                 },
@@ -795,13 +779,13 @@ impl Tool for ListSecretsTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "List managed-secret aliases and scope metadata available to the current Context, Session, and Execution Target. This tool never returns secret values. Omit target to inspect secrets scoped to the current Thread/Session Execution Target, or pass an authorized target ID to inspect secrets scoped to a specific Target. To run a command with a secret, put only its alias in exec.requested_permissions.secret_env; the Runtime will review the request and inject the value into that one child process.".to_string(),
+            description: "List Secret Store alias names and scopes (never returns values); pass aliases via exec requested_permissions.secret_env.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "Optional Execution Target ID whose target-scoped secrets to include. Defaults to the current Thread's bound Target, then the Session's default Target."
+                        "description": "Target ID"
                     }
                 },
                 "additionalProperties": false
@@ -1209,7 +1193,7 @@ impl Tool for ListSkillsTool {
 
         ToolDefinition {
             name: "list_skills".to_string(),
-            description: "Discover the installed Skill capability catalog on the active or specified Execution Target. Defaults to the current Thread/Session Execution Target; pass an optional target (including 'target-default' for the Runtime host) to inspect another authorized Target without rebinding the Thread. Returns target_id, scanned_roots, and a compact name/description/path index. Select the most relevant item, use read with the same target on its SKILL.md, and execute tools on that same Target. Do not preload every Skill.".to_string(),
+            description: "Discover installed Skill names/descriptions/paths on active Target (read only relevant SKILL.md; never preload all).".to_string(),
             parameters: params_json,
         }
     }

@@ -13,7 +13,7 @@ import {
   tintIdForLineage,
   toneForSlot,
 } from '../src/app/objectiveLineage.ts'
-import { assistantToolCalls, compactTokens, conversationEventKind, conversationEventLane, delegatedContextIds, formatLocalRfc3339, formatTime, newestConversationEventsForLane, objectiveDisplayStatus, objectiveWaitRepresentsExecution, selectConversationEvents, shortId, statusLabel, summarizeToolCall } from '../src/app/presentation.ts'
+import { assistantToolCalls, compactTokens, conversationEventKind, conversationEventLane, delegatedContextIds, formatLocalRfc3339, formatTime, newestConversationEventsForLane, objectiveDisplayStatus, objectiveWaitRepresentsExecution, selectActiveContextPressure, selectConversationEvents, shortId, statusLabel, summarizeToolCall } from '../src/app/presentation.ts'
 
 test('Objective presentation distinguishes supervised execution from external waiting', () => {
   assert.equal(objectiveDisplayStatus({ status: 'active', wait_condition: { kind: 'thread_group' } }), 'running')
@@ -513,4 +513,29 @@ test('the coloured id follows the dimension in effect', () => {
   assert.equal(tintIdForLineage(lineage, 'objective'), 'objective-alpha')
   assert.equal(tintIdForLineage(lineage, 'thread'), 'thread-alpha')
   assert.equal(tintIdForLineage({ threadIds: [], objectiveIds: [] }, 'thread'), undefined)
+})
+
+test('active context pressure prefers live overview updates outside cognition view', () => {
+  const staleCognitionPressure = { estimated_tokens: 4_000, hard_limit: 262_144, level: 'normal' }
+  const liveOverviewPressure = { estimated_tokens: 28_095, hard_limit: 262_144, level: 'normal' }
+
+  for (const nonCognitionView of ['dialogue', 'scheduler', 'runtime', 'overview']) {
+    assert.equal(
+      selectActiveContextPressure(nonCognitionView, staleCognitionPressure, liveOverviewPressure),
+      liveOverviewPressure,
+    )
+    assert.equal(
+      selectActiveContextPressure(nonCognitionView, staleCognitionPressure, undefined),
+      staleCognitionPressure,
+    )
+  }
+
+  assert.equal(
+    selectActiveContextPressure('cognition', staleCognitionPressure, liveOverviewPressure),
+    staleCognitionPressure,
+  )
+  assert.equal(
+    selectActiveContextPressure('cognition', undefined, liveOverviewPressure),
+    liveOverviewPressure,
+  )
 })

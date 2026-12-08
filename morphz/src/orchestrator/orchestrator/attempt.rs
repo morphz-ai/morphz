@@ -1,4 +1,4 @@
-use super::*;
+use super::{outcomes_and_delivery::ModelAttemptRequestShape, *};
 
 impl Orchestrator {
     pub(in crate::orchestrator::orchestrator) fn run_attempt<'a>(
@@ -323,9 +323,22 @@ impl Orchestrator {
                     }
                 }
                 if persisted_assistant_call.is_none() {
-                    if let Some(origin_activation_id) = trigger
+                    if let Some(call_event_id) = trigger
                         .payload
-                        .get("activation_id")
+                        .get("assistant_call_event_id")
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        persisted_assistant_call = self
+                            .context_engine
+                            .find_event(&activation.context_id, call_event_id)
+                            .await?;
+                    }
+                }
+                if persisted_assistant_call.is_none() {
+                    if let Some(origin_attempt_id) = trigger
+                        .payload
+                        .get("model_attempt_id")
+                        .or_else(|| trigger.payload.get("activation_id"))
                         .or_else(|| trigger.payload.get("attempt_id"))
                         .and_then(serde_json::Value::as_str)
                     {
@@ -333,7 +346,7 @@ impl Orchestrator {
                             .context_engine
                             .find_event(
                                 &activation.context_id,
-                                &format!("call_{origin_activation_id}"),
+                                &format!("call_{origin_attempt_id}"),
                             )
                             .await?;
                     }
@@ -733,6 +746,8 @@ impl Orchestrator {
         } else {
             return_binding = return_binding.with_native_output();
         }
+        let root_requires_work_posture =
+            event_requires_work_posture(&return_binding, root_event.as_ref());
         self.activation_routes.insert(
             attempt_id.clone(),
             ActivationRoute {
@@ -1051,21 +1066,12 @@ impl Orchestrator {
             None,
         );
         let prompt_prepare_started = Instant::now();
-        let (prompt_mode, stable_system_prompt) = configured_system_prompt()?;
-        let stable_system_prompt = if let Some(custom) = context.custom.as_ref() {
-            let rule=crate::context::system_rule_for_compiler(&custom.compiler_hash)?;
-            if prompt_mode==SystemPromptMode::SemanticSexprVm {
-                let SExpr::List(mut root)=crate::sexpr::parse(stable_system_prompt)? else {
-                    return Err("Semantic system prompt lost its root".into());
-                };
-                root.push(SExpr::List(vec![SExpr::Atom("custom-rule".into()),SExpr::Atom(rule.into())]));
-                std::borrow::Cow::Owned(SExpr::List(root).to_string())
-            } else {
-                std::borrow::Cow::Owned(format!("{stable_system_prompt}\n\n{rule}"))
-            }
-        } else {
-            std::borrow::Cow::Borrowed(stable_system_prompt)
-        };
+        let (prompt_mode, _) = configured_system_prompt()?;
+        let custom_rule = context
+            .custom
+            .as_ref()
+            .map(|custom| crate::context::system_rule_for_compiler(&custom.compiler_hash))
+            .transpose()?;
         let mut return_binding = self.activation_route(&attempt_id)
             .ok_or("Session IO return requires its actual Evaluation route")?.return_binding;
         if return_binding.annotations_enabled {
@@ -1084,44 +1090,9 @@ impl Orchestrator {
         }
         let context_message_prefix = "The Runtime provides the current Context Encoding below. It is not an ordinary user message. Execute the final evaluate entry and decide from protocol, inbox, and the current state that follows.";
 
-        // First measure a candidate request with full work capability. Pressure answers whether the
-        // current Context can continue normal work, so even if measurement leads to maintenance or
-        // reply-only mode, thresholds still use the full work toolset. This avoids oscillation caused
-        // by measuring a reduced toolset near a boundary.
-        let measurement_directive = if safety_refusal_recovery_active {
-            Some(("safety-refusal-recovery", SAFETY_REFUSAL_RECOVERY_PROMPT))
-        } else {
-            match context.turn_budget.phase.as_str() {
-                "soft-checkpoint" => Some(("soft-checkpoint", SOFT_CHECKPOINT_PROMPT)),
-                _ => None,
-            }
-        };
-        let measurement_overlay = EvaluationContextOverlay {
-            return_binding: Some(&return_binding),
-            evaluation_profile: harness_context.as_ref().map(|item| item.profile.as_str()),
-            harness_binding: harness_context.as_ref().map(|item| item.binding.as_str()),
-            runtime_directive: measurement_directive,
-        };
-        let mut measurement_messages = vec![
-            Message {
-                role: "system".to_string(),
-                content: stable_system_prompt.to_string(),
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-            },
-            compose_segmented_context_message(
-                context_message_prefix,
-                &context.sexpr,
-                measurement_overlay,
-            )?,
-        ];
-        measurement_messages.extend(continuation.messages.clone());
-        // Build the stable tool contract for this Evaluation route. Context
-        // capability bindings and Harness/plan scopes are semantic isolation
-        // boundaries, but transient Objective state and ordinary work-phase
-        // cooldowns must not rewrite this contract between consecutive work
-        // requests.
+        // Build the stable tool contract for this Evaluation route before assembling the Context
+        // overlay so conditional protocol cards (such as yao::LANGUAGE_CARD when `eval` is absent)
+        // stay consistent with offered capabilities.
         let mut stable_work_tools = self.tool_definitions.clone();
         retain_context_bound_capability_tools(&mut stable_work_tools, &context.capability_bindings);
         if thread_kind == "delivery" {
@@ -1141,7 +1112,10 @@ impl Orchestrator {
         if thread.executor_kind != "plan_infer" {
             stable_work_tools.push(no_reply_tool_definition());
         }
-        if self.activation_route(&attempt_id).is_some_and(|route| route.return_binding.is_native()) {
+        let native_return_mode = self
+            .activation_route(&attempt_id)
+            .is_some_and(|route| route.return_binding.is_native());
+        if native_return_mode {
             // Pure infer's actual requires scope excludes every action,
             // including independent publication. No text heuristic is used.
             if let Some(scope) = plan_infer_tools.as_ref() {
@@ -1149,10 +1123,96 @@ impl Orchestrator {
             }
             stable_work_tools = crate::session_io::native::model_tools(&stable_work_tools)?;
         }
+        let stable_chat_tools = build_chat_tools(&self.tool_definitions, native_return_mode)?;
+        let (mut active_posture, posture_reason) = self.determine_initial_posture(
+            session_id,
+            prompt_mode,
+            &thread,
+            &activation.trigger_kind,
+            persisted_assistant_call.as_ref(),
+            &context,
+            harness_context.is_some(),
+            plan_infer_tools.is_some(),
+            model_harness_tool_scope.is_some(),
+            recovering_completion_intent,
+            schedule_receipt,
+            safety_refusal_recovery_active,
+            objective_control_available,
+            root_requires_work_posture,
+        );
+        tracing::debug!(
+            session_id,
+            activation_id = %activation.id,
+            posture = active_posture.as_str(),
+            reason = posture_reason,
+            event_code = "orchestrator.session_posture.selected",
+            "Selected initial evaluation posture"
+        );
+        if posture_reason == "idle_ttl_settled" {
+            let morph_count = self
+                .session_postures
+                .get(session_id)
+                .map(|state| state.morph_count)
+                .unwrap_or(0);
+            let idle_ttl_secs = self.orchestrator_config.session_posture.idle_ttl_secs;
+            self.record_session_posture_changed(
+                session_id,
+                Some(&attempt_id),
+                SessionPosture::Work,
+                SessionPosture::Chat,
+                "idle_ttl",
+                &format!("idle for >= {idle_ttl_secs}s"),
+                morph_count,
+            )
+            .await;
+        }
+        let mut stable_system_prompt =
+            format_posture_system_prompt(prompt_mode, active_posture, custom_rule)?;
+        let omit_language_card = harness_context.is_none()
+            && activation.trigger_kind != "chat/infer_request"
+            && thread.executor_kind != "plan_infer";
+
+        // First measure a candidate request with the selected posture's contract. Pressure answers
+        // whether the current Context can continue in that posture, avoiding oscillation near limits.
+        let measurement_directive = if safety_refusal_recovery_active {
+            Some(("safety-refusal-recovery", SAFETY_REFUSAL_RECOVERY_PROMPT))
+        } else {
+            match context.turn_budget.phase.as_str() {
+                "soft-checkpoint" => Some(("soft-checkpoint", SOFT_CHECKPOINT_PROMPT)),
+                _ => None,
+            }
+        };
+        let measurement_overlay = EvaluationContextOverlay {
+            return_binding: Some(&return_binding),
+            evaluation_profile: harness_context.as_ref().map(|item| item.profile.as_str()),
+            harness_binding: harness_context.as_ref().map(|item| item.binding.as_str()),
+            runtime_directive: measurement_directive,
+            omit_language_card,
+            posture: active_posture,
+        };
+        let mut measurement_messages = vec![
+            Message {
+                role: "system".to_string(),
+                content: stable_system_prompt.clone(),
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+            },
+            compose_segmented_context_message(
+                context_message_prefix,
+                &context.sexpr,
+                measurement_overlay,
+            )?,
+        ];
+        measurement_messages.extend(continuation.messages.clone());
         // Pressure measurement and Provider requests use the same stable route
         // contract. Critical/final phases narrow execution admission below,
         // never the schema bytes measured here or offered to the Provider.
-        let measurement_tools = stable_work_tools.clone();
+        let measurement_tools = if active_posture == SessionPosture::Chat {
+            stable_chat_tools.clone()
+        } else {
+            stable_work_tools.clone()
+        };
         let prompt_measurement = self
             .refresh_context_pressure(
                 &mut context,
@@ -1256,11 +1316,13 @@ impl Orchestrator {
             evaluation_profile: harness_context.as_ref().map(|item| item.profile.as_str()),
             harness_binding: harness_context.as_ref().map(|item| item.binding.as_str()),
             runtime_directive,
+            omit_language_card,
+            posture: active_posture,
         };
         let mut messages = vec![
             Message {
                 role: "system".to_string(),
-                content: stable_system_prompt.to_string(),
+                content: stable_system_prompt.clone(),
                 name: None,
                 tool_call_id: None,
                 tool_calls: None,
@@ -1425,7 +1487,23 @@ impl Orchestrator {
         }
         // Definition bytes are route-owned and immutable. Current-phase
         // admission is enforced separately by allowed_tool_names below.
-        let tools = stable_work_tools.clone();
+        let mut tools = if active_posture == SessionPosture::Chat {
+            stable_chat_tools
+        } else {
+            stable_work_tools.clone()
+        };
+        let work_allowed_tools = allowed_tools;
+        let allowed_tools = if active_posture == SessionPosture::Chat {
+            filter_chat_allowed_tools(
+                &tools,
+                &effective_phase,
+                &context.pressure.level,
+                context.turn_budget.context_tx_available,
+                context_tx_cooldown,
+            )
+        } else {
+            work_allowed_tools.clone()
+        };
         // A Context-required coordinated Evaluation is the first evaluation
         // step for an ordinary user root. Dispatch it before a Runtime-owned
         // Harness entry so the Dashboard routing switch cannot be bypassed by
@@ -1495,6 +1573,7 @@ impl Orchestrator {
                         model_attempt_id: None,
                         provider_continuation: None,
                         prompt_cache_transport_seed: None,
+                        prompt_cache_lineage_step: None,
                         context_view_manifest: None,
                         harness_functions: None,
                         harness_types: None,
@@ -1542,6 +1621,8 @@ impl Orchestrator {
             evaluation_profile: harness_context.as_ref().map(|item| item.profile.as_str()),
             harness_binding: harness_context.as_ref().map(|item| item.binding.as_str()),
             runtime_directive: model_directive.as_ref().map(|(phase, prompt)| (phase.as_str(), *prompt)),
+            omit_language_card,
+            posture: active_posture,
         };
         let mut allowed_tool_names = allowed_tools
             .iter()
@@ -1648,6 +1729,10 @@ impl Orchestrator {
         );
         let continuation_restore_started = Instant::now();
         let mut prompt_cache_transport_seed_to_persist = None;
+        let mut prompt_cache_lineage_step_to_persist: Option<PromptCacheLineageStep> = None;
+        let mut reused_structured_delta = false;
+        let mut has_current_turn_entry_delta = false;
+        let mut appended_return_binding_delta = false;
         let structured_delta_ids = continuation
             .structured_deltas
             .iter()
@@ -1681,16 +1766,61 @@ impl Orchestrator {
                 context.custom.as_ref(),
             );
             let contract_digest = if response_annotations.is_off() {
-                legacy_contract_digest
+                legacy_contract_digest.clone()
             } else {
                 receipt_cache_contract_digest(
-                    legacy_contract_digest,
+                    legacy_contract_digest.clone(),
                     response_annotations,
                     &response_annotations::ExecutionScope { execution_id: thread.id.clone(), generation: thread.generation },
                     &receipt_cache_owner_binding(&thread),
                 )
             };
             let current_context_message = messages[1].clone();
+            let session_contract_digest = session_delta_contract_digest(&SessionDeltaContractInputs {
+                legacy_contract_digest: &legacy_contract_digest,
+                agent_id: &thread.agent_id,
+                context_id: &context_id,
+                session_id,
+                initiating_principal_id: thread.initiating_principal_id.as_deref(),
+                posture: active_posture,
+                omit_language_card,
+                response_annotations,
+                harness_profile: harness_context.as_ref().map(|item| item.profile.as_str()),
+                harness_binding: harness_context.as_ref().map(|item| item.binding.as_str()),
+                runtime_directive: model_directive.as_ref().map(|(phase, prompt)| (phase.as_str(), *prompt)),
+                return_binding: &return_binding,
+                capability_bindings: &context.capability_bindings,
+                execution_targets: &context.execution_targets,
+                execution_target_access: &context.execution_target_access,
+                evaluation_model_policy: &context.evaluation_model_policy,
+            });
+            let session_directory_fingerprint =
+                session_directory_structural_fingerprint(&context.sessions, session_id);
+            let observation_state_fingerprint = context_section_fingerprint(
+                &current_context_message,
+                context_message_prefix,
+                "observation-state",
+            )?;
+            let allow_cross_turn = thread.executor_kind == "self"
+                && thread.kind != ThreadKind::Delivery
+                && context.objectives.is_empty()
+                && context.background_tasks.is_empty()
+                && context.schedules.is_empty()
+                && context.thread_groups.is_empty()
+                && context.work_assignments.is_empty()
+                && context.concurrent_activations.is_empty();
+            if !continuation.structured_deltas.is_empty() {
+                let mut seed_known_refs = extract_known_format_definition_refs(
+                    &current_context_message,
+                    context_message_prefix,
+                    &[],
+                );
+                strip_known_format_definitions_from_deltas(
+                    &mut continuation.structured_deltas,
+                    &mut seed_known_refs,
+                    active_posture == SessionPosture::Chat,
+                );
+            }
             let current_seed = prompt_cache_transport_seed(
                 contract_digest.clone(),
                 &current_context_message,
@@ -1700,17 +1830,42 @@ impl Orchestrator {
                     .map(|observation| observation.id.clone())
                     .collect(),
                 continuation.structured_deltas.clone(),
-            );
+            )
+            .with_session_metadata(PromptCacheSessionSeedMetadata {
+                session_contract_digest: Some(session_contract_digest.clone()),
+                root_turn_id: Some(activation.root_turn_id.clone()),
+                context_version: Some(context.state.version),
+                session_directory_fingerprint: Some(session_directory_fingerprint.clone()),
+                observation_state_fingerprint: Some(observation_state_fingerprint.clone()),
+                pressure_level: Some(context.pressure.level.clone()),
+                seed_max_observation_sequence: context
+                    .observations
+                    .iter()
+                    .map(|observation| observation.sequence)
+                    .max(),
+            });
             let prior_output_ids = continuation.delivered_output_ids.clone();
             let structured = self
-                .structured_delta_cache_transport_for_root(
+                .structured_delta_cache_transport_for_session(SessionDeltaCacheRequest {
                     session_id,
-                    &activation.root_turn_id,
-                    &contract_digest,
-                    &context.state.retired,
-                    &prompt_cache_context_observations,
-                    response_annotations,
-                )
+                    root_turn_id: &activation.root_turn_id,
+                    activation_id: &activation.id,
+                    event_sequence_upper_bound: context.event_sequence_upper_bound,
+                    event_visibility_snapshot: context.event_visibility_snapshot.as_deref(),
+                    legacy_contract_digest: &contract_digest,
+                    session_contract_digest: &session_contract_digest,
+                    posture: active_posture,
+                    allow_cross_turn,
+                    context_version: context.state.version,
+                    session_directory_fingerprint: &session_directory_fingerprint,
+                    observation_state_fingerprint: &observation_state_fingerprint,
+                    pressure_level: &context.pressure.level,
+                    retired_observation_ids: &context.state.retired,
+                    context_observations: &prompt_cache_context_observations,
+                    protocol: response_annotations,
+                    current_context_message: &current_context_message,
+                    context_message_prefix,
+                })
                 .await?;
             if let Some(structured) = structured.filter(|candidate| {
                 prior_output_ids
@@ -1740,6 +1895,25 @@ impl Orchestrator {
                 continuation.delivered_output_sequence_upper_bound =
                     structured.delivered_output_sequence_upper_bound;
                 continuation.structured_deltas = structured.structured_deltas;
+                reused_structured_delta = true;
+                has_current_turn_entry_delta = structured.prompt_cache_has_new_turn_entry;
+                if let (Some(seed_event_id), Some(seed_event_sequence)) = (
+                    structured.prompt_cache_seed_event_id,
+                    structured.prompt_cache_seed_event_sequence,
+                ) {
+                    prompt_cache_lineage_step_to_persist = Some(PromptCacheLineageStep {
+                        version: PROMPT_CACHE_TRANSPORT_SEED_VERSION,
+                        seed_event_id,
+                        seed_event_sequence,
+                        root_turn_id: activation.root_turn_id.clone(),
+                        activation_id: activation.id.clone(),
+                        appended_deltas: continuation
+                            .structured_deltas
+                            .get(structured.prompt_cache_persisted_delta_count..)
+                            .unwrap_or_default()
+                            .to_vec(),
+                    });
+                }
                 request_prompt_measurement = if response_annotations.is_off() {
                     self.count_projected_prompt_tokens(&context, &messages, &tools).await
                 } else { candidate_measurement };
@@ -1749,6 +1923,7 @@ impl Orchestrator {
                     activation_id = %activation.id,
                     context_delta_blocks = continuation.structured_deltas.len(),
                     replayed_output_count = continuation.delivered_output_ids.len(),
+                    cross_turn = has_current_turn_entry_delta,
                     contract_digest = %contract_digest,
                     event_code = "orchestrator.prompt_cache.structured_delta_reused",
                     "Reused one Event-backed canonical Context seed and projected ordered Structured ContextDelta blocks"
@@ -1897,6 +2072,7 @@ impl Orchestrator {
         let mut pending_input_draft = String::new();
         let mut last_model_attempt_id = attempt_id.clone();
         let mut completion_prepared = recovering_completion_intent;
+        let mut morphed_this_activation = false;
         let (
             response,
             terminal_decision,
@@ -2051,7 +2227,62 @@ impl Orchestrator {
                 physical_binding.annotation_observation_refs.sort();
                 physical_binding.annotation_observation_refs.dedup();
                 if physical_binding.annotation_observation_refs != return_binding.annotation_observation_refs {
-                    protocol_messages[1] = replace_context_return_binding(&protocol_messages[1], context_message_prefix, &physical_binding)?;
+                    if reused_structured_delta && !has_current_turn_entry_delta {
+                        let rb_delta = prompt_cache_return_binding_delta(
+                            &model_attempt_id,
+                            request_context_view_manifest.event_sequence_upper_bound,
+                            &physical_binding,
+                        );
+                        protocol_messages[1] = append_or_replace_return_binding_part(
+                            &protocol_messages[1],
+                            &rb_delta,
+                            appended_return_binding_delta,
+                        )?;
+                        if let Some(step) = prompt_cache_lineage_step_to_persist.as_mut() {
+                            if appended_return_binding_delta {
+                                if let Some(last) = step.appended_deltas.last_mut() {
+                                    *last = rb_delta;
+                                } else {
+                                    step.appended_deltas.push(rb_delta);
+                                }
+                            } else {
+                                step.appended_deltas.push(rb_delta);
+                            }
+                        }
+                        appended_return_binding_delta = true;
+                        if protocol_errors == 0 {
+                            base_protocol_messages[1] = protocol_messages[1].clone();
+                        }
+                    } else {
+                        protocol_messages[1] = replace_context_return_binding(
+                            &protocol_messages[1],
+                            context_message_prefix,
+                            &physical_binding,
+                        )?;
+                        if reused_structured_delta && has_current_turn_entry_delta {
+                            if let Some(step) = prompt_cache_lineage_step_to_persist.as_mut() {
+                                if let Some(last) = step
+                                    .appended_deltas
+                                    .iter_mut()
+                                    .rfind(|delta| delta.kind == PromptCacheDeltaKind::TurnEntry)
+                                {
+                                    last.text = update_delta_return_binding_text(
+                                        &last.text,
+                                        &physical_binding,
+                                    )?;
+                                }
+                            }
+                        } else if let Some(seed) = prompt_cache_transport_seed_to_persist.as_mut() {
+                            seed.context_message = replace_context_return_binding(
+                                &seed.context_message,
+                                context_message_prefix,
+                                &physical_binding,
+                            )?;
+                        }
+                        if protocol_errors == 0 {
+                            base_protocol_messages[1] = protocol_messages[1].clone();
+                        }
+                    }
                     request_prompt_measurement = self.count_projected_prompt_tokens(&context, &protocol_messages, &tools).await;
                 }
                 for key in [&attempt_id, &model_attempt_id] {
@@ -2074,13 +2305,21 @@ impl Orchestrator {
             self.active_model_attempts
                 .insert(activation.id.clone(), model_attempt_id.clone());
             let attempt_state_started = Instant::now();
+            let composed_context_chars = protocol_messages
+                .get(1)
+                .map(|message| model_visible_message_text(message).chars().count())
+                .unwrap_or_else(|| context.sexpr.chars().count());
             self.record_model_attempt_started(
                 session_id,
                 &model_attempt_id,
                 &effective_phase,
+                active_posture,
                 &context,
-                tools.len(),
-                bound_signals.len(),
+                ModelAttemptRequestShape {
+                    composed_context_chars,
+                    tool_count: tools.len(),
+                    input_signal_count: bound_signals.len(),
+                },
             )
             .await?;
             self.observability.record_turn_stage(
@@ -2130,99 +2369,62 @@ impl Orchestrator {
                     }
                 }
             }
-            let (response, provider_continuation, annotation_bundle) = match completion {
+            let (mut response, provider_continuation, mut annotation_bundle, restored_public_prefix) =
+                match completion {
                 Ok(ModelCompletion {
                     mut response,
                     provider_continuation,
                     native_response,
                     legacy_v2_return,
                 }) => {
-                    let annotation_bundle = {
-                            let bound = match legacy_v2_return {
-                                Some(bound) => bound,
-                                None => self.activation_route(&model_attempt_id)
-                                    .ok_or("Response has no active return binding")?.return_binding,
-                            };
-                            let parts = if let Some(evidence) = &native_response {
-                                crate::session_io::native::decode_messages(&response, &evidence.messages, &evidence.binding, &model_attempt_id)
-                            } else {
-                                crate::session_io::response::split_response(&response, &bound)
-                            };
-                            let terminal_carrier = parts
-                                .is_ok_and(|parts| parts.response.tool_calls.is_empty()
-                                    || parts.response.tool_calls.iter().any(|call| call.func_name == "no_reply"));
-                            let event_id = if terminal_carrier {
-                                // A control tool may have already persisted a
-                                // work decision in this same Activation. Keep
-                                // its immutable source separate from delivery
-                                // or waiting, including failed completion.
-                                format!("call_{attempt_id}_final")
-                            } else {
-                                format!("call_{model_attempt_id}")
-                            };
-                            let provided_event_ids = context
-                                .observations
-                                .iter()
-                                .map(|item| item.id.clone())
-                                .chain(visible_routed_input_ids.iter().cloned());
-                            let mut annotation_context = Box::pin(self.response_annotation_context(
-                                &thread,
-                                &request_context_view_manifest,
-                                provided_event_ids,
-                                Producer {
-                                    event_id,
-                                    attempt_id: model_attempt_id.clone(),
-                                    sequence: None,
-                                },
-                                None,
-                            ))
-                            .await?;
-                            annotation_context.return_binding = Some(bound);
-                            let normalized = match response_annotations::normalize_delivery(
-                                &response,
-                                &annotation_context,
-                                native_response.as_ref(),
-                            ) {
-                                Ok(normalized) => normalized,
-                                Err(error) => {
-                                    // The primary return and work/control
-                                    // structure remain strict. Preserve the
-                                    // rejected source; never fabricate or repair.
-                                    self.record_model_attempt_terminal_state(
-                                        session_id,
-                                        &model_attempt_id,
-                                        "protocol_invalid",
-                                        Some("Invalid Session IO return contract"),
-                                    )
-                                    .await?;
-                                    self.record_response_protocol_error(
-                                        session_id,
-                                        &model_attempt_id,
-                                        1,
-                                        "session_io_return",
-                                        &error.to_string(),
-                                        Some(&response),
-                                    )
-                                    .await?;
-                                    return Box::pin(self
-                                        .publish_response_return_protocol_failure(
-                                            session_id,
-                                            &model_attempt_id,
-                                            context.parent_session_id.as_deref(),
-                                        ))
-                                        .await;
-                                }
-                            };
-                            let bundle = PersistedAnnotations::from_normalized(
-                                annotation_context.scope.expect("trusted Thread scope"),
-                                &normalized,
-                            );
-                            response = normalized.execution_response;
+                    let annotation_bundle = match Box::pin(self.normalize_delivery_for_attempt(
+                        &attempt_id,
+                        &model_attempt_id,
+                        &thread,
+                        &context,
+                        &request_context_view_manifest,
+                        &visible_routed_input_ids,
+                        &response,
+                        native_response.as_ref(),
+                        legacy_v2_return.as_ref(),
+                    ))
+                    .await?
+                    {
+                        Ok((execution_response, bundle)) => {
+                            response = execution_response;
                             Some(bundle)
-                        };
-                    if !interrupted_public_text.is_empty() {
-                        response.content = format!("{interrupted_public_text}{}", response.content);
-                        interrupted_public_text.clear();
+                        }
+                        Err(error) => {
+                            // The primary return and work/control
+                            // structure remain strict. Preserve the
+                            // rejected source; never fabricate or repair.
+                            self.record_model_attempt_terminal_state(
+                                session_id,
+                                &model_attempt_id,
+                                "protocol_invalid",
+                                Some("Invalid Session IO return contract"),
+                            )
+                            .await?;
+                            self.record_response_protocol_error(
+                                session_id,
+                                &model_attempt_id,
+                                1,
+                                "session_io_return",
+                                &error.to_string(),
+                                Some(&response),
+                            )
+                            .await?;
+                            return Box::pin(self.publish_response_return_protocol_failure(
+                                session_id,
+                                &model_attempt_id,
+                                context.parent_session_id.as_deref(),
+                            ))
+                            .await;
+                        }
+                    };
+                    let restored_public_prefix = std::mem::take(&mut interrupted_public_text);
+                    if !restored_public_prefix.is_empty() {
+                        response.content = format!("{restored_public_prefix}{}", response.content);
                     }
                     pending_input_draft = response.content.clone();
                     if self
@@ -2245,7 +2447,12 @@ impl Orchestrator {
                         Some("provider response received"),
                     )
                     .await?;
-                    (response, provider_continuation, annotation_bundle)
+                    (
+                        response,
+                        provider_continuation,
+                        annotation_bundle,
+                        restored_public_prefix,
+                    )
                 }
                 Err(error) if error.source.is::<response_annotations::ProtocolError>() => {
                     self.record_model_attempt_terminal_state(
@@ -2403,6 +2610,8 @@ impl Orchestrator {
                                 CRITICAL_MAINTENANCE_PROMPT
                             },
                         )),
+                        omit_language_card,
+                        posture: active_posture,
                     };
                     base_protocol_messages = vec![
                         Message {
@@ -2660,6 +2869,8 @@ impl Orchestrator {
                             "safety-refusal-recovery",
                             SAFETY_REFUSAL_RECOVERY_PROMPT,
                         )),
+                        omit_language_card,
+                        posture: active_posture,
                     };
                     base_protocol_messages[1] = compose_segmented_context_message(
                         context_message_prefix,
@@ -2752,7 +2963,389 @@ impl Orchestrator {
             let native_arguments = annotation_bundle
                 .as_ref()
                 .is_some_and(|bundle| bundle.native_response.is_some());
-            let classification = validate_schedule_tx_response(&response, native_arguments)
+            let explicit_morph = if response
+                .tool_calls
+                .iter()
+                .any(|call| call.func_name == MORPH_TOOL_NAME)
+            {
+                Some(classify_morph_call(&response, native_arguments))
+            } else {
+                None
+            };
+            let implicit_work_trigger = explicit_morph.is_none()
+                && active_posture == SessionPosture::Chat
+                && effective_phase != "final-reply"
+                && context.pressure.level != "critical"
+                && response
+                    .tool_calls
+                    .iter()
+                    .any(|call| !is_chat_cognitive_tool(&call.func_name));
+            let chat_escalation = if matches!(explicit_morph, Some(Ok(Some(_))))
+                && active_posture == SessionPosture::Chat
+                && allowed_tool_names.contains(MORPH_TOOL_NAME)
+            {
+                let reason = match explicit_morph {
+                    Some(Ok(Some(ref reason))) => reason.clone(),
+                    _ => unreachable!(),
+                };
+                Some((true, false, reason))
+            } else if implicit_work_trigger {
+                let requested_tools = response
+                    .tool_calls
+                    .iter()
+                    .map(|call| call.func_name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let all_work_admitted = response.tool_calls.iter().all(|call| {
+                    work_allowed_tools
+                        .iter()
+                        .any(|tool| tool.name == call.func_name)
+                });
+                Some((false, all_work_admitted, requested_tools))
+            } else {
+                None
+            };
+            if let Some((is_explicit, execute_directly, detail)) = chat_escalation {
+                prompt_cache_transport_seed_to_persist = None;
+                prompt_cache_lineage_step_to_persist = None;
+                reused_structured_delta = false;
+                has_current_turn_entry_delta = false;
+                appended_return_binding_delta = false;
+                active_posture = SessionPosture::Work;
+                morphed_this_activation = true;
+                let morph_count = {
+                    let mut entry = self.session_postures.entry(session_id.to_string()).or_default();
+                    entry.posture = SessionPosture::Work;
+                    entry.last_work_activity_at = Some(Utc::now());
+                    entry.consecutive_pure_chat_turns = 0;
+                    entry.morph_count = entry.morph_count.saturating_add(1);
+                    entry.morph_count
+                };
+                let trigger = if is_explicit {
+                    "explicit_morph"
+                } else if execute_directly {
+                    "implicit_tool_call_direct"
+                } else {
+                    "implicit_tool_call_reprompt"
+                };
+                tracing::info!(
+                    session_id,
+                    activation_id = %activation.id,
+                    trigger,
+                    detail = %detail,
+                    event_code = "orchestrator.session_posture.morphed",
+                    "Switched session posture from chat to work in place"
+                );
+                self.record_session_posture_changed(
+                    session_id,
+                    Some(&model_attempt_id),
+                    SessionPosture::Chat,
+                    SessionPosture::Work,
+                    trigger,
+                    &detail,
+                    morph_count,
+                )
+                .await;
+                tools = stable_work_tools.clone();
+                allowed_tool_names = work_allowed_tools
+                    .iter()
+                    .map(|tool| tool.name.clone())
+                    .collect();
+                if execute_directly {
+                    if let Some(existing_bundle) = annotation_bundle.as_ref() {
+                        if let Some(existing_evidence) = existing_bundle.native_response.as_ref() {
+                            let mut work_evidence = existing_evidence.clone();
+                            for tool in &stable_work_tools {
+                                if tool.name != "deliver_message"
+                                    && tool.name != MORPH_TOOL_NAME
+                                    && !work_evidence
+                                        .binding
+                                        .metadata_tools
+                                        .iter()
+                                        .any(|name| name == &tool.name)
+                                {
+                                    work_evidence.binding.metadata_tools.push(tool.name.clone());
+                                }
+                            }
+                            let raw_response = existing_bundle.raw_response.clone();
+                            match Box::pin(self.normalize_delivery_for_attempt(
+                                &attempt_id,
+                                &model_attempt_id,
+                                &thread,
+                                &context,
+                                &request_context_view_manifest,
+                                &visible_routed_input_ids,
+                                &raw_response,
+                                Some(&work_evidence),
+                                None,
+                            ))
+                            .await?
+                            {
+                                Ok((mut execution_response, bundle)) => {
+                                    if !restored_public_prefix.is_empty() {
+                                        execution_response.content = format!(
+                                            "{restored_public_prefix}{}",
+                                            execution_response.content
+                                        );
+                                    }
+                                    response = execution_response;
+                                    annotation_bundle = Some(bundle);
+                                }
+                                Err(error) => {
+                                    self.record_model_attempt_terminal_state(
+                                        session_id,
+                                        &model_attempt_id,
+                                        "protocol_invalid",
+                                        Some("Invalid Session IO return contract"),
+                                    )
+                                    .await?;
+                                    self.record_response_protocol_error(
+                                        session_id,
+                                        &model_attempt_id,
+                                        1,
+                                        "session_io_return",
+                                        &error.to_string(),
+                                        Some(&raw_response),
+                                    )
+                                    .await?;
+                                    return Box::pin(self.publish_response_return_protocol_failure(
+                                        session_id,
+                                        &model_attempt_id,
+                                        context.parent_session_id.as_deref(),
+                                    ))
+                                    .await;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !execute_directly {
+                    stable_system_prompt =
+                        format_posture_system_prompt(prompt_mode, SessionPosture::Work, custom_rule)?;
+                    let work_context_msg = {
+                        let work_overlay = EvaluationContextOverlay {
+                            return_binding: Some(&return_binding),
+                            evaluation_profile: harness_context
+                                .as_ref()
+                                .map(|item| item.profile.as_str()),
+                            harness_binding: harness_context
+                                .as_ref()
+                                .map(|item| item.binding.as_str()),
+                            runtime_directive: model_directive
+                                .as_ref()
+                                .map(|(phase, prompt)| (phase.as_str(), *prompt)),
+                            omit_language_card,
+                            posture: SessionPosture::Work,
+                        };
+                        compose_segmented_context_message(
+                            context_message_prefix,
+                            &context.sexpr,
+                            work_overlay,
+                        )?
+                    };
+                    base_protocol_messages[0].content = stable_system_prompt.clone();
+                    let mut work_seed_msg = work_context_msg;
+                    if transport_shape_is_safe {
+                        let work_legacy_digest = prompt_cache_transport_contract_digest_with_custom(
+                            &request_policy.model_alias,
+                            &request_policy.reasoning_effort,
+                            &effective_phase,
+                            &base_protocol_messages[0],
+                            &tools,
+                            context.custom.as_ref(),
+                        );
+                        let work_contract_digest = if response_annotations.is_off() {
+                            work_legacy_digest.clone()
+                        } else {
+                            receipt_cache_contract_digest(
+                                work_legacy_digest.clone(),
+                                response_annotations,
+                                &response_annotations::ExecutionScope {
+                                    execution_id: thread.id.clone(),
+                                    generation: thread.generation,
+                                },
+                                &receipt_cache_owner_binding(&thread),
+                            )
+                        };
+                        let work_session_digest =
+                            session_delta_contract_digest(&SessionDeltaContractInputs {
+                                legacy_contract_digest: &work_legacy_digest,
+                                agent_id: &thread.agent_id,
+                                context_id: &context_id,
+                                session_id,
+                                initiating_principal_id: thread
+                                    .initiating_principal_id
+                                    .as_deref(),
+                                posture: SessionPosture::Work,
+                                omit_language_card,
+                                response_annotations,
+                                harness_profile: harness_context
+                                    .as_ref()
+                                    .map(|item| item.profile.as_str()),
+                                harness_binding: harness_context
+                                    .as_ref()
+                                    .map(|item| item.binding.as_str()),
+                                runtime_directive: model_directive
+                                    .as_ref()
+                                    .map(|(phase, prompt)| (phase.as_str(), *prompt)),
+                                return_binding: &return_binding,
+                                capability_bindings: &context.capability_bindings,
+                                execution_targets: &context.execution_targets,
+                                execution_target_access: &context.execution_target_access,
+                                evaluation_model_policy: &context.evaluation_model_policy,
+                            });
+                        let work_session_dir_fp =
+                            session_directory_structural_fingerprint(&context.sessions, session_id);
+                        let work_obs_state_fp = context_section_fingerprint(
+                            &work_seed_msg,
+                            context_message_prefix,
+                            "observation-state",
+                        )?;
+                        let work_delta_msg = structured_context_delta_message(&work_seed_msg, &[])?;
+                        let can_adopt_work_seed = if response_annotations.is_off() {
+                            true
+                        } else {
+                            let work_baseline = self
+                                .count_projected_prompt_tokens(
+                                    &context,
+                                    &[base_protocol_messages[0].clone(), work_seed_msg.clone()],
+                                    &tools,
+                                )
+                                .await;
+                            self.measure_receipt_delta_candidate(
+                                &context,
+                                &[base_protocol_messages[0].clone(), work_delta_msg.clone()],
+                                &tools,
+                                &request_policy.model_alias,
+                                work_baseline.as_ref(),
+                            )
+                            .await
+                            .is_some()
+                        };
+                        if can_adopt_work_seed {
+                            let work_seed = prompt_cache_transport_seed(
+                                work_contract_digest.clone(),
+                                &work_seed_msg,
+                                context
+                                    .observations
+                                    .iter()
+                                    .map(|observation| observation.id.clone())
+                                    .collect(),
+                                Vec::new(),
+                            )
+                            .with_session_metadata(PromptCacheSessionSeedMetadata {
+                                session_contract_digest: Some(work_session_digest),
+                                root_turn_id: Some(activation.root_turn_id.clone()),
+                                context_version: Some(context.state.version),
+                                session_directory_fingerprint: Some(work_session_dir_fp),
+                                observation_state_fingerprint: Some(work_obs_state_fp),
+                                pressure_level: Some(context.pressure.level.clone()),
+                                seed_max_observation_sequence: context
+                                    .observations
+                                    .iter()
+                                    .map(|observation| observation.sequence)
+                                    .max(),
+                            });
+                            prompt_cache_transport_seed_to_persist = Some(work_seed);
+                            work_seed_msg = work_delta_msg;
+                            tracing::info!(
+                                context_id = %context_id,
+                                session_id,
+                                activation_id = %activation.id,
+                                contract_digest = %work_contract_digest,
+                                event_code = "orchestrator.prompt_cache.structured_delta_morphed_work_seed",
+                                "Rebuilt a clean Work-posture Structured ContextDelta seed after in-place morph escalation"
+                            );
+                        }
+                    }
+                    base_protocol_messages[1] = work_seed_msg;
+                    protocol_messages = base_protocol_messages.clone();
+                    if is_explicit {
+                        if let Some(provider_continuation) = provider_continuation {
+                            protocol_messages.push(provider_continuation_message(
+                                provider_continuation,
+                            )?);
+                        }
+                        let protocol_text = annotation_bundle
+                            .as_ref()
+                            .map(|bundle| bundle.raw_response.content.clone())
+                            .unwrap_or_else(|| response.content.clone());
+                        let protocol_calls = annotation_bundle
+                            .as_ref()
+                            .map(annotation_raw_tool_calls)
+                            .unwrap_or_else(|| {
+                                response
+                                    .tool_calls
+                                    .iter()
+                                    .map(|call| crate::llm::ToolCall {
+                                        id: call.id.clone(),
+                                        r#type: call.r#type.clone(),
+                                        function: crate::llm::FunctionCall {
+                                            name: call.func_name.clone(),
+                                            arguments: call.arguments.clone(),
+                                        },
+                                    })
+                                    .collect()
+                            });
+                        protocol_messages.push(Message {
+                            role: "assistant".to_string(),
+                            content: protocol_text,
+                            name: None,
+                            tool_call_id: None,
+                            tool_calls: Some(protocol_calls.clone()),
+                        });
+                        let mut morph_receipt_obj = json!({
+                            "status": "morphed",
+                            "from": "chat",
+                            "to": "work",
+                            "reason": detail,
+                            "next_step": "Full work contracts and tool schemas are now loaded; invoke the required work tool(s) using their exact schemas.",
+                        });
+                        if !response_annotations.is_off() {
+                            morph_receipt_obj["annotations"] = json!(
+                                "enabled: include the `_morphz` annotation object on every applicable non-control work tool call per application-format-definitions and each tool schema."
+                            );
+                        }
+                        let morph_receipt = morph_receipt_obj.to_string();
+                        for call in &protocol_calls {
+                            protocol_messages.push(Message {
+                                role: "tool".to_string(),
+                                content: morph_receipt.clone(),
+                                name: None,
+                                tool_call_id: Some(call.id.clone()),
+                                tool_calls: None,
+                            });
+                        }
+                    } else {
+                        let implicit_notice = if response_annotations.is_off() {
+                            "Posture automatically switched from chat to work after a work tool was requested; full work contracts and tool schemas are now loaded. Proceed with the required tool call(s) using their exact schemas."
+                        } else {
+                            "Posture automatically switched from chat to work after a work tool was requested; full work contracts and tool schemas are now loaded. Proceed with the required tool call(s) using their exact schemas, including the enabled `_morphz` annotation object on every applicable non-control work tool call."
+                        };
+                        protocol_messages.push(Message {
+                            role: "user".to_string(),
+                            content: implicit_notice.to_string(),
+                            name: None,
+                            tool_call_id: None,
+                            tool_calls: None,
+                        });
+                    }
+                    base_protocol_messages = protocol_messages.clone();
+                    request_prompt_measurement = self
+                        .count_projected_prompt_tokens(&context, &protocol_messages, &tools)
+                        .await;
+                    continue;
+                }
+            }
+            let classification = match explicit_morph {
+                Some(Err(error)) => Err(error),
+                Some(Ok(Some(_))) => Err(
+                    "morph is only valid in chat posture outside critical maintenance or final-reply"
+                        .to_string(),
+                ),
+                Some(Ok(None)) | None => Ok(()),
+            }
+            .and_then(|_| validate_schedule_tx_response(&response, native_arguments))
                 .and_then(|_| validate_objective_completion_call(&response, native_arguments))
                 .and_then(|_| classify_terminal_response(&response, native_arguments))
                 .and_then(|decision| {
@@ -2811,6 +3404,7 @@ impl Orchestrator {
                             model_attempt_id: Some(model_attempt_id.clone()),
                             provider_continuation: provider_continuation.clone(),
                             prompt_cache_transport_seed: None,
+                            prompt_cache_lineage_step: None,
                             context_view_manifest: Some(request_context_view_manifest.clone()),
                             harness_functions: harness_function_sources.clone(),
                             harness_types: harness_type_sources.clone(),
@@ -3033,12 +3627,21 @@ impl Orchestrator {
                         annotation_bundle: terminal_response_annotations.as_ref(),
                         context_view_manifest: &terminal_context_view_manifest,
                         provider_continuation: terminal_provider_continuation.as_ref(),
+                        prompt_cache_transport_seed: prompt_cache_transport_seed_to_persist.as_ref(),
+                        prompt_cache_lineage_step: prompt_cache_lineage_step_to_persist.as_ref(),
                     }).await?;
                 let call = self.context_engine.find_event(&activation.context_id, &call_id).await?
                     .ok_or("Question native-call boundary is not durable")?;
                 // Keep the question outcome's state machine off the already
                 // large Evaluation frame on ordinary Tokio worker stacks.
                 Box::pin(self.publish_user_input_request(activation, &thread, &call, request)).await?;
+                self.record_posture_turn_outcome(
+                    session_id,
+                    SessionPosture::Work,
+                    false,
+                    true,
+                    true,
+                );
                 if let Some(lease) = dialogue_lease.as_mut() { lease.release(); }
                 return Ok(());
             }
@@ -3124,6 +3727,8 @@ impl Orchestrator {
                                     annotation_bundle: terminal_response_annotations.as_ref(),
                                     context_view_manifest: &terminal_context_view_manifest,
                                     provider_continuation: terminal_provider_continuation.as_ref(),
+                                    prompt_cache_transport_seed: prompt_cache_transport_seed_to_persist.as_ref(),
+                                    prompt_cache_lineage_step: prompt_cache_lineage_step_to_persist.as_ref(),
                                 },
                             )
                             .await?;
@@ -3163,6 +3768,8 @@ impl Orchestrator {
                         annotation_bundle: waiting_annotations,
                         context_view_manifest: &terminal_context_view_manifest,
                         provider_continuation: terminal_provider_continuation.as_ref(),
+                        prompt_cache_transport_seed: None,
+                        prompt_cache_lineage_step: None,
                     },
                 )
                 .await?;
@@ -3182,6 +3789,8 @@ impl Orchestrator {
                     annotation_bundle: terminal_response_annotations.as_ref(),
                     context_view_manifest: &terminal_context_view_manifest,
                     provider_continuation: terminal_provider_continuation.as_ref(),
+                    prompt_cache_transport_seed: prompt_cache_transport_seed_to_persist.as_ref(),
+                    prompt_cache_lineage_step: prompt_cache_lineage_step_to_persist.as_ref(),
                 },
             )
             .await?;
@@ -3203,6 +3812,28 @@ impl Orchestrator {
                 }
                 TerminalDecision::UserInput(_) => unreachable!("questions suspend before terminal delivery"),
             };
+            let has_active_work_state = active_root_tasks > 0
+                || pending_schedules > 0
+                || has_pending_thread_group
+                || context_has_active_work_state(&context, &thread.id, objective_control_available);
+            if let Some((morph_count, settle_after)) = self.record_posture_turn_outcome(
+                session_id,
+                active_posture,
+                thread.kind == ThreadKind::DialogueTurn,
+                morphed_this_activation,
+                has_active_work_state,
+            ) {
+                self.record_session_posture_changed(
+                    session_id,
+                    Some(&terminal_model_attempt_id),
+                    SessionPosture::Work,
+                    SessionPosture::Chat,
+                    "pure_chat_hysteresis",
+                    &format!("{settle_after} consecutive pure-chat turns"),
+                    morph_count,
+                )
+                .await;
+            }
             if let Some(lease) = dialogue_lease.as_mut() {
                 lease.release();
             }
@@ -3220,10 +3851,19 @@ impl Orchestrator {
                 .tool_calls
                 .iter()
                 .all(|call| call.func_name == "context_tx");
-            let has_physical_tool_plan = response
+            let used_work_tools = response
                 .tool_calls
                 .iter()
-                .any(|call| call.func_name != "context_tx" && call.func_name != "no_reply");
+                .any(|call| !is_chat_cognitive_tool(&call.func_name));
+            if used_work_tools || morphed_this_activation {
+                self.record_posture_turn_outcome(
+                    session_id,
+                    SessionPosture::Work,
+                    false,
+                    true,
+                    true,
+                );
+            }
             if !context_maintenance_only {
                 if dialogue_lease.is_some()
                     && session_store
@@ -3240,7 +3880,7 @@ impl Orchestrator {
                 if let Some(lease) = dialogue_lease.as_mut() {
                     lease.release();
                 }
-                if has_physical_tool_plan {
+                if used_work_tools {
                     let _promoted_thread = self
                         .promote_dialogue_turn_to_execution(
                             session_store.as_ref(),
@@ -3275,6 +3915,7 @@ impl Orchestrator {
                         model_attempt_id: Some(terminal_model_attempt_id.clone()),
                         provider_continuation: terminal_provider_continuation,
                         prompt_cache_transport_seed: prompt_cache_transport_seed_to_persist,
+                        prompt_cache_lineage_step: prompt_cache_lineage_step_to_persist,
                         context_view_manifest: Some(terminal_context_view_manifest),
                         harness_functions: harness_function_sources.clone(),
                         harness_types: harness_type_sources.clone(),
@@ -3325,4 +3966,299 @@ impl Orchestrator {
         }).await
         }).await
     }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn normalize_delivery_for_attempt(
+        &self,
+        attempt_id: &str,
+        model_attempt_id: &str,
+        thread: &ThreadRecord,
+        context: &ContextView,
+        request_context_view_manifest: &ContextViewManifest,
+        visible_routed_input_ids: &HashSet<String>,
+        response: &crate::llm::Response,
+        native_response: Option<&crate::session_io::native::Evidence>,
+        legacy_v2_return: Option<&crate::session_io::response::ReturnBinding>,
+    ) -> Result<
+        Result<(crate::llm::Response, PersistedAnnotations), response_annotations::ProtocolError>,
+        DynError,
+    > {
+        let bound = match legacy_v2_return {
+            Some(bound) => bound.clone(),
+            None => {
+                self.activation_route(model_attempt_id)
+                    .ok_or("Response has no active return binding")?
+                    .return_binding
+            }
+        };
+        let parts = if let Some(evidence) = native_response {
+            crate::session_io::native::decode_messages(
+                response,
+                &evidence.messages,
+                &evidence.binding,
+                model_attempt_id,
+            )
+        } else {
+            crate::session_io::response::split_response(response, &bound)
+        };
+        let terminal_carrier = parts.is_ok_and(|parts| {
+            parts.response.tool_calls.is_empty()
+                || parts
+                    .response
+                    .tool_calls
+                    .iter()
+                    .any(|call| call.func_name == "no_reply")
+        });
+        let event_id = if terminal_carrier {
+            // A control tool may have already persisted a work decision in
+            // this same Activation. Keep its immutable source separate from
+            // delivery or waiting, including failed completion.
+            format!("call_{attempt_id}_final")
+        } else {
+            format!("call_{model_attempt_id}")
+        };
+        let provided_event_ids = context
+            .observations
+            .iter()
+            .map(|item| item.id.clone())
+            .chain(visible_routed_input_ids.iter().cloned());
+        let mut annotation_context = Box::pin(self.response_annotation_context(
+            thread,
+            request_context_view_manifest,
+            provided_event_ids,
+            Producer {
+                event_id,
+                attempt_id: model_attempt_id.to_string(),
+                sequence: None,
+            },
+            None,
+        ))
+        .await?;
+        annotation_context.return_binding = Some(bound);
+        let normalized = match response_annotations::normalize_delivery(
+            response,
+            &annotation_context,
+            native_response,
+        ) {
+            Ok(normalized) => normalized,
+            Err(error) => return Ok(Err(error)),
+        };
+        let bundle = PersistedAnnotations::from_normalized(
+            annotation_context.scope.expect("trusted Thread scope"),
+            &normalized,
+        );
+        Ok(Ok((normalized.execution_response, bundle)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::orchestrator::orchestrator) fn determine_initial_posture(
+        &self,
+        session_id: &str,
+        prompt_mode: SystemPromptMode,
+        thread: &ThreadRecord,
+        activation_trigger_kind: &str,
+        persisted_assistant_call: Option<&Event>,
+        context: &ContextView,
+        has_harness_context: bool,
+        has_plan_infer_tools: bool,
+        has_model_harness_tool_scope: bool,
+        recovering_completion_intent: bool,
+        schedule_receipt: bool,
+        safety_refusal_recovery_active: bool,
+        objective_control_available: bool,
+        root_requires_work_posture: bool,
+    ) -> (SessionPosture, &'static str) {
+        if !self.orchestrator_config.session_posture.enabled {
+            return (SessionPosture::Work, "disabled");
+        }
+        if prompt_mode != SystemPromptMode::SemanticSexprVm {
+            return (SessionPosture::Work, "non_semantic_prompt_mode");
+        }
+        if thread.executor_kind != "self"
+            || has_harness_context
+            || has_plan_infer_tools
+            || has_model_harness_tool_scope
+            || recovering_completion_intent
+            || schedule_receipt
+            || safety_refusal_recovery_active
+            || context
+                .capability_bindings
+                .iter()
+                .any(|binding| binding.enabled)
+        {
+            return (SessionPosture::Work, "specialized_route");
+        }
+        if root_requires_work_posture {
+            return (SessionPosture::Work, "attachments_or_typed_io");
+        }
+        if context_has_active_work_state(context, &thread.id, objective_control_available) {
+            return (SessionPosture::Work, "active_work_state");
+        }
+        match thread.kind {
+            ThreadKind::Delivery => (SessionPosture::Work, "delivery_thread"),
+            ThreadKind::Execution => {
+                let cached_work = self
+                    .session_postures
+                    .get(session_id)
+                    .is_some_and(|state| state.posture == SessionPosture::Work);
+                if !cached_work
+                    && activation_trigger_kind == "chat/tool_output"
+                    && persisted_assistant_call.is_some_and(event_calls_only_chat_cognitive)
+                {
+                    (SessionPosture::Chat, "chat_cognitive_continuation")
+                } else {
+                    (SessionPosture::Work, "execution_thread")
+                }
+            }
+            ThreadKind::DialogueTurn => {
+                let idle_ttl_secs = self.orchestrator_config.session_posture.idle_ttl_secs;
+                if let Some(mut state) = self.session_postures.get_mut(session_id) {
+                    if state.posture == SessionPosture::Work {
+                        let expired = idle_ttl_secs > 0
+                            && state.last_work_activity_at.is_some_and(|ts| {
+                                (Utc::now() - ts).num_seconds() >= idle_ttl_secs as i64
+                            });
+                        if expired {
+                            state.posture = SessionPosture::Chat;
+                            state.consecutive_pure_chat_turns = 0;
+                            tracing::info!(
+                                session_id,
+                                idle_ttl_secs,
+                                reason = "idle_ttl",
+                                event_code = "orchestrator.session_posture.settled",
+                                "Settled session posture from work back to chat after idle TTL"
+                            );
+                            return (SessionPosture::Chat, "idle_ttl_settled");
+                        }
+                        return (SessionPosture::Work, "cached_work");
+                    }
+                }
+                (SessionPosture::Chat, "default_chat")
+            }
+        }
+    }
+
+    pub fn session_posture_snapshot(&self, session_id: &str) -> (String, u64, u32) {
+        if let Some(state) = self.session_postures.get(session_id) {
+            (
+                state.posture.as_str().to_string(),
+                state.morph_count,
+                state.consecutive_pure_chat_turns,
+            )
+        } else {
+            let initial = if self.orchestrator_config.session_posture.enabled {
+                SessionPosture::Chat
+            } else {
+                SessionPosture::Work
+            };
+            (initial.as_str().to_string(), 0, 0)
+        }
+    }
+
+    pub(in crate::orchestrator::orchestrator) fn record_posture_turn_outcome(
+        &self,
+        session_id: &str,
+        active_posture: SessionPosture,
+        is_dialogue_turn: bool,
+        used_work_tools: bool,
+        has_active_work_state: bool,
+    ) -> Option<(u64, u32)> {
+        if !self.orchestrator_config.session_posture.enabled {
+            return None;
+        }
+        if used_work_tools || (!is_dialogue_turn && active_posture == SessionPosture::Work) {
+            let mut state = self
+                .session_postures
+                .entry(session_id.to_string())
+                .or_default();
+            state.posture = SessionPosture::Work;
+            state.last_work_activity_at = Some(Utc::now());
+            state.consecutive_pure_chat_turns = 0;
+            return None;
+        }
+        if active_posture != SessionPosture::Work {
+            return None;
+        }
+        let settle_after = self
+            .orchestrator_config
+            .session_posture
+            .pure_chat_turns_to_settle;
+        let mut state = self
+            .session_postures
+            .entry(session_id.to_string())
+            .or_default();
+        if has_active_work_state {
+            state.posture = SessionPosture::Work;
+            state.consecutive_pure_chat_turns = 0;
+            return None;
+        }
+        state.consecutive_pure_chat_turns = state.consecutive_pure_chat_turns.saturating_add(1);
+        if settle_after > 0 && state.consecutive_pure_chat_turns >= settle_after {
+            state.posture = SessionPosture::Chat;
+            state.consecutive_pure_chat_turns = 0;
+            tracing::info!(
+                session_id,
+                settle_after,
+                reason = "pure_chat_hysteresis",
+                event_code = "orchestrator.session_posture.settled",
+                "Settled session posture from work back to chat after pure-chat hysteresis"
+            );
+            return Some((state.morph_count, settle_after));
+        }
+        None
+    }
+}
+
+fn event_requires_work_posture(
+    return_binding: &crate::session_io::response::ReturnBinding,
+    root_event: Option<&Event>,
+) -> bool {
+    if return_binding.format.id != "morphz.chat" {
+        return true;
+    }
+    let Some(payload) = root_event.map(|event| &event.payload) else {
+        return false;
+    };
+    if payload
+        .get("attachments")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|items| !items.is_empty())
+        || payload
+            .get("io_resources")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|items| !items.is_empty())
+    {
+        return true;
+    }
+    let Some(session_io) = payload.get("session_io") else {
+        return false;
+    };
+    session_io
+        .pointer("/binding/resources")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|items| !items.is_empty())
+        || session_io
+            .pointer("/binding/input/format/id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| id != "morphz.chat")
+        || session_io
+            .pointer("/binding/accept_formats")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.pointer("/format/id")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|id| id != "morphz.chat")
+                })
+            })
+        || session_io
+            .pointer("/request/delivery/required_formats")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|id| id != "morphz.chat")
+                })
+            })
 }

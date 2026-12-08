@@ -1606,7 +1606,7 @@ impl Tool for TerminalTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name:self.name().into(),
-            description:"Operate the real PTY shown in Morphz's built-in Terminal application. Open creates a persistent system shell (cwd and environment survive). Write sends input, not proof of command completion; explicitly read the bounded screen to verify. Use enter=false for interactive input, interrupt for Ctrl+C, resize for the PTY size, close only to explicitly end it. Read returns one screen window; scrollback is a bounded row offset (0=current, maximum 500). To await new output, read with the last after_sequence and wait_ms up to 5000; no input is repeated. Plain reads explicitly flag text_truncated beyond 24000 characters. List returns metadata only, active sessions first, with has_more. Mutations require the latest expected_revision and must never be replayed when the receipt is uncertain. Ordinary exec is separate and does not appear here. Only the Runtime local execution node is supported; no remote fallback or permission escalation.".into(),
+            description:"Operate Morphz's local built-in PTY Terminal (persistent shell; separate from exec). write sends input (verify via read with after_sequence + wait_ms<=5000); enter=false for raw input, interrupt for Ctrl+C. scrollback 0..=500; plain reads flag text_truncated >24000 chars. Mutations require latest expected_revision (never replay uncertain writes).".into(),
             parameters:serde_json::json!({
                 "type":"object",
                 "properties":{

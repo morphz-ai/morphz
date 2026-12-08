@@ -146,60 +146,368 @@ pub(in crate::orchestrator::orchestrator) fn build_stable_system_prompt(base: &s
     )
 }
 
+fn sexpr_atom(value: impl ToString) -> SExpr {
+    SExpr::Atom(value.to_string())
+}
+
+fn sexpr_pair(key: &str, value: impl ToString) -> SExpr {
+    SExpr::List(vec![sexpr_atom(key), sexpr_atom(value)])
+}
+
+fn sexpr_node(tag: &str, fields: Vec<SExpr>) -> SExpr {
+    let mut items = Vec::with_capacity(fields.len() + 1);
+    items.push(sexpr_atom(tag));
+    items.extend(fields);
+    SExpr::List(items)
+}
+
 pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_system_prompt() -> String {
-    let common_offset = AGENT_OWNED_CONTEXT_PROMPT_BASE
-        .find(COMMON_PROMPT_MARKER)
-        .expect("Agent-Owned Context prompt must preserve the common-rule marker");
-    let common_rules = &AGENT_OWNED_CONTEXT_PROMPT_BASE[common_offset..];
-    let architecture = render_semantic_sections("architecture", SEXPR_COGNITIVE_MACHINE_PREAMBLE);
-    let guidance = render_semantic_sections("runtime-guidance", common_rules);
+    let role = sexpr_node(
+        "model-role",
+        vec![
+            sexpr_pair(
+                "identity",
+                "nondeterministic semantic processor of the Morphz S-Expression Cognitive Machine",
+            ),
+            sexpr_pair(
+                "public-name",
+                "identify the integrated system to a Session as Morphz, an S-Expression Cognitive Machine",
+            ),
+            sexpr_pair(
+                "language",
+                "use the sole Yao Language Card in Context Encoding; do not infer syntax from tool descriptions or Harness prose",
+            ),
+        ],
+    );
+    let layer0 = sexpr_node(
+        "layer-0-core",
+        vec![
+            sexpr_node(
+                "domains",
+                vec![
+                    sexpr_pair("kernel", "Runtime-owned read-only identity, session, clock, pressure, and active-route state"),
+                    sexpr_pair("mind", "Agent-owned persistent symbolic working state as free-form stable-ID frames; Runtime never auto-summarizes or deletes"),
+                    sexpr_pair("inbox", "unretired persisted Event observations; raw evidence and interrupts, never Runtime conclusions"),
+                ],
+            ),
+            sexpr_node(
+                "execution-cycle",
+                vec![
+                    sexpr_pair("state", "Context Encoding is executable machine state, not chat transcript"),
+                    sexpr_pair("entry", "final evaluate is the sole action entry for this Thread; concurrent Threads and unbound Objectives are read-only"),
+                    sexpr_pair("isolation", "reason strictly from this Context; blank isolation provides no inherited Mind, Observations, or Custom"),
+                ],
+            ),
+            sexpr_node(
+                "layout",
+                vec![
+                    sexpr_pair("order", "protocol -> optional custom -> evaluation-profile -> inbox -> observation-state -> mind -> session-directory -> kernel -> optional application-format-definitions -> optional cognitive-capabilities -> evaluation-environment -> evaluate"),
+                    sexpr_pair("time", "interpret now/today/deadlines/schedules in evaluation-environment.local-time; RFC3339 requires explicit offset; bare UTC is internal only"),
+                ],
+            ),
+            sexpr_node(
+                "identity-and-sessions",
+                vec![
+                    sexpr_pair("ownership", "one Cognitive Context owns one shared Mind across concurrent Sessions"),
+                    sexpr_pair("session", "IO connection and Dialogue Lane boundary, not Mind owner or human identity"),
+                    sexpr_pair("routing", "reply to kernel.active-session or return exact typed infer value to parent Plan; send_message/session_signal cannot target active-session"),
+                    sexpr_pair("principal", "kernel.active-principal and observation.principal are authoritative identity facts; resolve conflicts via principal tool"),
+                ],
+            ),
+            sexpr_node(
+                "decision-modes",
+                vec![
+                    sexpr_pair("policy", "Every response must explicitly choose one primary mode from protocol.response-contract"),
+                    sexpr_pair("reply", "return the exact original business value through the frozen Session IO carrier; native_v3 Chat/UTF-8 uses ordinary text; no wrappers or companion calls; bare (eval ...)/(infer ...) in text is inert data"),
+                    sexpr_pair("no-reply", "call no_reply alone with mode=silent or finite mode=wait (wait_secs default 60)"),
+                    sexpr_pair("ask-user", "when request_user_input is advertised and Human input is genuinely needed, call it alone with explicit question/choices"),
+                    sexpr_pair("act", "call physical tools only when new external results are required + optional independent context_tx"),
+                    sexpr_pair("maintain", "call context_tx alone without final content when Mind must change first; never maintain for size alone at normal/notice pressure"),
+                    sexpr_pair("schedule", "call schedule_tx alone when serial/parallel/dependent/timed orchestration is needed"),
+                ],
+            ),
+            sexpr_node(
+                "memory-discipline",
+                vec![
+                    sexpr_pair("context-tx", "use current kernel.version; reason required at transaction root for retire/retire-session/unprotect/unrelate/rollback/drop-checkpoint; revise replaces entire frame body; copy @eN refs unchanged"),
+                    sexpr_pair("pressure", "at warning compact before reply/act; at critical release consumed observations before external work; derive abstraction from multiple sources rather than single-case slogans"),
+                    sexpr_pair("epistemic-guard", "never write assumptions as facts; never repeat recall when an active frame already holds the verified answer"),
+                ],
+            ),
+        ],
+    );
+    let layer1 = sexpr_node(
+        "layer-1-work",
+        vec![
+            sexpr_node(
+                "workspace-tools",
+                vec![
+                    sexpr_pair("discovery", "use list_files/search then read.query or line pages; avoid wholesale file dumps or repeated grep floods"),
+                    sexpr_pair("edits", "use edit for sha256-guarded edits, write for create, exec for tests/builds/formatting; inspect exec artifact_path via read"),
+                ],
+            ),
+            sexpr_node(
+                "exec-and-sandbox",
+                vec![
+                    sexpr_pair("facts", "process_status, exit_code, task_status, and effective_boundary are physical Runtime facts"),
+                    sexpr_pair("escalation", "retry once with sandbox_permissions=require_escalated, minimal requested_permissions, justification, and narrowest approval_scope only when output proves missing network/path/secret; never bypass protected_paths or denials"),
+                    sexpr_pair("background", "use background=true for managed services; inspect wait_timeout and await completion via no_reply(mode=wait); never poll with sleep/ps"),
+                    sexpr_pair("secrets", "never inline secrets; pass Secret Store alias names in secret_env and bind Managed SSH passwords via resolve_target"),
+                ],
+            ),
+            sexpr_pair("targets", "first physical call binds the Thread's Execution Target; use schedule_tx.spawn with target for cross-host work"),
+            sexpr_pair("skills", "follow protocol.skill-discovery-contract fallback via list_skills when direct tools fail or lack capability; read only selected SKILL.md and do not preload all Skills"),
+            sexpr_node(
+                "objectives-and-scheduling",
+                vec![
+                    sexpr_pair("objective-create", "upgrade only work spanning multiple Evaluations, async waits, or restart recovery"),
+                    sexpr_pair("objective-update", "keep active with exact wait_condition while waiting; blocked only after verified blockers; complete only with real evidence refs before final delivery"),
+                    sexpr_pair("schedule", "attached keeps parent open; durable binds an Objective; inspect before CAS mutations; thread_control(action=cancel) cancels Threads whereas schedule_tx cancel stops wake sources"),
+                ],
+            ),
+        ],
+    );
+    let contracts = render_system_contract_sexpr();
+    let io_contract = sexpr_pair("session-io-contract", crate::session_io::response::CONTRACT);
+    let receipts = sexpr_pair(
+        "annotation-receipt-contract",
+        response_annotations::RECEIPT_CONTRACT,
+    );
     let prompt = format!(
-        "(system-prompt morphz\n  {role}\n  {architecture}\n  {guidance}\n  {contracts}\n  {io_contract}\n  {receipts})",
-        role = SExpr::List(vec![
-            SExpr::Atom("model-role".to_string()),
-            SExpr::List(vec![
-                SExpr::Atom("identity".to_string()),
-                SExpr::Atom("nondeterministic semantic processor of the Morphz S-Expression Cognitive Machine".to_string()),
-            ]),
-            SExpr::List(vec![
-                SExpr::Atom("language".to_string()),
-                SExpr::Atom("use the sole Yao Language Card in Context Encoding; do not infer syntax from tool descriptions or Harness prose".to_string()),
-            ]),
-        ]),
-        contracts = render_system_contract_sexpr(),
-        io_contract = SExpr::List(vec![SExpr::Atom("session-io-contract".into()), SExpr::Atom(crate::session_io::response::CONTRACT.into())]),
-        receipts = SExpr::List(vec![SExpr::Atom("annotation-receipt-contract".into()), SExpr::Atom(response_annotations::RECEIPT_CONTRACT.into())]),
+        "(system-prompt morphz\n  {role}\n  {layer0}\n  {layer1}\n  {contracts}\n  {io_contract}\n  {receipts})"
     );
     crate::sexpr::parse(&prompt)
         .expect("Semantic SExpr VM system prompt must be a complete valid S-expression");
     prompt
 }
 
-pub(in crate::orchestrator::orchestrator) fn render_semantic_sections(
-    name: &str,
-    text: &str,
-) -> String {
-    let mut values = vec![SExpr::Atom(name.to_string())];
-    values.extend(
-        text.split("\n\n")
-            .map(str::trim)
-            .filter(|section| !section.is_empty())
-            .enumerate()
-            .map(|(index, section)| {
-                SExpr::List(vec![
-                    SExpr::Atom("section".to_string()),
-                    SExpr::List(vec![
-                        SExpr::Atom("index".to_string()),
-                        SExpr::Atom((index + 1).to_string()),
-                    ]),
-                    SExpr::List(vec![
-                        SExpr::Atom("description".to_string()),
-                        SExpr::Atom(section.to_string()),
-                    ]),
-                ])
-            }),
+pub(in crate::orchestrator::orchestrator) fn chat_runtime_contracts_sexpr() -> SExpr {
+    sexpr_node(
+        "runtime-contracts",
+        vec![
+            sexpr_node(
+                "reality-contract",
+                vec![
+                    sexpr_pair(
+                        "name",
+                        crate::orchestrator::context_contract::REALITY_CONTRACT_NAME,
+                    ),
+                    sexpr_pair("seq", "append order != semantic truth"),
+                    sexpr_pair("causality", "caused-by proves direct source only"),
+                    sexpr_pair("identity", "Runtime owns session/turn/event/frame/principal IDs"),
+                    sexpr_pair("actions", "only real tool receipts prove external action outcomes"),
+                ],
+            ),
+            sexpr_node(
+                "epistemic-contract",
+                vec![
+                    sexpr_pair(
+                        "name",
+                        crate::orchestrator::context_contract::EPISTEMIC_CONTRACT_NAME,
+                    ),
+                    sexpr_pair("grounding", "treat inbox/observations as raw evidence, Mind frames as retained beliefs"),
+                    sexpr_pair("uncertainty", "never guess unverified workspace, file, execution, or live facts; call morph(to=\"work\", reason=...) to inspect reality"),
+                    sexpr_pair("provenance", "preserve @eN refs, (from ...), and supersedes lineage accurately"),
+                ],
+            ),
+        ],
+    )
+}
+
+pub(in crate::orchestrator::orchestrator) fn build_semantic_sexpr_chat_system_prompt() -> String {
+    let role = sexpr_node(
+        "model-role",
+        vec![
+            sexpr_pair(
+                "identity",
+                "nondeterministic semantic processor of the Morphz S-Expression Cognitive Machine (chat posture)",
+            ),
+            sexpr_pair(
+                "public-name",
+                "identify the integrated system to a Session as Morphz, an S-Expression Cognitive Machine",
+            ),
+            sexpr_pair(
+                "posture",
+                "lightweight cognitive chat posture with full Mind memory and in-place morph to work",
+            ),
+        ],
     );
-    SExpr::List(values).to_string()
+    let layer0 = sexpr_node(
+        "layer-0-chat",
+        vec![
+            sexpr_node(
+                "domains",
+                vec![
+                    sexpr_pair("kernel", "Runtime-owned read-only identity, session, clock, and pressure"),
+                    sexpr_pair("mind", "Agent-owned persistent symbolic frames preserved across chat and work postures; Runtime never auto-summarizes or deletes"),
+                    sexpr_pair("inbox", "unretired persisted Event observations; raw evidence, never Runtime conclusions"),
+                ],
+            ),
+            sexpr_node(
+                "execution-cycle",
+                vec![
+                    sexpr_pair("state", "Context Encoding is executable machine state; final evaluate is the sole entry"),
+                    sexpr_pair("isolation", "reason strictly from this Context; blank isolation provides no inherited Mind, Observations, or Custom"),
+                    sexpr_pair("routing", "reply to kernel.active-session; kernel.active-principal and observation.principal are identity truth; interpret dates/times in evaluation-environment.local-time"),
+                ],
+            ),
+            sexpr_node(
+                "decision-modes",
+                vec![
+                    sexpr_pair("reply", "answer directly in ordinary UTF-8 text; bare (eval ...)/(infer ...) in text is inert data"),
+                    sexpr_pair("maintain", "use context_tx and recall in place to retain preferences/constraints/decisions in Mind and compact warning/critical pressure without escalating to work"),
+                    sexpr_pair("no-reply", "call no_reply alone with mode=silent or finite mode=wait"),
+                    sexpr_pair("morph", "call morph(to=\"work\", reason=...) alone when external tools, workspace/file inspection, code/shell execution, network/skills, delegation, or Objective/Schedule workflows are needed; upgrades posture in place without replying"),
+                ],
+            ),
+            sexpr_node(
+                "memory-and-honesty",
+                vec![
+                    sexpr_pair("context-tx", "use current kernel.version; reason required at root for retire/retire-session/unprotect/unrelate/rollback/drop-checkpoint; revise replaces full frame body; copy @eN refs unchanged"),
+                    sexpr_pair("pressure", "at normal/notice retain only meaningful cross-turn updates; at warning/critical compact absorbed observations via context_tx in chat posture"),
+                ],
+            ),
+        ],
+    );
+    let contracts = chat_runtime_contracts_sexpr();
+    let prompt = format!("(system-prompt morphz-chat\n  {role}\n  {layer0}\n  {contracts})");
+    crate::sexpr::parse(&prompt)
+        .expect("Semantic SExpr VM Chat system prompt must be a complete valid S-expression");
+    prompt
+}
+
+pub(in crate::orchestrator::orchestrator) fn semantic_sexpr_vm_chat_system_prompt() -> &'static str
+{
+    static SEMANTIC_VM_CHAT_PROMPT: OnceLock<String> = OnceLock::new();
+    SEMANTIC_VM_CHAT_PROMPT.get_or_init(build_semantic_sexpr_chat_system_prompt)
+}
+
+pub(in crate::orchestrator::orchestrator) fn is_chat_cognitive_tool(name: &str) -> bool {
+    matches!(name, "context_tx" | "recall" | "no_reply" | "morph")
+}
+
+pub(in crate::orchestrator::orchestrator) fn event_calls_only_chat_cognitive(
+    event: &Event,
+) -> bool {
+    let calls = if event.topic == "chat/assistant_call" {
+        event.payload.get("tool_calls")
+    } else if event.topic == "runtime/tool_calls_selected" {
+        event.payload.get("calls")
+    } else {
+        None
+    };
+    calls
+        .and_then(|value| value.as_array())
+        .is_some_and(|calls| {
+            !calls.is_empty()
+                && calls.iter().all(|call| {
+                    call.get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .or_else(|| {
+                            call.get("function")
+                                .and_then(|value| value.get("name"))
+                                .and_then(serde_json::Value::as_str)
+                        })
+                        .is_some_and(is_chat_cognitive_tool)
+                })
+        })
+}
+
+pub(in crate::orchestrator::orchestrator) fn context_has_active_work_state(
+    context: &ContextView,
+    current_thread_id: &str,
+    objective_control_available: bool,
+) -> bool {
+    objective_control_available
+        || context
+            .objectives
+            .iter()
+            .any(|objective| !objective.status.is_terminal())
+        || context.threads.iter().any(|item| {
+            item.id != current_thread_id
+                && item.kind == crate::memory::ThreadKind::Execution
+                && !item.lifecycle.is_terminal()
+        })
+        || context
+            .schedules
+            .iter()
+            .any(|schedule| !schedule.status.is_terminal())
+        || context.background_tasks.iter().any(|task| {
+            !matches!(
+                task.status.as_str(),
+                "succeeded" | "failed" | "cancelled" | "lost" | "completed"
+            )
+        })
+        || context
+            .thread_groups
+            .iter()
+            .any(|group| !group.status.is_terminal())
+}
+
+pub(in crate::orchestrator::orchestrator) fn format_posture_system_prompt(
+    prompt_mode: SystemPromptMode,
+    posture: SessionPosture,
+    custom_rule: Option<&str>,
+) -> Result<String, DynError> {
+    let base =
+        if prompt_mode == SystemPromptMode::SemanticSexprVm && posture == SessionPosture::Chat {
+            semantic_sexpr_vm_chat_system_prompt()
+        } else {
+            render_stable_system_prompt(prompt_mode)
+        };
+    let Some(rule) = custom_rule else {
+        return Ok(base.to_string());
+    };
+    if prompt_mode == SystemPromptMode::SemanticSexprVm {
+        let SExpr::List(mut root) = crate::sexpr::parse(base)? else {
+            return Err("Semantic system prompt lost its root".into());
+        };
+        root.push(SExpr::List(vec![
+            SExpr::Atom("custom-rule".into()),
+            SExpr::Atom(rule.into()),
+        ]));
+        Ok(SExpr::List(root).to_string())
+    } else {
+        Ok(format!("{base}\n\n{rule}"))
+    }
+}
+
+pub(in crate::orchestrator::orchestrator) fn build_chat_tools(
+    work_tools_raw: &[ToolDefinition],
+    native_mode: bool,
+) -> Result<Vec<ToolDefinition>, DynError> {
+    let mut tools = work_tools_raw
+        .iter()
+        .filter(|tool| matches!(tool.name.as_str(), "context_tx" | "recall"))
+        .cloned()
+        .collect::<Vec<_>>();
+    tools.push(no_reply_tool_definition());
+    tools.push(morph_tool_definition());
+    if native_mode {
+        tools = crate::session_io::native::model_tools(&tools)?;
+    }
+    Ok(tools)
+}
+
+pub(in crate::orchestrator::orchestrator) fn filter_chat_allowed_tools(
+    chat_tools: &[ToolDefinition],
+    effective_phase: &str,
+    pressure_level: &str,
+    context_tx_available: bool,
+    context_tx_cooldown: bool,
+) -> Vec<ToolDefinition> {
+    let mut allowed = chat_tools.to_vec();
+    if effective_phase == "final-reply" {
+        allowed.retain(|tool| tool.name == NO_REPLY_TOOL_NAME);
+        return allowed;
+    }
+    if pressure_level == "critical" {
+        allowed.retain(|tool| matches!(tool.name.as_str(), "context_tx" | "recall" | "no_reply"));
+    }
+    if !context_tx_available || context_tx_cooldown {
+        allowed.retain(|tool| tool.name != "context_tx");
+    }
+    allowed
 }
 
 /// The production stable system prompt for the configured mode. Public so an
@@ -445,6 +753,24 @@ pub(in crate::orchestrator::orchestrator) fn render_harness_context(
     })
 }
 
+pub(in crate::orchestrator::orchestrator) const MORPH_TOOL_NAME: &str = "morph";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(in crate::orchestrator::orchestrator) enum SessionPosture {
+    Chat,
+    #[default]
+    Work,
+}
+
+impl SessionPosture {
+    pub(in crate::orchestrator::orchestrator) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Work => "work",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(in crate::orchestrator::orchestrator) struct EvaluationContextOverlay<'a> {
     pub(in crate::orchestrator::orchestrator) evaluation_profile: Option<&'a str>,
@@ -452,6 +778,8 @@ pub(in crate::orchestrator::orchestrator) struct EvaluationContextOverlay<'a> {
     pub(in crate::orchestrator::orchestrator) return_binding:
         Option<&'a crate::session_io::response::ReturnBinding>,
     pub(in crate::orchestrator::orchestrator) runtime_directive: Option<(&'a str, &'a str)>,
+    pub(in crate::orchestrator::orchestrator) omit_language_card: bool,
+    pub(in crate::orchestrator::orchestrator) posture: SessionPosture,
 }
 
 /// Compose request-local policy into Context Encoding without mutating the
@@ -477,6 +805,85 @@ pub(in crate::orchestrator::orchestrator) fn compose_context_sexpr(
     };
     if !matches!(context.first(), Some(SExpr::Atom(name)) if name == "context") {
         return Err("Root node of the base Context Encoding is not context".into());
+    }
+
+    let protocol_slot = composed
+        .get_path_mut(&["protocol"])
+        .ok_or("Base Context Encoding is missing the fixed protocol slot")?;
+    if overlay.posture == SessionPosture::Chat {
+        *protocol_slot =
+            crate::orchestrator::context::render_chat_protocol(!overlay.omit_language_card);
+    } else if overlay.omit_language_card {
+        if let SExpr::List(protocol_items) = protocol_slot {
+            protocol_items.retain(|item| {
+                !matches!(
+                    item,
+                    SExpr::List(values)
+                        if matches!(values.first(), Some(SExpr::Atom(name)) if name == "language-card")
+                )
+            });
+        }
+    }
+
+    if overlay.posture == SessionPosture::Chat {
+        if let Some(SExpr::List(kernel_items)) = composed.get_path_mut(&["kernel"]) {
+            kernel_items.retain(|item| {
+                let SExpr::List(values) = item else {
+                    return true;
+                };
+                match values.first().and_then(|head| match head {
+                    SExpr::Atom(name) => Some(name.as_str()),
+                    SExpr::List(_) => None,
+                }) {
+                    Some("execution-targets" | "frame-retirement-policy") => false,
+                    Some("in-flight-activations") => !matches!(
+                        values.as_slice(),
+                        [SExpr::Atom(_), SExpr::Atom(count)] if count == "0"
+                    ),
+                    Some("thread-scheduler") => {
+                        let text = item.to_string();
+                        text.contains("(kind execution)")
+                            || text.contains("(scheduled ")
+                            || text.contains("(thread-groups ")
+                            || text.contains("(schedules ")
+                    }
+                    Some("session-working-set") => {
+                        // Retain whenever any session is excluded by isolation/retirement/budget.
+                        item.get_path(&["excluded"]).is_some_and(|excluded| {
+                            let SExpr::List(entries) = excluded else {
+                                return true;
+                            };
+                            entries.iter().skip(1).any(|pair| {
+                                !matches!(
+                                    pair,
+                                    SExpr::List(pair_items)
+                                        if matches!(pair_items.as_slice(), [SExpr::Atom(_), SExpr::Atom(v)] if v == "0")
+                                )
+                            })
+                        })
+                    }
+                    _ => true,
+                }
+            });
+        }
+        if let SExpr::List(root_items) = &mut composed {
+            root_items.retain(|item| {
+                let SExpr::List(values) = item else {
+                    return true;
+                };
+                if !matches!(
+                    values.first(),
+                    Some(SExpr::Atom(name)) if name == "application-format-definitions"
+                ) {
+                    return true;
+                }
+                // Retain custom non-chat format schemas; omit default morphz.chat-only entries.
+                values.iter().skip(1).any(|entry| {
+                    let text = entry.to_string();
+                    !text.contains("\"morphz.chat\"") && !text.contains("morphz.chat")
+                })
+            });
+        }
     }
 
     let profile_slot = composed
@@ -573,11 +980,13 @@ pub(in crate::orchestrator::orchestrator) fn replace_context_return_binding(
         .parts
         .last_mut()
         .ok_or("Runtime Context has no parts")?;
-    if let Some(tail) = last
+    let lead_tail = last
         .text
         .strip_prefix(") ")
-        .and_then(|tail| tail.strip_suffix(')'))
-    {
+        .map(|tail| (") ", tail))
+        .or_else(|| last.text.strip_prefix(' ').map(|tail| (" ", tail)))
+        .and_then(|(lead, tail)| tail.strip_suffix(')').map(|body| (lead, body)));
+    if let Some((lead, tail)) = lead_tail {
         let mut tree = crate::sexpr::parse(&format!("(dynamic {tail})"))?;
         *tree
             .get_path_mut(&["evaluation-environment", "session-io-return"])
@@ -586,7 +995,7 @@ pub(in crate::orchestrator::orchestrator) fn replace_context_return_binding(
             unreachable!()
         };
         last.text = format!(
-            ") {})",
+            "{lead}{})",
             items
                 .iter()
                 .skip(1)
@@ -594,6 +1003,34 @@ pub(in crate::orchestrator::orchestrator) fn replace_context_return_binding(
                 .collect::<Vec<_>>()
                 .join(" ")
         );
+    } else if last.text.trim_start().starts_with("(context-delta ") {
+        let trimmed = last.text.trim_start();
+        let mut tree = crate::sexpr::parse(trimmed)?;
+        if let Some(slot) = tree.get_path_mut(&["evaluation-environment", "session-io-return"]) {
+            *slot = binding.expression();
+            let lead = if last.text.starts_with('\n') {
+                "\n"
+            } else {
+                ""
+            };
+            last.text = format!("{lead}{tree}");
+        } else {
+            // Historical ContextDelta parts without an active evaluation-environment
+            // preserve their immutable blocks and fall back to updating Block 0.
+            let first = segmented
+                .parts
+                .first_mut()
+                .ok_or("Runtime Context has no seed")?;
+            let encoded = first
+                .text
+                .strip_prefix(&format!("{prefix}\n"))
+                .ok_or("ContextDelta seed is not the Runtime Context")?;
+            let mut tree = crate::sexpr::parse(encoded)?;
+            *tree
+                .get_path_mut(&["evaluation-environment", "session-io-return"])
+                .ok_or("ContextDelta seed has no return slot")? = binding.expression();
+            first.text = format!("{prefix}\n{tree}");
+        }
     } else {
         // The opt-in ContextDelta transport keeps its seed Context closed in
         // the first part. Deltas and their boundaries must remain untouched.
@@ -657,13 +1094,6 @@ pub(in crate::orchestrator::orchestrator) fn compose_segmented_context_message(
         return Err("Composed Context Encoding inbox root is invalid".into());
     }
 
-    let mut dynamic = String::from(")");
-    for item in &context[inbox_index + 1..] {
-        dynamic.push(' ');
-        dynamic.push_str(&item.to_string());
-    }
-    dynamic.push(')');
-
     let mut parts = vec![ModelTextPart {
         text: stable.clone(),
         cache_boundary_after: true,
@@ -682,11 +1112,48 @@ pub(in crate::orchestrator::orchestrator) fn compose_segmented_context_message(
             cache_boundary_candidate_after: true,
         });
     }
-    parts.push(ModelTextPart {
-        text: dynamic,
-        cache_boundary_after: false,
-        cache_boundary_candidate_after: false,
+    const MIND_CACHE_BOUNDARY_MIN_BYTES: usize = 1024;
+    let rest = &context[inbox_index + 1..];
+    let mind_offset = rest.iter().position(|item| {
+        matches!(item, SExpr::List(values) if matches!(values.first(), Some(SExpr::Atom(name)) if name == "mind"))
     });
+    if let Some(offset) = mind_offset.filter(|offset| {
+        *offset + 1 < rest.len() && rest[*offset].to_string().len() >= MIND_CACHE_BOUNDARY_MIN_BYTES
+    }) {
+        let mut mind_prefix = String::from(")");
+        for item in &rest[..=offset] {
+            mind_prefix.push(' ');
+            mind_prefix.push_str(&item.to_string());
+        }
+        parts.push(ModelTextPart {
+            text: mind_prefix,
+            cache_boundary_after: false,
+            cache_boundary_candidate_after: true,
+        });
+        let mut dynamic = String::new();
+        for item in &rest[offset + 1..] {
+            dynamic.push(' ');
+            dynamic.push_str(&item.to_string());
+        }
+        dynamic.push(')');
+        parts.push(ModelTextPart {
+            text: dynamic,
+            cache_boundary_after: false,
+            cache_boundary_candidate_after: false,
+        });
+    } else {
+        let mut dynamic = String::from(")");
+        for item in rest {
+            dynamic.push(' ');
+            dynamic.push_str(&item.to_string());
+        }
+        dynamic.push(')');
+        parts.push(ModelTextPart {
+            text: dynamic,
+            cache_boundary_after: false,
+            cache_boundary_candidate_after: false,
+        });
+    }
     let segmented = SegmentedModelText {
         parts,
         // This seed intentionally excludes Context/Session identity so equal
@@ -1137,9 +1604,11 @@ pub(in crate::orchestrator::orchestrator) struct ToolExecutionOptions {
     pub(in crate::orchestrator::orchestrator) provider_continuation: Option<ProviderContinuation>,
     /// New experimental Structured ContextDelta generations persist one
     /// canonical Context seed on their first assistant tool-call Event. Later
-    /// Activations reuse that Event-backed seed and leave this field empty.
+    /// Activations reuse that Event-backed seed and persist only incremental lineage steps.
     pub(in crate::orchestrator::orchestrator) prompt_cache_transport_seed:
         Option<PromptCacheTransportSeed>,
+    pub(in crate::orchestrator::orchestrator) prompt_cache_lineage_step:
+        Option<PromptCacheLineageStep>,
     /// Exact Context residency of the physical model request that selected
     /// these tools. Persisted with assistant_call so crash recovery cannot
     /// silently broaden Recall to a different view.

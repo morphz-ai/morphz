@@ -408,7 +408,12 @@ test(
           // initial source needs the browser automation route/binding scheduler.
           try {
             if (settings.pollingProbe) await page.clock.install();
-            const parent = await page.goto(f.origin + fixture);
+            // The outer/guest frames are part of the behavior under test, not
+            // parent navigation. Their readiness is checked via the real
+            // author receipt under its own unchanged wall-clock deadline.
+            const parent = await page.goto(f.origin + fixture, {
+              waitUntil: "domcontentloaded",
+            });
             assert.ok(parent?.ok(), "nonce-scoped document fixture parent");
             await page.waitForFunction(
               () => Reflect.get(window, "documentViewFixture"),

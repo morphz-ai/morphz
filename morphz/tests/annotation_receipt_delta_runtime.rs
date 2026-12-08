@@ -12,9 +12,8 @@ use morphz::{
         PromptTokenCount, Response, ToolCallRepr, ToolDefinition,
     },
     memory::{
-        sqlite::SqliteStore, ActivationStore, CustomStore, ExecutionJobFilter, ExecutionJobStatus,
-        ExecutionJobStore, NewSession, QueryFilter, RuntimeStore, SessionMountKind,
-        ThreadLifecycle,
+        sqlite::SqliteStore, ActivationStore, CustomStore, ExecutionJobFilter, ExecutionJobStore,
+        NewSession, QueryFilter, RuntimeStore, SessionMountKind, ThreadLifecycle,
     },
     orchestrator::context::ContextViewManifest,
     response_annotations::{
@@ -127,40 +126,35 @@ impl Client for DeltaClient {
             messages,
             tools: tools.clone(),
         });
-        let (name, arguments) = if count <= 2 {
-            (
-                "recall",
-                json!({"query":"DELTA_RECEIPT_TASK","limit":10,"_annotations":{
-                    "execution":{"title":TITLE,"progress":format!("Inspect synthetic task, read {count}")},
-                    "intent":format!("Read synthetic task {count} without changing it")
-                }}),
-            )
+        if count <= 2 {
+            assert!(
+                tools.iter().any(|tool| tool.name == "recall"),
+                "actual request {count} lacks recall; tools={:?}",
+                tools.iter().map(|tool| &tool.name).collect::<Vec<_>>()
+            );
+            let arguments = json!({"query":"DELTA_RECEIPT_TASK","limit":10,"_morphz":{
+                "execution":{"title":TITLE,"progress":format!("Inspect synthetic task, read {count}")},
+                "intent":format!("Read synthetic task {count} without changing it")
+            }});
+            Ok(Response {
+                content: String::new(),
+                tool_calls: vec![ToolCallRepr {
+                    id: format!("delta-receipt-{count}"),
+                    r#type: "function".into(),
+                    func_name: "recall".into(),
+                    arguments: arguments.to_string(),
+                }],
+            })
         } else {
-            (
-                "reply",
-                json!({"annotations":{
-                    "execution":{"title":TITLE,"result":"Both readonly Recall Jobs completed."}
-                }}),
-            )
-        };
-        assert!(
-            tools.iter().any(|tool| tool.name == name),
-            "actual request {count} lacks {name}; tools={:?}",
-            tools.iter().map(|tool| &tool.name).collect::<Vec<_>>()
-        );
-        Ok(Response {
-            content: if name == "reply" {
-                "Both synthetic reads completed.".into()
-            } else {
-                String::new()
-            },
-            tool_calls: vec![ToolCallRepr {
-                id: format!("delta-receipt-{count}"),
-                r#type: "function".into(),
-                func_name: name.into(),
-                arguments: arguments.to_string(),
-            }],
-        })
+            assert!(
+                !tools.iter().any(|tool| tool.name == "reply"),
+                "native_v3 must not advertise deprecated reply tool"
+            );
+            Ok(Response {
+                content: "Both synthetic reads completed.".into(),
+                tool_calls: vec![],
+            })
+        }
     }
 }
 
@@ -384,22 +378,31 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
         .await
         .unwrap();
     assert_eq!(events.len(), 3);
-    let jobs = store
+    let tool_outputs = runtime
+        .query_events(QueryFilter {
+            context_id: Some(thread.context_id.clone()),
+            session_id: Some(SESSION.into()),
+            root_turn_id: Some(thread.root_turn_id.clone()),
+            topic: Some("chat/tool_output".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(tool_outputs.len(), 2);
+    for output in &tool_outputs {
+        assert_eq!(output.payload["tool_name"], "recall");
+        assert_eq!(output.payload["tool_status"], "success");
+        assert_eq!(output.payload["thread_id"], thread.id);
+    }
+    assert!(store
         .list_execution_jobs(ExecutionJobFilter {
             session_id: Some(SESSION.into()),
             include_terminal: true,
             ..Default::default()
         })
         .await
-        .unwrap();
-    assert_eq!(jobs.len(), 2);
-    for job in &jobs {
-        assert_eq!(job.tool_name, "recall");
-        assert_eq!(job.status, ExecutionJobStatus::Succeeded);
-        assert_eq!(job.thread_id, thread.id);
-        assert!(job.result_event_id.is_some());
-        assert!(!job.request.to_string().contains("_annotations"));
-    }
+        .unwrap()
+        .is_empty());
     let custom = store.get_thread_custom(&thread.id).await.unwrap().unwrap();
     assert_eq!(custom.entries.len(), 1);
     assert_eq!(custom.entries[0].revision, 1);
@@ -474,13 +477,48 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
     );
 
     for (index, request) in requests.iter().enumerate().skip(1) {
-        let deltas = actual_deltas(request);
         assert_eq!(
-            deltas.len(),
+            segmented_model_text(&request.messages[1]).unwrap().parts[0].text,
+            segmented_model_text(&requests[0].messages[1])
+                .unwrap()
+                .parts[0]
+                .text,
+            "ContextDelta reuse must keep the canonical seed prefix byte-identical"
+        );
+        let deltas = actual_deltas(request);
+        let tool_deltas = deltas
+            .iter()
+            .filter(|delta| delta.get_path(&["source", "tool-call"]).is_some())
+            .collect::<Vec<_>>();
+        let return_binding_deltas = deltas
+            .iter()
+            .filter(|delta| {
+                atom(delta.get_path(&["protocol"]).unwrap(), "operation") == "update-return-binding"
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            tool_deltas.len(),
             index,
             "actual selected Delta includes each prior readonly result exactly once"
         );
-        let current_source = source_for_call(&events, &format!("delta-receipt-{}", index + 1));
+        assert_eq!(
+            return_binding_deltas.len(),
+            index,
+            "each prior step appends one cache-preserving update-return-binding delta instead of mutating the seed"
+        );
+        assert_eq!(
+            deltas.len(),
+            tool_deltas.len() + return_binding_deltas.len(),
+            "no unexpected extra Delta blocks"
+        );
+        let current_source = if index == 1 {
+            source_for_call(&events, "delta-receipt-2")
+        } else {
+            events
+                .iter()
+                .find(|event| event.payload["text"] == "Both synthetic reads completed.")
+                .expect("one persisted source for final plain-text reply")
+        };
         let manifest: ContextViewManifest =
             serde_json::from_value(current_source.payload["context_view_manifest"].clone())
                 .unwrap();
@@ -531,10 +569,7 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
                 raw.arguments
             );
             let mut expected_business: Value = serde_json::from_str(&raw.arguments).unwrap();
-            expected_business
-                .as_object_mut()
-                .unwrap()
-                .remove("_annotations");
+            expected_business.as_object_mut().unwrap().remove("_morphz");
             let actual_business: Value = serde_json::from_str(
                 source.payload["tool_calls"][0]["function"]["arguments"]
                     .as_str()
@@ -543,8 +578,9 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
             .unwrap();
             assert_eq!(actual_business, expected_business);
 
-            let matching = deltas
+            let matching = tool_deltas
                 .iter()
+                .copied()
                 .filter(|delta| {
                     atom(delta.get_path(&["source", "tool-call"]).unwrap(), "id") == call_id
                 })
@@ -596,23 +632,18 @@ async fn accepted_receipts_enter_actual_delta_sources_without_extra_business_req
                 assert_ne!(atom(record, "kind"), "execution.result");
             }
             assert!(!receipt.to_string().contains("Read synthetic task"));
-            let job = jobs.iter().find(|job| job.tool_call_id == call_id).unwrap();
-            let output = runtime
-                .query_events(QueryFilter {
-                    event_id: job.result_event_id.clone(),
-                    ..Default::default()
-                })
-                .await
+            let output = tool_outputs
+                .iter()
+                .find(|output| output.payload["tool_call_id"] == call_id)
                 .unwrap();
-            assert_eq!(output.len(), 1);
             let observations =
                 nodes_named(delta.get_path(&["inbox-append"]).unwrap(), "observation");
             assert_eq!(observations.len(), 1);
             assert_eq!(
                 atom(observations[0], "seq"),
-                output[0].sequence.unwrap().to_string()
+                output.sequence.unwrap().to_string()
             );
-            assert!(output_sequences.insert(output[0].sequence.unwrap()));
+            assert!(output_sequences.insert(output.sequence.unwrap()));
         }
     }
 }

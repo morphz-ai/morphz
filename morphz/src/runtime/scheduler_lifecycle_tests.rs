@@ -54,8 +54,10 @@ async fn fixture_with_client(
 
 async fn fixture_with_config(
     client: Arc<dyn Client>,
-    config: AppConfig,
+    mut config: AppConfig,
 ) -> (crate::test_sqlite::TempSqliteDb, MorphzRuntime) {
+    // White-box fixtures using this harness assert Work tools (thread_control, objective_create) on Turn 1.
+    config.orchestrator.session_posture.enabled = false;
     let file = crate::test_sqlite::TempSqliteDb::new().unwrap();
     let runtime = MorphzRuntime::builder(config, client)
         .database_path(file.path().to_string_lossy())

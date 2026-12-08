@@ -28,6 +28,8 @@ async fn run_static_approval_case(
     config.permissions.read_only_outside_workspace = false;
     // The approval delay must be outside this physical tool timeout.
     config.orchestrator.tool_timeout_secs = 1;
+    // White-box fixture asserts the full Work tool schema on Turn 1 before responding.
+    config.orchestrator.session_posture.enabled = false;
     let runtime = MorphzRuntime::builder(config, client.clone())
         .database_path(database.path().to_string_lossy())
         .tool_policy(RuntimeToolPolicy {
@@ -143,6 +145,8 @@ async fn run_managed_ssh_target_approval_case(
     });
     let mut config = AppConfig::default();
     config.permissions.mode = permission_mode;
+    // White-box fixture asserts Managed SSH exec tools are advertised on Turn 1.
+    config.orchestrator.session_posture.enabled = false;
     let runtime = MorphzRuntime::builder(config, client.clone())
         .database_path(database.path().to_string_lossy())
         .tool_policy(RuntimeToolPolicy {
@@ -295,6 +299,8 @@ async fn protected_path_preflight_rejection_returns_to_the_same_thread() {
     config.permissions.mode = PermissionMode::Custom;
     config.permissions.reviewer = ReviewerKind::Deny;
     config.permissions.protected_paths.push(protected_path);
+    // White-box fixture asserts exec tools are advertised on Turn 1.
+    config.orchestrator.session_posture.enabled = false;
     let runtime = MorphzRuntime::builder(config, client.clone())
         .database_path(database.path().to_string_lossy())
         .tool_policy(RuntimeToolPolicy {
@@ -3266,6 +3272,8 @@ async fn live_session_signal_is_symmetric_and_runs_target_concurrently() {
     let mut config = AppConfig::default();
     config.permissions.mode = PermissionMode::Custom;
     config.permissions.reviewer = ReviewerKind::Deny;
+    // White-box fixture asserts session_signal is advertised on Turn 1.
+    config.orchestrator.session_posture.enabled = false;
     let client = Arc::new(SessionSignalCoordinationClient {
         target_started: tokio::sync::Notify::new(),
         observed_concurrent_target: AtomicBool::new(false),

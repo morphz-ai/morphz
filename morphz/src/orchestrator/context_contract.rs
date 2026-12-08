@@ -122,6 +122,7 @@ pub(crate) fn render_system_contract_sexpr() -> String {
     .to_string()
 }
 
+#[cfg(test)]
 pub(crate) fn render_context_tx_epistemic_guidance() -> String {
     EPISTEMIC_CONTRACT
         .iter()

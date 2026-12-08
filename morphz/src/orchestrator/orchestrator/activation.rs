@@ -1633,6 +1633,7 @@ impl Orchestrator {
         }
 
         let mut continuation = ToolContinuationEnvelope::default();
+        let mut known_format_refs = BTreeSet::new();
         let observations = context_observations
             .iter()
             .map(|observation| (observation.id.as_str(), observation))
@@ -1709,6 +1710,8 @@ impl Orchestrator {
                             observation,
                             observations.get(event.id.as_str()).copied(),
                             protocol,
+                            &mut known_format_refs,
+                            false,
                         )
                     })
                 {
@@ -1737,59 +1740,296 @@ impl Orchestrator {
         Ok(continuation)
     }
 
-    /// Rebuild ordered Structured ContextDelta blocks from the latest
-    /// compatible Event-backed Context seed in this root turn. This never
-    /// substitutes an assistant/tool chat transcript for the Context model.
-    pub(in crate::orchestrator::orchestrator) async fn structured_delta_cache_transport_for_root(
+    async fn resolve_session_seed_from_call(
         &self,
-        session_id: &str,
-        root_turn_id: &str,
-        contract_digest: &str,
-        retired_observation_ids: &BTreeSet<String>,
-        context_observations: &[ContextObservation],
-        protocol: ResponseAnnotationProtocol,
-    ) -> Result<Option<ToolContinuationEnvelope>, DynError> {
-        let mut events = self
-            .store
-            .query(QueryFilter {
-                session_id: Some(session_id.to_string()),
-                root_turn_id: Some(root_turn_id.to_string()),
-                types: vec![TYPE_AGENT_CALL.to_string(), TYPE_TOOL_OUTPUT.to_string()],
-                excluded_topics: vec!["chat/context_inspect".to_string()],
-                ..Default::default()
+        req: &SessionDeltaCacheRequest<'_>,
+        recent_calls: &[Event],
+        call: &Event,
+        allow_point_read: bool,
+    ) -> Result<Option<(Event, PromptCacheTransportSeed)>, DynError> {
+        if let Some(seed) = call
+            .payload
+            .get("prompt_cache_transport_seed")
+            .and_then(|value| {
+                serde_json::from_value::<PromptCacheTransportSeed>(value.clone()).ok()
             })
-            .await?;
-        events.sort_by_key(|event| event.sequence.unwrap_or(u64::MAX));
-
-        // A committed Context transaction changes canonical state outside the
-        // append-only Observation delta contract and therefore starts a new
-        // seed generation. Retirement is handled per seed/delta provenance
-        // below instead of unconditionally throwing away the whole seed.
-        let reset_after_sequence = prompt_cache_transport_context_commit_after_sequence(&events);
-
-        let selected_seed = events
-            .iter()
-            .filter(|event| event.topic == "chat/assistant_call")
-            .filter(|event| event.sequence.unwrap_or(0) > reset_after_sequence)
-            .filter_map(|event| {
-                let seed = event
-                    .payload
-                    .get("prompt_cache_transport_seed")
-                    .and_then(|value| {
-                        serde_json::from_value::<PromptCacheTransportSeed>(value.clone()).ok()
-                    })?;
-                (seed.version == PROMPT_CACHE_TRANSPORT_SEED_VERSION
-                    && seed.contract_digest == contract_digest
-                    && !prompt_cache_seed_requires_rebase(&seed, retired_observation_ids))
-                .then_some((event.sequence.unwrap_or(0), seed))
-            })
-            .max_by_key(|(sequence, _)| *sequence);
-        let Some((seed_sequence, seed)) = selected_seed else {
+        {
+            return Ok(Some((call.clone(), seed)));
+        }
+        let Some(step) = call
+            .payload
+            .get("prompt_cache_lineage_step")
+            .and_then(|value| serde_json::from_value::<PromptCacheLineageStep>(value.clone()).ok())
+        else {
             return Ok(None);
         };
-        if !protocol.is_off() && !receipt_cache_seed_sources_visible(&seed, context_observations) {
+        if step.version != PROMPT_CACHE_TRANSPORT_SEED_VERSION
+            || step.seed_event_sequence == 0
+            || step.seed_event_sequence > req.event_sequence_upper_bound
+        {
             return Ok(None);
         }
+        let seed_event = if let Some(found) = recent_calls
+            .iter()
+            .find(|event| event.id == step.seed_event_id)
+        {
+            found.clone()
+        } else {
+            if !allow_point_read {
+                return Ok(None);
+            }
+            let Some(mut rows) = self
+                .store
+                .read_prompt_cache_events(req.cache_read(
+                    crate::memory::prompt_cache_page::PromptCacheWindow::Seed(&step.seed_event_id),
+                ))
+                .await?
+            else {
+                return Ok(None);
+            };
+            let Some(found) = rows.pop() else {
+                return Ok(None);
+            };
+            found
+        };
+        if seed_event.sequence != Some(step.seed_event_sequence)
+            || seed_event
+                .payload
+                .get("session_id")
+                .and_then(serde_json::Value::as_str)
+                != Some(req.session_id)
+        {
+            return Ok(None);
+        }
+        let Some(seed) = seed_event
+            .payload
+            .get("prompt_cache_transport_seed")
+            .and_then(|value| {
+                serde_json::from_value::<PromptCacheTransportSeed>(value.clone()).ok()
+            })
+        else {
+            return Ok(None);
+        };
+        Ok(Some((seed_event, seed)))
+    }
+
+    fn seed_is_compatible(
+        req: &SessionDeltaCacheRequest<'_>,
+        seed_event: &Event,
+        seed: &PromptCacheTransportSeed,
+    ) -> Option<bool> {
+        if seed.version != PROMPT_CACHE_TRANSPORT_SEED_VERSION
+            || prompt_cache_seed_requires_rebase(seed, req.retired_observation_ids)
+        {
+            return None;
+        }
+        let seed_root = seed.root_turn_id.as_deref().or_else(|| {
+            seed_event
+                .payload
+                .get("root_turn_id")
+                .and_then(serde_json::Value::as_str)
+        });
+        let is_same_root = seed_root == Some(req.root_turn_id);
+        if is_same_root {
+            if seed.contract_digest != req.legacy_contract_digest {
+                return None;
+            }
+            if !req.protocol.is_off()
+                && !receipt_cache_seed_sources_visible(seed, req.context_observations)
+            {
+                return None;
+            }
+            return Some(true);
+        }
+        let cross_turn_ok = req.allow_cross_turn
+            && seed.session_contract_digest.as_deref() == Some(req.session_contract_digest)
+            && seed.context_version == Some(req.context_version)
+            && seed.session_directory_fingerprint.as_deref()
+                == Some(req.session_directory_fingerprint)
+            && seed.observation_state_fingerprint.as_deref()
+                == Some(req.observation_state_fingerprint)
+            && seed.pressure_level.as_deref() == Some(req.pressure_level);
+        if !cross_turn_ok {
+            return None;
+        }
+        let obs_map = req
+            .context_observations
+            .iter()
+            .map(|obs| (obs.id.as_str(), obs))
+            .collect::<HashMap<_, _>>();
+        let seed_obs_intact = seed.context_observation_ids.iter().all(|id| {
+            obs_map
+                .get(id.as_str())
+                .is_some_and(|obs| context_observation_supports_delta(obs))
+        });
+        seed_obs_intact.then_some(false)
+    }
+
+    /// Bounded, indexed reconstruction of an immutable Context seed plus ordered
+    /// delta blocks across attempts and user turns within one Session.
+    pub(in crate::orchestrator::orchestrator) async fn structured_delta_cache_transport_for_session(
+        &self,
+        req: SessionDeltaCacheRequest<'_>,
+    ) -> Result<Option<ToolContinuationEnvelope>, DynError> {
+        use crate::memory::prompt_cache_page::PromptCacheWindow;
+        const MAX_DELTA_BLOCKS: usize = 128;
+
+        let Some(recent_calls) = self
+            .store
+            .read_prompt_cache_events(req.cache_read(PromptCacheWindow::RecentCalls))
+            .await?
+        else {
+            return Ok(None);
+        };
+        // Only one out-of-tail seed point is needed for an optimization.
+        // Prefer the most recent call; a same-root fallback may use seeds
+        // already present in this bounded tail without reading more bodies.
+        let mut candidate: Option<(Event, PromptCacheTransportSeed, bool)> = None;
+        if let Some(latest_call) = recent_calls.last() {
+            if let Some((seed_event, seed)) = self
+                .resolve_session_seed_from_call(&req, &recent_calls, latest_call, true)
+                .await?
+            {
+                if let Some(is_same_root) = Self::seed_is_compatible(&req, &seed_event, &seed) {
+                    candidate = Some((seed_event, seed, is_same_root));
+                }
+            }
+        }
+        // Preserve same-root fallback if the tail call belonged to a coordination
+        // helper or pre-annotation step within the active root turn.
+        if candidate.is_none() {
+            for call in recent_calls.iter().rev() {
+                let call_root = call
+                    .payload
+                    .get("root_turn_id")
+                    .and_then(serde_json::Value::as_str);
+                if call_root != Some(req.root_turn_id) {
+                    continue;
+                }
+                if let Some((seed_event, seed)) = self
+                    .resolve_session_seed_from_call(&req, &recent_calls, call, false)
+                    .await?
+                {
+                    if Self::seed_is_compatible(&req, &seed_event, &seed) == Some(true) {
+                        candidate = Some((seed_event, seed, true));
+                        break;
+                    }
+                }
+            }
+        }
+        let Some((seed_event, seed, is_same_root)) = candidate else {
+            return Ok(None);
+        };
+        let Some(seed_sequence) = seed_event.sequence else {
+            return Ok(None);
+        };
+        let Some(events) = self
+            .store
+            .read_prompt_cache_events(req.cache_read(PromptCacheWindow::Lineage {
+                from: seed_sequence,
+                root_turn_id: is_same_root.then_some(req.root_turn_id),
+            }))
+            .await?
+        else {
+            return Ok(None);
+        };
+        // A filtered, unavailable, or over-budget page is not valid lineage.
+        if events.first().map(|event| event.id.as_str()) != Some(seed_event.id.as_str()) {
+            return Ok(None);
+        }
+        if prompt_cache_transport_context_commit_after_sequence(&events) > seed_sequence {
+            return Ok(None);
+        }
+
+        let observations = req
+            .context_observations
+            .iter()
+            .map(|obs| (obs.id.as_str(), obs))
+            .collect::<HashMap<_, _>>();
+        let mut deltas = active_prompt_cache_seed_deltas(&seed, req.retired_observation_ids);
+        let mut emitted_obs_ids = deltas
+            .iter()
+            .map(|delta| delta.observation_id.clone())
+            .collect::<HashSet<_>>();
+        let mut covered_assistant_call_ids = deltas
+            .iter()
+            .filter_map(|delta| delta.covered_assistant_call_id.clone())
+            .collect::<HashSet<_>>();
+        let mut delivered_output_ids = deltas
+            .iter()
+            .filter(|delta| delta.kind == PromptCacheDeltaKind::ToolOutput)
+            .map(|delta| delta.observation_id.clone())
+            .collect::<HashSet<_>>();
+        let mut delivered_output_sequence_upper_bound = deltas
+            .iter()
+            .filter(|delta| delta.kind == PromptCacheDeltaKind::ToolOutput)
+            .map(|delta| delta.source_sequence)
+            .max()
+            .unwrap_or(0);
+        let mut last_active_root_turn_id = seed
+            .root_turn_id
+            .clone()
+            .unwrap_or_else(|| req.root_turn_id.to_string());
+
+        for event in events
+            .iter()
+            .filter(|event| event.topic == "chat/assistant_call")
+            .filter(|event| event.sequence.unwrap_or(0) > seed_sequence)
+        {
+            let Some(step) = event
+                .payload
+                .get("prompt_cache_lineage_step")
+                .and_then(|value| {
+                    serde_json::from_value::<PromptCacheLineageStep>(value.clone()).ok()
+                })
+            else {
+                continue;
+            };
+            if step.seed_event_id != seed_event.id || step.seed_event_sequence != seed_sequence {
+                continue;
+            }
+            for delta in step.appended_deltas {
+                if matches!(
+                    delta.kind,
+                    PromptCacheDeltaKind::ToolOutput | PromptCacheDeltaKind::Observation
+                ) {
+                    if req.retired_observation_ids.contains(&delta.observation_id) {
+                        continue;
+                    }
+                    let Some(obs) = observations.get(delta.observation_id.as_str()) else {
+                        return Ok(None);
+                    };
+                    if !context_observation_supports_delta(obs) {
+                        return Ok(None);
+                    }
+                    if is_same_root
+                        && !req.protocol.is_off()
+                        && delta.source_observation_id.as_deref().is_some_and(|src| {
+                            req.retired_observation_ids.contains(src)
+                                || !observations.contains_key(src)
+                        })
+                    {
+                        return Ok(None);
+                    }
+                }
+                if !emitted_obs_ids.insert(delta.observation_id.clone()) {
+                    continue;
+                }
+                if delta.kind == PromptCacheDeltaKind::ToolOutput {
+                    delivered_output_ids.insert(delta.observation_id.clone());
+                    delivered_output_sequence_upper_bound =
+                        delivered_output_sequence_upper_bound.max(delta.source_sequence);
+                }
+                if delta.kind == PromptCacheDeltaKind::TurnEntry {
+                    last_active_root_turn_id = step.root_turn_id.clone();
+                }
+                if let Some(call_id) = &delta.covered_assistant_call_id {
+                    covered_assistant_call_ids.insert(call_id.clone());
+                }
+                deltas.push(delta);
+            }
+        }
+        let persisted_delta_count = deltas.len();
 
         let outputs = events
             .iter()
@@ -1805,27 +2045,41 @@ impl Orchestrator {
                 ))
             })
             .collect::<HashMap<_, _>>();
+        enum PendingNewDelta<'a> {
+            ToolOutput {
+                assistant_call: &'a Event,
+                call: crate::llm::ToolCall,
+                observation: &'a ContextObservation,
+                source_observation: Option<&'a ContextObservation>,
+            },
+            Observation {
+                observation: &'a ContextObservation,
+            },
+        }
+        impl PendingNewDelta<'_> {
+            fn source_sequence(&self) -> u64 {
+                match self {
+                    Self::ToolOutput { observation, .. } | Self::Observation { observation } => {
+                        observation.sequence
+                    }
+                }
+            }
+            fn observation_id(&self) -> &str {
+                match self {
+                    Self::ToolOutput { observation, .. } | Self::Observation { observation } => {
+                        &observation.id
+                    }
+                }
+            }
+        }
 
-        let observations = context_observations
-            .iter()
-            .map(|observation| (observation.id.as_str(), observation))
-            .collect::<HashMap<_, _>>();
-        let initial_deltas = active_prompt_cache_seed_deltas(&seed, retired_observation_ids);
-
-        let mut continuation = ToolContinuationEnvelope {
-            delivered_output_ids: initial_deltas
-                .iter()
-                .map(|delta| delta.observation_id.clone())
-                .collect(),
-            delivered_output_sequence_upper_bound: initial_deltas
-                .iter()
-                .map(|delta| delta.source_sequence)
-                .max()
-                .unwrap_or(0),
-            structured_deltas: initial_deltas,
-            prompt_cache_transport_seed: Some(seed),
-            ..Default::default()
-        };
+        let mut known_format_refs = extract_known_format_definition_refs(
+            &seed.context_message,
+            req.context_message_prefix,
+            &deltas,
+        );
+        let omit_default_chat_format = req.posture == SessionPosture::Chat;
+        let mut pending = Vec::<PendingNewDelta<'_>>::new();
         for event in events
             .iter()
             .filter(|event| event.topic == "chat/assistant_call")
@@ -1850,12 +2104,8 @@ impl Orchestrator {
                 attempt_id,
                 serde_json::from_value::<Vec<crate::llm::ToolCall>>(calls_value.clone())?,
                 &outputs,
-                retired_observation_ids,
+                req.retired_observation_ids,
             );
-            if calls.is_empty() {
-                continue;
-            }
-
             for call in calls {
                 let Some(output) = outputs.get(&(attempt_id.to_string(), call.id.clone())) else {
                     continue;
@@ -1869,39 +2119,136 @@ impl Orchestrator {
                     return Ok(None);
                 }
                 if crate::session_io::response::is_annotations_event(output) {
-                    // Native IO acknowledgement is not a cognitive Observation
-                    // and must not force a cache-prefix rebase.
-                    continuation.delivered_output_ids.insert(output.id.clone());
+                    delivered_output_ids.insert(output.id.clone());
                     continue;
                 }
-                let Some(observation) = observations.get(output.id.as_str()) else {
-                    // A bounded or otherwise non-canonical projection cannot
-                    // safely invent a weaker delta. Fall back to a fresh seed.
+                if !emitted_obs_ids.insert(output.id.clone()) {
+                    delivered_output_ids.insert(output.id.clone());
+                    delivered_output_sequence_upper_bound =
+                        delivered_output_sequence_upper_bound.max(output.sequence.unwrap_or(0));
+                    covered_assistant_call_ids.insert(event.id.clone());
+                    continue;
+                }
+                let Some(observation) = observations.get(output.id.as_str()).copied() else {
                     return Ok(None);
                 };
-                let Some(delta) = prompt_cache_structured_delta(
-                    event,
-                    &call,
+                let source_observation = observations.get(event.id.as_str()).copied();
+                if !context_observation_supports_delta(observation)
+                    || (!req.protocol.is_off() && source_observation.is_none())
+                {
+                    return Ok(None);
+                }
+                covered_assistant_call_ids.insert(event.id.clone());
+                delivered_output_ids.insert(output.id.clone());
+                delivered_output_sequence_upper_bound =
+                    delivered_output_sequence_upper_bound.max(output.sequence.unwrap_or(0));
+                pending.push(PendingNewDelta::ToolOutput {
+                    assistant_call: event,
+                    call,
                     observation,
-                    observations.get(event.id.as_str()).copied(),
-                    protocol,
-                ) else {
-                    return Ok(None);
-                };
-                continuation.delivered_output_ids.insert(output.id.clone());
-                continuation.delivered_output_sequence_upper_bound = continuation
-                    .delivered_output_sequence_upper_bound
-                    .max(output.sequence.unwrap_or(0));
-                continuation.structured_deltas.push(delta);
+                    source_observation,
+                });
             }
         }
-        continuation
-            .structured_deltas
-            .sort_by_key(|delta| delta.source_sequence);
-        continuation
-            .structured_deltas
-            .dedup_by(|right, left| right.observation_id == left.observation_id);
-        Ok(Some(continuation))
+        if !is_same_root || seed.seed_max_observation_sequence.is_some() {
+            let seed_max_obs_seq = seed.seed_max_observation_sequence.unwrap_or(0);
+            for obs in req.context_observations {
+                if seed.context_observation_ids.contains(&obs.id)
+                    || emitted_obs_ids.contains(&obs.id)
+                    || (obs.topic == "chat/assistant_call"
+                        && covered_assistant_call_ids.contains(&obs.id))
+                {
+                    continue;
+                }
+                if obs.sequence <= seed_max_obs_seq {
+                    return Ok(None);
+                }
+                if obs.topic == "chat/assistant_call"
+                    && obs.response_disposition.as_deref().is_none()
+                    && events.iter().any(|ev| {
+                        ev.id == obs.id
+                            && ev.payload.get("terminal_outcome")
+                                != Some(&serde_json::Value::Bool(true))
+                    })
+                {
+                    // An uncovered intermediate tool-calling call (for example due
+                    // to partial output retirement) rebases cleanly.
+                    return Ok(None);
+                }
+                if !context_observation_supports_delta(obs) {
+                    return Ok(None);
+                }
+                emitted_obs_ids.insert(obs.id.clone());
+                pending.push(PendingNewDelta::Observation { observation: obs });
+            }
+        }
+        pending.sort_by_key(|item| item.source_sequence());
+        pending.dedup_by(|right, left| right.observation_id() == left.observation_id());
+        let mut new_deltas = Vec::with_capacity(pending.len());
+        for item in pending {
+            let delta = match item {
+                PendingNewDelta::ToolOutput {
+                    assistant_call,
+                    call,
+                    observation,
+                    source_observation,
+                } => prompt_cache_structured_delta(
+                    assistant_call,
+                    &call,
+                    observation,
+                    source_observation,
+                    req.protocol,
+                    &mut known_format_refs,
+                    omit_default_chat_format,
+                ),
+                PendingNewDelta::Observation { observation } => prompt_cache_observation_delta(
+                    observation,
+                    &mut known_format_refs,
+                    omit_default_chat_format,
+                ),
+            };
+            let Some(delta) = delta else {
+                return Ok(None);
+            };
+            new_deltas.push(delta);
+        }
+        deltas.extend(new_deltas);
+
+        let mut has_new_turn_entry = false;
+        if last_active_root_turn_id != req.root_turn_id {
+            let (eval_env, evaluate) = extract_turn_evaluation_nodes(
+                req.current_context_message,
+                req.context_message_prefix,
+            )?;
+            let anchor_sequence = req
+                .context_observations
+                .iter()
+                .map(|obs| obs.sequence)
+                .max()
+                .unwrap_or(seed_sequence);
+            deltas.push(prompt_cache_turn_entry_delta(
+                req.root_turn_id,
+                req.activation_id,
+                anchor_sequence,
+                eval_env,
+                evaluate,
+            ));
+            has_new_turn_entry = true;
+        }
+        if deltas.len() > MAX_DELTA_BLOCKS {
+            return Ok(None);
+        }
+        Ok(Some(ToolContinuationEnvelope {
+            messages: Vec::new(),
+            delivered_output_ids,
+            delivered_output_sequence_upper_bound,
+            structured_deltas: deltas,
+            prompt_cache_transport_seed: Some(seed),
+            prompt_cache_seed_event_id: Some(seed_event.id),
+            prompt_cache_seed_event_sequence: Some(seed_sequence),
+            prompt_cache_persisted_delta_count: persisted_delta_count,
+            prompt_cache_has_new_turn_entry: has_new_turn_entry,
+        }))
     }
 
     pub(in crate::orchestrator::orchestrator) fn standard_tool_result_message(

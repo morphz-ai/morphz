@@ -752,7 +752,7 @@ pub fn pending_request(
 pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: TOOL_NAME.into(),
-        description: "Ask the initiating user for information or a decision needed to continue this exact work. Supply one to three explicit questions in the user's language, with optional choices; free text is always accepted. This durably waits for a matching answer without polling, model retries, creating an Objective, or ending the logical task. It must be the sole call with no ordinary body. Never treat a question answer as permission approval, credentials or OS authorization; their dedicated human flows remain authoritative. Asking the user to report completion of a manual step is allowed, but verify the result instead of treating their answer as a system grant. Do not use it for status reporting or work the Runtime can continue itself. Closing the question UI is not an answer. Runtime assigns the request and execution identity.".into(),
+        description: "Ask the initiating user 1–3 explicit questions (with optional choices; free text always allowed) needed to continue this work. Sole call, no body. Never treat answers as system/permission/credential grants; verify manual steps separately.".into(),
         parameters: json!({
             "type": "object", "additionalProperties": false,
             "properties": { "questions": {
@@ -761,7 +761,7 @@ pub fn definition() -> ToolDefinition {
                     "properties": {
                         "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9_-]+$" },
                         "question": { "type": "string", "minLength": 1, "maxLength": 2000 },
-                        "multi_select": { "type": "boolean", "description": "Default false. Enable only when several choices may be selected." },
+                        "multi_select": { "type": "boolean", "description": "Default false" },
                         "options": { "type": "array", "maxItems": 8, "items": {
                             "type": "object", "additionalProperties": false,
                             "properties": {

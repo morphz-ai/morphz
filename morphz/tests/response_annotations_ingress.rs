@@ -267,6 +267,7 @@ impl Fixture {
         let client = Arc::new(NativeClient::new(schema));
         let arguments = Arc::new(Mutex::new(Vec::new()));
         let mut config = AppConfig::default();
+        config.orchestrator.session_posture.enabled = false;
         config.llm.model = "annotations-ingress-fixture".into();
         config.permissions.workspace_root = workspace.to_string_lossy().into_owned();
         config.background_task.artifact_dir =

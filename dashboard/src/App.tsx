@@ -220,6 +220,7 @@ import {
   newestConversationEventsForLane,
   objectiveDisplayStatus,
   objectiveWaitRepresentsExecution,
+  selectActiveContextPressure,
   selectConversationEvents,
   type ConversationWindowLane,
 } from './app/presentation'
@@ -5739,6 +5740,7 @@ export default function App() {
             || event.topic === 'runtime/response_protocol_error'
             || event.topic === 'runtime/response_protocol_fused'
             || event.topic === 'runtime/tool_calls_selected'
+            || event.topic === 'runtime/session_posture_changed'
             || (event.topic === 'chat/assistant_call' && event.payload.terminal_outcome !== true)
           if (event.topic === 'runtime/model_reasoning_summary' && causalId) {
             const matchingStreamEvents = pendingStreamEvents.filter(item => (
@@ -6354,6 +6356,11 @@ export default function App() {
   const toolTimelineById = useMemo(
     () => new Map(toolTimeline.map(call => [call.id, call])),
     [toolTimeline],
+  )
+  const activeContextPressure = selectActiveContextPressure(
+    view,
+    contextView?.pressure,
+    contextOverview?.pressure,
   )
   const activeObjectives = objectives.filter(item => !objectiveIsTerminal(item.status))
   const acceptedQuestionObjectiveIds = new Set(schedulerSnapshot?.objectives.filter(value =>
@@ -10232,11 +10239,11 @@ export default function App() {
               provider={status?.provider ?? t('runtime.providerUnknown')}
               toolCount={status?.tool_count ?? 0}
               reasoning={String(status?.reasoning_effort ?? 'default')}
-              pressure={statusLabel(contextView?.pressure.level ?? contextOverview?.pressure?.level ?? 'normal', t)}
-              estimatedTokens={compactTokens(contextView?.pressure.estimated_tokens ?? contextOverview?.pressure?.estimated_tokens)}
-              softLimit={compactTokens(contextView?.pressure.soft_limit ?? contextOverview?.pressure?.soft_limit)}
-              hardLimit={compactTokens(contextView?.pressure.hard_limit ?? contextOverview?.pressure?.hard_limit)}
-              tokenSource={contextView?.pressure.token_source ?? contextOverview?.pressure?.token_source ?? '—'}
+              pressure={statusLabel(activeContextPressure?.level ?? 'normal', t)}
+              estimatedTokens={compactTokens(activeContextPressure?.estimated_tokens)}
+              softLimit={compactTokens(activeContextPressure?.soft_limit)}
+              hardLimit={compactTokens(activeContextPressure?.hard_limit)}
+              tokenSource={activeContextPressure?.token_source ?? '—'}
               schedulerGeneratedAgo={schedulerSnapshot?.generated_at ? formatAgo(schedulerSnapshot.generated_at, t) : '—'}
               totalSlots={schedulerSnapshot?.admission.total_slots ?? '—'}
               inFlight={schedulerSnapshot?.admission.context_in_flight ?? '—'}
@@ -11000,10 +11007,10 @@ export default function App() {
             <div className="shortcut-row"><span>{t('composer.shortcuts.send')}</span><span>{t('composer.shortcuts.newline')}</span><span>{t('composer.shortcuts.tasks')}</span><span>{t('composer.shortcuts.mind')}</span><span>{t('composer.shortcuts.back')}</span></div>
             <div className="composer-telemetry" aria-label={t('nav.runtime')}>
               <span
-                className={`token-usage pressure-${contextView?.pressure.level ?? contextOverview?.pressure?.level ?? 'normal'}`}
-                title={t('model.pressureTokens', { used: compactTokens(contextView?.pressure.estimated_tokens ?? contextOverview?.pressure?.estimated_tokens), limit: compactTokens(contextView?.pressure.hard_limit ?? contextOverview?.pressure?.hard_limit), source: contextView?.pressure.token_source ?? contextOverview?.pressure?.token_source ?? '—' })}
+                className={`token-usage pressure-${activeContextPressure?.level ?? 'normal'}`}
+                title={t('model.pressureTokens', { used: compactTokens(activeContextPressure?.estimated_tokens), limit: compactTokens(activeContextPressure?.hard_limit), source: activeContextPressure?.token_source ?? '—' })}
               >
-                ≈ {compactTokens(contextView?.pressure.estimated_tokens ?? contextOverview?.pressure?.estimated_tokens)} / {compactTokens(contextView?.pressure.hard_limit ?? contextOverview?.pressure?.hard_limit)}
+                ≈ {compactTokens(activeContextPressure?.estimated_tokens)} / {compactTokens(activeContextPressure?.hard_limit)}
               </span>
               <span
                 className="token-usage exact-usage"

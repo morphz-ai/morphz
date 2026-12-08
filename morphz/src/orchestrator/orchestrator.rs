@@ -161,9 +161,11 @@ pub use self::metrics_and_admission::{
 };
 pub(in crate::orchestrator::orchestrator) use self::prompts::{
     annotation_raw_tool_calls, annotation_uses_value_effects, append_response_annotation_bundle,
-    compose_segmented_context_message, configured_system_prompt,
-    continuation_messages_for_projection, derived_thread_kind, failed_harness_entry_result,
-    harness_relay_tool_scope, is_dialogue_objective_tool, is_objective_bound_tool,
+    build_chat_tools, compose_context_sexpr, compose_segmented_context_message,
+    configured_system_prompt, context_has_active_work_state, continuation_messages_for_projection,
+    derived_thread_kind, event_calls_only_chat_cognitive, failed_harness_entry_result,
+    filter_chat_allowed_tools, format_posture_system_prompt, harness_relay_tool_scope,
+    is_chat_cognitive_tool, is_dialogue_objective_tool, is_objective_bound_tool,
     model_harness_tool_scope, objective_event_rejection, objective_generation_for_new_thread,
     objective_supervision_matches_state, observation_prefix_fingerprint, plan_infer_tool_scope,
     render_harness_context, replace_context_return_binding,
@@ -172,11 +174,12 @@ pub(in crate::orchestrator::orchestrator) use self::prompts::{
     retain_final_reply_control_tools, safety_refusal_recovery_state,
     should_dispatch_runtime_harness_entry, stable_harness_entry_call_id,
     stamp_response_annotation_route, validate_harness_entry_program, ContextTxReceipt,
-    EvaluationContextOverlay, RenderedHarnessContext, SafetyRefusalRecoveryState, SystemPromptMode,
-    ToolExecutionOptions, CONTEXT_TX_COOLDOWN_PROMPT, CRITICAL_MAINTENANCE_PREVIEW_CHARS,
-    CRITICAL_MAINTENANCE_PROMPT, CRITICAL_MAINTENANCE_TRANSACTION_SAFETY_LIMIT,
-    DEFAULT_NO_REPLY_WAIT_SECS, EMPTY_RESPONSE_DETAIL, MAINTENANCE_BUDGET_EXHAUSTED_PROMPT,
-    MAX_RESPONSE_PROTOCOL_RETRIES, MAX_SAFETY_REFUSAL_RECOVERY_RETRIES, NO_REPLY_TOOL_NAME,
+    EvaluationContextOverlay, RenderedHarnessContext, SafetyRefusalRecoveryState, SessionPosture,
+    SystemPromptMode, ToolExecutionOptions, CONTEXT_TX_COOLDOWN_PROMPT,
+    CRITICAL_MAINTENANCE_PREVIEW_CHARS, CRITICAL_MAINTENANCE_PROMPT,
+    CRITICAL_MAINTENANCE_TRANSACTION_SAFETY_LIMIT, DEFAULT_NO_REPLY_WAIT_SECS,
+    EMPTY_RESPONSE_DETAIL, MAINTENANCE_BUDGET_EXHAUSTED_PROMPT, MAX_RESPONSE_PROTOCOL_RETRIES,
+    MAX_SAFETY_REFUSAL_RECOVERY_RETRIES, MORPH_TOOL_NAME, NO_REPLY_TOOL_NAME,
     OBJECTIVE_CLOSURE_REVIEW_PROTOCOL_ERROR, OBJECTIVE_FINALIZATION_PROMPT,
     REASONING_ONLY_RESPONSE_REASON, RESPONSE_PROTOCOL_CONTENT_PREVIEW_CHARS,
     RESPONSE_PROTOCOL_TOOL_CALL_LIMIT, SAFETY_REFUSAL_RECOVERY_OBSERVATIONS,
@@ -186,7 +189,8 @@ pub(in crate::orchestrator::orchestrator) use self::prompts::{
 #[cfg(test)]
 pub(in crate::orchestrator::orchestrator) use self::prompts::{
     baseline_system_prompt, cognitive_sexpr_vm_system_prompt, compose_context_encoding,
-    harness_entry_callable_tools, render_stable_system_prompt, semantic_sexpr_vm_system_prompt,
+    harness_entry_callable_tools, render_stable_system_prompt,
+    semantic_sexpr_vm_chat_system_prompt, semantic_sexpr_vm_system_prompt,
     AGENT_OWNED_CONTEXT_PROMPT_BASE,
 };
 pub use self::prompts::{
@@ -308,6 +312,8 @@ pub struct Orchestrator {
     /// Cognitive Context. This cache is populated from every incoming routed
     /// event and is deliberately separate from the shared Mind state.
     pub(in crate::orchestrator::orchestrator) session_contexts: DashMap<String, String>,
+    pub(in crate::orchestrator::orchestrator) session_postures:
+        DashMap<String, SessionPostureState>,
     /// Contexts whose scheduler authority changed since the last online
     /// invariant audit. The Event Bus coalesces an arbitrary burst into one
     /// indexed live-state read; an idle Runtime performs no audit query.

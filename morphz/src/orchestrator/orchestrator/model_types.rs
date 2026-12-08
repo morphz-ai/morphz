@@ -45,6 +45,25 @@ pub(in crate::orchestrator::orchestrator) struct ActivationRoute {
     pub(in crate::orchestrator::orchestrator) delivery_thread_ids: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+pub(in crate::orchestrator::orchestrator) struct SessionPostureState {
+    pub(in crate::orchestrator::orchestrator) posture: SessionPosture,
+    pub(in crate::orchestrator::orchestrator) last_work_activity_at: Option<DateTime<Utc>>,
+    pub(in crate::orchestrator::orchestrator) consecutive_pure_chat_turns: u32,
+    pub(in crate::orchestrator::orchestrator) morph_count: u64,
+}
+
+impl Default for SessionPostureState {
+    fn default() -> Self {
+        Self {
+            posture: SessionPosture::Chat,
+            last_work_activity_at: None,
+            consecutive_pure_chat_turns: 0,
+            morph_count: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::orchestrator::orchestrator) struct EffectiveModelRequestPolicy {
     pub(in crate::orchestrator::orchestrator) model_alias: String,

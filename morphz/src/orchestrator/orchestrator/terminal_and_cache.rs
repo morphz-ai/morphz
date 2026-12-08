@@ -37,6 +37,10 @@ pub(in crate::orchestrator::orchestrator) struct TerminalResponseEvidence<'a> {
     pub(in crate::orchestrator::orchestrator) context_view_manifest: &'a ContextViewManifest,
     pub(in crate::orchestrator::orchestrator) provider_continuation:
         Option<&'a ProviderContinuation>,
+    pub(in crate::orchestrator::orchestrator) prompt_cache_transport_seed:
+        Option<&'a PromptCacheTransportSeed>,
+    pub(in crate::orchestrator::orchestrator) prompt_cache_lineage_step:
+        Option<&'a PromptCacheLineageStep>,
 }
 
 /// A dispatched attached child is no longer a queued Schedule, but its
@@ -163,16 +167,22 @@ pub(in crate::orchestrator::orchestrator) async fn owned_group_next_schedule_wai
     Ok(Some(until_due.saturating_add(60).min(24 * 60 * 60)))
 }
 
-pub(in crate::orchestrator::orchestrator) fn new_response_protocol_error_id(
+pub(in crate::orchestrator::orchestrator) fn new_random_prefixed_id(
+    prefix: &str,
 ) -> Result<String, DynError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)
-        .map_err(|error| format!("Failed to generate response protocol error identity: {error}"))?;
+        .map_err(|error| format!("Failed to generate {prefix} identity: {error}"))?;
     let random = bytes
         .into_iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    Ok(format!("response_protocol_error_{random}"))
+    Ok(format!("{prefix}_{random}"))
+}
+
+pub(in crate::orchestrator::orchestrator) fn new_response_protocol_error_id(
+) -> Result<String, DynError> {
+    new_random_prefixed_id("response_protocol_error")
 }
 
 impl TerminalDecision {
@@ -200,25 +210,86 @@ pub(in crate::orchestrator::orchestrator) fn no_reply_tool_definition() -> crate
 {
     crate::llm::ToolDefinition {
         name: NO_REPLY_TOOL_NAME.to_string(),
-        description: format!("End this Evaluation without a separate final reply, or yield for ongoing work. mode=silent ends the Evaluation. Accompanying ordinary text is preserved as a progress update. mode=wait temporarily yields only because a Runtime-verifiable background task, schedule, open Thread Group owned by the current Thread generation, or pending event still exists; it always has a finite fallback wake. Set wait_secs to choose that upper bound, or omit it for the Runtime default of {DEFAULT_NO_REPLY_WAIT_SECS} seconds. A physical event wakes the Thread immediately and cancels the remaining delay. The Runtime validates wait; if the event already completed or failed, process the latest result and reply or continue instead. no_reply neither completes an Objective nor cancels background work. It must be the only work/control call; progress text may accompany it. Display metadata never requires another model turn."),
+        description: format!("Sole work/control call to end silently (mode=silent) or yield with bounded fallback wait (mode=wait, default {DEFAULT_NO_REPLY_WAIT_SECS}s) for Runtime-verifiable work/schedule/group/event. Physical events wake early. Progress text may accompany; does not complete Objectives or cancel work."),
         parameters: json!({
             "type": "object",
             "properties": {
                 "mode": {
                     "type": "string",
-                    "enum": ["silent", "wait"],
-                    "description": "silent intentionally sends no message; wait yields for a nonterminal event known to the Runtime"
+                    "enum": ["silent", "wait"]
                 },
                 "wait_secs": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": format!("Finite fallback wake in seconds for mode=wait. Omit for {DEFAULT_NO_REPLY_WAIT_SECS} seconds. Ignored values are not accepted with mode=silent.")
+                    "description": format!("For mode=wait (default {DEFAULT_NO_REPLY_WAIT_SECS})")
                 }
             },
             "required": ["mode"],
             "additionalProperties": false
         }),
     }
+}
+
+pub(in crate::orchestrator::orchestrator) fn morph_tool_definition() -> crate::llm::ToolDefinition {
+    crate::llm::ToolDefinition {
+        name: MORPH_TOOL_NAME.to_string(),
+        description: "Switch posture from chat to work in place when external tools, code/file inspection, execution, delegation, or Objective/Schedule workflows are needed for the current evaluation. Returns no reply to the user; re-evaluates immediately in work posture.".to_string(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "to": {
+                    "type": "string",
+                    "enum": ["work"],
+                    "description": "Target posture to enter in place."
+                },
+                "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Why work posture is needed for the current evaluation."
+                }
+            },
+            "required": ["to", "reason"],
+            "additionalProperties": false
+        }),
+    }
+}
+
+pub(in crate::orchestrator::orchestrator) fn classify_morph_call(
+    response: &crate::llm::Response,
+    _native_arguments: bool,
+) -> Result<Option<String>, String> {
+    let morph_calls = response
+        .tool_calls
+        .iter()
+        .filter(|call| call.func_name == MORPH_TOOL_NAME)
+        .collect::<Vec<_>>();
+    if morph_calls.is_empty() {
+        return Ok(None);
+    }
+    if morph_calls.len() != 1 || response.tool_calls.len() != 1 {
+        return Err("morph must be the only call in the response and appear once".to_string());
+    }
+    let arguments: serde_json::Value = serde_json::from_str(&morph_calls[0].arguments)
+        .map_err(|error| format!("Invalid morph argument JSON: {error}"))?;
+    let object = arguments
+        .as_object()
+        .ok_or_else(|| "morph arguments must be a JSON object".to_string())?;
+    if object
+        .keys()
+        .any(|key| !matches!(key.as_str(), "to" | "reason"))
+    {
+        return Err("morph accepts only to and reason".to_string());
+    }
+    if object.get("to").and_then(serde_json::Value::as_str) != Some("work") {
+        return Err("morph.to supports only \"work\"".to_string());
+    }
+    let reason = object
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "morph.reason must be a non-empty string".to_string())?;
+    Ok(Some(reason.to_string()))
 }
 
 pub(in crate::orchestrator::orchestrator) fn classify_terminal_response(
@@ -431,6 +502,22 @@ pub(in crate::orchestrator::orchestrator) fn validate_schedule_tx_response(
 pub(in crate::orchestrator::orchestrator) const PROMPT_CACHE_TRANSPORT_SEED_VERSION: u8 = 3;
 pub(in crate::orchestrator::orchestrator) const STRUCTURED_CONTEXT_DELTA_VERSION: u8 = 1;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::orchestrator::orchestrator) enum PromptCacheDeltaKind {
+    #[default]
+    ToolOutput,
+    Observation,
+    TurnEntry,
+    ReturnBinding,
+}
+
+impl PromptCacheDeltaKind {
+    pub(in crate::orchestrator::orchestrator) fn is_tool_output(&self) -> bool {
+        matches!(self, Self::ToolOutput)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(in crate::orchestrator::orchestrator) struct PromptCacheStructuredDelta {
     pub(in crate::orchestrator::orchestrator) source_sequence: u64,
@@ -438,7 +525,24 @@ pub(in crate::orchestrator::orchestrator) struct PromptCacheStructuredDelta {
     /// Optional receipt provenance. Off retains the original serialized bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::orchestrator::orchestrator) source_observation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "PromptCacheDeltaKind::is_tool_output")]
+    pub(in crate::orchestrator::orchestrator) kind: PromptCacheDeltaKind,
+    /// Assistant call event ID already represented by this delta's `(source ...)`
+    /// form so cross-turn observation deltas do not duplicate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::orchestrator::orchestrator) covered_assistant_call_id: Option<String>,
     pub(in crate::orchestrator::orchestrator) text: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(in crate::orchestrator::orchestrator) struct PromptCacheSessionSeedMetadata {
+    pub(in crate::orchestrator::orchestrator) session_contract_digest: Option<String>,
+    pub(in crate::orchestrator::orchestrator) root_turn_id: Option<String>,
+    pub(in crate::orchestrator::orchestrator) context_version: Option<u64>,
+    pub(in crate::orchestrator::orchestrator) session_directory_fingerprint: Option<String>,
+    pub(in crate::orchestrator::orchestrator) observation_state_fingerprint: Option<String>,
+    pub(in crate::orchestrator::orchestrator) pressure_level: Option<String>,
+    pub(in crate::orchestrator::orchestrator) seed_max_observation_sequence: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -456,6 +560,48 @@ pub(in crate::orchestrator::orchestrator) struct PromptCacheTransportSeed {
     /// carrying this seed. They predate that Event and therefore cannot be
     /// reconstructed solely by scanning later Event rows.
     pub(in crate::orchestrator::orchestrator) initial_deltas: Vec<PromptCacheStructuredDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::orchestrator::orchestrator) session_contract_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::orchestrator::orchestrator) root_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::orchestrator::orchestrator) context_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::orchestrator::orchestrator) session_directory_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::orchestrator::orchestrator) observation_state_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::orchestrator::orchestrator) pressure_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::orchestrator::orchestrator) seed_max_observation_sequence: Option<u64>,
+}
+
+impl PromptCacheTransportSeed {
+    pub(in crate::orchestrator::orchestrator) fn with_session_metadata(
+        mut self,
+        meta: PromptCacheSessionSeedMetadata,
+    ) -> Self {
+        self.session_contract_digest = meta.session_contract_digest;
+        self.root_turn_id = meta.root_turn_id;
+        self.context_version = meta.context_version;
+        self.session_directory_fingerprint = meta.session_directory_fingerprint;
+        self.observation_state_fingerprint = meta.observation_state_fingerprint;
+        self.pressure_level = meta.pressure_level;
+        self.seed_max_observation_sequence = meta.seed_max_observation_sequence;
+        self
+    }
+}
+
+/// Persisted incremental delta step on `chat/assistant_call` events that reuse
+/// an earlier canonical Context seed across attempts or user turns.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(in crate::orchestrator::orchestrator) struct PromptCacheLineageStep {
+    pub(in crate::orchestrator::orchestrator) version: u8,
+    pub(in crate::orchestrator::orchestrator) seed_event_id: String,
+    pub(in crate::orchestrator::orchestrator) seed_event_sequence: u64,
+    pub(in crate::orchestrator::orchestrator) root_turn_id: String,
+    pub(in crate::orchestrator::orchestrator) activation_id: String,
+    pub(in crate::orchestrator::orchestrator) appended_deltas: Vec<PromptCacheStructuredDelta>,
 }
 
 #[derive(Debug, Default)]
@@ -466,6 +612,45 @@ pub(in crate::orchestrator::orchestrator) struct ToolContinuationEnvelope {
     pub(in crate::orchestrator::orchestrator) structured_deltas: Vec<PromptCacheStructuredDelta>,
     pub(in crate::orchestrator::orchestrator) prompt_cache_transport_seed:
         Option<PromptCacheTransportSeed>,
+    pub(in crate::orchestrator::orchestrator) prompt_cache_seed_event_id: Option<String>,
+    pub(in crate::orchestrator::orchestrator) prompt_cache_seed_event_sequence: Option<u64>,
+    pub(in crate::orchestrator::orchestrator) prompt_cache_persisted_delta_count: usize,
+    pub(in crate::orchestrator::orchestrator) prompt_cache_has_new_turn_entry: bool,
+}
+
+pub(in crate::orchestrator::orchestrator) struct SessionDeltaCacheRequest<'a> {
+    pub(in crate::orchestrator::orchestrator) session_id: &'a str,
+    pub(in crate::orchestrator::orchestrator) root_turn_id: &'a str,
+    pub(in crate::orchestrator::orchestrator) activation_id: &'a str,
+    pub(in crate::orchestrator::orchestrator) event_sequence_upper_bound: u64,
+    pub(in crate::orchestrator::orchestrator) event_visibility_snapshot: Option<&'a str>,
+    pub(in crate::orchestrator::orchestrator) legacy_contract_digest: &'a str,
+    pub(in crate::orchestrator::orchestrator) session_contract_digest: &'a str,
+    pub(in crate::orchestrator::orchestrator) posture: SessionPosture,
+    pub(in crate::orchestrator::orchestrator) allow_cross_turn: bool,
+    pub(in crate::orchestrator::orchestrator) context_version: u64,
+    pub(in crate::orchestrator::orchestrator) session_directory_fingerprint: &'a str,
+    pub(in crate::orchestrator::orchestrator) observation_state_fingerprint: &'a str,
+    pub(in crate::orchestrator::orchestrator) pressure_level: &'a str,
+    pub(in crate::orchestrator::orchestrator) retired_observation_ids: &'a BTreeSet<String>,
+    pub(in crate::orchestrator::orchestrator) context_observations: &'a [ContextObservation],
+    pub(in crate::orchestrator::orchestrator) protocol: ResponseAnnotationProtocol,
+    pub(in crate::orchestrator::orchestrator) current_context_message: &'a Message,
+    pub(in crate::orchestrator::orchestrator) context_message_prefix: &'a str,
+}
+
+impl SessionDeltaCacheRequest<'_> {
+    pub(in crate::orchestrator::orchestrator) fn cache_read<'a>(
+        &'a self,
+        window: crate::memory::prompt_cache_page::PromptCacheWindow<'a>,
+    ) -> crate::memory::prompt_cache_page::PromptCacheRead<'a> {
+        crate::memory::prompt_cache_page::PromptCacheRead {
+            session_id: self.session_id,
+            through: self.event_sequence_upper_bound,
+            visibility_snapshot: self.event_visibility_snapshot,
+            window,
+        }
+    }
 }
 
 pub(in crate::orchestrator::orchestrator) fn retain_pending_continuation_calls(
@@ -589,6 +774,64 @@ pub(in crate::orchestrator::orchestrator) fn receipt_cache_contract_digest(
     format!("sha256:{:x}", Sha256::digest(encoded))
 }
 
+pub(in crate::orchestrator::orchestrator) struct SessionDeltaContractInputs<'a> {
+    pub(in crate::orchestrator::orchestrator) legacy_contract_digest: &'a str,
+    pub(in crate::orchestrator::orchestrator) agent_id: &'a str,
+    pub(in crate::orchestrator::orchestrator) context_id: &'a str,
+    pub(in crate::orchestrator::orchestrator) session_id: &'a str,
+    pub(in crate::orchestrator::orchestrator) initiating_principal_id: Option<&'a str>,
+    pub(in crate::orchestrator::orchestrator) posture: SessionPosture,
+    pub(in crate::orchestrator::orchestrator) omit_language_card: bool,
+    pub(in crate::orchestrator::orchestrator) response_annotations: ResponseAnnotationProtocol,
+    pub(in crate::orchestrator::orchestrator) harness_profile: Option<&'a str>,
+    pub(in crate::orchestrator::orchestrator) harness_binding: Option<&'a str>,
+    pub(in crate::orchestrator::orchestrator) runtime_directive: Option<(&'a str, &'a str)>,
+    pub(in crate::orchestrator::orchestrator) return_binding:
+        &'a crate::session_io::response::ReturnBinding,
+    pub(in crate::orchestrator::orchestrator) capability_bindings:
+        &'a [crate::memory::ContextCapabilityBindingRecord],
+    pub(in crate::orchestrator::orchestrator) execution_targets:
+        &'a [crate::memory::ExecutionTargetRecord],
+    pub(in crate::orchestrator::orchestrator) execution_target_access:
+        &'a [crate::orchestrator::context::ExecutionTargetAccessView],
+    pub(in crate::orchestrator::orchestrator) evaluation_model_policy:
+        &'a crate::orchestrator::context::EvaluationModelPolicy,
+}
+
+/// Fences every security, posture, harness, principal, and capability invariant
+/// required to reuse a canonical Context seed across user turns in one Session.
+pub(in crate::orchestrator::orchestrator) fn session_delta_contract_digest(
+    inputs: &SessionDeltaContractInputs<'_>,
+) -> String {
+    let encoded = serde_json::to_vec(&json!({
+        "version": PROMPT_CACHE_TRANSPORT_SEED_VERSION,
+        "legacy": inputs.legacy_contract_digest,
+        "agent_id": inputs.agent_id,
+        "context_id": inputs.context_id,
+        "session_id": inputs.session_id,
+        "initiating_principal_id": inputs.initiating_principal_id,
+        "posture": inputs.posture.as_str(),
+        "omit_language_card": inputs.omit_language_card,
+        "response_annotations": inputs.response_annotations,
+        "response_annotation_receipt_encoding": response_annotations::RECEIPT_ENCODING_VERSION,
+        "harness_profile": inputs.harness_profile,
+        "harness_binding": inputs.harness_binding,
+        "runtime_directive": inputs.runtime_directive,
+        "return_format": {
+            "id": &inputs.return_binding.format.id,
+            "version": &inputs.return_binding.format.version,
+            "encoding": inputs.return_binding.format.encoding,
+            "annotations_enabled": inputs.return_binding.annotations_enabled,
+        },
+        "capability_bindings": inputs.capability_bindings,
+        "execution_targets": inputs.execution_targets,
+        "execution_target_access": inputs.execution_target_access,
+        "evaluation_model_policy": inputs.evaluation_model_policy,
+    }))
+    .expect("Session delta cache contract serializes");
+    format!("sha256:{:x}", Sha256::digest(encoded))
+}
+
 pub(in crate::orchestrator::orchestrator) fn receipt_cache_seed_sources_visible(
     seed: &PromptCacheTransportSeed,
     observations: &[ContextObservation],
@@ -675,7 +918,83 @@ pub(in crate::orchestrator::orchestrator) fn prompt_cache_transport_seed(
         context_message: context_message.clone(),
         context_observation_ids,
         initial_deltas,
+        session_contract_digest: None,
+        root_turn_id: None,
+        context_version: None,
+        session_directory_fingerprint: None,
+        observation_state_fingerprint: None,
+        pressure_level: None,
+        seed_max_observation_sequence: None,
     }
+}
+
+fn parse_context_sexpr_body(message: &Message, prefix: &str) -> Result<SExpr, DynError> {
+    let visible = model_visible_message_text(message);
+    let encoded = visible
+        .strip_prefix(&format!("{prefix}\n"))
+        .ok_or("Structured ContextDelta requires the Runtime Context prefix")?;
+    Ok(crate::sexpr::parse(encoded)?)
+}
+
+pub(in crate::orchestrator::orchestrator) fn context_section_fingerprint(
+    context_message: &Message,
+    prefix: &str,
+    section_name: &str,
+) -> Result<String, DynError> {
+    let tree = parse_context_sexpr_body(context_message, prefix)?;
+    let section = tree
+        .get_path(&[section_name])
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "absent".to_string());
+    Ok(format!("sha256:{:x}", Sha256::digest(section.as_bytes())))
+}
+
+/// Fingerprints the `session-directory` structure while ignoring the active
+/// session's own per-turn `last_activity_at` and `active_activation_ids`.
+pub(in crate::orchestrator::orchestrator) fn session_directory_structural_fingerprint(
+    sessions: &[crate::orchestrator::context::ProjectedSession],
+    active_session_id: &str,
+) -> String {
+    let items = sessions
+        .iter()
+        .map(|entry| {
+            let s = &entry.session;
+            let is_active = s.id == active_session_id;
+            json!({
+                "id": &s.id,
+                "status": s.status.as_str(),
+                "attention": s.attention_state.as_str(),
+                "attention_revision": s.attention_revision,
+                "projection": &entry.projection,
+                "title": &s.title,
+                "principal_ids": &entry.principal_ids,
+                "model_alias": &s.model_alias,
+                "parent_session_id": &s.parent_session_id,
+                "attention_reason": &s.attention_reason,
+                "active_objective_ids": &entry.active_objective_ids,
+                "last_activity_at": (!is_active).then_some(s.last_activity_at),
+                "active_activation_ids": (!is_active).then_some(&entry.active_activation_ids),
+            })
+        })
+        .collect::<Vec<_>>();
+    let encoded = serde_json::to_vec(&items).expect("Session directory fingerprint serializes");
+    format!("sha256:{:x}", Sha256::digest(encoded))
+}
+
+pub(in crate::orchestrator::orchestrator) fn extract_turn_evaluation_nodes(
+    context_message: &Message,
+    prefix: &str,
+) -> Result<(SExpr, SExpr), DynError> {
+    let tree = parse_context_sexpr_body(context_message, prefix)?;
+    let eval_env = tree
+        .get_path(&["evaluation-environment"])
+        .cloned()
+        .ok_or("Composed Context is missing evaluation-environment")?;
+    let evaluate = tree
+        .get_path(&["evaluate"])
+        .cloned()
+        .ok_or("Composed Context is missing evaluate entry")?;
+    Ok((eval_env, evaluate))
 }
 
 pub(in crate::orchestrator::orchestrator) fn structured_context_delta_message(
@@ -766,12 +1085,225 @@ pub(in crate::orchestrator::orchestrator) fn context_observation_supports_delta(
         && observation.usage == Default::default()
 }
 
+pub(in crate::orchestrator::orchestrator) fn extract_format_definition_refs_from_sexpr(
+    node: &SExpr,
+    refs: &mut BTreeSet<String>,
+) {
+    let SExpr::List(root_items) = node else {
+        return;
+    };
+    for item in root_items {
+        let SExpr::List(entries) = item else {
+            continue;
+        };
+        if !matches!(
+            entries.first(),
+            Some(SExpr::Atom(head)) if head == "application-format-definitions"
+        ) {
+            continue;
+        }
+        for entry in entries.iter().skip(1) {
+            if let Some(SExpr::Atom(id)) = entry.get_path(&["ref"]) {
+                refs.insert(id.clone());
+            }
+        }
+    }
+}
+
+pub(in crate::orchestrator::orchestrator) fn extract_known_format_definition_refs(
+    seed_message: &Message,
+    context_message_prefix: &str,
+    prior_deltas: &[PromptCacheStructuredDelta],
+) -> BTreeSet<String> {
+    let mut refs = BTreeSet::new();
+    if let Ok(seed_tree) = parse_context_sexpr_body(seed_message, context_message_prefix) {
+        extract_format_definition_refs_from_sexpr(&seed_tree, &mut refs);
+    }
+    for delta in prior_deltas {
+        if !delta.text.contains("application-format-definitions") {
+            continue;
+        }
+        if let Ok(tree) = crate::sexpr::parse(&delta.text) {
+            extract_format_definition_refs_from_sexpr(&tree, &mut refs);
+        }
+    }
+    refs
+}
+
+fn data_object_lookup<'a>(expr: &'a SExpr, key: &str) -> Option<&'a SExpr> {
+    let SExpr::List(items) = expr else {
+        return None;
+    };
+    if !matches!(items.first(), Some(SExpr::Atom(head)) if head == "object") {
+        return None;
+    }
+    items.iter().skip(1).find_map(|entry| {
+        let SExpr::List(parts) = entry else {
+            return None;
+        };
+        if parts.len() != 3 || !matches!(parts.first(), Some(SExpr::Atom(head)) if head == "entry")
+        {
+            return None;
+        }
+        let is_key = matches!(
+            &parts[1],
+            SExpr::List(key_items)
+                if matches!(
+                    key_items.as_slice(),
+                    [SExpr::Atom(head), SExpr::Atom(value)] if head == "string" && value == key
+                )
+        );
+        is_key.then_some(&parts[2])
+    })
+}
+
+fn format_definition_is_default_chat(entry: &SExpr) -> bool {
+    if matches!(
+        entry.get_path(&["format", "id"]),
+        Some(SExpr::Atom(id)) if id == "morphz.chat" || id == "\"morphz.chat\""
+    ) {
+        return true;
+    }
+    let SExpr::List(items) = entry else {
+        return false;
+    };
+    items.iter().skip(1).any(|child| {
+        data_object_lookup(child, "format")
+            .and_then(|fmt| data_object_lookup(fmt, "id"))
+            .is_some_and(|id| {
+                matches!(
+                    id,
+                    SExpr::List(parts)
+                        if matches!(
+                            parts.as_slice(),
+                            [SExpr::Atom(head), SExpr::Atom(val)]
+                                if head == "string"
+                                    && (val == "morphz.chat" || val == "\"morphz.chat\"")
+                        )
+                )
+            })
+    })
+}
+
+pub(in crate::orchestrator::orchestrator) fn strip_known_format_definitions_from_deltas(
+    deltas: &mut [PromptCacheStructuredDelta],
+    known_refs: &mut BTreeSet<String>,
+    omit_default_chat_format: bool,
+) {
+    for delta in deltas {
+        if !delta.text.contains("application-format-definitions") {
+            continue;
+        }
+        let Ok(mut tree) = crate::sexpr::parse(&delta.text) else {
+            continue;
+        };
+        let SExpr::List(root_items) = &mut tree else {
+            continue;
+        };
+        let mut changed = false;
+        let mut retain_defs_node = true;
+        for item in root_items.iter_mut() {
+            let SExpr::List(entries) = item else {
+                continue;
+            };
+            if !matches!(
+                entries.first(),
+                Some(SExpr::Atom(head)) if head == "application-format-definitions"
+            ) {
+                continue;
+            }
+            let head = entries.remove(0);
+            let mut kept = vec![head];
+            for entry in entries.drain(..) {
+                if omit_default_chat_format && format_definition_is_default_chat(&entry) {
+                    changed = true;
+                    continue;
+                }
+                let ref_id = match entry.get_path(&["ref"]) {
+                    Some(SExpr::Atom(id)) => Some(id.clone()),
+                    _ => None,
+                };
+                if ref_id.as_ref().is_some_and(|id| known_refs.contains(id)) {
+                    changed = true;
+                    continue;
+                }
+                if let Some(id) = ref_id {
+                    known_refs.insert(id);
+                }
+                kept.push(entry);
+            }
+            if kept.len() == 1 {
+                retain_defs_node = false;
+                changed = true;
+            } else {
+                *entries = kept;
+            }
+            break;
+        }
+        if !retain_defs_node {
+            root_items.retain(|item| {
+                !matches!(
+                    item,
+                    SExpr::List(entries)
+                        if matches!(
+                            entries.first(),
+                            Some(SExpr::Atom(head)) if head == "application-format-definitions"
+                        )
+                )
+            });
+        }
+        if changed {
+            delta.text = tree.to_string();
+        }
+    }
+}
+
+fn prompt_cache_inbox_delta_text(
+    observation: &ContextObservation,
+    source: Option<SExpr>,
+    known_format_refs: &mut BTreeSet<String>,
+    omit_default_chat_format: bool,
+) -> String {
+    let mut fields = vec![delta_list(
+        "protocol",
+        vec![
+            delta_pair("version", delta_atom(STRUCTURED_CONTEXT_DELTA_VERSION)),
+            delta_pair("base", delta_atom("preceding-context")),
+            delta_pair("operation", delta_atom("append-inbox-observation")),
+            delta_pair(
+                "evaluation",
+                delta_atom("evaluate the preceding closed context followed by all ordered context-delta forms as one Structured Context; preserve Observation refs and apply retire through Runtime projection rather than conversational inference"),
+            ),
+        ],
+    )];
+    if let Some(source) = source {
+        fields.push(source);
+    }
+    fields.push(delta_list(
+        "inbox-append",
+        vec![render_context_delta_observation(observation)],
+    ));
+    let (definitions, emitted_refs) =
+        crate::orchestrator::context::render_session_io_definitions_excluding(
+            std::slice::from_ref(observation),
+            known_format_refs,
+            omit_default_chat_format,
+        );
+    if let Some(definitions) = definitions {
+        fields.push(definitions);
+    }
+    known_format_refs.extend(emitted_refs);
+    delta_list("context-delta", fields).to_string()
+}
+
 pub(in crate::orchestrator::orchestrator) fn prompt_cache_structured_delta(
     assistant_call: &Event,
     call: &crate::llm::ToolCall,
     observation: &ContextObservation,
     source_observation: Option<&ContextObservation>,
     protocol: ResponseAnnotationProtocol,
+    known_format_refs: &mut BTreeSet<String>,
+    omit_default_chat_format: bool,
 ) -> Option<PromptCacheStructuredDelta> {
     if !context_observation_supports_delta(observation) {
         return None;
@@ -810,7 +1342,53 @@ pub(in crate::orchestrator::orchestrator) fn prompt_cache_structured_delta(
             source_fields.push(receipt.expression());
         }
     }
-    let mut form = delta_list(
+    let text = prompt_cache_inbox_delta_text(
+        observation,
+        Some(delta_list("source", source_fields)),
+        known_format_refs,
+        omit_default_chat_format,
+    );
+    Some(PromptCacheStructuredDelta {
+        source_sequence: observation.sequence,
+        observation_id: observation.id.clone(),
+        source_observation_id: (!protocol.is_off()).then(|| source_observation.unwrap().id.clone()),
+        kind: PromptCacheDeltaKind::ToolOutput,
+        covered_assistant_call_id: Some(assistant_call.id.clone()),
+        text,
+    })
+}
+
+pub(in crate::orchestrator::orchestrator) fn prompt_cache_observation_delta(
+    observation: &ContextObservation,
+    known_format_refs: &mut BTreeSet<String>,
+    omit_default_chat_format: bool,
+) -> Option<PromptCacheStructuredDelta> {
+    if !context_observation_supports_delta(observation) {
+        return None;
+    }
+    Some(PromptCacheStructuredDelta {
+        source_sequence: observation.sequence,
+        observation_id: observation.id.clone(),
+        source_observation_id: None,
+        kind: PromptCacheDeltaKind::Observation,
+        covered_assistant_call_id: None,
+        text: prompt_cache_inbox_delta_text(
+            observation,
+            None,
+            known_format_refs,
+            omit_default_chat_format,
+        ),
+    })
+}
+
+pub(in crate::orchestrator::orchestrator) fn prompt_cache_turn_entry_delta(
+    root_turn_id: &str,
+    activation_id: &str,
+    anchor_sequence: u64,
+    evaluation_environment: SExpr,
+    evaluate: SExpr,
+) -> PromptCacheStructuredDelta {
+    let form = delta_list(
         "context-delta",
         vec![
             delta_list(
@@ -818,31 +1396,89 @@ pub(in crate::orchestrator::orchestrator) fn prompt_cache_structured_delta(
                 vec![
                     delta_pair("version", delta_atom(STRUCTURED_CONTEXT_DELTA_VERSION)),
                     delta_pair("base", delta_atom("preceding-context")),
-                    delta_pair("operation", delta_atom("append-inbox-observation")),
+                    delta_pair("operation", delta_atom("set-active-evaluation")),
                     delta_pair(
                         "evaluation",
-                        delta_atom("evaluate the preceding closed context followed by all ordered context-delta forms as one Structured Context; preserve Observation refs and apply retire through Runtime projection rather than conversational inference"),
+                        delta_atom("supersede the prior evaluate entry and evaluation-environment bindings with this active turn entry; evaluate the preceding closed context followed by all ordered context-delta forms as one Structured Context"),
                     ),
                 ],
             ),
-            delta_list("source", source_fields),
-            delta_list(
-                "inbox-append",
-                vec![render_context_delta_observation(observation)],
-            ),
+            evaluation_environment,
+            evaluate,
         ],
     );
-    if let Some(definitions) = crate::orchestrator::context::render_session_io_definitions(
-        std::slice::from_ref(observation),
-    ) {
-        if let crate::sexpr::SExpr::List(fields) = &mut form {
-            fields.push(definitions);
+    PromptCacheStructuredDelta {
+        source_sequence: anchor_sequence,
+        observation_id: format!("turn-entry:{root_turn_id}:{activation_id}"),
+        source_observation_id: None,
+        kind: PromptCacheDeltaKind::TurnEntry,
+        covered_assistant_call_id: None,
+        text: form.to_string(),
+    }
+}
+
+pub(in crate::orchestrator::orchestrator) fn prompt_cache_return_binding_delta(
+    attempt_id: &str,
+    anchor_sequence: u64,
+    binding: &crate::session_io::response::ReturnBinding,
+) -> PromptCacheStructuredDelta {
+    let form = delta_list(
+        "context-delta",
+        vec![
+            delta_list(
+                "protocol",
+                vec![
+                    delta_pair("version", delta_atom(STRUCTURED_CONTEXT_DELTA_VERSION)),
+                    delta_pair("base", delta_atom("preceding-context")),
+                    delta_pair("operation", delta_atom("update-return-binding")),
+                    delta_pair(
+                        "evaluation",
+                        delta_atom("supersede the prior session-io-return binding with this active return binding"),
+                    ),
+                ],
+            ),
+            delta_list("evaluation-environment", vec![binding.expression()]),
+        ],
+    );
+    PromptCacheStructuredDelta {
+        source_sequence: anchor_sequence,
+        observation_id: format!("return-binding:{attempt_id}"),
+        source_observation_id: None,
+        kind: PromptCacheDeltaKind::ReturnBinding,
+        covered_assistant_call_id: None,
+        text: form.to_string(),
+    }
+}
+
+pub(in crate::orchestrator::orchestrator) fn update_delta_return_binding_text(
+    delta_text: &str,
+    binding: &crate::session_io::response::ReturnBinding,
+) -> Result<String, DynError> {
+    let mut tree = crate::sexpr::parse(delta_text)?;
+    *tree
+        .get_path_mut(&["evaluation-environment", "session-io-return"])
+        .ok_or("ContextDelta block has no session-io-return slot")? = binding.expression();
+    Ok(tree.to_string())
+}
+
+pub(in crate::orchestrator::orchestrator) fn append_or_replace_return_binding_part(
+    message: &Message,
+    delta: &PromptCacheStructuredDelta,
+    replace_last: bool,
+) -> Result<Message, DynError> {
+    let mut segmented = segmented_model_text(message)
+        .ok_or("Return binding delta requires a segmented ContextDelta message")?;
+    let part = ModelTextPart {
+        text: format!("\n{}", delta.text),
+        cache_boundary_after: true,
+        cache_boundary_candidate_after: true,
+    };
+    if replace_last && segmented.parts.len() > 1 {
+        if let Some(last) = segmented.parts.last_mut() {
+            *last = part;
+            return Ok(segmented_text_message("user", segmented)?);
         }
     }
-    Some(PromptCacheStructuredDelta {
-        source_sequence: observation.sequence,
-        observation_id: observation.id.clone(),
-        source_observation_id: (!protocol.is_off()).then(|| source_observation.unwrap().id.clone()),
-        text: form.to_string(),
-    })
+    segmented.parts.push(part);
+    Ok(segmented_text_message("user", segmented)?)
 }

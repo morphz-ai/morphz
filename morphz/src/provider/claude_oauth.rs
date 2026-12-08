@@ -79,17 +79,23 @@ impl ClaudeOAuthToolAliases {
     }
 }
 
+pub(crate) fn message_cache_slots(model: &str, has_system: bool) -> usize {
+    // Claude Code always pins slot 1 on `CLAUDE_CLI_IDENTITY`. Models supporting
+    // mid-conversation system turns also pin slot 2 on relocated system text.
+    let header_slots = 1 + usize::from(has_system && !uses_legacy_system_reminder(model));
+    4usize.saturating_sub(header_slots)
+}
+
 pub(crate) fn adapt_request(
     model: &str,
     request_context: &BTreeMap<String, String>,
     tools: &[ToolDefinition],
     mut body: Value,
 ) -> (Value, ClaudeOAuthToolAliases) {
-    // This adapter owns its 1h breakpoints. A generic 5m marker ahead of the
-    // injected identity is invalid, and inherited markers can exceed the
-    // protocol's four-slot limit. Remove only cache metadata at documented
-    // wire positions, never tool inputs or signed thinking content.
-    clear_inherited_cache_breakpoints(&mut body);
+    // Clear inherited markers from request header sections (`tools`/`system`),
+    // while keeping message boundaries so they can be upgraded to 1h within the
+    // 4-slot budget without busting on Morphz's dynamic Context tail.
+    clear_header_cache_breakpoints(&mut body);
     let device_id = request_context
         .get("device_id")
         .map(String::as_str)
@@ -108,6 +114,7 @@ pub(crate) fn adapt_request(
     let session_id = stable_uuid("morphz-claude-session-v1", raw_session);
 
     let original_system = collect_system_text(&body);
+    let has_system = !original_system.is_empty();
     let message_text = last_user_text(&body);
     let fingerprint = billing_fingerprint(&message_text);
     body["system"] = json!([
@@ -123,8 +130,24 @@ pub(crate) fn adapt_request(
             "cache_control": {"type": "ephemeral", "ttl": "1h"}
         }
     ]);
-    relocate_system_prompt(&mut body, model, original_system);
-    inject_current_date(&mut body);
+    let (relocated_system_idx, legacy_reminder_end_idx) =
+        relocate_system_prompt_and_date(&mut body, model, original_system);
+    let remaining_slots = message_cache_slots(model, has_system);
+    let upgraded =
+        upgrade_and_cap_message_cache_breakpoints(&mut body, remaining_slots, relocated_system_idx);
+    if upgraded == 0 && remaining_slots > 0 {
+        if let Some((msg_idx, block_idx)) = legacy_reminder_end_idx {
+            if let Some(block) = body
+                .pointer_mut(&format!("/messages/{msg_idx}/content/{block_idx}"))
+                .and_then(Value::as_object_mut)
+            {
+                block.insert(
+                    "cache_control".to_string(),
+                    json!({"type": "ephemeral", "ttl": "1h"}),
+                );
+            }
+        }
+    }
 
     let user_id = format!(
         "{{\"device_id\":{},\"account_uuid\":{},\"session_id\":{}}}",
@@ -243,7 +266,7 @@ fn collect_system_text(body: &Value) -> Vec<String> {
     }
 }
 
-fn clear_inherited_cache_breakpoints(body: &mut Value) {
+fn clear_header_cache_breakpoints(body: &mut Value) {
     if let Some(object) = body.as_object_mut() {
         object.remove("cache_control");
     }
@@ -261,91 +284,128 @@ fn clear_inherited_cache_breakpoints(body: &mut Value) {
             }
         }
     }
-    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
-        for message in messages {
-            if let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) {
-                for block in blocks {
-                    if matches!(
-                        block.get("type").and_then(Value::as_str),
-                        Some("thinking" | "redacted_thinking")
-                    ) {
-                        continue;
-                    }
-                    if let Some(object) = block.as_object_mut() {
-                        object.remove("cache_control");
-                    }
-                }
-            }
-        }
-    }
 }
 
-fn relocate_system_prompt(body: &mut Value, model: &str, system: Vec<String>) {
-    if system.is_empty() {
-        return;
-    }
-    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
-        return;
-    };
-    let Some(first_user) = messages
-        .iter()
-        .position(|message| message.get("role").and_then(Value::as_str) == Some("user"))
-    else {
-        return;
-    };
-    if uses_legacy_system_reminder(model) {
-        let reminders = system
-            .into_iter()
-            .map(|text| {
-                json!({
-                    "type": "text",
-                    "text": format!(
-                        "<system-reminder>\n{text}{}\n</system-reminder>",
-                        if text.ends_with('\n') { "" } else { "\n" }
-                    )
-                })
-            })
-            .collect::<Vec<_>>();
-        prepend_user_blocks(&mut messages[first_user], reminders);
-        return;
-    }
-    messages.insert(
-        first_user + 1,
-        json!({
-            "role": "system",
-            "content": [{
-                "type": "text",
-                "text": system.join("\n\n"),
-                "cache_control": {"type": "ephemeral", "ttl": "1h"}
-            }]
-        }),
-    );
-}
-
-fn inject_current_date(body: &mut Value) {
-    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
-        return;
-    };
-    let Some(first_user) = messages
-        .iter()
-        .position(|message| message.get("role").and_then(Value::as_str) == Some("user"))
-    else {
-        return;
-    };
+fn current_date_reminder_block() -> Value {
     let today = chrono::Local::now().format("%Y-%m-%d");
-    let reminder = json!({
+    json!({
         "type": "text",
         "text": format!(
             "<system-reminder>\nAs you answer the user's questions, you can use the following context:\n# currentDate\nToday's date is {today}.\n\n      IMPORTANT: this context may or may not be relevant to your tasks. You should not respond to this context unless it is highly relevant to your task.\n</system-reminder>\n\n"
         )
-    });
-    prepend_user_blocks(&mut messages[first_user], vec![reminder]);
+    })
 }
 
-fn prepend_user_blocks(message: &mut Value, mut prefix: Vec<Value>) {
-    let Some(object) = message.as_object_mut() else {
-        return;
+fn system_reminder_block(text: &str) -> Value {
+    json!({
+        "type": "text",
+        "text": format!(
+            "<system-reminder>\n{text}{}\n</system-reminder>",
+            if text.ends_with('\n') { "" } else { "\n" }
+        )
+    })
+}
+
+fn relocate_system_prompt_and_date(
+    body: &mut Value,
+    model: &str,
+    system: Vec<String>,
+) -> (Option<usize>, Option<(usize, usize)>) {
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return (None, None);
     };
+    let Some(first_user) = messages
+        .iter()
+        .position(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+    else {
+        return (None, None);
+    };
+    let date_block = current_date_reminder_block();
+    if system.is_empty() {
+        prepend_user_blocks(&mut messages[first_user], vec![date_block]);
+        return (None, None);
+    }
+    if uses_legacy_system_reminder(model) {
+        let mut prefix = Vec::with_capacity(1 + system.len());
+        prefix.push(date_block);
+        prefix.extend(system.iter().map(|text| system_reminder_block(text)));
+        let end_block_idx = prepend_user_blocks(&mut messages[first_user], prefix);
+        return (None, end_block_idx.map(|idx| (first_user, idx)));
+    }
+    let starts_with_tool_result = messages[first_user]
+        .get("content")
+        .and_then(Value::as_array)
+        .and_then(|blocks| blocks.first())
+        .and_then(|block| block.get("type"))
+        .and_then(Value::as_str)
+        == Some("tool_result");
+    let system_message = json!({
+        "role": "system",
+        "content": [{
+            "type": "text",
+            "text": system.join("\n\n"),
+            "cache_control": {"type": "ephemeral", "ttl": "1h"}
+        }]
+    });
+    if !starts_with_tool_result {
+        // Place the daily date turn and static system message strictly ahead of
+        // the first user Context so its dynamic tail never busts system cache.
+        messages.insert(first_user, json!({"role": "user", "content": [date_block]}));
+        messages.insert(first_user + 1, system_message);
+        (Some(first_user + 1), None)
+    } else {
+        prepend_user_blocks(&mut messages[first_user], vec![date_block]);
+        messages.insert(first_user + 1, system_message);
+        (Some(first_user + 1), None)
+    }
+}
+
+fn upgrade_and_cap_message_cache_breakpoints(
+    body: &mut Value,
+    remaining_slots: usize,
+    skip_message_index: Option<usize>,
+) -> usize {
+    let mut kept = 0usize;
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return 0;
+    };
+    for (msg_idx, message) in messages.iter_mut().enumerate() {
+        if Some(msg_idx) == skip_message_index {
+            continue;
+        }
+        let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for block in blocks {
+            if matches!(
+                block.get("type").and_then(Value::as_str),
+                Some("thinking" | "redacted_thinking")
+            ) {
+                continue;
+            }
+            let Some(object) = block.as_object_mut() else {
+                continue;
+            };
+            if !object.contains_key("cache_control") {
+                continue;
+            }
+            if kept < remaining_slots {
+                object.insert(
+                    "cache_control".to_string(),
+                    json!({"type": "ephemeral", "ttl": "1h"}),
+                );
+                kept += 1;
+            } else {
+                object.remove("cache_control");
+            }
+        }
+    }
+    kept
+}
+
+fn prepend_user_blocks(message: &mut Value, mut prefix: Vec<Value>) -> Option<usize> {
+    let prefix_len = prefix.len();
+    let object = message.as_object_mut()?;
     let content = object.remove("content").unwrap_or(Value::Array(Vec::new()));
     let mut existing = match content {
         Value::Array(blocks) => blocks,
@@ -360,6 +420,9 @@ fn prepend_user_blocks(message: &mut Value, mut prefix: Vec<Value>) {
     existing.append(&mut prefix);
     existing.extend(tail);
     object.insert("content".to_string(), Value::Array(existing));
+    prefix_len
+        .checked_sub(1)
+        .map(|offset| leading_results + offset)
 }
 
 fn last_user_text(body: &Value) -> String {
@@ -776,19 +839,69 @@ mod tests {
             ]
         });
         let (adapted, _) = adapt_request("claude-opus-5", &BTreeMap::new(), &[], body);
-        assert_eq!(adapted["messages"][2]["content"][0], thinking);
+        // Layout: [date user, relocated system (1h), original user (1h), assistant (1h)].
+        assert_eq!(adapted["messages"][0]["role"], "user");
+        assert_eq!(adapted["messages"][1]["role"], "system");
         assert_eq!(
             adapted["messages"][1]["content"][0]["text"],
             "alpha\n\nbeta"
         );
-        assert!(adapted["tools"][0].get("cache_control").is_none());
-        let markers = adapted.to_string().matches("\"cache_control\"").count();
-        assert_eq!(markers, 2);
-        assert_eq!(adapted["system"][1]["cache_control"]["ttl"], "1h");
         assert_eq!(
             adapted["messages"][1]["content"][0]["cache_control"]["ttl"],
             "1h"
         );
+        assert_eq!(adapted["messages"][2]["content"][0]["text"], "hello");
+        assert_eq!(
+            adapted["messages"][2]["content"][0]["cache_control"]["ttl"],
+            "1h"
+        );
+        assert_eq!(adapted["messages"][3]["content"][0], thinking);
+        assert_eq!(
+            adapted["messages"][3]["content"][1]["cache_control"]["ttl"],
+            "1h"
+        );
+        assert!(adapted["tools"][0].get("cache_control").is_none());
+        let markers = adapted.to_string().matches("\"cache_control\"").count();
+        assert_eq!(markers, 4);
+        assert_eq!(adapted["system"][1]["cache_control"]["ttl"], "1h");
+    }
+
+    #[test]
+    fn claude_oauth_hard_caps_total_breakpoints_at_four_and_strips_excess_5m() {
+        let body = json!({
+            "system": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}],
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "p0", "cache_control": {"type": "ephemeral"}},
+                    {"type": "text", "text": "p1", "cache_control": {"type": "ephemeral"}},
+                    {"type": "text", "text": "p2", "cache_control": {"type": "ephemeral"}},
+                    {"type": "text", "text": "p3", "cache_control": {"type": "ephemeral"}},
+                    {"type": "text", "text": "p4", "cache_control": {"type": "ephemeral"}},
+                    {"type": "text", "text": "tail"}
+                ]
+            }]
+        });
+        // Non-legacy model reserves slot 1 (identity) + slot 2 (relocated system), leaving 2 in messages.
+        let (opus, _) = adapt_request("claude-opus-5", &BTreeMap::new(), &[], body.clone());
+        let opus_str = opus.to_string();
+        assert_eq!(opus_str.matches("\"cache_control\"").count(), 4);
+        assert_eq!(opus_str.matches("\"ttl\":\"1h\"").count(), 4);
+        assert!(opus["messages"][2]["content"][0]
+            .get("cache_control")
+            .is_some());
+        assert!(opus["messages"][2]["content"][1]
+            .get("cache_control")
+            .is_some());
+        assert!(opus["messages"][2]["content"][2]
+            .get("cache_control")
+            .is_none());
+
+        // Legacy model reserves slot 1 (identity), leaving 3 in messages.
+        let (sonnet, _) = adapt_request("claude-sonnet-4-6", &BTreeMap::new(), &[], body);
+        let sonnet_str = sonnet.to_string();
+        assert_eq!(sonnet_str.matches("\"cache_control\"").count(), 4);
+        assert_eq!(sonnet_str.matches("\"ttl\":\"1h\"").count(), 4);
     }
 
     #[test]

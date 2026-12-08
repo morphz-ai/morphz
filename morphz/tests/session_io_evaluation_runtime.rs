@@ -325,6 +325,7 @@ async fn run_optional(
 ) {
     let temp = tempfile::TempDir::new().unwrap();
     let mut config = AppConfig::default();
+    config.orchestrator.session_posture.enabled = false;
     config.permissions.workspace_root = temp.path().to_string_lossy().into_owned();
     config.background_task.artifact_dir =
         temp.path().join("artifacts").to_string_lossy().into_owned();
@@ -837,6 +838,7 @@ async fn input_context_projects_only_selected_mind_and_the_exact_infer_input() {
     );
     let model = Arc::new(ManuscriptModel::default());
     let mut config = AppConfig::default();
+    config.orchestrator.session_posture.enabled = false;
     config.orchestrator.response_annotations = Protocol::Off;
     config.permissions.workspace_root = temp.path().display().to_string();
     let engine = ContextEngine::new(store.clone(), config.orchestrator.clone())
@@ -985,6 +987,7 @@ async fn registered_non_chat_output_is_the_actual_native_value_not_a_chat_wrappe
     let mut registry = Registry::default();
     registry.register(Descriptor { id:"test.native-count".into(),version:"1".into(),publisher:"test".into(),encodings:vec!["json".into()],required_visible_paths:vec![],resource_paths:vec![],contract:None,schema:Some(json!({"type":"object","required":["count"],"additionalProperties":false,"properties":{"count":{"type":"integer"}}})) }).unwrap();
     let mut config = AppConfig::default();
+    config.orchestrator.session_posture.enabled = false;
     config.orchestrator.response_annotations = Protocol::On;
     config.permissions.workspace_root = temp.path().to_string_lossy().into_owned();
     config.background_task.artifact_dir =

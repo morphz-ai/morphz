@@ -39,7 +39,7 @@ impl Tool for HarnessListTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Discover current Runtime Harnesses for new work, including exact versions, titles, and compact capability indexes. For each versioned family this lists the newest installed stable release. Older executables are retained only for unfinished exact-bound work; source and execution history are archived independently. Use this when the current work may benefit from a domain Harness but no suitable Harness is mounted in Context. Do not call it for ordinary conversation. The detailed Contract is mounted only in a subsequent Evaluation after exact-version selection.".to_string(),
+            description: "List installed Runtime Harnesses (newest stable release per family with exact id/version/capabilities). Skip for ordinary chat.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {},
@@ -101,25 +101,13 @@ impl Tool for HarnessSelectTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Select one installed Primary Harness for the current Runtime Evaluation. Selection is persisted by exact id and version and cannot be rebound. The result starts a subsequent Evaluation in which the Runtime mounts that Harness's Contract, Mind, and eval or infer entry. Do not call this for ordinary conversation or when a suitable Harness is already mounted.".to_string(),
+            description: "Bind one installed Primary Harness (immutable exact id+version) for the next Evaluation; skip for chat or when already mounted.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "id": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "The exact Harness ID returned by harness_list"
-                    },
-                    "version": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "The exact version returned by harness_list; the Runtime does not guess latest"
-                    },
-                    "reason": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "A short reason why this Harness fits the current Evaluation"
-                    }
+                    "id": { "type": "string", "minLength": 1 },
+                    "version": { "type": "string", "minLength": 1 },
+                    "reason": { "type": "string", "minLength": 1 }
                 },
                 "required": ["id", "version", "reason"],
                 "additionalProperties": false

@@ -275,6 +275,7 @@ async fn run_case(
         objective,
     });
     let mut config = AppConfig::default();
+    config.orchestrator.session_posture.enabled = false;
     config.llm.model = "deadline-fixture".into();
     config.permissions.mode = PermissionMode::FullAccess;
     config.permissions.workspace_root = directory.path().to_string_lossy().into_owned();

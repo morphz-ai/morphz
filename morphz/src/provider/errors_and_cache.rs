@@ -881,9 +881,20 @@ pub(in crate::provider) fn plan_incremental_cache_boundaries(
     segmented: &mut SegmentedModelText,
     history: &VecDeque<PromptCacheBoundaryIdentity>,
     max_breakpoints: usize,
-) -> Option<PromptCacheBoundaryIdentity> {
+) -> Vec<PromptCacheBoundaryIdentity> {
     let candidates = incremental_cache_boundary_candidates(segmented);
-    let (current_index, current_identity) = candidates.last()?.clone();
+    let Some((primary_index, primary_identity)) = candidates
+        .iter()
+        .rev()
+        .find(|(index, _)| segmented.parts[*index].cache_boundary_after)
+        .or_else(|| candidates.last())
+        .cloned()
+    else {
+        return Vec::new();
+    };
+    let Some((tail_index, tail_identity)) = candidates.last().cloned() else {
+        return Vec::new();
+    };
 
     for part in &mut segmented.parts {
         if part.cache_boundary_candidate_after {
@@ -896,9 +907,9 @@ pub(in crate::provider) fn plan_incremental_cache_boundaries(
         .filter(|part| part.cache_boundary_after && !part.cache_boundary_candidate_after)
         .count();
     if fixed_boundaries >= max_breakpoints {
-        return None;
+        return Vec::new();
     }
-    let mut selected = HashSet::from([current_index]);
+    let mut selected = HashSet::from([primary_index]);
     let mut matching_history = history
         .iter()
         .filter_map(|prior| {
@@ -911,13 +922,27 @@ pub(in crate::provider) fn plan_incremental_cache_boundaries(
     matching_history.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
     matching_history.dedup_by_key(|(index, _)| *index);
     let remaining = max_breakpoints.saturating_sub(fixed_boundaries + selected.len());
-    for (index, _) in matching_history.into_iter().take(remaining) {
+    for (index, _) in matching_history
+        .into_iter()
+        .filter(|(index, _)| *index != primary_index)
+        .take(remaining)
+    {
         selected.insert(index);
     }
-    for index in selected {
-        segmented.parts[index].cache_boundary_after = true;
+    if tail_index != primary_index
+        && !selected.contains(&tail_index)
+        && fixed_boundaries + selected.len() < max_breakpoints
+    {
+        selected.insert(tail_index);
     }
-    Some(current_identity)
+    for index in &selected {
+        segmented.parts[*index].cache_boundary_after = true;
+    }
+    let mut tracked = vec![primary_identity];
+    if tail_index != primary_index && selected.contains(&tail_index) {
+        tracked.push(tail_identity);
+    }
+    tracked
 }
 
 pub(in crate::provider) fn coalesce_selected_cache_parts(

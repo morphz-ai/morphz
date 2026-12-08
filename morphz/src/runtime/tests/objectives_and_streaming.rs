@@ -776,6 +776,8 @@ async fn llm_can_create_one_idempotent_objective_and_current_evaluation_is_adopt
     let mut config = AppConfig::default();
     config.permissions.mode = PermissionMode::Custom;
     config.permissions.reviewer = ReviewerKind::Deny;
+    // White-box fixture asserts objective_create is offered on Turn 1.
+    config.orchestrator.session_posture.enabled = false;
     let client = Arc::new(ObjectiveAutonomousCreateClient {
         calls: AtomicU64::new(0),
     });
@@ -1183,6 +1185,8 @@ async fn one_activation_can_create_multiple_objectives_that_start_concurrently()
     config.permissions.mode = PermissionMode::Custom;
     config.permissions.reviewer = ReviewerKind::Deny;
     config.orchestrator.activation_admission.max_in_flight = 8;
+    // White-box fixture asserts objective_create is offered on Turn 1.
+    config.orchestrator.session_posture.enabled = false;
     let client = Arc::new(MultipleObjectiveAutonomousCreateClient {
         calls: AtomicU64::new(0),
         objective_phases: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -1981,6 +1985,8 @@ async fn runtime_anthropic_tool_roundtrip_preserves_text_signature_and_zero_args
     let mut config = AppConfig::default();
     config.permissions.mode = PermissionMode::Custom;
     config.permissions.reviewer = ReviewerKind::Deny;
+    // White-box fixture asserts embedded_probe is offered on Turn 1.
+    config.orchestrator.session_posture.enabled = false;
     let blocks = json!([
         {"type":"thinking","thinking":"","signature":"roundtrip-signature"},
         {"type":"text","text":"Checking now."},

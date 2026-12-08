@@ -3471,3 +3471,76 @@ async fn recall_whole_document_schema_is_idempotent() {
         "subsequent startup must not rerun or rewrite the backfill marker"
     );
 }
+
+#[tokio::test]
+async fn structured_delta_session_tail_and_lineage_queries_use_indexes_without_temp_btree() {
+    let tmp_file = TempSqliteDb::new().unwrap();
+    let store = SqliteStore::new(tmp_file.path().to_str().unwrap())
+        .await
+        .unwrap();
+    let tail_rows = sqlx::query(
+        r#"EXPLAIN QUERY PLAN
+           SELECT rowid AS event_sequence, id, timestamp, actor, type, topic, payload
+           FROM events
+           WHERE session_id = ? AND topic = ?
+           ORDER BY rowid DESC LIMIT ?"#,
+    )
+    .bind("delta-session")
+    .bind("chat/assistant_call")
+    .bind(32_i64)
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    let tail_plan = tail_rows
+        .iter()
+        .map(|row| row.get::<String, _>("detail"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        tail_plan.contains("idx_events_session_topic"),
+        "expected idx_events_session_topic in tail query plan, got:\n{tail_plan}"
+    );
+    assert!(
+        !tail_plan.contains("SCAN events"),
+        "unexpected scan: {tail_plan}"
+    );
+    assert!(
+        !tail_plan.contains("USE TEMP B-TREE"),
+        "unexpected temp b-tree sort: {tail_plan}"
+    );
+
+    let lineage_rows = sqlx::query(
+        r#"EXPLAIN QUERY PLAN
+           SELECT rowid AS event_sequence, id, timestamp, actor, type, topic, payload
+           FROM events
+           WHERE session_id = ? AND rowid > ?
+             AND type IN (?, ?) AND topic != ?
+           ORDER BY rowid ASC LIMIT ?"#,
+    )
+    .bind("delta-session")
+    .bind(10_i64)
+    .bind(crate::event::TYPE_AGENT_CALL)
+    .bind(crate::event::TYPE_TOOL_OUTPUT)
+    .bind("chat/context_inspect")
+    .bind(256_i64)
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    let lineage_plan = lineage_rows
+        .iter()
+        .map(|row| row.get::<String, _>("detail"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        lineage_plan.contains("idx_events_session_sequence"),
+        "expected idx_events_session_sequence in lineage query plan, got:\n{lineage_plan}"
+    );
+    assert!(
+        !lineage_plan.contains("SCAN events"),
+        "unexpected scan: {lineage_plan}"
+    );
+    assert!(
+        !lineage_plan.contains("USE TEMP B-TREE"),
+        "unexpected temp b-tree sort: {lineage_plan}"
+    );
+}

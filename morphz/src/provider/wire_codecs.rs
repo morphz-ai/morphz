@@ -552,9 +552,10 @@ pub(in crate::provider) fn anthropic_message_cache_slots(
     system: &str,
     tools: &[ToolDefinition],
 ) -> usize {
-    ANTHROPIC_MAX_CACHE_BREAKPOINTS
-        - usize::from(!tools.is_empty())
-        - usize::from(!system.is_empty())
+    // Anthropic evaluates tools -> system -> messages as a single prefix. When system is
+    // present, one breakpoint at the end of system covers tools + system and saves one slot.
+    let header_slots = usize::from(!system.is_empty() || !tools.is_empty());
+    ANTHROPIC_MAX_CACHE_BREAKPOINTS - header_slots
 }
 
 pub(in crate::provider) fn build_anthropic_request(
@@ -727,7 +728,7 @@ pub(in crate::provider) fn build_anthropic_request(
                 })
                 .collect(),
         );
-        if explicit_cache {
+        if explicit_cache && system.is_empty() {
             if let Some(last) = request["tools"]
                 .as_array_mut()
                 .and_then(|tools| tools.last_mut())

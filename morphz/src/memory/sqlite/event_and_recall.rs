@@ -418,6 +418,40 @@ impl EventStore for SqliteStore {
         Ok(events)
     }
 
+    async fn read_prompt_cache_events(
+        &self,
+        read: crate::memory::prompt_cache_page::PromptCacheRead<'_>,
+    ) -> Result<Option<Vec<Event>>, Box<dyn std::error::Error + Send + Sync>> {
+        if read.visibility_snapshot.is_some() {
+            return Err(
+                "a PostgreSQL cache visibility snapshot cannot be evaluated by SQLite".into(),
+            );
+        }
+        let rows = crate::memory::prompt_cache_page::sqlite_query(read)
+            .build()
+            .fetch_all(&self.pool)
+            .await?;
+        let mut events = Vec::new();
+        for row in rows {
+            if row.try_get::<i64, _>("fits")? == 0 {
+                return Ok(None);
+            }
+            let Some(sequence) = row.try_get::<Option<i64>, _>("sequence")? else {
+                continue;
+            };
+            events.push(Event {
+                id: row.try_get("id")?,
+                sequence: Some(u64::try_from(sequence)?),
+                timestamp: parse_time(row.try_get::<&str, _>("timestamp")?),
+                actor: row.try_get("actor")?,
+                event_type: row.try_get("type")?,
+                topic: row.try_get("topic")?,
+                payload: serde_json::from_str(row.try_get::<&str, _>("payload")?)?,
+            });
+        }
+        Ok(Some(events))
+    }
+
     async fn list_thread_event_sources(
         &self,
         context_id: &str,

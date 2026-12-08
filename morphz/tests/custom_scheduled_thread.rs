@@ -168,6 +168,7 @@ async fn actual_four_node_scheduled_family_mounts_nonempty_frozen_custom_with_ex
     );
     let client = Arc::new(ScheduledCustomClient::default());
     let mut config = AppConfig::default();
+    config.orchestrator.session_posture.enabled = false;
     config.permissions.workspace_root = directory.path().to_string_lossy().into_owned();
     config.background_task.artifact_dir = directory
         .path()

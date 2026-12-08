@@ -79,6 +79,7 @@ impl Client for QuestionModel {
 
 async fn build(directory: &std::path::Path, model: Arc<QuestionModel>) -> MorphzRuntime {
     let mut config = AppConfig::default();
+    config.orchestrator.session_posture.enabled = false;
     config.permissions.workspace_root = directory.to_string_lossy().into_owned();
     config.background_task.artifact_dir =
         directory.join("artifacts").to_string_lossy().into_owned();

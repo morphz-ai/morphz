@@ -184,24 +184,24 @@ impl Tool for RecallTool {
         let max_chunk_chars = self.context_engine.recall_chunk_chars();
         ToolDefinition {
             name: "recall".to_string(),
-            description: format!("Read persisted Event content and retired Frames by stable reference, query, or time range. Use an Observation ref such as @e27 only when the Runtime presents that exact ref in Context or suggested_recall; never construct @eN from a Signal or Event sequence. Searchable non-Observation Events use their full immutable Event ID. Use this to verify summaries, recover forgotten content, or page through large preview-truncated output. Results enter only inbox and are not written to Mind automatically. event_id alone reads content; event_id + query searches only that exact visible Event for a case-sensitive literal substring, with Unicode character offsets into the same text returned by event_id alone. Event reads/search previews return at most {max_chunk_chars} characters per call; keep event_id/query unchanged and pass next_offset unchanged as offset. json_pointer selects a typed subtree and cannot accompany query. Context search accepts query/time range without event_id; keep those filters unchanged and pass next_cursor unchanged as cursor."),
+            description: format!("Read persisted Events and retired Frames (enters inbox only, max {max_chunk_chars} chars/call). Use exact @eN ref or full Event ID; event_id+query searches within Event; json_pointer selects a typed subtree (no query); query/start_time/end_time search Context. Keep filters unchanged when passing next_offset/next_cursor."),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "event_id": { "type": "string", "description": "An exact Context Observation ref such as @e27 copied from Runtime output, or a full immutable Event ID; never synthesize @eN from a sequence" },
-                    "json_pointer": { "type": "string", "description": "Select a typed message subtree with a JSON pointer; empty string selects its content root. offset/limit count object or array entries, or Unicode characters for a string. Follow incomplete entries by their returned path. Numbers remain lossless." },
-                    "frame_id": { "type": "string", "description": "An existing or retired Frame ID" },
-                    "query": { "type": "string", "description": "With event_id: a case-sensitive literal substring within that visible Event only. Without event_id: keywords across persisted Events in the current Cognitive Context" },
-                    "start_time": { "type": "string", "format": "date-time", "description": "Optional inclusive RFC 3339 start time interpreted using evaluation-environment.local-time; an explicit offset is required. A time-only recall does not require query" },
-                    "end_time": { "type": "string", "format": "date-time", "description": "Optional exclusive RFC 3339 end time interpreted in local time with an explicit offset" },
-                    "offset": { "type": "integer", "minimum": 0, "description": "Unicode character offset into original Event text to read or begin a within-event search; pass next_offset unchanged to continue. With json_pointer, the offset counts selected entries or characters" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": max_chunk_chars, "description": format!("Event reads or within-event search: returned text/preview character budget, at most {max_chunk_chars}. Context search: maximum hits, capped at 50. With json_pointer: selected entries or characters") }
-                    ,"depth": { "type": "integer", "minimum": 0, "maximum": 4, "description": "Relationship traversal depth in frame_id mode; 0 returns only the target Frame" }
-                    ,"direction": { "type": "string", "enum": ["ancestors", "descendants", "both"], "description": "Relationship traversal direction in frame_id mode" }
-                    ,"include_bodies": { "type": "boolean", "description": "Whether to return Frame bodies; defaults to true" }
-                    ,"include_events": { "type": "boolean", "description": "Whether to expand original Event sources; false still returns previews" }
-                    ,"max_nodes": { "type": "integer", "minimum": 1, "maximum": 128, "description": "Maximum Frame-graph nodes per page in frame_id mode; defaults to 32" }
-                    ,"cursor": { "type": "string", "description": "Pass the previous next_cursor unchanged to continue a Frame graph or time search" }
+                    "event_id": { "type": "string", "description": "@eN or Event ID" },
+                    "json_pointer": { "type": "string", "description": "Subtree pointer (\"\"=root)" },
+                    "frame_id": { "type": "string", "description": "Active/retired Frame ID" },
+                    "query": { "type": "string", "description": "Substring (event_id) or Context search" },
+                    "start_time": { "type": "string", "format": "date-time", "description": "Inclusive RFC3339+offset" },
+                    "end_time": { "type": "string", "format": "date-time", "description": "Exclusive RFC3339+offset" },
+                    "offset": { "type": "integer", "minimum": 0, "description": "Pass next_offset" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": max_chunk_chars, "description": format!("Max chars ({max_chunk_chars}) or hits (50)") },
+                    "depth": { "type": "integer", "minimum": 0, "maximum": 4, "description": "0=target only" },
+                    "direction": { "type": "string", "enum": ["ancestors", "descendants", "both"] },
+                    "include_bodies": { "type": "boolean", "description": "Default true" },
+                    "include_events": { "type": "boolean" },
+                    "max_nodes": { "type": "integer", "minimum": 1, "maximum": 128, "description": "Default 32" },
+                    "cursor": { "type": "string", "description": "Pass next_cursor" }
                 }
             }),
         }

@@ -1086,6 +1086,18 @@ impl MorphzRuntime {
             .await
     }
 
+    pub async fn inspect_context_encoding_for_posture(
+        &self,
+        context_id: &str,
+        session_id: &str,
+        requested_posture: Option<&str>,
+    ) -> Result<(ContextView, String, String, String), RuntimeError> {
+        self.inner
+            .orchestrator
+            .inspect_context_encoding_for_posture(context_id, session_id, requested_posture)
+            .await
+    }
+
     pub async fn context_projection(
         &self,
         context_id: &str,

@@ -1459,6 +1459,74 @@ impl Orchestrator {
         Ok(view)
     }
 
+    pub async fn inspect_context_encoding_for_posture(
+        &self,
+        context_id: &str,
+        active_session_id: &str,
+        requested_posture: Option<&str>,
+    ) -> Result<(ContextView, String, String, String), DynError> {
+        let requested = match requested_posture {
+            None | Some("active") => None,
+            Some("chat") => Some(SessionPosture::Chat),
+            Some("work") => Some(SessionPosture::Work),
+            Some(other) => {
+                return Err(
+                    format!("Invalid posture '{other}'; expected active, chat, or work").into(),
+                );
+            }
+        };
+        let view = self
+            .get_context_encoding(context_id, active_session_id)
+            .await?;
+        let semantic_mode = configured_system_prompt()
+            .is_ok_and(|(mode, _)| mode == SystemPromptMode::SemanticSexprVm);
+        let active_posture = if !self.orchestrator_config.session_posture.enabled
+            || !semantic_mode
+            || view
+                .capability_bindings
+                .iter()
+                .any(|binding| binding.enabled)
+            || context_has_active_work_state(&view, "", false)
+        {
+            SessionPosture::Work
+        } else {
+            let idle_ttl_secs = self.orchestrator_config.session_posture.idle_ttl_secs;
+            if let Some(state) = self.session_postures.get(active_session_id) {
+                if state.posture == SessionPosture::Work {
+                    let expired = idle_ttl_secs > 0
+                        && state.last_work_activity_at.is_some_and(|ts| {
+                            (Utc::now() - ts).num_seconds() >= idle_ttl_secs as i64
+                        });
+                    if expired {
+                        SessionPosture::Chat
+                    } else {
+                        SessionPosture::Work
+                    }
+                } else {
+                    SessionPosture::Chat
+                }
+            } else {
+                SessionPosture::Chat
+            }
+        };
+        let view_posture = requested.unwrap_or(active_posture);
+        let encoded = compose_context_sexpr(
+            &view.sexpr,
+            EvaluationContextOverlay {
+                omit_language_card: true,
+                posture: view_posture,
+                ..Default::default()
+            },
+        )?
+        .to_string();
+        Ok((
+            view,
+            encoded,
+            view_posture.as_str().to_string(),
+            active_posture.as_str().to_string(),
+        ))
+    }
+
     pub async fn get_context_projection(
         &self,
         context_id: &str,

@@ -1,5 +1,11 @@
 use super::*;
 
+pub(super) struct ModelAttemptRequestShape {
+    pub(super) composed_context_chars: usize,
+    pub(super) tool_count: usize,
+    pub(super) input_signal_count: usize,
+}
+
 impl Orchestrator {
     pub(in crate::orchestrator::orchestrator) async fn execution_result_is_interactive(
         &self,
@@ -500,6 +506,8 @@ impl Orchestrator {
             annotation_bundle,
             context_view_manifest,
             provider_continuation,
+            prompt_cache_transport_seed,
+            prompt_cache_lineage_step,
         } = evidence;
         let context_id = self.context_id_for_session(session_id)?;
         let tool_calls = response
@@ -539,6 +547,12 @@ impl Orchestrator {
             }
         }
         self.append_activation_route(attempt_id, &mut payload);
+        if let Some(seed) = prompt_cache_transport_seed {
+            payload.push(("prompt_cache_transport_seed".to_string(), json!(seed)));
+        }
+        if let Some(step) = prompt_cache_lineage_step {
+            payload.push(("prompt_cache_lineage_step".to_string(), json!(step)));
+        }
         if matches!(decision, TerminalDecision::UserInput(_)) {
             if annotation_bundle.is_none() {
                 payload.push(("context_view_manifest".into(), json!(context_view_manifest)));
@@ -2053,6 +2067,8 @@ impl Orchestrator {
             annotation_bundle,
             context_view_manifest,
             provider_continuation,
+            prompt_cache_transport_seed: _,
+            prompt_cache_lineage_step: _,
         } = evidence;
         let route = self
             .activation_route(attempt_id)
@@ -2811,24 +2827,26 @@ impl Orchestrator {
         session_id: &str,
         attempt_id: &str,
         phase: &str,
+        posture: SessionPosture,
         context: &ContextView,
-        tool_count: usize,
-        input_signal_count: usize,
+        shape: ModelAttemptRequestShape,
     ) -> Result<(), DynError> {
         let context_id = self.context_id_for_session(session_id)?;
         let mut route = Vec::new();
         self.append_activation_route(attempt_id, &mut route);
         let mut attributes = vec![
             ("phase".to_string(), json!(phase)),
-            ("tool_count".to_string(), json!(tool_count)),
+            ("posture".to_string(), json!(posture.as_str())),
+            ("tool_count".to_string(), json!(shape.tool_count)),
             ("pressure".to_string(), json!(context.pressure)),
             ("turn_budget".to_string(), json!(context.turn_budget)),
             (
                 "request_shape".to_string(),
                 json!({
-                    "context_encoding_chars": context.sexpr.chars().count(),
+                    "posture": posture.as_str(),
+                    "context_encoding_chars": shape.composed_context_chars,
                     "observation_count": context.observations.len(),
-                    "input_signal_count": input_signal_count,
+                    "input_signal_count": shape.input_signal_count,
                 }),
             ),
             (
@@ -2927,6 +2945,77 @@ impl Orchestrator {
                 %error,
                 event_code = "orchestrator.model_attempt.cancelled_persist_failed",
                 "Activation was cancelled but the Model Attempt cancelled terminal state could not be persisted"
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::orchestrator::orchestrator) async fn record_session_posture_changed(
+        &self,
+        session_id: &str,
+        attempt_id: Option<&str>,
+        from: SessionPosture,
+        to: SessionPosture,
+        trigger: &str,
+        reason: &str,
+        morph_count: u64,
+    ) {
+        let context_id = match self.context_id_for_session(session_id) {
+            Ok(id) => id,
+            Err(error) => {
+                tracing::warn!(
+                    session_id,
+                    %error,
+                    event_code = "orchestrator.session_posture.event_persist_failed",
+                    "Failed to resolve context_id while recording session posture change"
+                );
+                return;
+            }
+        };
+        let event_id = match new_random_prefixed_id("posture") {
+            Ok(id) => id,
+            Err(error) => {
+                tracing::warn!(
+                    session_id,
+                    %error,
+                    event_code = "orchestrator.session_posture.event_persist_failed",
+                    "Failed to allocate event_id while recording session posture change"
+                );
+                return;
+            }
+        };
+        let mut payload = vec![
+            ("context_id".to_string(), json!(context_id)),
+            ("session_id".to_string(), json!(session_id)),
+            ("from".to_string(), json!(from.as_str())),
+            ("to".to_string(), json!(to.as_str())),
+            ("trigger".to_string(), json!(trigger)),
+            ("reason".to_string(), json!(reason)),
+            ("morph_count".to_string(), json!(morph_count)),
+        ];
+        if let Some(aid) = attempt_id {
+            payload.push(("attempt_id".to_string(), json!(aid)));
+            self.append_activation_route(aid, &mut payload);
+        }
+        if let Err(error) = self
+            .bus
+            .publish(Event::new(
+                event_id,
+                "Runtime-Orchestrator".to_string(),
+                "runtime_control".to_string(),
+                "runtime/session_posture_changed".to_string(),
+                payload.into_iter().collect(),
+            ))
+            .await
+        {
+            tracing::warn!(
+                session_id,
+                from = from.as_str(),
+                to = to.as_str(),
+                trigger,
+                %error,
+                event_code = "orchestrator.session_posture.event_persist_failed",
+                "Failed to publish runtime/session_posture_changed event"
             );
         }
     }

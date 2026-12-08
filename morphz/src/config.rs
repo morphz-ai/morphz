@@ -310,6 +310,24 @@ pub(crate) fn host_state_path(filename: &str) -> Option<PathBuf> {
 // Centralized production configuration.
 // ==========================================
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SessionPostureConfig {
+    pub enabled: bool,
+    pub pure_chat_turns_to_settle: u32,
+    pub idle_ttl_secs: u64,
+}
+
+impl Default for SessionPostureConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            pure_chat_turns_to_settle: 2,
+            idle_ttl_secs: 300,
+        }
+    }
+}
+
 /// Orchestrator runtime configuration that centralizes operational constants.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -416,11 +434,13 @@ pub struct OrchestratorConfig {
     /// calls, leaving only structure and `infer` in `eval`. Tools outside this list remain available
     /// through ordinary Function Calling.
     pub eval_callable_tools: Vec<String>,
+    pub session_posture: SessionPostureConfig,
 }
 
 impl Default for OrchestratorConfig {
     fn default() -> Self {
         Self {
+            session_posture: SessionPostureConfig::default(),
             response_annotations: crate::response_annotations::Protocol::Off,
             model_provider_max_in_flight: 4,
             event_bus: EventBusConfig::default(),

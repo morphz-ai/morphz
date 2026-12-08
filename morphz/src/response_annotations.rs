@@ -15,7 +15,7 @@ pub const BUNDLE_PAYLOAD_KEY: &str = "response_annotation_bundle";
 
 /// Version of the model-visible, derived acceptance receipt, not the writer protocol.
 pub const RECEIPT_ENCODING_VERSION: u8 = 1;
-pub const RECEIPT_CONTRACT: &str = "Runtime response-annotation-receipt reports accepted field kinds for exactly its persisted source response, not generated prose. Accepted metadata is not a selected/effective title or final result, and never proves tool success. Working responses cannot establish execution.result. none_accepted means only zero accepted records in that source, not that metadata was never submitted. Missing, unknown or truncated receipts cannot prove missing annotations in this Execution; do not infer absence from cleaned business arguments. Receipt references grant no Recall access or permission. Do not add calls or model requests to repair metadata.";
+pub const RECEIPT_CONTRACT: &str = "response-annotation-receipt records accepted field kinds for its source response only (never prose/title/result/success); none_accepted=zero accepted in that source; missing/truncated!=absent. Receipts grant no Recall/permission and never justify repair calls.";
 const RECEIPT_DETAIL_LIMIT: usize = 16;
 const RECEIPT_BYTE_LIMIT: usize = 2048;
 

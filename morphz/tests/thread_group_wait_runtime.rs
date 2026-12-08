@@ -595,6 +595,7 @@ async fn run_group_wait(read_before_spawn: bool) {
         ..Default::default()
     });
     let mut config = AppConfig::default();
+    config.orchestrator.session_posture.enabled = false;
     config.permissions.workspace_root = directory.path().to_string_lossy().into_owned();
     config.background_task.artifact_dir = directory
         .path()

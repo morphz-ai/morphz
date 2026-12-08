@@ -1640,6 +1640,8 @@ async fn interactive_physical_tool_batch_delivers_its_execution_terminal_directl
     let mut config = AppConfig::default();
     config.permissions.mode = PermissionMode::Custom;
     config.permissions.reviewer = ReviewerKind::Deny;
+    // White-box fixture asserts list_files is offered on Turn 1.
+    config.orchestrator.session_posture.enabled = false;
     let observed_complete_batch = Arc::new(AtomicBool::new(false));
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let client = Arc::new(PhysicalBatchClient {
@@ -1767,6 +1769,8 @@ async fn eval_runs_through_durable_plan_and_physical_execution_job_before_replyi
     config.permissions.mode = PermissionMode::Custom;
     config.permissions.workspace_root = workspace.path().to_string_lossy().into_owned();
     config.permissions.reviewer = ReviewerKind::Deny;
+    // White-box fixture asserts eval is offered on Turn 1.
+    config.orchestrator.session_posture.enabled = false;
     let observed_plan_result = Arc::new(AtomicBool::new(false));
     let client = Arc::new(DurableEvalClient {
         calls: AtomicU64::new(0),
@@ -1850,6 +1854,8 @@ async fn eval_write_and_exec_use_durable_jobs_end_to_end() {
     let mut config = AppConfig::default();
     config.permissions.mode = PermissionMode::FullAccess;
     config.permissions.workspace_root = workspace.path().to_string_lossy().into_owned();
+    // White-box fixture asserts eval is offered on Turn 1.
+    config.orchestrator.session_posture.enabled = false;
     let observed_plan_result = Arc::new(AtomicBool::new(false));
     let client = Arc::new(DurableMutatingEvalClient {
         calls: AtomicU64::new(0),
@@ -1948,6 +1954,8 @@ async fn eval_write_outside_workspace_waits_for_the_normal_approval_boundary() {
     config.permissions.mode = PermissionMode::Custom;
     config.permissions.reviewer = ReviewerKind::AutoReview;
     config.permissions.workspace_root = workspace.path().to_string_lossy().into_owned();
+    // White-box fixture asserts eval is offered on Turn 1.
+    config.orchestrator.session_posture.enabled = false;
     let observed_plan_result = Arc::new(AtomicBool::new(false));
     let client = Arc::new(DurableApprovalEvalClient {
         calls: AtomicU64::new(0),
@@ -2521,7 +2529,10 @@ async fn model_can_discover_and_select_harness_for_ordinary_evaluation() {
         calls: AtomicU64::new(0),
         observed_mount: Arc::clone(&observed_mount),
     });
-    let runtime = MorphzRuntime::builder(AppConfig::default(), client.clone())
+    let mut config = AppConfig::default();
+    // White-box fixture asserts harness_list is offered on Turn 1.
+    config.orchestrator.session_posture.enabled = false;
+    let runtime = MorphzRuntime::builder(config, client.clone())
         .database_path(database.path().to_string_lossy())
         .harness_package(package)
         .build()
@@ -2597,6 +2608,8 @@ async fn detached_execution_delivery(progress_wait: bool) {
     config.permissions.mode = PermissionMode::FullAccess;
     config.permissions.reviewer = ReviewerKind::Deny;
     config.background_task.artifact_dir = artifacts.path().to_string_lossy().into_owned();
+    // White-box fixture asserts exec is offered on Turn 1.
+    config.orchestrator.session_posture.enabled = false;
     let client = Arc::new(DetachedExecClient {
         calls: AtomicU64::new(0),
         completion_gate: progress_wait.then(|| artifacts.path().join("complete-background")),
@@ -2947,4 +2960,561 @@ async fn a_declared_service_does_not_hold_its_turn_open() {
          as work the turn is waiting on"
     );
     kill_tasks_for_context("context-declared-service");
+}
+
+type ScriptedDeltaHandler = dyn Fn(u64, &[Message], &[ToolDefinition]) -> Response + Send + Sync;
+
+struct ScriptedDeltaCacheClient {
+    calls: AtomicU64,
+    requests: Arc<std::sync::Mutex<Vec<Vec<Message>>>>,
+    handler: Arc<ScriptedDeltaHandler>,
+}
+
+#[async_trait::async_trait]
+impl Client for ScriptedDeltaCacheClient {
+    fn prefers_structured_delta_cache_transport(&self, _requested_model: Option<&str>) -> bool {
+        cfg!(feature = "experimental-structured-context-delta-cache")
+    }
+
+    async fn count_prompt_tokens(
+        &self,
+        _scope: &str,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+    ) -> Result<Option<crate::llm::PromptTokenCount>, Box<dyn std::error::Error + Send + Sync>>
+    {
+        let chars: usize = messages
+            .iter()
+            .map(|message| crate::llm::model_visible_message_text(message).len())
+            .sum::<usize>()
+            + serde_json::to_string(tools).map(|s| s.len()).unwrap_or(0);
+        let tokens = (chars / 4).max(1);
+        Ok(Some(crate::llm::PromptTokenCount {
+            tokens,
+            source: "scripted-counter".into(),
+            model: "mock".into(),
+            accuracy: crate::llm::PromptTokenAccuracy::LocalTokenizerEstimate,
+            base_estimate_tokens: tokens,
+            calibration_key: None,
+            calibration_shape: None,
+        }))
+    }
+
+    async fn create_completion(
+        &self,
+        messages: Vec<Message>,
+        tools: Vec<ToolDefinition>,
+    ) -> Result<Response, RuntimeError> {
+        self.requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(messages.clone());
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok((self.handler)(call, &messages, &tools))
+    }
+}
+
+async fn build_delta_test_runtime(
+    database: &TempSqliteDb,
+    session_posture_enabled: bool,
+    handler: Arc<ScriptedDeltaHandler>,
+) -> (MorphzRuntime, Arc<std::sync::Mutex<Vec<Vec<Message>>>>) {
+    let mut config = AppConfig::default();
+    config.permissions.mode = PermissionMode::Custom;
+    config.permissions.reviewer = ReviewerKind::Deny;
+    config.orchestrator.session_posture.enabled = session_posture_enabled;
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let client = Arc::new(ScriptedDeltaCacheClient {
+        calls: AtomicU64::new(0),
+        requests: Arc::clone(&requests),
+        handler,
+    });
+    let runtime = MorphzRuntime::builder(config, client)
+        .database_path(database.path().to_string_lossy())
+        .tool_policy(RuntimeToolPolicy {
+            context_only: false,
+            coding_eval: true,
+        })
+        .build()
+        .await
+        .unwrap();
+    runtime.start().await.unwrap();
+    (runtime, requests)
+}
+
+#[tokio::test]
+async fn structured_context_delta_reuses_seed_across_multi_turn_chat_with_strict_wire_prefix() {
+    let database = TempSqliteDb::new().unwrap();
+    let (runtime, requests) = build_delta_test_runtime(
+        &database,
+        true,
+        Arc::new(|call, _messages, _tools| text_response(format!("turn-reply-{}", call + 1))),
+    )
+    .await;
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "session-multi-turn-chat-delta".to_string(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "Multi-turn delta".to_string(),
+            mount_kind: crate::memory::SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    runtime.bind_default_principal(session.id()).await.unwrap();
+    let mut replies = runtime.subscribe("chat/reply", 8);
+
+    for (index, prompt) in [
+        "Turn one greeting",
+        "Turn two follow-up",
+        "Turn three continuation",
+    ]
+    .iter()
+    .enumerate()
+    {
+        session
+            .send(
+                *prompt,
+                "User-Test",
+                Some(format!("client-multi-turn-{index}")),
+            )
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+            .await
+            .expect("multi-turn chat reply timed out")
+            .unwrap();
+        assert_eq!(reply.payload["text"], format!("turn-reply-{}", index + 1));
+    }
+
+    let captured = requests
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(captured.len(), 3);
+    if cfg!(feature = "experimental-structured-context-delta-cache") {
+        assert_eq!(captured[0][0], captured[1][0]);
+        assert_eq!(captured[1][0], captured[2][0]);
+        let t1 = crate::llm::segmented_model_text(&captured[0][1]).unwrap();
+        let t2 = crate::llm::segmented_model_text(&captured[1][1]).unwrap();
+        let t3 = crate::llm::segmented_model_text(&captured[2][1]).unwrap();
+        assert_eq!(t1.parts.len(), 1);
+        assert!(
+            t2.parts.len() >= 4,
+            "expected seed + reply + user + turn-entry: {:?}",
+            t2.parts.len()
+        );
+        assert_eq!(t2.parts[..t1.parts.len()], t1.parts[..]);
+        assert!(t3.parts.len() > t2.parts.len());
+        assert_eq!(t3.parts[..t2.parts.len()], t2.parts[..]);
+        assert!(t2
+            .parts
+            .last()
+            .unwrap()
+            .text
+            .contains("set-active-evaluation"));
+        assert!(t3
+            .parts
+            .last()
+            .unwrap()
+            .text
+            .contains("set-active-evaluation"));
+        for part in t3.parts.iter().skip(1) {
+            assert!(
+                !part.text.contains("application-format-definitions"),
+                "multi-turn chat delta must not repeat format definitions: {}",
+                part.text
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn structured_context_delta_morph_escalation_establishes_clean_work_seed_and_reuses_on_next_tool_step(
+) {
+    let database = TempSqliteDb::new().unwrap();
+    let (runtime, requests) = build_delta_test_runtime(
+        &database,
+        true,
+        Arc::new(|call, _messages, tools| match call {
+            0 => Response {
+                content: String::new(),
+                tool_calls: vec![ToolCallRepr {
+                    id: "morph-1".into(),
+                    r#type: "function".into(),
+                    func_name: "morph".into(),
+                    arguments: json!({"to": "work", "reason": "need file probe"}).to_string(),
+                }],
+            },
+            1 => {
+                assert!(tools.iter().any(|t| t.name == "list_files"));
+                Response {
+                    content: String::new(),
+                    tool_calls: vec![ToolCallRepr {
+                        id: "list-1".into(),
+                        r#type: "function".into(),
+                        func_name: "list_files".into(),
+                        arguments: json!({"path": ".", "glob": "Cargo.toml", "max_results": 5})
+                            .to_string(),
+                    }],
+                }
+            }
+            2 => text_response("morph-work-turn-1-done"),
+            _ => text_response("morph-work-turn-2-done"),
+        }),
+    )
+    .await;
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "session-morph-delta".to_string(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "Morph delta".to_string(),
+            mount_kind: crate::memory::SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    runtime.bind_default_principal(session.id()).await.unwrap();
+    let mut replies = runtime.subscribe("chat/reply", 8);
+
+    session
+        .send(
+            "inspect workspace files",
+            "User-Test",
+            Some("morph-t1".into()),
+        )
+        .await
+        .unwrap();
+    let r1 = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+        .await
+        .expect("morph turn 1 timed out")
+        .unwrap();
+    assert_eq!(r1.payload["text"], "morph-work-turn-1-done");
+
+    session
+        .send(
+            "follow up in work posture",
+            "User-Test",
+            Some("morph-t2".into()),
+        )
+        .await
+        .unwrap();
+    let r2 = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+        .await
+        .expect("morph turn 2 timed out")
+        .unwrap();
+    assert_eq!(r2.payload["text"], "morph-work-turn-2-done");
+
+    let chat_context_message = {
+        let captured = requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(captured.len(), 4);
+        cfg!(feature = "experimental-structured-context-delta-cache").then(|| {
+            // Call 0 is Chat posture; Call 1 is Work posture right after morph;
+            // Call 2 is Attempt 2 after list_files; Call 3 is Turn 2 follow-up in Work posture.
+            assert_ne!(captured[0][0], captured[1][0]);
+            assert_eq!(captured[1][0], captured[2][0]);
+            assert_eq!(captured[2][0], captured[3][0]);
+            let post_morph = crate::llm::segmented_model_text(&captured[1][1]).unwrap();
+            let attempt_2 = crate::llm::segmented_model_text(&captured[2][1]).unwrap();
+            let turn_2 = crate::llm::segmented_model_text(&captured[3][1]).unwrap();
+            assert_eq!(post_morph.parts.len(), 1);
+            assert_eq!(
+                attempt_2.parts[0], post_morph.parts[0],
+                "Attempt 2 must reuse the clean Work seed established on morph escalation"
+            );
+            assert_eq!(attempt_2.parts.len(), 2);
+            assert_eq!(turn_2.parts[..attempt_2.parts.len()], attempt_2.parts[..]);
+            for part in turn_2.parts.iter().skip(1) {
+                assert!(
+                    !part.text.contains("application-format-definitions"),
+                    "morph escalation work delta must not repeat morphz.chat definitions: {}",
+                    part.text
+                );
+            }
+            captured[0][1].content.clone()
+        })
+    };
+
+    if let Some(chat_context_message) = chat_context_message {
+        // Verify persisted assistant_call event for list-1 carries a Work seed, never Chat.
+        let calls = runtime
+            .query_events(QueryFilter {
+                session_id: Some(session.id().to_string()),
+                topic: Some("chat/assistant_call".to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let work_seed_event = calls
+            .iter()
+            .find(|ev| ev.payload.get("prompt_cache_transport_seed").is_some())
+            .expect("expected persisted prompt_cache_transport_seed on post-morph Work call");
+        let seed_json = &work_seed_event.payload["prompt_cache_transport_seed"];
+        assert_ne!(seed_json["context_message"], chat_context_message);
+    }
+}
+
+#[tokio::test]
+async fn structured_context_delta_isolates_principals_in_shared_context() {
+    let database = TempSqliteDb::new().unwrap();
+    let (runtime, requests) = build_delta_test_runtime(
+        &database,
+        true,
+        Arc::new(|call, _messages, _tools| text_response(format!("principal-reply-{}", call + 1))),
+    )
+    .await;
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "session-principal-isolation".to_string(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "Principal isolation".to_string(),
+            mount_kind: crate::memory::SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    let mut replies = runtime.subscribe("chat/reply", 8);
+    for principal in ["principal-alice", "principal-bob"] {
+        runtime
+            .bind_session_principal(
+                session.id(),
+                crate::runtime::PrincipalAssertion {
+                    principal_id: principal.into(),
+                    provider_id: "test".into(),
+                    assurance: "test".into(),
+                    display_name: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    session
+        .send_as_principal(
+            "Alice private turn",
+            "Alice",
+            "principal-alice",
+            Some("alice-1".into()),
+        )
+        .await
+        .unwrap();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    session
+        .send_as_principal(
+            "Bob next turn",
+            "Bob",
+            "principal-bob",
+            Some("bob-1".into()),
+        )
+        .await
+        .unwrap();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let captured = requests
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(captured.len(), 2);
+    if cfg!(feature = "experimental-structured-context-delta-cache") {
+        let alice_ctx = crate::llm::segmented_model_text(&captured[0][1]).unwrap();
+        let bob_ctx = crate::llm::segmented_model_text(&captured[1][1]).unwrap();
+        assert_eq!(alice_ctx.parts.len(), 1);
+        assert_eq!(
+            bob_ctx.parts.len(),
+            1,
+            "Different principal must rebase to a fresh seed and never reuse Alice's Block 0"
+        );
+    }
+}
+
+#[tokio::test]
+async fn structured_context_delta_preserves_block_zero_with_response_annotations_enabled() {
+    let database = TempSqliteDb::new().unwrap();
+    let (runtime, requests) = build_delta_test_runtime(
+        &database,
+        false,
+        Arc::new(|call, _messages, _tools| match call {
+            0 => Response {
+                content: String::new(),
+                tool_calls: vec![ToolCallRepr {
+                    id: "ann-list-1".into(),
+                    r#type: "function".into(),
+                    func_name: "list_files".into(),
+                    arguments: json!({
+                        "path": ".",
+                        "glob": "Cargo.toml",
+                        "max_results": 5,
+                        "_morphz": {"intent": "first probe"}
+                    })
+                    .to_string(),
+                }],
+            },
+            1 => Response {
+                content: String::new(),
+                tool_calls: vec![ToolCallRepr {
+                    id: "ann-list-2".into(),
+                    r#type: "function".into(),
+                    func_name: "list_files".into(),
+                    arguments: json!({
+                        "path": ".",
+                        "glob": "morphz/Cargo.toml",
+                        "max_results": 5,
+                        "_morphz": {"intent": "second probe"}
+                    })
+                    .to_string(),
+                }],
+            },
+            2 => text_response("annotated-turn-1-done"),
+            _ => text_response("annotated-turn-2-done"),
+        }),
+    )
+    .await;
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "session-annotations-delta".to_string(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "Annotations delta".to_string(),
+            mount_kind: crate::memory::SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    runtime.bind_default_principal(session.id()).await.unwrap();
+    let mut replies = runtime.subscribe("chat/reply", 8);
+
+    session
+        .send_as_principal_with_options(
+            "run two annotated probes",
+            "User-Test",
+            runtime.identity().principal_id.clone(),
+            Some("ann-t1".into()),
+            SessionMessageOptions {
+                response_annotations: Some(crate::response_annotations::Protocol::On),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let r1 = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+        .await
+        .expect("annotated turn 1 timed out")
+        .unwrap();
+    assert_eq!(r1.payload["text"], "annotated-turn-1-done");
+
+    session
+        .send_as_principal_with_options(
+            "annotated follow up",
+            "User-Test",
+            runtime.identity().principal_id.clone(),
+            Some("ann-t2".into()),
+            SessionMessageOptions {
+                response_annotations: Some(crate::response_annotations::Protocol::On),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let r2 = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+        .await
+        .expect("annotated turn 2 timed out")
+        .unwrap();
+    assert_eq!(r2.payload["text"], "annotated-turn-2-done");
+
+    let captured = requests
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(captured.len(), 4);
+    if cfg!(feature = "experimental-structured-context-delta-cache") {
+        let a1 = crate::llm::segmented_model_text(&captured[0][1]).unwrap();
+        let a2 = crate::llm::segmented_model_text(&captured[1][1]).unwrap();
+        let a3 = crate::llm::segmented_model_text(&captured[2][1]).unwrap();
+        let t2 = crate::llm::segmented_model_text(&captured[3][1]).unwrap();
+        assert_eq!(a1.parts[0], a2.parts[0], "Block 0 mutated on Attempt 2!");
+        assert_eq!(a2.parts[0], a3.parts[0], "Block 0 mutated on Attempt 3!");
+        assert_eq!(a3.parts[0], t2.parts[0], "Block 0 mutated on Turn 2!");
+        assert_eq!(a3.parts[..a2.parts.len()], a2.parts[..]);
+        assert_eq!(t2.parts[..a3.parts.len()], a3.parts[..]);
+    }
+}
+
+#[tokio::test]
+async fn structured_context_delta_rebases_on_context_tx_commit() {
+    let database = TempSqliteDb::new().unwrap();
+    let (runtime, requests) = build_delta_test_runtime(
+        &database,
+        false,
+        Arc::new(|call, _messages, _tools| match call {
+            0 => text_response("before-context-tx"),
+            1 => Response {
+                content: String::new(),
+                tool_calls: vec![ToolCallRepr {
+                    id: "tx-1".into(),
+                    r#type: "function".into(),
+                    func_name: "context_tx".into(),
+                    arguments: json!({
+                        "transaction": "(context-tx (base-version 0) (reason checkpoint) (create note (summary committed-fact)))"
+                    })
+                    .to_string(),
+                }],
+            },
+            2 => text_response("after-context-tx-turn-2"),
+            _ => text_response("turn-3-post-rebase"),
+        }),
+    )
+    .await;
+    let session = runtime
+        .ensure_session(NewSession {
+            id: "session-context-tx-rebase".to_string(),
+            agent_id: runtime.identity().agent_id.clone(),
+            context_id: runtime.identity().context_id.clone(),
+            parent_session_id: None,
+            title: "ContextTx rebase".to_string(),
+            mount_kind: crate::memory::SessionMountKind::ExistingContext,
+        })
+        .await
+        .unwrap();
+    runtime.bind_default_principal(session.id()).await.unwrap();
+    let mut replies = runtime.subscribe("chat/reply", 8);
+
+    for (index, prompt) in ["turn 1", "commit frame now", "turn 3 after commit"]
+        .iter()
+        .enumerate()
+    {
+        session
+            .send(*prompt, "User-Test", Some(format!("tx-rebase-{index}")))
+            .await
+            .unwrap();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), replies.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    let captured = requests
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(captured.len(), 4);
+    if cfg!(feature = "experimental-structured-context-delta-cache") {
+        let t1 = crate::llm::segmented_model_text(&captured[0][1]).unwrap();
+        let t2_pre_tx = crate::llm::segmented_model_text(&captured[1][1]).unwrap();
+        let t2_post_tx = crate::llm::segmented_model_text(&captured[2][1]).unwrap();
+        let t3 = crate::llm::segmented_model_text(&captured[3][1]).unwrap();
+        assert_eq!(t2_pre_tx.parts[..1], t1.parts[..]);
+        // After context_tx commits, Activation rebases to a clean 1-part Block 0
+        // carrying the newly committed Mind frame, and Turn 3 extends THAT new seed.
+        assert_eq!(t2_post_tx.parts.len(), 1);
+        assert!(t2_post_tx.parts[0].text.contains("committed-fact"));
+        assert_eq!(t3.parts[..1], t2_post_tx.parts[..]);
+    }
 }

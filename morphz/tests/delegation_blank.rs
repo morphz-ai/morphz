@@ -130,6 +130,7 @@ async fn assert_blind_review(scope: &'static str) {
         unrelated_release: tokio::sync::Notify::new(),
     });
     let mut config = AppConfig::default();
+    config.orchestrator.session_posture.enabled = false;
     config.orchestrator.model_provider_max_in_flight = 4;
     config.permissions.workspace_root = directory.path().to_string_lossy().into_owned();
     config.background_task.artifact_dir = directory.path().join("artifacts").display().to_string();

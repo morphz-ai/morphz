@@ -336,6 +336,7 @@ impl Fixture {
         let release = Arc::new(Notify::new());
         let invocations = Arc::new(Mutex::new(vec![]));
         let mut config = AppConfig::default();
+        config.orchestrator.session_posture.enabled = false;
         config.llm.model = "steer-annotations-fixture".into();
         config.permissions.workspace_root = temp.path().to_string_lossy().into_owned();
         config.background_task.artifact_dir =

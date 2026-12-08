@@ -31,9 +31,10 @@ pub(in crate::orchestrator::context) use crate::memory::{
     WorkerCoordinationMode,
 };
 pub(in crate::orchestrator::context) use crate::objective::OBJECTIVE_CONTINUATION_INSTRUCTION;
+#[allow(unused_imports)]
 pub(in crate::orchestrator::context) use crate::orchestrator::context_contract::{
-    render_context_tx_epistemic_guidance, ContractClause, EPISTEMIC_CONTRACT,
-    EPISTEMIC_CONTRACT_NAME, REALITY_CONTRACT, REALITY_CONTRACT_NAME,
+    ContractClause, EPISTEMIC_CONTRACT, EPISTEMIC_CONTRACT_NAME, REALITY_CONTRACT,
+    REALITY_CONTRACT_NAME,
 };
 pub(in crate::orchestrator::context) use crate::sexpr::{parse, SExpr};
 pub(in crate::orchestrator::context) use crate::tool::{
@@ -72,7 +73,10 @@ pub(crate) use self::hash_and_recall::{
     all_frame_recall_documents, append_frame_recall_relation, finish_frame_recall_document,
     frame_recall_text, mind_state_hash, mind_state_hash_matches,
 };
-pub(crate) use self::render::{render_context_delta_observation, render_session_io_definitions};
+pub(crate) use self::render::{
+    render_chat_protocol, render_context_delta_observation, render_session_io_definitions,
+    render_session_io_definitions_excluding,
+};
 pub use self::types::{
     context_tx_parameter_description, context_tx_tool_description, ActivationFocus,
     ActivationSignalFocus, BackgroundTaskView, ConcurrentActivationView, ContextAttribution,

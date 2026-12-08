@@ -804,6 +804,7 @@ impl Orchestrator {
             active_model_attempts: DashMap::new(),
             cancelled_at: DashMap::new(),
             session_contexts: DashMap::new(),
+            session_postures: DashMap::new(),
             supervision_audit_dirty_contexts: Arc::new(DashMap::new()),
             plan_reconcile_wakeup: Arc::new(Notify::new()),
             plan_child_runners: PlanChildRunners::default(),

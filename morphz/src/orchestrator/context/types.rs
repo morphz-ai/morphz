@@ -99,94 +99,86 @@ pub(in crate::orchestrator::context) const CONTEXT_OPERATIONS: &[ContextOperatio
     ContextOperationSpec {
         name: "create",
         syntax: "(create ID BODY...)",
-        meaning: "create a free-form frame with a stable ID; one or more BODY values are allowed and the Runtime normalizes multiple values into context-body; from is not accepted",
+        meaning: "create free-form frame (no from)",
     },
     ContextOperationSpec {
         name: "derive",
         syntax: "(derive ID (from SOURCE_ID...) BODY...)",
-        meaning: "create a lineage-aware frame from observations or frames; from immediately follows ID and one or more BODY values follow it",
+        meaning: "create frame linked to @eN/frame sources",
     },
     ContextOperationSpec {
         name: "revise",
         syntax: "(revise ID BODY...) | (revise ID (from SOURCE_ID...) BODY...)",
-        meaning: "replace the complete existing frame body with new BODY values and increment revision; this is not a partial merge, so restate old fields that must remain; optional from immediately follows ID",
+        meaning: "replace full frame body cleanly (+optional from)",
     },
     ContextOperationSpec {
         name: "retire",
         syntax: "(retire ID...)",
-        meaning: "remove an Observation from Context immediately; under capacity pressure, first clean up consumed Observations no longer needed. An ordinary Frame enters a cognitive-clock organizing window and releases zero tokens now. Judge Frames by semantic value, validity, and successor relations rather than size alone. A Frame with a safe successor may close immediately in the same transaction. Put rationale only in transaction-level reason",
+        meaning: "retire observation now (frees tokens) or queue frame for organizing window",
     },
     ContextOperationSpec {
         name: "restore",
         syntax: "(restore ID...)",
-        meaning: "restore a retired frame or observation",
+        meaning: "restore retired frame or observation",
     },
     ContextOperationSpec {
         name: "retire-session",
         syntax: "(retire-session SESSION-ID...)",
-        meaning: "remove a Session mount from the automatic cognitive working set without archiving it or deleting persisted Events or Shared Mind; transaction-level reason is required, and a current or actively working Session is rejected",
+        meaning: "unmount inactive Session from working set (keeps Events/Mind; reason required)",
     },
     ContextOperationSpec {
         name: "restore-session",
         syntax: "(restore-session SESSION-ID...)",
-        meaning: "restore a Session mount as an automatic cognitive candidate; a new directed event also restores it deterministically",
+        meaning: "restore Session mount as cognitive candidate",
     },
     ContextOperationSpec {
         name: "protect",
         syntax: "(protect ID...)",
-        meaning: "protect important content from direct retirement",
+        meaning: "protect from retirement",
     },
     ContextOperationSpec {
         name: "unprotect",
         syntax: "(unprotect ID...)",
-        meaning: "remove protection; rationale belongs only in transaction-level reason",
+        meaning: "remove protection (reason required)",
     },
     ContextOperationSpec {
         name: "place",
         syntax: "(place FRAME first|last|(before FRAME)|(after FRAME))",
-        meaning: "change a frame's attention order",
+        meaning: "reorder frame attention",
     },
     ContextOperationSpec {
         name: "relate",
         syntax: "(relate SUBJECT RELATION OBJECT)",
-        meaning: "declare an Agent-defined semantic relation between two stable Context IDs; supersedes means newer information replaces older information",
+        meaning: "add semantic edge between Context IDs (e.g. supersedes)",
     },
     ContextOperationSpec {
         name: "unrelate",
         syntax: "(unrelate SUBJECT RELATION OBJECT)",
-        meaning: "remove an incorrect relation; transaction-level reason is required",
+        meaning: "remove semantic edge (reason required)",
     },
     ContextOperationSpec {
         name: "checkpoint",
         syntax: "(checkpoint ID)",
-        meaning: "save a complete rollback snapshot of the current Mind; the Runtime displays only snapshot metadata and does not duplicate snapshot content into Context",
+        meaning: "save rollback snapshot of Mind state",
     },
     ContextOperationSpec {
         name: "rollback",
         syntax: "(rollback CHECKPOINT_ID)",
-        meaning: "explicitly restore frames, relations, retired, and protected from a checkpoint; transaction-level reason is required",
+        meaning: "restore Mind from checkpoint (reason required)",
     },
     ContextOperationSpec {
         name: "drop-checkpoint",
         syntax: "(drop-checkpoint ID...)",
-        meaning: "delete recovery points no longer needed; transaction-level reason is required",
+        meaning: "delete snapshot (reason required)",
     },
 ];
 
 pub fn context_tx_tool_description() -> String {
-    let operations = CONTEXT_OPERATIONS
-        .iter()
-        .map(|operation| operation.syntax)
-        .collect::<Vec<_>>()
-        .join("; ");
-    format!(
-        "Atomically modify your Mind Context and Session attention. transaction is a versioned S-expression: (context-tx (base-version N) (reason \"...\") OP...). Mind version is the global physical commit sequence. The Runtime tracks semantic conflict boundaries per Frame content, lifecycle target, exact relation edge, Frame order, and checkpoint identity, and automatically rebases a stale transaction when every boundary it reads or writes is unchanged. If an exact touched boundary changed, reread the latest Context and perform a semantic merge. rollback and Session-attention operations remain exact-version operations and are never rebased. Supported operations: {operations}. Context observations use deterministic short refs such as @eN. Pass refs unchanged in from/retire/restore/protect/unprotect/relate/unrelate and the Runtime resolves full Event IDs before commit. A Session ID is not an observation ref; use the original ID from session-directory. create/derive/revise accept one or more BODY values; multiple values normalize to (context-body BODY...). revise completely replaces the frame body and never partially merges it, so restate every field that must remain. create does not accept from; evidence-backed creation uses (derive ID (from SOURCE...) BODY...). Before high-risk restructuring use (checkpoint ID), restore with reason-bearing (rollback ID), and remove obsolete snapshots with (drop-checkpoint ID...). One transaction may sequence different operations and atomically includes Mind changes with retire-session/restore-session. Do not issue parallel context_tx calls to express multiple changes. reason is transaction-level and is required for retire/retire-session/unprotect/unrelate/rollback/drop-checkpoint; never place it inside operation arguments. Retiring an Observation releases its active encoding immediately; under pressure clean up consumed Observations no longer needed first. An undelivered root request of the current Activation is causally protected and cannot be retired; an independent trigger already consumed by the current Attempt may be summarized and retired in the same transaction. Retiring an ordinary Frame only enters the organizing window and releases zero tokens now. Judge by semantic value, validity, use, and relations rather than size. Prefer revise, derive, or a sources + supersedes successor; a safe successor may retire its source Frame immediately in the same transaction. Frame count alone is not a retirement reason. Retired content is not deleted and remains recallable by keyword, ID, and relation chain. Context changes are not user replies. BODY values must also follow the canonical epistemic contract: {}",
-        render_context_tx_epistemic_guidance()
-    )
+    "Atomically commit Mind Context and Session-attention ops via (context-tx (base-version N) (reason \"...\") OP...). Non-rollback/non-session-attention ops auto-rebase when touched conflict boundaries are unchanged; otherwise reread Context and merge. Pass @eN observation refs unchanged; Runtime resolves full Event IDs before commit. Session ops use original Session IDs. create forbids from; derive/revise put (from ...) right after ID; revise replaces the whole body. Transaction-level reason is required for retire/retire-session/unprotect/unrelate/rollback/drop-checkpoint. Never issue parallel context_tx calls. See protocol.context-tx-contract and system-prompt.runtime-contracts.".to_string()
 }
 
 pub fn context_tx_parameter_description() -> &'static str {
-    "One complete S-expression Mind transaction. Sequence multiple operations in one transaction for atomic commit. create/derive/revise accept one or more BODY values; revise completely replaces the old BODY and from immediately follows ID. Follow this tool description and Context protocol for exact syntax, source discipline, and the full epistemic contract."
+    "(context-tx (base-version N) ...) S-expr"
 }
 
 #[derive(Debug, Clone)]

@@ -1369,7 +1369,7 @@ async fn context_observability_endpoints_expose_working_set_and_activations() {
         State(Arc::clone(&state)),
         Path("api-observability-session".to_string()),
         HeaderMap::new(),
-        Query(AuthQuery::default()),
+        Query(ContextEncodingQuery::default()),
     )
     .await
     .into_response();

@@ -275,12 +275,21 @@ impl crate::tool::Tool for SteerTool {
     fn definition(&self) -> crate::llm::ToolDefinition {
         crate::llm::ToolDefinition {
             name: "steer".into(),
-            description: "Forward the current user's original message to existing work when it clearly supplements/corrects that Thread or answers an Objective question. Do not execute the same work here. Use exact IDs and generations from current state; for a question copy its request_id into reply_to_request_id. When ambiguous, ask the user. This queues input without changing goal criteria, permissions, or cancelling physical jobs; objective_amend changes goal criteria. After success acknowledge delivery briefly or no_reply; the destination owns the substantive response.".into(),
+            description: "Forward the user's supplemental/corrective input or Objective-question answer to its exact active Thread/Objective (copy request_id to reply_to_request_id for questions; ask if ambiguous; use objective_amend to change criteria). Acknowledge briefly or call no_reply.".into(),
             parameters: json!({"type":"object", "properties": {
-                "input_destination": {"oneOf": [
-                    {"type":"object","properties":{"kind":{"const":"thread"},"thread_id":{"type":"string"},"generation":{"type":"integer","minimum":1}},"required":["kind","thread_id","generation"],"additionalProperties":false},
-                    {"type":"object","properties":{"kind":{"const":"objective"},"objective_id":{"type":"string"},"generation":{"type":"integer","minimum":1},"reply_to_request_id":{"type":"string"}},"required":["kind","objective_id","generation"],"additionalProperties":false}
-                ]}
+                "input_destination": {
+                    "type": "object",
+                    "description": "thread(thread_id,generation) | objective(objective_id,generation,reply_to_request_id?)",
+                    "properties": {
+                        "kind": {"type": "string", "enum": ["thread", "objective"]},
+                        "thread_id": {"type": "string"},
+                        "objective_id": {"type": "string"},
+                        "generation": {"type": "integer", "minimum": 1},
+                        "reply_to_request_id": {"type": "string"}
+                    },
+                    "required": ["kind", "generation"],
+                    "additionalProperties": false
+                }
             },"required":["input_destination"],"additionalProperties":false}),
         }
     }

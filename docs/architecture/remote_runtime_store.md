@@ -212,6 +212,13 @@ There is no shared receipt, read-result cache, TTL authorization or omitted RPC.
 A read's authority decision is still its linearization point; two readers may
 receive independent decisions for the same committed snapshot.
 
+An explicit read scope may coalesce several speculative reads into one authority
+decision. It pins the exact replica generation, schema, revision and sequence;
+an independent writer cannot make old data valid merely by advancing the same
+replica. A write inside the scope can validate its preceding reads only when
+the committed CAS starts at that exact snapshot. Such a receipt remains valid
+even if a later read in the scope has to retry against a newer snapshot.
+
 A bounded read barrier admits at most 32 in-flight validations. A writer can
 compute speculatively while older reads wait for the network, but retains the
 FIFO replica mutex and drains every older read before its final CAS. This keeps

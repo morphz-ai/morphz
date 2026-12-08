@@ -235,14 +235,14 @@ pub(super) fn prepare_incremental_request(
     let mut segmented = segmented_model_text(&messages[1]).unwrap();
     segmented.prompt_cache_key = Some(cohort_key.clone());
     if wire_mode.plans_cache_boundaries() {
-        let current = plan_incremental_cache_boundaries(
+        for current in plan_incremental_cache_boundaries(
             &mut segmented,
             history,
             OPENAI_MAX_EXPLICIT_CACHE_BOUNDARIES,
-        )
-        .unwrap();
-        history.retain(|prior| prior != &current);
-        history.push_front(current);
+        ) {
+            history.retain(|prior| prior != &current);
+            history.push_front(current);
+        }
         history.truncate(OPENAI_TRACKED_CACHE_BOUNDARIES);
     }
     messages[1].content = serde_json::to_string(&segmented).unwrap();

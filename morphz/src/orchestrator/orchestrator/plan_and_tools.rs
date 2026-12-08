@@ -883,6 +883,7 @@ impl Orchestrator {
                 model_attempt_id: None,
                 provider_continuation: None,
                 prompt_cache_transport_seed: None,
+                prompt_cache_lineage_step: None,
                 context_view_manifest: None,
                 harness_functions: None,
                 harness_types: None,
@@ -2234,6 +2235,9 @@ impl Orchestrator {
         if let Some(seed) = options.prompt_cache_transport_seed.as_ref() {
             assistant_call_payload.push(("prompt_cache_transport_seed".to_string(), json!(seed)));
         }
+        if let Some(step) = options.prompt_cache_lineage_step.as_ref() {
+            assistant_call_payload.push(("prompt_cache_lineage_step".to_string(), json!(step)));
+        }
         if let Some(manifest) = options.context_view_manifest.as_ref() {
             assistant_call_payload.push(("context_view_manifest".to_string(), json!(manifest)));
         }
@@ -2326,6 +2330,17 @@ impl Orchestrator {
             let (mut output, already_persisted) = self
                 .execute_objective_create_prelude(&context_id, session_id, attempt_id, call)
                 .await?;
+            if !already_persisted {
+                output.payload.insert(
+                    "assistant_call_event_id".to_string(),
+                    json!(&assistant_call_event_id),
+                );
+                if let Some(model_attempt_id) = options.model_attempt_id.as_deref() {
+                    output
+                        .payload
+                        .insert("model_attempt_id".to_string(), json!(model_attempt_id));
+                }
+            }
             if !options.wake_on_output {
                 output
                     .payload
@@ -2519,7 +2534,14 @@ impl Orchestrator {
                 ),
                 ("phase".to_string(), json!(phase)),
                 ("text".to_string(), json!(output)),
+                (
+                    "assistant_call_event_id".to_string(),
+                    json!(&assistant_call_event_id),
+                ),
             ];
+            if let Some(model_attempt_id) = options.model_attempt_id.as_deref() {
+                payload.push(("model_attempt_id".to_string(), json!(model_attempt_id)));
+            }
             self.append_activation_route(attempt_id, &mut payload);
             if let Some(group_id) = &action_group_id {
                 payload.push(("action_group_id".to_string(), json!(group_id)));
@@ -2575,7 +2597,14 @@ impl Orchestrator {
                          Other calls have their own receipts; do not repeat successful work."
                         )),
                     ),
+                    (
+                        "assistant_call_event_id".to_string(),
+                        json!(&assistant_call_event_id),
+                    ),
                 ];
+                if let Some(model_attempt_id) = options.model_attempt_id.as_deref() {
+                    payload.push(("model_attempt_id".to_string(), json!(model_attempt_id)));
+                }
                 self.append_activation_route(attempt_id, &mut payload);
                 let mut payload = payload.into_iter().collect();
                 self.stamp_objective_activation_route(attempt_id, &mut payload);
@@ -2649,7 +2678,16 @@ impl Orchestrator {
                         outputs.push((event, true));
                         continue;
                     }
-                    PreparedPhysicalExecution::Rejected(event) => {
+                    PreparedPhysicalExecution::Rejected(mut event) => {
+                        event.payload.insert(
+                            "assistant_call_event_id".to_string(),
+                            json!(&assistant_call_event_id),
+                        );
+                        if let Some(model_attempt_id) = options.model_attempt_id.as_deref() {
+                            event
+                                .payload
+                                .insert("model_attempt_id".to_string(), json!(model_attempt_id));
+                        }
                         outputs.push((event, false));
                         continue;
                     }
@@ -2663,6 +2701,8 @@ impl Orchestrator {
             let context_id = context_id.clone();
             let attempt_id = attempt_id.to_string();
             let task_action_group_id = action_group_id.clone();
+            let task_assistant_call_event_id = assistant_call_event_id.clone();
+            let task_model_attempt_id = options.model_attempt_id.clone();
             let task_principal_id = active_principal_id.clone();
             let output_principal_id = task_principal_id.clone();
             let activation_route = activation_route.clone();
@@ -3085,6 +3125,18 @@ impl Orchestrator {
                                                             payload.insert(
                                                                 "action_group_id".to_string(),
                                                                 json!(group_id),
+                                                            );
+                                                        }
+                                                        payload.insert(
+                                                            "assistant_call_event_id".to_string(),
+                                                            json!(task_assistant_call_event_id),
+                                                        );
+                                                        if let Some(model_attempt_id) =
+                                                            &task_model_attempt_id
+                                                        {
+                                                            payload.insert(
+                                                                "model_attempt_id".to_string(),
+                                                                json!(model_attempt_id),
                                                             );
                                                         }
                                                         if call.func_name == "exec" {

@@ -145,6 +145,7 @@ async fn cancelling_live_infer_refills_parent_and_releases_child() {
         AtomicBool::new(false),
     ));
     let mut config = AppConfig::default();
+    config.orchestrator.session_posture.enabled = false;
     config.orchestrator.event_bus.max_in_flight = 1;
     config.orchestrator.activation_admission.max_in_flight = 1;
     let runtime = MorphzRuntime::builder(config, client.clone())
@@ -405,6 +406,7 @@ async fn durable_plan_infer_dispatches_its_committed_signal_without_restart() {
     );
     let client = Arc::new(PlanInferClient::new());
     let mut config = AppConfig::default();
+    config.orchestrator.session_posture.enabled = false;
     config.orchestrator.event_bus.max_in_flight = 1;
     config.orchestrator.activation_admission.max_in_flight = 1;
     let runtime = MorphzRuntime::builder(config, client.clone())
@@ -524,6 +526,7 @@ async fn plan_infer_tool_continuation_bypasses_its_waiting_parent_event_bus_slot
     );
     let client = Arc::new(PlanInferClient::infer_with_child_tool());
     let mut config = AppConfig::default();
+    config.orchestrator.session_posture.enabled = false;
     config.orchestrator.event_bus.max_in_flight = 1;
     config.orchestrator.activation_admission.max_in_flight = 1;
     config.permissions.workspace_root = workspace.path().to_string_lossy().into_owned();
@@ -639,6 +642,7 @@ async fn concurrent_plan_infers_share_one_suspended_parent_admission_slot() {
     );
     let client = Arc::new(PlanInferClient::two_concurrent_infers());
     let mut config = AppConfig::default();
+    config.orchestrator.session_posture.enabled = false;
     config.orchestrator.event_bus.max_in_flight = 1;
     config.orchestrator.activation_admission.max_in_flight = 1;
     let runtime = MorphzRuntime::builder(config, client.clone())

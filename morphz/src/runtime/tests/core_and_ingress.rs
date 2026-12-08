@@ -2677,6 +2677,8 @@ async fn cloud_physical_preflight_terminalizes_without_binding_the_missing_local
     let mut config = AppConfig::default();
     config.execution_targets.local_enabled = false;
     config.permissions.mode = PermissionMode::FullAccess;
+    // White-box fixture asserts exec is offered on Turn 1 before returning its mock call.
+    config.orchestrator.session_posture.enabled = false;
     let runtime = MorphzRuntime::builder(config, Arc::new(MissingTargetExecClient))
         .database_path(database.path().to_string_lossy())
         .tool_policy(RuntimeToolPolicy {

@@ -46,14 +46,14 @@ pub struct TokenPrices {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum LayoutArm {
-    Current,
+    Legacy,
     InboxFirst,
 }
 
 impl LayoutArm {
     fn as_str(self) -> &'static str {
         match self {
-            Self::Current => "current",
+            Self::Legacy => "legacy",
             Self::InboxFirst => "inbox-first",
         }
     }
@@ -149,6 +149,7 @@ pub struct PrefixCacheArmSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrefixCacheEvalReport {
     pub model: String,
+    pub run_id: String,
     pub generated_at: String,
     pub history_chars: usize,
     pub observations: usize,
@@ -174,9 +175,10 @@ pub async fn run_context_prefix_cache_eval(
             "cache eval: provider does not support reasoning=off ({error}); using configured value"
         );
     }
-    let stable_system = format!(
-        "{}\n\nPrefix-cache evaluation. Return only OK and do not call tools.",
-        production_system_prompt()?
+    let base_system = production_system_prompt()?;
+    let run_id = format!(
+        "run-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     );
     let history = synthetic_observations(config.observations, config.history_chars);
     let scenarios = [
@@ -191,7 +193,8 @@ pub async fn run_context_prefix_cache_eval(
     ];
     let mut steps = Vec::new();
 
-    for arm in [LayoutArm::Current, LayoutArm::InboxFirst] {
+    for arm in [LayoutArm::Legacy, LayoutArm::InboxFirst] {
+        let stable_system = arm_system_prompt(base_system, &run_id, arm);
         let mut previous_serialized = None::<String>;
         for scenario in scenarios {
             let context = render_synthetic_context(arm, scenario, &history);
@@ -309,12 +312,13 @@ pub async fn run_context_prefix_cache_eval(
         }
     }
 
-    let summaries = [LayoutArm::Current, LayoutArm::InboxFirst]
+    let summaries = [LayoutArm::Legacy, LayoutArm::InboxFirst]
         .into_iter()
         .map(|arm| summarize_arm(arm, &steps))
         .collect();
     let report = PrefixCacheEvalReport {
         model,
+        run_id,
         generated_at: chrono::Utc::now().to_rfc3339(),
         history_chars: config.history_chars,
         observations: config.observations,
@@ -444,13 +448,20 @@ fn render_synthetic_context(arm: LayoutArm, scenario: Scenario, history: &[Strin
         "(evaluate (root-input \"只返回 OK\") (runtime-nonce {turn}) (terminal \"return ordinary text\"))"
     );
     match arm {
-        LayoutArm::Current => format!(
+        LayoutArm::Legacy => format!(
             "(context (protocol (version cache-eval-v1)) {mind} {directory} {kernel} {inbox} {evaluate})"
         ),
         LayoutArm::InboxFirst => format!(
             "(context (protocol (version cache-eval-v1)) (evaluation-profile none) {inbox} (observation-state) {mind} {directory} {kernel} (evaluation-environment) {evaluate})"
         ),
     }
+}
+
+fn arm_system_prompt(base_system: &str, run_id: &str, arm: LayoutArm) -> String {
+    format!(
+        "{base_system}\n\nPrefix-cache evaluation (run={run_id}, arm={}). Return only OK and do not call tools.",
+        arm.as_str()
+    )
 }
 
 fn common_prefix_chars(left: &str, right: &str) -> usize {
@@ -592,16 +603,16 @@ mod tests {
     #[test]
     fn inbox_first_preserves_history_across_append() {
         let history = synthetic_observations(30, 12_000);
-        let current_before = render_synthetic_context(LayoutArm::Current, Scenario::Warm, &history);
-        let current_after =
-            render_synthetic_context(LayoutArm::Current, Scenario::AppendOne, &history);
+        let legacy_before = render_synthetic_context(LayoutArm::Legacy, Scenario::Warm, &history);
+        let legacy_after =
+            render_synthetic_context(LayoutArm::Legacy, Scenario::AppendOne, &history);
         let candidate_before =
             render_synthetic_context(LayoutArm::InboxFirst, Scenario::Warm, &history);
         let candidate_after =
             render_synthetic_context(LayoutArm::InboxFirst, Scenario::AppendOne, &history);
-        let current_prefix = common_prefix_chars(&current_before, &current_after);
+        let legacy_prefix = common_prefix_chars(&legacy_before, &legacy_after);
         let candidate_prefix = common_prefix_chars(&candidate_before, &candidate_after);
-        assert!(candidate_prefix > current_prefix + 8_000);
+        assert!(candidate_prefix > legacy_prefix + 8_000);
     }
 
     #[test]
@@ -621,7 +632,7 @@ mod tests {
     fn steady_state_summary_excludes_warmup() {
         let steps = vec![
             PrefixCacheStepReport {
-                arm: "current".to_string(),
+                arm: "legacy".to_string(),
                 scenario: "warm".to_string(),
                 warmup: true,
                 request_chars: 0,
@@ -646,7 +657,7 @@ mod tests {
                 response_preview: String::new(),
             },
             PrefixCacheStepReport {
-                arm: "current".to_string(),
+                arm: "legacy".to_string(),
                 scenario: "append-one".to_string(),
                 warmup: false,
                 request_chars: 0,
@@ -671,9 +682,20 @@ mod tests {
                 response_preview: String::new(),
             },
         ];
-        let summary = summarize_arm(LayoutArm::Current, &steps);
+        let summary = summarize_arm(LayoutArm::Legacy, &steps);
         assert_eq!(summary.measured_requests, 1);
         assert_eq!(summary.input_tokens, 100);
         assert_eq!(summary.cached_input_tokens, 80);
+    }
+
+    #[test]
+    fn arm_system_prompt_isolates_cache_across_arms_and_runs() {
+        let a1 = arm_system_prompt("base", "run-1", LayoutArm::Legacy);
+        let b1 = arm_system_prompt("base", "run-1", LayoutArm::InboxFirst);
+        let a2 = arm_system_prompt("base", "run-2", LayoutArm::Legacy);
+        assert_ne!(a1, b1);
+        assert_ne!(a1, a2);
+        assert!(a1.contains("run=run-1, arm=legacy"));
+        assert!(b1.contains("run=run-1, arm=inbox-first"));
     }
 }

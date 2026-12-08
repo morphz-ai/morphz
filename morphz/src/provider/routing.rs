@@ -2237,6 +2237,27 @@ impl Client for RoutedClient {
         result
     }
 
+    async fn create_completion_measured_stream(
+        &self,
+        messages: Vec<Message>,
+        tools: Vec<ToolDefinition>,
+        measurement: Option<PromptTokenCount>,
+        stream: ModelStreamSender,
+    ) -> Result<Response, ProviderError> {
+        if self.agent_binding_store().is_some() {
+            return Err(
+                "unbound RoutedClient completion is unavailable after Runtime Agent authority is attached; bind the request to its durable Context and Session first"
+                    .into(),
+            );
+        }
+        let alias = self.alias()?;
+        let binding = self
+            .bind_control_plane_attempt_for_alias(alias, "direct-completion-stream")
+            .await?;
+        self.create_completion_bound_stream(&binding, messages, tools, measurement, stream)
+            .await
+    }
+
     async fn create_completion_bound_stream(
         &self,
         binding: &ModelAttemptBinding,
@@ -3089,6 +3110,14 @@ mod tests {
             .await
             .unwrap_err();
         assert!(unbound_error
+            .to_string()
+            .contains("bind the request to its durable Context and Session"));
+        let (stream_tx, _stream_rx) = tokio::sync::mpsc::unbounded_channel();
+        let unbound_stream_error = client
+            .create_completion_measured_stream(Vec::new(), Vec::new(), None, stream_tx)
+            .await
+            .unwrap_err();
+        assert!(unbound_stream_error
             .to_string()
             .contains("bind the request to its durable Context and Session"));
 

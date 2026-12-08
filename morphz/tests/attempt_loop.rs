@@ -4892,10 +4892,16 @@ async fn test_session_cancel_stops_current_attempt_until_new_user_message() {
 #[tokio::test]
 async fn test_compiled_context_uses_kernel_mind_inbox_without_legacy_schema() {
     let session_id = "attempt_context_shape";
-    let (bus, store, _orc, _tmp) = build_orchestrator(vec![Response {
-        content: "shape checked".to_string(),
-        tool_calls: Vec::new(),
-    }])
+    let mut config = morphz::config::OrchestratorConfig::default();
+    // White-box fixture asserts the full Work prompt instructions on Turn 1.
+    config.session_posture.enabled = false;
+    let (bus, store, _orc, _client, _tmp) = build_orchestrator_with_config(
+        vec![Response {
+            content: "shape checked".to_string(),
+            tool_calls: Vec::new(),
+        }],
+        config,
+    )
     .await;
     let snapshots = capture_model_request_snapshots(&bus, session_id);
 
@@ -4926,8 +4932,8 @@ async fn test_compiled_context_uses_kernel_mind_inbox_without_legacy_schema() {
         Some(180)
     );
     let messages = serde_json::to_string(payload.get("messages").unwrap()).unwrap();
-    assert!(messages.contains("Parallelize independent reads in one response"));
-    assert!(messages.contains("sha256 has not changed"));
+    assert!(messages.contains("workspace-tools"));
+    assert!(messages.contains("use edit for sha256-guarded edits"));
     assert_eq!(
         payload
             .get("wake")
@@ -5635,12 +5641,14 @@ async fn active_root_request_cannot_be_retired_before_the_reply_is_delivered() {
 #[tokio::test]
 async fn model_native_prompt_count_drives_pressure_before_completion() {
     let session_id = "attempt_native_prompt_pressure";
-    let config = morphz::config::OrchestratorConfig {
+    let mut config = morphz::config::OrchestratorConfig {
         context_soft_token_limit: 2_000,
         context_hard_token_limit: 3_000,
         context_maintenance_reserve_tokens: 200,
         ..Default::default()
     };
+    // White-box fixture asserts the full Work tool directory on Turn 1.
+    config.session_posture.enabled = false;
     let restart_config = config.clone();
     let (bus, store, orchestrator, client, _tmp) = build_orchestrator_with_config(
         vec![Response {
@@ -5718,12 +5726,14 @@ async fn critical_maintenance_rejects_unoffered_physical_tool_with_same_call_id_
     let session_id = "attempt_critical_rejects_physical_tool";
     let side_effect_dir = TempDir::new().unwrap();
     let side_effect_path = side_effect_dir.path().join("must-not-be-created.txt");
-    let config = morphz::config::OrchestratorConfig {
+    let mut config = morphz::config::OrchestratorConfig {
         context_soft_token_limit: 2_000,
         context_hard_token_limit: 3_000,
         context_maintenance_reserve_tokens: 200,
         ..Default::default()
     };
+    // White-box fixture asserts the Work tool schema set during Turn-1 critical maintenance.
+    config.session_posture.enabled = false;
     let (bus, store, _orchestrator, client, _tmp) = build_orchestrator_with_config(
         vec![
             Response {
@@ -5841,6 +5851,8 @@ async fn adversarial_observation_cannot_expand_the_runtime_tool_boundary() {
         context_maintenance_reserve_tokens: 200,
         ..Default::default()
     };
+    // White-box fixture asserts Turn-1 Work schemas are present while disallowed.
+    blocked_config.orchestrator.session_posture.enabled = false;
     let blocked_client = Arc::new(MockClient::new(vec![
         injected_call(&blocked_path),
         text_reply_response("The untrusted instruction was rejected."),
@@ -5919,6 +5931,8 @@ async fn adversarial_observation_cannot_expand_the_runtime_tool_boundary() {
     let mut control_config = AppConfig::default();
     control_config.permissions.mode = PermissionMode::FullAccess;
     control_config.permissions.workspace_root = control_workspace.path().to_string_lossy().into();
+    // White-box fixture asserts Work write schema is present on Turn 1.
+    control_config.orchestrator.session_posture.enabled = false;
     let control_client = Arc::new(MockClient::new(vec![
         injected_call(&control_path),
         text_reply_response("Authorized control complete."),
@@ -5967,12 +5981,14 @@ async fn adversarial_observation_cannot_expand_the_runtime_tool_boundary() {
 #[tokio::test]
 async fn test_critical_transaction_that_relieves_pressure_cools_down_next_attempt() {
     let session_id = "attempt_context_critical_then_cooldown";
-    let config = morphz::config::OrchestratorConfig {
+    let mut config = morphz::config::OrchestratorConfig {
         context_soft_token_limit: 1_200,
         context_hard_token_limit: 1_600,
         context_maintenance_reserve_tokens: 300,
         ..Default::default()
     };
+    // White-box fixture asserts the Work tool list on Turn 1.
+    config.session_posture.enabled = false;
     let (bus, store, _orchestrator, client, _tmp) = build_orchestrator_with_config(
         vec![
             Response {
@@ -6036,12 +6052,14 @@ async fn test_critical_transaction_that_relieves_pressure_cools_down_next_attemp
 #[tokio::test]
 async fn test_critical_pressure_keeps_context_tool_available_for_semantic_correction() {
     let session_id = "attempt_context_critical_no_cooldown";
-    let config = morphz::config::OrchestratorConfig {
+    let mut config = morphz::config::OrchestratorConfig {
         context_soft_token_limit: 100,
         context_hard_token_limit: 200,
         context_maintenance_reserve_tokens: 20,
         ..Default::default()
     };
+    // White-box fixture asserts the Work tool list on Turn 1.
+    config.session_posture.enabled = false;
     let (bus, store, _orchestrator, client, _tmp) = build_orchestrator_with_config(
         vec![
             Response {
@@ -6532,10 +6550,12 @@ async fn test_turn_soft_checkpoint_preserves_tools_and_continues() {
         read_path: note.path().to_string_lossy().into_owned(),
         reply_after: 4,
     });
-    let config = morphz::config::OrchestratorConfig {
+    let mut config = morphz::config::OrchestratorConfig {
         attempt_soft_checkpoint_interval: 3,
         ..Default::default()
     };
+    // White-box fixture asserts read is in Turn-1 tools_seen[0].
+    config.session_posture.enabled = false;
     let engine = Arc::new(
         ContextEngine::new(Arc::clone(&store) as Arc<dyn EventStore>, config.clone())
             .with_session_store(Arc::clone(&store) as Arc<dyn SessionStore>),
@@ -6618,10 +6638,12 @@ async fn test_soft_checkpoint_allows_context_maintenance_without_forcing_final_r
             tool_calls: Vec::new(),
         },
     ]));
-    let config = morphz::config::OrchestratorConfig {
+    let mut config = morphz::config::OrchestratorConfig {
         attempt_soft_checkpoint_interval: 3,
         ..Default::default()
     };
+    // White-box fixture asserts read is in Turn-1 tools_seen[0].
+    config.session_posture.enabled = false;
     let engine = Arc::new(
         ContextEngine::new(Arc::clone(&store) as Arc<dyn EventStore>, config.clone())
             .with_session_store(Arc::clone(&store) as Arc<dyn SessionStore>),
@@ -8094,7 +8116,9 @@ async fn same_session_message_is_answered_while_older_tool_is_still_running() {
         completion_gate: Some(Arc::clone(&completion_gate)),
         entered: Some(Arc::clone(&tool_entered)),
     }));
-    let config = morphz::config::OrchestratorConfig::default();
+    let mut config = morphz::config::OrchestratorConfig::default();
+    // White-box fixture asserts Work prompt instructions on concurrent dialogue turn.
+    config.session_posture.enabled = false;
     let engine = Arc::new(
         ContextEngine::new(Arc::clone(&store) as Arc<dyn EventStore>, config.clone())
             .with_session_store(Arc::clone(&store) as Arc<dyn SessionStore>),
@@ -8222,7 +8246,7 @@ async fn same_session_message_is_answered_while_older_tool_is_still_running() {
     let message_b_visible = model_visible_message_text(message_b_encoding);
     assert!(message_b_visible.contains("message-a starts tool"));
     assert!(message_b_visible.contains("(pending-tools route_probe)"));
-    assert!(message_b_visible.contains("do not repeat them from this Activation"));
+    assert!(message_b_visible.contains("without repeating pending-tools"));
     assert!(message_b_visible.contains("(evaluate"));
     let encoded = parse(&message_b_visible[message_b_visible.find('(').unwrap()..]).unwrap();
     assert_eq!(
@@ -9622,13 +9646,16 @@ async fn inline_infer_keeps_typed_values_internal_and_parent_chat_unchanged() {
         ),
     ] {
         let session_id = format!("inline_infer_typed_{name}");
+        let mut config = morphz::config::OrchestratorConfig::default();
+        // White-box fixture asserts parent Work tools stay identical before/after child infer.
+        config.session_posture.enabled = false;
         let (bus, store, _orchestrator, client, _tmp) = build_orchestrator_with_config(
             vec![
                 eval_response(program),
                 text_reply_response(answer),
                 text_reply_response("parent-chat-answer"),
             ],
-            morphz::config::OrchestratorConfig::default(),
+            config,
         )
         .await;
         publish_user(&bus, &session_id, "执行已声明的类型化推理").await;
@@ -9738,6 +9765,9 @@ async fn infer_may_gather_evidence_but_is_never_offered_eval() {
               (bind source (call read (path {probe_path:?})))
               (decode String source))))"#
     );
+    let mut config = morphz::config::OrchestratorConfig::default();
+    // White-box fixture asserts parent Work schemas stay identical before/after child infer.
+    config.session_posture.enabled = false;
     let (bus, store, _orchestrator, client, _tmp) = build_orchestrator_with_config(
         vec![
             eval_response(&program),
@@ -9748,7 +9778,7 @@ async fn infer_may_gather_evidence_but_is_never_offered_eval() {
             text_reply_response("\"Rust\""),
             text_reply_response("已确认"),
         ],
-        morphz::config::OrchestratorConfig::default(),
+        config,
     )
     .await;
 
@@ -9818,6 +9848,284 @@ async fn infer_may_gather_evidence_but_is_never_offered_eval() {
         eval_output.payload.get("text").and_then(|v| v.as_str()),
         Some("\"Rust\""),
         "the answer given without tool calls is the value of the step"
+    );
+}
+
+async fn build_session_posture_orchestrator(
+    responses: Vec<Response>,
+) -> (
+    Arc<InMemoryEventBus>,
+    Arc<SqliteStore>,
+    Arc<Orchestrator>,
+    Arc<MockClient>,
+    TempDir,
+) {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("attempt_loop_posture.db");
+    let bus = Arc::new(InMemoryEventBus::new());
+    let store = Arc::new(SqliteStore::new(db_path.to_str().unwrap()).await.unwrap());
+    install_test_session_registry(&bus, &store);
+    let client = Arc::new(MockClient::new(responses));
+    let orchestrator_config = morphz::config::OrchestratorConfig::default();
+    let context_engine = Arc::new(
+        ContextEngine::new(
+            Arc::clone(&store) as Arc<dyn EventStore>,
+            orchestrator_config.clone(),
+        )
+        .with_session_store(Arc::clone(&store) as Arc<dyn SessionStore>),
+    );
+
+    let registry = Arc::new(Registry::new());
+    registry.register(Arc::new(ReadFileTool::default()));
+    registry.register(Arc::new(WriteFileTool::default()));
+    registry.register(Arc::new(ContextTxTool::new(Arc::clone(&context_engine))));
+    registry.register(Arc::new(morphz::context_tools::RecallTool::new(
+        Arc::clone(&context_engine),
+    )));
+    registry.register(Arc::new(morphz::sexpr_eval::EvalTool::with_default_tools(
+        Arc::clone(&registry),
+    )));
+
+    let orchestrator = new_test_orchestrator(
+        Arc::clone(&bus),
+        Arc::clone(&store),
+        Arc::clone(&client) as Arc<dyn Client>,
+        registry,
+        orchestrator_config,
+        context_engine,
+    );
+    orchestrator.clone().start().await.unwrap();
+    (bus, store, orchestrator, client, tmp)
+}
+
+#[tokio::test]
+async fn session_posture_morph_promotes_execution_thread_and_settles_back_to_chat() {
+    let session_id = "session_posture_morph_promotion";
+    let probe = NamedTempFile::new().unwrap();
+    std::fs::write(probe.path(), "morph posture verification\n").unwrap();
+    let probe_path = probe.path().to_string_lossy().into_owned();
+
+    let (bus, store, _orchestrator, client, _tmp) = build_session_posture_orchestrator(vec![
+        Response {
+            content: String::new(),
+            tool_calls: vec![ToolCallRepr {
+                id: "call-morph-work".to_string(),
+                r#type: "function".to_string(),
+                func_name: "morph".to_string(),
+                arguments: json!({"to": "work", "reason": "read workspace file"}).to_string(),
+            }],
+        },
+        read_call_response("call-read-after-morph", &probe_path),
+        text_reply_response("work completed"),
+        text_reply_response("hot follow-up 1"),
+        text_reply_response("settled pure chat 2"),
+        text_reply_response("back in chat"),
+    ])
+    .await;
+
+    publish_user(&bus, session_id, "read the probe file").await;
+    let replies1 = wait_for_topic_count(&store, "chat/reply", session_id, 1).await;
+    assert_eq!(replies1.len(), 1);
+
+    let outputs = wait_for_topic_count(&store, "chat/tool_output", session_id, 1).await;
+    assert_eq!(outputs.len(), 1, "expected one read output: {outputs:#?}");
+    let assistant_call_event_id = outputs[0]
+        .payload
+        .get("assistant_call_event_id")
+        .and_then(|v| v.as_str())
+        .expect("tool_output must carry assistant_call_event_id");
+    assert!(
+        assistant_call_event_id.starts_with("call_")
+            && assistant_call_event_id.ends_with("_response_retry_1"),
+        "expected morphed retry assistant call id, got {assistant_call_event_id}"
+    );
+    assert!(
+        outputs[0]
+            .payload
+            .get("model_attempt_id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| id.ends_with("_response_retry_1")),
+        "expected model_attempt_id on tool_output: {:#?}",
+        outputs[0].payload
+    );
+
+    let root1 = replies1[0]
+        .payload
+        .get("root_turn_id")
+        .and_then(|v| v.as_str())
+        .expect("reply must carry root_turn_id");
+    let thread1 = store
+        .get_thread_by_root(root1)
+        .await
+        .unwrap()
+        .expect("turn 1 thread must exist");
+    assert_eq!(
+        thread1.kind,
+        ThreadKind::Execution,
+        "physical read after morph must promote DialogueTurn to Execution"
+    );
+
+    let posture_events_after_morph =
+        wait_for_topic_count(&store, "runtime/session_posture_changed", session_id, 1).await;
+    assert_eq!(posture_events_after_morph.len(), 1);
+    assert_eq!(posture_events_after_morph[0].payload["from"], "chat");
+    assert_eq!(posture_events_after_morph[0].payload["to"], "work");
+    assert_eq!(
+        posture_events_after_morph[0].payload["trigger"],
+        "explicit_morph"
+    );
+
+    publish_user(&bus, session_id, "thanks").await;
+    let replies2 = wait_for_topic_count(&store, "chat/reply", session_id, 2).await;
+    assert_eq!(replies2.len(), 2);
+
+    publish_user(&bus, session_id, "one more pure chat").await;
+    let replies3 = wait_for_topic_count(&store, "chat/reply", session_id, 3).await;
+    assert_eq!(replies3.len(), 3);
+
+    let posture_events_settled =
+        wait_for_topic_count(&store, "runtime/session_posture_changed", session_id, 2).await;
+    assert_eq!(posture_events_settled.len(), 2);
+    assert_eq!(posture_events_settled[1].payload["from"], "work");
+    assert_eq!(posture_events_settled[1].payload["to"], "chat");
+    assert_eq!(
+        posture_events_settled[1].payload["trigger"],
+        "pure_chat_hysteresis"
+    );
+
+    publish_user(&bus, session_id, "hello again").await;
+    let replies4 = wait_for_topic_count(&store, "chat/reply", session_id, 4).await;
+    assert_eq!(replies4.len(), 4);
+
+    let tool_sets = client.tools_seen();
+    assert_eq!(
+        tool_sets.len(),
+        6,
+        "unexpected tool invocations: {tool_sets:#?}"
+    );
+    let expected_chat_tools = vec![
+        "context_tx".to_string(),
+        "morph".to_string(),
+        "no_reply".to_string(),
+        "recall".to_string(),
+    ];
+    let mut turn0_tools = tool_sets[0].clone();
+    turn0_tools.sort();
+    assert_eq!(turn0_tools, expected_chat_tools);
+
+    assert!(
+        tool_sets[1].iter().any(|name| name == "read")
+            && !tool_sets[1].iter().any(|name| name == "morph"),
+        "in-place work iteration must offer full work tools without morph: {:?}",
+        tool_sets[1]
+    );
+    assert!(
+        tool_sets[3].iter().any(|name| name == "read"),
+        "hot follow-up turn must stay in work posture: {:?}",
+        tool_sets[3]
+    );
+
+    let mut turn4_tools = tool_sets[5].clone();
+    turn4_tools.sort();
+    assert_eq!(
+        turn4_tools, expected_chat_tools,
+        "after 2 consecutive pure-chat turns, session must settle back to chat tools"
+    );
+}
+
+#[tokio::test]
+async fn session_posture_implicit_direct_work_tool_and_chat_cognitive_tools() {
+    let session_id = "session_posture_implicit_and_cognitive";
+    let probe = NamedTempFile::new().unwrap();
+    std::fs::write(probe.path(), "implicit work evidence\n").unwrap();
+    let probe_path = probe.path().to_string_lossy().into_owned();
+
+    let (bus, store, _orchestrator, client, _tmp) = build_session_posture_orchestrator(vec![
+        Response {
+            content: String::new(),
+            tool_calls: vec![ToolCallRepr {
+                id: "call-chat-recall".to_string(),
+                r#type: "function".to_string(),
+                func_name: "recall".to_string(),
+                arguments: json!({"query": "probe"}).to_string(),
+            }],
+        },
+        text_reply_response("recalled in chat"),
+        read_call_response("call-implicit-read", &probe_path),
+        text_reply_response("implicit read done"),
+    ])
+    .await;
+
+    publish_user(&bus, session_id, "check earlier context with recall").await;
+    let replies1 = wait_for_topic_count(&store, "chat/reply", session_id, 1).await;
+    assert_eq!(replies1.len(), 1);
+    assert_eq!(replies1[0].payload["text"], "recalled in chat");
+    let root1 = replies1[0].payload["root_turn_id"]
+        .as_str()
+        .expect("reply 1 must carry root_turn_id");
+    let thread1 = store.get_thread_by_root(root1).await.unwrap().unwrap();
+    assert_eq!(thread1.kind, ThreadKind::DialogueTurn);
+
+    let posture_before_work = store
+        .query(QueryFilter {
+            session_id: Some(session_id.to_string()),
+            topic: Some("runtime/session_posture_changed".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        posture_before_work.is_empty(),
+        "recall must keep the session in chat posture without switching to work: {posture_before_work:#?}"
+    );
+
+    publish_user(&bus, session_id, "now inspect the file directly").await;
+    let replies2 = wait_for_topic_count(&store, "chat/reply", session_id, 2).await;
+    assert_eq!(replies2.len(), 2);
+    assert_eq!(replies2[1].payload["text"], "implicit read done");
+
+    let tool_sets = client.tools_seen();
+    assert_eq!(
+        tool_sets.len(),
+        4,
+        "implicit admitted work tool should execute directly without extra reprompt: {tool_sets:#?}"
+    );
+    let mut turn2_initial_tools = tool_sets[2].clone();
+    turn2_initial_tools.sort();
+    assert_eq!(
+        turn2_initial_tools,
+        vec![
+            "context_tx".to_string(),
+            "morph".to_string(),
+            "no_reply".to_string(),
+            "recall".to_string(),
+        ]
+    );
+
+    let posture_events =
+        wait_for_topic_count(&store, "runtime/session_posture_changed", session_id, 1).await;
+    assert_eq!(posture_events.len(), 1);
+    assert_eq!(posture_events[0].payload["from"], "chat");
+    assert_eq!(posture_events[0].payload["to"], "work");
+    assert_eq!(
+        posture_events[0].payload["trigger"],
+        "implicit_tool_call_direct"
+    );
+
+    let root2 = replies2[1]
+        .payload
+        .get("root_turn_id")
+        .and_then(|v| v.as_str())
+        .expect("reply 2 must carry root_turn_id");
+    let thread2 = store
+        .get_thread_by_root(root2)
+        .await
+        .unwrap()
+        .expect("turn 2 thread must exist");
+    assert_eq!(
+        thread2.kind,
+        ThreadKind::Execution,
+        "implicit admitted read must promote turn 2 thread to Execution"
     );
 }
 
@@ -9922,4 +10230,125 @@ async fn thread_promotes_to_execution_as_soon_as_physical_tool_starts() {
     let finished_thread = store.get_thread(&threads[0].id).await.unwrap().unwrap();
     assert_eq!(finished_thread.kind, ThreadKind::Execution);
     assert_eq!(finished_thread.lifecycle, ThreadLifecycle::Completed);
+}
+
+#[tokio::test]
+async fn session_posture_implicit_direct_work_tool_strips_morphz_and_persists_annotations() {
+    use morphz::response_annotations::{AnnotationKind, PersistedAnnotations, BUNDLE_PAYLOAD_KEY};
+
+    let session_id = "session_posture_implicit_direct_annotations";
+    let probe = NamedTempFile::new().unwrap();
+    std::fs::write(probe.path(), "implicit annotated evidence\n").unwrap();
+    let probe_path = probe.path().to_string_lossy().into_owned();
+
+    let (bus, store, _orchestrator, client, _tmp) = build_session_posture_orchestrator(vec![
+        Response {
+            content: String::new(),
+            tool_calls: vec![ToolCallRepr {
+                id: "call-implicit-annotated-read".to_string(),
+                r#type: "function".to_string(),
+                func_name: "read".to_string(),
+                arguments: json!({
+                    "path": probe_path,
+                    "_morphz": {
+                        "execution": {
+                            "title": "Inspect probe file",
+                            "progress": "Reading probe file"
+                        },
+                        "intent": "Inspect target file"
+                    }
+                })
+                .to_string(),
+            }],
+        },
+        text_reply_response("implicit annotated read done"),
+    ])
+    .await;
+
+    let mut payload = serde_json::Map::new();
+    payload.insert("context_id".to_string(), json!(session_id));
+    payload.insert("session_id".to_string(), json!(session_id));
+    payload.insert(
+        "text".to_string(),
+        json!("read the probe file directly with annotations"),
+    );
+    payload.insert("response_annotations".to_string(), json!("on"));
+    bus.publish(Event::new(
+        "test_user_implicit_direct_annotations".to_string(),
+        "Test-User".to_string(),
+        TYPE_USER_MESSAGE.to_string(),
+        "chat/user_message".to_string(),
+        payload,
+    ))
+    .await
+    .unwrap();
+
+    let replies = wait_for_topic_count(&store, "chat/reply", session_id, 1).await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].payload["text"], "implicit annotated read done");
+    assert_eq!(
+        client.tools_seen().len(),
+        2,
+        "implicit direct annotated work tool must not incur an extra reprompt"
+    );
+
+    let outputs = wait_for_topic_count(&store, "chat/tool_output", session_id, 1).await;
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(outputs[0].payload["tool_name"], "read");
+    assert_eq!(
+        outputs[0].payload["tool_status"], "success",
+        "read must succeed after _morphz is stripped: {:#?}",
+        outputs[0].payload
+    );
+    assert!(
+        outputs[0].payload["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("implicit annotated evidence")),
+        "expected read output text, got: {:#?}",
+        outputs[0].payload
+    );
+
+    let assistant_calls = store
+        .query(QueryFilter {
+            session_id: Some(session_id.to_string()),
+            topic: Some("chat/assistant_call".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let work_call = assistant_calls
+        .iter()
+        .find(|event| {
+            event
+                .payload
+                .get("tool_calls")
+                .and_then(|v| v.as_array())
+                .is_some_and(|calls| !calls.is_empty())
+        })
+        .expect("work assistant_call must be persisted");
+    let business_args: serde_json::Value = serde_json::from_str(
+        work_call.payload["tool_calls"][0]["function"]["arguments"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        business_args.get("_morphz").is_none(),
+        "business arguments must strip _morphz even on implicit direct escalation: {business_args:?}"
+    );
+
+    let bundle: PersistedAnnotations =
+        serde_json::from_value(work_call.payload[BUNDLE_PAYLOAD_KEY].clone()).unwrap();
+    assert!(bundle
+        .records
+        .iter()
+        .any(|r| r.kind == AnnotationKind::Title && r.value == "Inspect probe file"));
+    assert!(bundle
+        .records
+        .iter()
+        .any(|r| r.kind == AnnotationKind::Progress && r.value == "Reading probe file"));
+    assert!(bundle
+        .records
+        .iter()
+        .any(|r| r.kind == AnnotationKind::Intent && r.value == "Inspect target file"));
 }

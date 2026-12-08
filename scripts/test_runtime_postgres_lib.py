@@ -25,6 +25,7 @@ CASES = (
     "memory::postgres::tests::thread_event_sources_seek_each_topic_before_limit_postgres",
     "memory::postgres::tests::session_text_timeline_pages_seek_past_metadata_postgres",
     "memory::postgres::tests::update_session_concurrent_title_and_isolation_postgres",
+    "memory::prompt_cache_page::tests::postgres_prompt_cache_windows_seek_and_enforce_budget",
     "runtime::session_approval::tests::session_approval_postgres_contract",
     "runtime::tests::core_and_ingress::postgres_dialogue_interrupt_retains_exact_input_handoff",
     "steering::tests::postgres_directed_input_and_question_race",

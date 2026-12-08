@@ -182,26 +182,25 @@ impl Tool for PrincipalTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Inspect Runtime-authoritative identity boundaries for the current Activation. The Runtime supplies the active Principal; the model cannot select or impersonate it. verify_identity checks a natural-language identity claim, list_sessions returns active Session IDs owned by this Principal within the current Agent, and verify_session checks whether one Session belongs to this Principal without disclosing foreign Session metadata. Identity facts do not decide disclosure.".to_string(),
+            description: "Inspect Runtime Principal identity boundaries (active Principal is Runtime-owned). verify_identity checks a claimed Principal ID; list_sessions lists this Principal's Sessions in the Agent; verify_session checks ownership of session_id.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["verify_identity", "list_sessions", "verify_session"],
-                        "description": "Operation to perform"
+                        "enum": ["verify_identity", "list_sessions", "verify_session"]
                     },
                     "claimed_principal_id": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Required only for verify_identity. Stable Principal ID to verify, not a display name or Session ID"
+                        "description": "For verify_identity"
                     },
-                    "cursor": {"type":"string","maxLength":2048,"description":"list_sessions only: next_cursor from the preceding page"},
-                    "limit": {"type":"integer","minimum":1,"maximum":200,"description":"list_sessions only: page size, default 50"},
+                    "cursor": {"type":"string","maxLength":2048,"description":"For list_sessions"},
+                    "limit": {"type":"integer","minimum":1,"maximum":200,"description":"Default 50 (list_sessions)"},
                     "session_id": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Required only for verify_session. Session ID whose ownership should be checked"
+                        "description": "For verify_session"
                     }
                 },
                 "required": ["action"],
@@ -539,15 +538,14 @@ impl Registry {
                 let mut definition = entry.definition.clone();
                 if entry.tool.execution_class() == ToolExecutionClass::PhysicalJob {
                     let target_description = match entry.tool.execution_routing() {
-                        ToolExecutionRouting::ThreadTarget => Some(
-                            "Optional Execution Target ID. Omitting it on the first action of an unbound Thread binds target-default; an already bound Thread inherits its Target. An explicit conflicting value is rejected. Use schedule_tx.spawn for work on another Target.",
-                        ),
-                        ToolExecutionRouting::TargetInspection => Some(
-                            "Optional Execution Target ID to inspect (including 'target-default' for the Runtime host or any authorized Edge/SSH Target). Omitting it inspects the current Thread's bound Target, then the Session's default Target, then 'target-default'. Inspecting another Target never rebinds the current Thread.",
-                        ),
-                        ToolExecutionRouting::ArtifactTransfer | ToolExecutionRouting::RuntimeHost => {
-                            None
+                        ToolExecutionRouting::ThreadTarget => {
+                            Some("Target ID (omit=inherit/target-default)")
                         }
+                        ToolExecutionRouting::TargetInspection => {
+                            Some("Target ID to inspect (omit=active/default; no rebind)")
+                        }
+                        ToolExecutionRouting::ArtifactTransfer
+                        | ToolExecutionRouting::RuntimeHost => None,
                     };
                     if let Some(description) = target_description {
                         if let Some(properties) = definition

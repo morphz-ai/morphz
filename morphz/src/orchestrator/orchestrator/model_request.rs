@@ -2169,6 +2169,7 @@ impl Orchestrator {
                 model_attempt_id,
                 provider_continuation: None,
                 prompt_cache_transport_seed: None,
+                prompt_cache_lineage_step: None,
                 context_view_manifest,
                 harness_functions,
                 harness_types,

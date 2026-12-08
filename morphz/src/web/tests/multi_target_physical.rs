@@ -147,6 +147,8 @@ async fn exercise_two_physical_targets(store: Arc<dyn RuntimeStore>, root: &std:
         config.storage.backend = crate::config::StorageBackend::Postgres;
     }
     config.permissions.mode = PermissionMode::FullAccess;
+    // White-box fixture asserts eval is offered on Turn 1.
+    config.orchestrator.session_posture.enabled = false;
     config.permissions.workspace_root = root.to_string_lossy().into_owned();
     config.execution_targets.local_enabled = false;
     config.edge_execution.reconcile_interval = crate::config::HumanDuration::from_secs(1);
@@ -1144,6 +1146,8 @@ async fn edge_session_routes_list_skills_by_target_and_keeps_recall_inline() {
     let mut config = AppConfig::default();
     config.permissions.mode = PermissionMode::FullAccess;
     config.permissions.workspace_root = root.to_string_lossy().into_owned();
+    // White-box fixture asserts steer is offered on Turn 1.
+    config.orchestrator.session_posture.enabled = false;
     config.execution_targets.local_enabled = false;
     config.edge_execution.reconcile_interval = crate::config::HumanDuration::from_secs(1);
     config.edge_execution.node_stale_after = crate::config::HumanDuration::from_secs(2);

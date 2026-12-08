@@ -40,7 +40,7 @@ impl Tool for ThreadControlTool {
     fn definition(&self) -> crate::llm::ToolDefinition {
         crate::llm::ToolDefinition {
             name: self.name().into(),
-            description: "Pause, resume, or cancel one existing Thread in the current Context using its latest revision from recall or schedule_tx inspect. To abandon work (including a child that never started), use action=cancel: it atomically closes the Thread, cancels pending schedules/signals, records a terminal outcome and settles its group/dependencies. Running physical work receives cancellation, not rollback. schedule_tx cancel only stops a timer and does NOT cancel the Thread. Stale revisions return conflict; inspect again instead of guessing. Cannot control the current Thread; use its normal completion or Objective control.".into(),
+            description: "Pause, resume, or cancel another Thread in the current Context using expected_revision from recall/schedule_tx inspect (action=cancel closes Thread, stops schedules/signals, settles group; schedule_tx cancel only stops a timer).".into(),
             parameters: json!({"type":"object","properties":{
                 "thread_id":{"type":"string","minLength":1},
                 "expected_revision":{"type":"integer","minimum":1},

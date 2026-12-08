@@ -1032,3 +1032,21 @@ fn persisted_native_evidence_replays_the_exact_binding_without_text_sniffing() {
     wrong.messages[0].text = "changed after persistence".into();
     assert!(normalize_delivery(&response, &context, Some(&wrong)).is_err());
 }
+
+#[test]
+fn step_schema_stays_compact_and_identical_across_annotation_switches() {
+    let compact = step_schema();
+    assert_eq!(compact["type"], json!("object"));
+    assert!(
+        serde_json::to_string(&compact).unwrap().len() <= 80,
+        "reserved _morphz step schema must stay compact across tool schemas"
+    );
+    let enabled = prepared(true, false);
+    let disabled = prepared(false, false);
+    assert_eq!(json!(enabled.tools), json!(disabled.tools));
+    assert_eq!(enabled.binding.tools_sha256, disabled.binding.tools_sha256);
+    assert_eq!(
+        enabled.tools[0].parameters["properties"][METADATA_KEY],
+        compact
+    );
+}

@@ -1089,6 +1089,8 @@ fn receipt_delta_cache_fences_scope_generation_and_retired_source_but_keeps_off_
         source_sequence: 9,
         observation_id: "output".into(),
         source_observation_id: None,
+        kind: PromptCacheDeltaKind::ToolOutput,
+        covered_assistant_call_id: None,
         text: "old-delta".into(),
     };
     assert_eq!(
@@ -1112,6 +1114,13 @@ fn receipt_delta_cache_fences_scope_generation_and_retired_source_but_keeps_off_
             source_observation_id: Some(source.id.clone()),
             ..plain
         }],
+        session_contract_digest: None,
+        root_turn_id: None,
+        context_version: None,
+        session_directory_fingerprint: None,
+        observation_state_fingerprint: None,
+        pressure_level: None,
+        seed_max_observation_sequence: None,
     };
     assert!(receipt_cache_seed_sources_visible(
         &seed,
@@ -1169,12 +1178,15 @@ fn receipt_delta_uses_same_canonical_source_receipt_and_absent_source_falls_back
         truncated: false,
     };
     source.response_annotation_receipt = Some(receipt.clone());
+    let mut known_refs = BTreeSet::new();
     let delta = prompt_cache_structured_delta(
         &source_event,
         &call,
         &output,
         Some(&source),
         ResponseAnnotationProtocol::On,
+        &mut known_refs,
+        false,
     )
     .unwrap();
     assert_eq!(
@@ -1189,7 +1201,9 @@ fn receipt_delta_uses_same_canonical_source_receipt_and_absent_source_falls_back
         &call,
         &output,
         None,
-        ResponseAnnotationProtocol::On
+        ResponseAnnotationProtocol::On,
+        &mut BTreeSet::new(),
+        false,
     )
     .is_none());
     let off = prompt_cache_structured_delta(
@@ -1198,6 +1212,8 @@ fn receipt_delta_uses_same_canonical_source_receipt_and_absent_source_falls_back
         &output,
         Some(&source),
         ResponseAnnotationProtocol::Off,
+        &mut BTreeSet::new(),
+        false,
     )
     .unwrap();
     let old_off = prompt_cache_structured_delta(
@@ -1206,6 +1222,8 @@ fn receipt_delta_uses_same_canonical_source_receipt_and_absent_source_falls_back
         &output,
         None,
         ResponseAnnotationProtocol::Off,
+        &mut BTreeSet::new(),
+        false,
     )
     .unwrap();
     assert_eq!(
@@ -1354,6 +1372,8 @@ fn prompt_cache_transport_seed_round_trip_is_one_user_message_with_structured_bl
         source_observation_id: None,
         source_sequence: 9,
         observation_id: "output-9".to_string(),
+        kind: PromptCacheDeltaKind::ToolOutput,
+        covered_assistant_call_id: None,
         text: "(context-delta (protocol (version 1)) (inbox-append (observation (ref @e9))))"
             .to_string(),
     };
@@ -1681,6 +1701,8 @@ fn prompt_cache_transport_rebases_for_context_commit_but_not_delta_retirement() 
             source_observation_id: None,
             source_sequence: 7,
             observation_id: "retired-output".to_string(),
+            kind: PromptCacheDeltaKind::ToolOutput,
+            covered_assistant_call_id: None,
             text: "(context-delta (inbox-append (observation (ref @e7))))".to_string(),
         }],
     );
@@ -2662,5 +2684,423 @@ fn legacy_plan_output_matches_any_issued_effect_and_one_checkpoint_gap() {
     assert_eq!(
         legacy_plan_effect_sequence(&unrelated, plan_id, 5).unwrap(),
         None
+    );
+}
+
+#[test]
+fn session_delta_contract_digest_fences_principal_posture_annotations_harness_and_capabilities() {
+    use crate::memory::{
+        ContextCapabilityBindingRecord, ExecutionTargetKind, ExecutionTargetRecord,
+        ExecutionTargetStatus,
+    };
+    use crate::orchestrator::context::{EvaluationModelPolicy, ExecutionTargetAccessView};
+    use crate::session_io::response::ReturnBinding;
+
+    let mut binding_a = ReturnBinding::new("t1", 1, "eval-a", false);
+    binding_a.annotation_observation_refs = vec!["@e1".into()];
+    let mut binding_b = ReturnBinding::new("t2", 2, "eval-b", false);
+    binding_b.annotation_observation_refs = vec!["@e99".into()];
+    let policy = EvaluationModelPolicy {
+        primary: "gpt-6.2-sol".into(),
+        agent_allowed: vec!["gpt-6.2-sol".into()],
+    };
+    let cap_record = ContextCapabilityBindingRecord {
+        context_id: "ctx".into(),
+        capability_id: "cap-1".into(),
+        enabled: true,
+        revision: 1,
+        updated_at: Utc::now(),
+    };
+    let target_record = ExecutionTargetRecord {
+        id: "target-1".into(),
+        revision: 1,
+        owner_principal_id: None,
+        provider_node_id: None,
+        kind: ExecutionTargetKind::InProcessLocal,
+        name: "Local".into(),
+        status: ExecutionTargetStatus::Online,
+        platform: None,
+        workspace_root: None,
+        capabilities: vec![],
+        metadata: json!({}),
+        policy_digest: "sha256:p".into(),
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_seen_at: None,
+    };
+    let access_view = ExecutionTargetAccessView {
+        target_id: "target-1".into(),
+        authorization_mode: "global".into(),
+        matching_scopes: vec![],
+    };
+
+    let baseline = session_delta_contract_digest(&SessionDeltaContractInputs {
+        legacy_contract_digest: "sha256:legacy",
+        agent_id: "agent-a",
+        context_id: "ctx",
+        session_id: "sess",
+        initiating_principal_id: Some("alice"),
+        posture: SessionPosture::Chat,
+        omit_language_card: true,
+        response_annotations: ResponseAnnotationProtocol::Off,
+        harness_profile: Some("profile-a"),
+        harness_binding: Some("binding-a"),
+        runtime_directive: Some(("work", "directive-a")),
+        return_binding: &binding_a,
+        capability_bindings: &[],
+        execution_targets: &[],
+        execution_target_access: &[],
+        evaluation_model_policy: &policy,
+    });
+    // Delivery identity and observation refs live inside TurnEntry/ReturnBinding
+    // delta blocks and must NOT invalidate the session seed contract.
+    assert_eq!(
+        baseline,
+        session_delta_contract_digest(&SessionDeltaContractInputs {
+            legacy_contract_digest: "sha256:legacy",
+            agent_id: "agent-a",
+            context_id: "ctx",
+            session_id: "sess",
+            initiating_principal_id: Some("alice"),
+            posture: SessionPosture::Chat,
+            omit_language_card: true,
+            response_annotations: ResponseAnnotationProtocol::Off,
+            harness_profile: Some("profile-a"),
+            harness_binding: Some("binding-a"),
+            runtime_directive: Some(("work", "directive-a")),
+            return_binding: &binding_b,
+            capability_bindings: &[],
+            execution_targets: &[],
+            execution_target_access: &[],
+            evaluation_model_policy: &policy,
+        })
+    );
+
+    let principal_bob = session_delta_contract_digest(&SessionDeltaContractInputs {
+        legacy_contract_digest: "sha256:legacy",
+        agent_id: "agent-a",
+        context_id: "ctx",
+        session_id: "sess",
+        initiating_principal_id: Some("bob"),
+        posture: SessionPosture::Chat,
+        omit_language_card: true,
+        response_annotations: ResponseAnnotationProtocol::Off,
+        harness_profile: Some("profile-a"),
+        harness_binding: Some("binding-a"),
+        runtime_directive: Some(("work", "directive-a")),
+        return_binding: &binding_a,
+        capability_bindings: &[],
+        execution_targets: &[],
+        execution_target_access: &[],
+        evaluation_model_policy: &policy,
+    });
+    assert_ne!(baseline, principal_bob);
+
+    let posture_work = session_delta_contract_digest(&SessionDeltaContractInputs {
+        legacy_contract_digest: "sha256:legacy",
+        agent_id: "agent-a",
+        context_id: "ctx",
+        session_id: "sess",
+        initiating_principal_id: Some("alice"),
+        posture: SessionPosture::Work,
+        omit_language_card: true,
+        response_annotations: ResponseAnnotationProtocol::Off,
+        harness_profile: Some("profile-a"),
+        harness_binding: Some("binding-a"),
+        runtime_directive: Some(("work", "directive-a")),
+        return_binding: &binding_a,
+        capability_bindings: &[],
+        execution_targets: &[],
+        execution_target_access: &[],
+        evaluation_model_policy: &policy,
+    });
+    assert_ne!(baseline, posture_work);
+
+    let annotations_on = session_delta_contract_digest(&SessionDeltaContractInputs {
+        legacy_contract_digest: "sha256:legacy",
+        agent_id: "agent-a",
+        context_id: "ctx",
+        session_id: "sess",
+        initiating_principal_id: Some("alice"),
+        posture: SessionPosture::Chat,
+        omit_language_card: true,
+        response_annotations: ResponseAnnotationProtocol::On,
+        harness_profile: Some("profile-a"),
+        harness_binding: Some("binding-a"),
+        runtime_directive: Some(("work", "directive-a")),
+        return_binding: &ReturnBinding::new("t1", 1, "eval-a", true),
+        capability_bindings: &[],
+        execution_targets: &[],
+        execution_target_access: &[],
+        evaluation_model_policy: &policy,
+    });
+    assert_ne!(baseline, annotations_on);
+
+    let with_caps = session_delta_contract_digest(&SessionDeltaContractInputs {
+        legacy_contract_digest: "sha256:legacy",
+        agent_id: "agent-a",
+        context_id: "ctx",
+        session_id: "sess",
+        initiating_principal_id: Some("alice"),
+        posture: SessionPosture::Chat,
+        omit_language_card: false,
+        response_annotations: ResponseAnnotationProtocol::Off,
+        harness_profile: Some("profile-b"),
+        harness_binding: Some("binding-a"),
+        runtime_directive: Some(("work", "directive-a")),
+        return_binding: &binding_a,
+        capability_bindings: &[cap_record],
+        execution_targets: &[target_record],
+        execution_target_access: &[access_view],
+        evaluation_model_policy: &policy,
+    });
+    assert_ne!(baseline, with_caps);
+}
+
+#[test]
+fn session_directory_structural_fingerprint_ignores_active_session_activity_but_fences_siblings_and_principals(
+) {
+    use crate::memory::{
+        SessionAttentionState, SessionContextSharing, SessionRecord, SessionStatus,
+    };
+    use crate::orchestrator::context::{ProjectedSession, SessionProjection};
+
+    let now = Utc::now();
+    let make_session = |id: &str| SessionRecord {
+        id: id.into(),
+        agent_id: "agent".into(),
+        context_id: "ctx".into(),
+        parent_session_id: None,
+        title: id.into(),
+        status: SessionStatus::Active,
+        model_alias: None,
+        reasoning_effort: None,
+        permission_mode: None,
+        sandbox_mode: None,
+        default_target_id: None,
+        context_sharing: SessionContextSharing::Shared,
+        created_at: now,
+        updated_at: now,
+        last_activity_at: now,
+        attention_state: SessionAttentionState::Active,
+        attention_revision: 1,
+        attention_reason: None,
+        attention_changed_at: None,
+        attention_event_id: None,
+    };
+    let active = ProjectedSession {
+        session: make_session("sess-active"),
+        projection: SessionProjection::Full,
+        principal_ids: vec!["alice".into()],
+        active_activation_ids: vec!["act-1".into()],
+        active_objective_ids: vec![],
+    };
+    let sibling = ProjectedSession {
+        session: make_session("sess-sibling"),
+        projection: SessionProjection::MetadataOnly,
+        principal_ids: vec!["alice".into()],
+        active_activation_ids: vec![],
+        active_objective_ids: vec![],
+    };
+    let fp1 =
+        session_directory_structural_fingerprint(&[active.clone(), sibling.clone()], "sess-active");
+
+    let mut active_moved = active.clone();
+    active_moved.session.last_activity_at = now + chrono::Duration::seconds(30);
+    active_moved.active_activation_ids = vec!["act-2".into()];
+    assert_eq!(
+        fp1,
+        session_directory_structural_fingerprint(
+            &[active_moved.clone(), sibling.clone()],
+            "sess-active"
+        ),
+        "Active session's own activity timestamp and activation ID must not break cross-turn cache"
+    );
+
+    let mut new_principal = active_moved.clone();
+    new_principal.principal_ids.push("bob".into());
+    assert_ne!(
+        fp1,
+        session_directory_structural_fingerprint(&[new_principal, sibling.clone()], "sess-active")
+    );
+
+    let mut sibling_moved = sibling;
+    sibling_moved.session.last_activity_at = now + chrono::Duration::seconds(30);
+    sibling_moved.active_activation_ids = vec!["sib-act".into()];
+    assert_ne!(
+        fp1,
+        session_directory_structural_fingerprint(&[active_moved, sibling_moved], "sess-active")
+    );
+}
+
+#[test]
+fn replace_context_return_binding_updates_turn_entry_delta_and_preserves_block_zero() {
+    use crate::session_io::response::ReturnBinding;
+    let prefix = "The Runtime provides the current Context Encoding below.";
+    let base = "(context (protocol (version 2)) (evaluation-profile none) (inbox) (observation-state) (mind) (session-directory) (kernel) (evaluation-environment (local-time (current \"2026-01-01T00:00:00Z\"))) (evaluate (thread t1) (root-input @e1)))";
+    let mut binding = ReturnBinding::new("t1", 1, "eval-1", true);
+    let seed = compose_segmented_context_message(
+        prefix,
+        base,
+        EvaluationContextOverlay {
+            return_binding: Some(&binding),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (eval_env, evaluate) = extract_turn_evaluation_nodes(&seed, prefix).unwrap();
+    let turn_entry = prompt_cache_turn_entry_delta("root-2", "act-2", 5, eval_env, evaluate);
+    let combined = structured_context_delta_message(&seed, &[turn_entry]).unwrap();
+    let before = segmented_model_text(&combined).unwrap();
+
+    binding.annotation_observation_refs = vec!["@e10".into(), "@e11".into()];
+    let updated = replace_context_return_binding(&combined, prefix, &binding).unwrap();
+    let after = segmented_model_text(&updated).unwrap();
+    assert_eq!(after.parts.len(), before.parts.len());
+    assert_eq!(
+        after.parts[0], before.parts[0],
+        "Block 0 must remain untouched"
+    );
+    assert!(after.parts[1]
+        .text
+        .contains("(annotation_observation_refs @e10 @e11)"));
+
+    let rb_delta = prompt_cache_return_binding_delta("att-3", 12, &binding);
+    let with_rb = append_or_replace_return_binding_part(&combined, &rb_delta, false).unwrap();
+    let with_rb_parts = segmented_model_text(&with_rb).unwrap();
+    assert_eq!(with_rb_parts.parts.len(), 3);
+    assert_eq!(with_rb_parts.parts[..2], before.parts[..2]);
+    assert!(with_rb_parts.parts[2]
+        .text
+        .contains("update-return-binding"));
+
+    binding.annotation_observation_refs.push("@e12".into());
+    let rb_delta_retry = prompt_cache_return_binding_delta("att-3", 12, &binding);
+    let replaced_rb =
+        append_or_replace_return_binding_part(&with_rb, &rb_delta_retry, true).unwrap();
+    let replaced_rb_parts = segmented_model_text(&replaced_rb).unwrap();
+    assert_eq!(replaced_rb_parts.parts.len(), 3);
+    assert_eq!(replaced_rb_parts.parts[..2], before.parts[..2]);
+    assert!(replaced_rb_parts.parts[2].text.contains("@e12"));
+}
+
+#[test]
+fn structured_delta_deduplicates_format_definitions_across_seed_and_deltas() {
+    let prefix = "The Runtime provides the current Context Encoding below.";
+    let chat_binding = crate::session_io::FormatBinding {
+        format: crate::session_io::OutputFormat {
+            id: "morphz.chat".into(),
+            version: "1".into(),
+            encoding: "utf8".into(),
+            schema_hash: None,
+            contract_hash: None,
+        },
+        validation: "registered".into(),
+        schema_validation: "none".into(),
+        definition: Some(crate::session_io::Descriptor {
+            id: "morphz.chat".into(),
+            version: "1".into(),
+            encodings: vec!["utf8".into()],
+            schema: None,
+            contract: Some("Chat text format".into()),
+            publisher: "morphz".into(),
+            required_visible_paths: Vec::new(),
+            resource_paths: Vec::new(),
+        }),
+    };
+    let chat_ref = crate::session_io::hash(&chat_binding);
+    let custom_binding = crate::session_io::FormatBinding {
+        format: crate::session_io::OutputFormat {
+            id: "acme.ticket".into(),
+            version: "1".into(),
+            encoding: "json".into(),
+            schema_hash: None,
+            contract_hash: None,
+        },
+        validation: "registered".into(),
+        schema_validation: "json_schema".into(),
+        definition: Some(crate::session_io::Descriptor {
+            id: "acme.ticket".into(),
+            version: "1".into(),
+            encodings: vec!["json".into()],
+            schema: Some(json!({"type": "object", "properties": {"id": {"type": "string"}}})),
+            contract: Some("Acme ticket schema".into()),
+            publisher: "acme".into(),
+            required_visible_paths: Vec::new(),
+            resource_paths: Vec::new(),
+        }),
+    };
+    let custom_ref = crate::session_io::hash(&custom_binding);
+
+    let seed_obs = ContextObservation {
+        io_format_binding: Some(chat_binding.clone()),
+        ..receipt_delta_test_observation("seed-user", 1)
+    };
+    let seed_defs =
+        crate::orchestrator::context::render_session_io_definitions(&[seed_obs]).unwrap();
+    let base_context = format!(
+        "(context (protocol (version 2)) (evaluation-profile none) (inbox) (observation-state) (mind) (session-directory) (kernel) {seed_defs} (evaluation-environment (local-time (current \"2026-01-01T00:00:00Z\"))) (evaluate (thread t1) (root-input @e1)))"
+    );
+    let seed_msg = compose_segmented_context_message(
+        prefix,
+        &base_context,
+        EvaluationContextOverlay {
+            posture: SessionPosture::Work,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // 1. Seed already contains morphz.chat, so subsequent Work delta with morphz.chat must omit it.
+    let mut known_refs = extract_known_format_definition_refs(&seed_msg, prefix, &[]);
+    assert!(known_refs.contains(&chat_ref));
+    let chat_obs = ContextObservation {
+        io_format_binding: Some(chat_binding.clone()),
+        ..receipt_delta_test_observation("obs-chat-2", 2)
+    };
+    let delta_chat = prompt_cache_observation_delta(&chat_obs, &mut known_refs, false).unwrap();
+    assert!(
+        !delta_chat.text.contains("application-format-definitions"),
+        "already-emitted morphz.chat format must not repeat in Work delta: {}",
+        delta_chat.text
+    );
+
+    // 2. Chat posture also omits morphz.chat even when starting from an empty known_refs set.
+    let mut chat_known = BTreeSet::new();
+    let delta_in_chat_posture =
+        prompt_cache_observation_delta(&chat_obs, &mut chat_known, true).unwrap();
+    assert!(
+        !delta_in_chat_posture
+            .text
+            .contains("application-format-definitions"),
+        "Chat posture delta must omit default morphz.chat definitions"
+    );
+
+    // 3. A newly introduced custom format is emitted once on first appearance, then deduplicated.
+    let custom_obs_1 = ContextObservation {
+        io_format_binding: Some(custom_binding.clone()),
+        ..receipt_delta_test_observation("obs-custom-3", 3)
+    };
+    let custom_obs_2 = ContextObservation {
+        io_format_binding: Some(custom_binding),
+        ..receipt_delta_test_observation("obs-custom-4", 4)
+    };
+    let delta_custom_first =
+        prompt_cache_observation_delta(&custom_obs_1, &mut known_refs, true).unwrap();
+    assert!(
+        delta_custom_first
+            .text
+            .contains("application-format-definitions")
+            && delta_custom_first.text.contains(&custom_ref),
+        "new custom format must be emitted on first appearance"
+    );
+    let delta_custom_second =
+        prompt_cache_observation_delta(&custom_obs_2, &mut known_refs, true).unwrap();
+    assert!(
+        !delta_custom_second
+            .text
+            .contains("application-format-definitions"),
+        "custom format emitted in an earlier delta must not repeat: {}",
+        delta_custom_second.text
     );
 }

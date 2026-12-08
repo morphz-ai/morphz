@@ -622,27 +622,25 @@ impl Tool for TransferTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Reliably transfer a file between two Execution Targets. Declare only the source, destination, and overwrite policy; do not call ssh/scp/sftp, provide credentials, or select a backend. The Runtime freezes both routes, reuses the current permission review, verifies digests, and delivers atomically. User files, external files, and Agent or tool artifacts are all supported.".to_string(),
+            description: "Transfer a file atomically between Execution Targets (declare source, destination, overwrite policy; do not run ssh/scp or embed credentials).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "source": artifact_location_schema("The source Execution Target and Target-local path"),
-                    "destination": artifact_location_schema("The destination Execution Target and Target-local path"),
+                    "source": artifact_location_schema(),
+                    "destination": artifact_location_schema(),
                     "overwrite": {
                         "type": "string",
                         "enum": ["deny", "replace"],
                         "default": "deny",
-                        "description": "deny fails when the destination exists; replace atomically replaces it after digest verification"
+                        "description": "deny=fail if exists; replace=atomic"
                     },
                     "expected_source_digest": {
                         "type": "string",
-                        "pattern": "^sha256:[0-9a-f]{64}$",
-                        "description": "Optional source-content precondition that prevents replacement during transfer"
+                        "pattern": "^sha256:[0-9a-f]{64}$"
                     },
                     "media_type": { "type": "string" },
                     "origin": {
                         "type": "object",
-                        "description": "Optional provenance evidence; it does not determine ownership or disclosure policy",
                         "properties": {
                             "kind": { "type": "string", "enum": ["user", "agent", "tool", "external", "runtime", "unknown"] },
                             "principal_id": { "type": "string" },
@@ -699,24 +697,21 @@ impl Tool for TransferTool {
     }
 }
 
-fn artifact_location_schema(description: &str) -> serde_json::Value {
+fn artifact_location_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
-        "description": description,
         "properties": {
             "target_id": {
                 "type": "string",
                 "minLength": 1,
-                "description": "Execution Target ID; the local machine is target-default"
+                "description": "Target ID (local=target-default)"
             },
             "workspace_identity": {
-                "type": "string",
-                "description": "Optional stable Target Workspace identity used to diagnose stale routes"
+                "type": "string"
             },
             "path": {
                 "type": "string",
-                "minLength": 1,
-                "description": "Target-local path; the current permission Profile decides whether absolute or outside-Workspace paths are allowed"
+                "minLength": 1
             }
         },
         "required": ["target_id", "path"],

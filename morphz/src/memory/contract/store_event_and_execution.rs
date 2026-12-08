@@ -72,6 +72,15 @@ pub trait EventStore: Send + Sync {
         filter: QueryFilter,
     ) -> Result<Vec<crate::event::Event>, Box<dyn std::error::Error + Send + Sync>>;
 
+    /// Read exact, bounded cache evidence under the caller's Context frontier.
+    /// An unavailable or incomplete page means canonical evaluation instead.
+    async fn read_prompt_cache_events(
+        &self,
+        _read: crate::memory::prompt_cache_page::PromptCacheRead<'_>,
+    ) -> Result<Option<Vec<crate::event::Event>>, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(None)
+    }
+
     /// Bounded display-only source read for selected, already authorized
     /// Threads. Durable stores override this with a single partitioned query;
     /// the caller still validates each source's Session/generation/producer.

@@ -350,3 +350,14 @@ export function summarizeToolCall(name: string, rawArguments: string, t: TFuncti
       return { title: name, target: path || query || command || task || taskId || content || t('toolCall.viewArgs'), detail: name }
   }
 }
+
+export function selectActiveContextPressure<T>(
+  view: string,
+  contextViewPressure?: T | null,
+  contextOverviewPressure?: T | null,
+): T | undefined {
+  if (view === 'cognition') {
+    return contextViewPressure ?? contextOverviewPressure ?? undefined
+  }
+  return contextOverviewPressure ?? contextViewPressure ?? undefined
+}

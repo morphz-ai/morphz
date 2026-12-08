@@ -587,10 +587,7 @@ fn render_has_kernel_mind_and_inbox_without_fixed_cognitive_schema() {
     assert!(rendered.contains("(name reality-contract-v1)"));
     assert!(rendered.contains("(epistemic-contract"));
     assert!(rendered.contains("(name epistemic-contract-v1)"));
-    for clause in REALITY_CONTRACT.iter().chain(EPISTEMIC_CONTRACT.iter()) {
-        assert!(rendered.contains(clause.key));
-        assert!(rendered.contains(clause.meaning));
-    }
+    assert!(rendered.contains("(ref system-prompt.runtime-contracts)"));
     assert!(rendered.contains("(context-tx-contract"));
     assert!(rendered.contains(
         "(model-selection (default primary-route) (agent-allowed primary-route fast-route)"
@@ -623,6 +620,59 @@ fn render_has_kernel_mind_and_inbox_without_fixed_cognitive_schema() {
     assert!(rendered.contains("(capacity-relief-priority discard-absorbed-observations-first)"));
     assert!(rendered.contains("(frame-selection semantic-value-validity-usage-and-relations)"));
     assert!(rendered.contains("(frame-size-alone never-a-retirement-reason)"));
+    assert!(parsed
+        .get_path(&["kernel", "current-activation", "shared-state-boundary"])
+        .is_none());
+    assert!(parsed
+        .get_path(&["kernel", "current-activation", "progress-query"])
+        .is_none());
+    assert!(parsed
+        .get_path(&["kernel", "current-activation", "responsibility"])
+        .is_none());
+    assert!(parsed
+        .get_path(&["kernel", "frame-retirement-policy", "clock"])
+        .is_some());
+    assert!(parsed
+        .get_path(&["kernel", "frame-retirement-policy", "cooling-ticks"])
+        .is_some());
+    assert!(parsed
+        .get_path(&["kernel", "frame-retirement-policy", "frame-size-alone"])
+        .is_none());
+    assert!(parsed
+        .get_path(&["evaluation-environment", "model-selection", "contract"])
+        .is_none());
+    assert!(parsed
+        .get_path(&["evaluation-environment", "local-time", "contract"])
+        .is_none());
+    assert!(parsed
+        .get_path(&["protocol", "model-selection-contract", "rule"])
+        .is_some());
+    assert!(parsed
+        .get_path(&[
+            "protocol",
+            "evaluation-responsibility-contract",
+            "concurrent"
+        ])
+        .is_some());
+    assert!(parsed
+        .get_path(&[
+            "protocol",
+            "context-tx-contract",
+            "frame-retirement-policy",
+            "frame-size-alone"
+        ])
+        .is_some());
+    let mind_text = parsed.get_path(&["mind"]).unwrap().to_string();
+    assert!(!mind_text.contains("(protected false)"));
+    assert!(!mind_text.contains("(lifecycle (state active))"));
+    assert!(!mind_text.contains("(sources)"));
+    assert!(
+        mind_text.contains("(provenance"),
+        "frame provenance must remain intact when default shell fields are omitted"
+    );
+    let compact_protocol =
+        crate::orchestrator::context::render::render_protocol_with_options(false);
+    assert!(compact_protocol.get_path(&["language-card"]).is_none());
 
     let mut warning_pressure = pressure.clone();
     warning_pressure.level = "warning".to_string();
@@ -1293,19 +1343,17 @@ fn internal_infer_directive_keeps_metadata_optional_and_business_encoding_unchan
     let directive =
         render_evaluation_directive(&evaluation, &[], &ContextReferences::default()).to_string();
     assert!(directive.contains("(mode internal-infer)"));
-    assert!(directive.contains("Propose only permitted work through that same frozen carrier"));
-    assert!(
-        directive.contains("Native_v3 returns the original JSON value or UTF-8 source directly")
-    );
+    assert!(directive.contains("via frozen session-io-return"));
+    assert!(directive.contains("raw JSON/UTF-8 under native_v3"));
     assert!(!directive.contains("not merely a prose field or an Evaluation wrapper"));
-    assert!(directive.contains("missing annotations are valid"));
-    assert!(directive.contains("Do not add work or a model request solely"));
+    assert!(directive.contains("When annotations_enabled=true on work calls, supply _morphz"));
+    assert!(directive.contains("Do not add calls solely for annotations"));
     evaluation.root_kind = "chat/user_message".into();
     evaluation.thread_kind = "dialogue_turn".into();
     let dialogue =
         render_evaluation_directive(&evaluation, &[], &ContextReferences::default()).to_string();
-    assert!(dialogue.contains("each actual work call's intent and truthful progress on that SAME native call's _morphz field"));
-    assert!(dialogue.contains("no separately generated result summary"));
+    assert!(dialogue.contains("When annotations_enabled=true on work calls, supply _morphz {intent, execution}; otherwise omit _morphz"));
+    assert!(dialogue.contains("Follow session-io-return"));
     assert!(!dialogue.contains("execution result WITH the final answer"));
     assert!(!dialogue.contains("calls[index].intent"));
 }
@@ -2167,7 +2215,7 @@ async fn short_event_references_are_rendered_resolved_and_canonicalized_for_repl
         .retired
         .contains(&after.state.frames[0].sources[0]));
     assert!(after.sexpr.contains("(sources @e1)"));
-    assert!(after.sexpr.contains("(object @e1)"));
+    assert!(after.sexpr.contains("(supersedes @e1)"));
     assert!(!after.sexpr.contains(&after.state.frames[0].sources[0]));
     let committed = store
         .query(QueryFilter {

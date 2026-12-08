@@ -799,7 +799,7 @@ fn anthropic_explicit_cache_breakpoints_are_bounded_and_off_is_silent() {
         .unwrap();
     let explicit = direct.request_for_model("test-model", &prepared, &tools);
     assert_eq!(explicit["system"][0]["cache_control"]["type"], "ephemeral");
-    assert_eq!(explicit["tools"][0]["cache_control"]["type"], "ephemeral");
+    assert!(explicit["tools"][0].get("cache_control").is_none());
     let message_markers = explicit["messages"]
         .as_array()
         .unwrap()
@@ -807,7 +807,7 @@ fn anthropic_explicit_cache_breakpoints_are_bounded_and_off_is_silent() {
         .flat_map(|message| message["content"].as_array().unwrap())
         .filter(|block| block.get("cache_control").is_some())
         .count();
-    assert_eq!(message_markers, 2);
+    assert_eq!(message_markers, 3);
     assert_eq!(
         explicit["messages"][0]["content"][0]["cache_control"]["type"],
         "ephemeral"
@@ -816,6 +816,21 @@ fn anthropic_explicit_cache_breakpoints_are_bounded_and_off_is_silent() {
         explicit["messages"][0]["content"][1]["cache_control"]["type"],
         "ephemeral"
     );
+    let no_system_messages = messages[1..].to_vec();
+    let prepared_tools_only = direct
+        .prepare_prompt_cache_messages("test-model", no_system_messages, &tools, None, true)
+        .unwrap();
+    let tools_only = direct.request_for_model("test-model", &prepared_tools_only, &tools);
+    assert!(tools_only.get("system").is_none());
+    assert_eq!(tools_only["tools"][0]["cache_control"]["type"], "ephemeral");
+    let tools_only_message_markers = tools_only["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|message| message["content"].as_array().unwrap())
+        .filter(|block| block.get("cache_control").is_some())
+        .count();
+    assert_eq!(tools_only_message_markers, 3);
     let off = build_anthropic_request(
         "claude-test",
         None,
@@ -941,6 +956,86 @@ fn anthropic_cache_rotates_inbox_boundaries_without_mutating_content() {
 }
 
 #[test]
+fn large_mind_candidate_gets_breakpoint_without_displacing_inbox_history() {
+    let client = client(
+        ModelProtocol::AnthropicMessages,
+        "https://api.anthropic.com/v1".into(),
+        1,
+    );
+    let system = Message {
+        role: "system".into(),
+        ..prompt().remove(0)
+    };
+    let make = |obs: &[&str], mind_tag: &str| {
+        let mut parts = vec![ModelTextPart {
+            text: "stable".into(),
+            cache_boundary_after: true,
+            cache_boundary_candidate_after: false,
+        }];
+        parts.push(ModelTextPart {
+            text: " (inbox".into(),
+            cache_boundary_after: obs.is_empty(),
+            cache_boundary_candidate_after: obs.is_empty(),
+        });
+        for (idx, item) in obs.iter().enumerate() {
+            parts.push(ModelTextPart {
+                text: format!(" (obs {item})"),
+                cache_boundary_after: idx + 1 == obs.len(),
+                cache_boundary_candidate_after: true,
+            });
+        }
+        parts.push(ModelTextPart {
+            text: format!(") (mind {mind_tag})"),
+            cache_boundary_after: false,
+            cache_boundary_candidate_after: true,
+        });
+        parts.push(ModelTextPart {
+            text: " (evaluate (tick 1)))".into(),
+            cache_boundary_after: false,
+            cache_boundary_candidate_after: false,
+        });
+        vec![
+            system.clone(),
+            segmented_text_message(
+                "user",
+                SegmentedModelText {
+                    parts,
+                    prompt_cache_key: None,
+                },
+            )
+            .unwrap(),
+        ]
+    };
+
+    let req1 = client
+        .prepare_prompt_cache_messages("test-model", make(&["a"], "m1"), &[], None, true)
+        .unwrap();
+    let json1 = client.request_for_model("test-model", &req1, &[]);
+    let marked1: Vec<&str> = json1["messages"][0]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b.get("cache_control").is_some())
+        .map(|b| b["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(marked1, vec!["stable", " (obs a)", ") (mind m1)"]);
+
+    // Appending obs b keeps historical anchor (obs a) alongside new end (obs b).
+    let req2 = client
+        .prepare_prompt_cache_messages("test-model", make(&["a", "b"], "m1"), &[], None, true)
+        .unwrap();
+    let json2 = client.request_for_model("test-model", &req2, &[]);
+    let marked2: Vec<&str> = json2["messages"][0]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b.get("cache_control").is_some())
+        .map(|b| b["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(marked2, vec!["stable", " (obs a)", " (obs b)"]);
+}
+
+#[test]
 fn claude_oauth_cache_profile_never_mixes_generic_5m_before_1h_breakpoints() {
     fn cache_controls(value: &Value, controls: &mut Vec<Value>) {
         match value {
@@ -1012,6 +1107,186 @@ fn claude_oauth_cache_profile_never_mixes_generic_5m_before_1h_breakpoints() {
     assert!(controls
         .iter()
         .all(|control| control["type"] == "ephemeral" && control["ttl"] == "1h"));
+}
+
+#[test]
+fn claude_oauth_legacy_model_preserves_multi_turn_1h_prefix_before_dynamic_tail() {
+    let model = "claude-sonnet-4-6";
+    let client = ProtocolClient::new_with_adapter(
+        &ProviderConfig {
+            protocol: ModelProtocol::AnthropicMessages,
+            models: BTreeMap::from([(
+                model.into(),
+                ProviderModelConfig {
+                    prompt_cache_strategy: PromptCacheStrategy::Auto,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        },
+        "claude-code",
+        model.into(),
+        None,
+        &LlmConfig::default(),
+    )
+    .unwrap();
+    let tools = vec![ToolDefinition {
+        name: "lookup".into(),
+        description: "lookup".into(),
+        parameters: json!({"type": "object"}),
+    }];
+    let make_messages = |obs_b: Option<&str>, tail: &str| {
+        let mut parts = vec![ModelTextPart {
+            text: "(context (protocol (version 1)) (inbox (obs a)".into(),
+            cache_boundary_after: true,
+            cache_boundary_candidate_after: false,
+        }];
+        if let Some(obs_b) = obs_b {
+            parts.push(ModelTextPart {
+                text: obs_b.into(),
+                cache_boundary_after: true,
+                cache_boundary_candidate_after: true,
+            });
+        }
+        parts.push(ModelTextPart {
+            text: tail.into(),
+            cache_boundary_after: false,
+            cache_boundary_candidate_after: false,
+        });
+        vec![
+            Message {
+                role: "system".into(),
+                content: "stable morphz system prompt".into(),
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+            },
+            segmented_text_message(
+                "user",
+                SegmentedModelText {
+                    parts,
+                    prompt_cache_key: None,
+                },
+            )
+            .unwrap(),
+        ]
+    };
+
+    let m1 = make_messages(None, " (evaluate (tick 1)))");
+    let m2 = make_messages(Some(" (obs b)"), " (evaluate (tick 2)))");
+    let p1 = client
+        .prepare_prompt_cache_messages(model, m1, &tools, None, true)
+        .unwrap();
+    let p2 = client
+        .prepare_prompt_cache_messages(model, m2, &tools, None, true)
+        .unwrap();
+    let r1 = client.request_for_model(model, &p1, &tools);
+    let r2 = client.request_for_model(model, &p2, &tools);
+
+    let c1 = r1["messages"][0]["content"].as_array().unwrap();
+    let c2 = r2["messages"][0]["content"].as_array().unwrap();
+    // Blocks 0..3 are [date reminder, system-reminder, protocol+obs_a (1h)] and must match byte-for-byte.
+    assert_eq!(c1[0], c2[0]);
+    assert_eq!(c1[1], c2[1]);
+    assert_eq!(c1[2], c2[2]);
+    assert_eq!(
+        c1[2]["cache_control"],
+        json!({"type": "ephemeral", "ttl": "1h"})
+    );
+    assert_eq!(
+        c2[3]["cache_control"],
+        json!({"type": "ephemeral", "ttl": "1h"})
+    );
+    assert!(c2.last().unwrap().get("cache_control").is_none());
+}
+
+#[test]
+fn claude_oauth_mid_conversation_system_precedes_dynamic_context_and_stays_cache_stable() {
+    let model = "claude-opus-5";
+    let client = ProtocolClient::new_with_adapter(
+        &ProviderConfig {
+            protocol: ModelProtocol::AnthropicMessages,
+            models: BTreeMap::from([(
+                model.into(),
+                ProviderModelConfig {
+                    prompt_cache_strategy: PromptCacheStrategy::Auto,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        },
+        "claude-code",
+        model.into(),
+        None,
+        &LlmConfig::default(),
+    )
+    .unwrap();
+    let tools = vec![ToolDefinition {
+        name: "lookup".into(),
+        description: "lookup".into(),
+        parameters: json!({"type": "object"}),
+    }];
+    let make_messages = |tail: &str| {
+        vec![
+            Message {
+                role: "system".into(),
+                content: "stable morphz system prompt".into(),
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+            },
+            segmented_text_message(
+                "user",
+                SegmentedModelText {
+                    parts: vec![
+                        ModelTextPart {
+                            text: "(context (protocol (version 1)) (inbox (obs a)".into(),
+                            cache_boundary_after: true,
+                            cache_boundary_candidate_after: false,
+                        },
+                        ModelTextPart {
+                            text: tail.into(),
+                            cache_boundary_after: false,
+                            cache_boundary_candidate_after: false,
+                        },
+                    ],
+                    prompt_cache_key: None,
+                },
+            )
+            .unwrap(),
+        ]
+    };
+
+    let p1 = client
+        .prepare_prompt_cache_messages(model, make_messages(" (tick 1))"), &tools, None, true)
+        .unwrap();
+    let p2 = client
+        .prepare_prompt_cache_messages(model, make_messages(" (tick 2))"), &tools, None, true)
+        .unwrap();
+    let r1 = client.request_for_model(model, &p1, &tools);
+    let r2 = client.request_for_model(model, &p2, &tools);
+
+    // Date (0) + relocated system (1) MUST precede the dynamic Context message (2).
+    assert_eq!(r1["messages"][0]["role"], "user");
+    assert_eq!(r1["messages"][1]["role"], "system");
+    assert_eq!(r1["messages"][2]["role"], "user");
+    assert_eq!(r1["messages"][0], r2["messages"][0]);
+    assert_eq!(r1["messages"][1], r2["messages"][1]);
+    assert_eq!(
+        r1["messages"][1]["content"][0]["cache_control"],
+        json!({"type": "ephemeral", "ttl": "1h"})
+    );
+    assert_eq!(
+        r1["messages"][2]["content"][0],
+        r2["messages"][2]["content"][0]
+    );
+    assert_eq!(
+        r1["messages"][2]["content"][0]["cache_control"],
+        json!({"type": "ephemeral", "ttl": "1h"})
+    );
+    assert!(r1["messages"][2]["content"][1]
+        .get("cache_control")
+        .is_none());
 }
 
 #[test]

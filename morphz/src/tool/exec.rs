@@ -760,64 +760,60 @@ impl Tool for ExecuteCommandTool {
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "Foreground Shell command to run in the terminal, for example 'cargo test' or 'ls'. Inject secrets by environment-variable name through requested_permissions.secret_env. Do not background a command with '&'."
+                    "description": "Shell command (no '&'; secrets via requested_permissions.secret_env)"
                 },
                 "cwd": {
                     "type": "string",
-                    "description": "Optional command working directory; defaults to workspace_root. An out-of-bound directory requires minimal permissions through require_escalated."
+                    "description": "Default workspace_root"
                 },
                 "wait_ms": {
                     "type": "integer",
-                    "description": "Maximum milliseconds to wait synchronously for output. Default 10000; a longer test or build automatically transitions to managed background execution."
+                    "description": "Sync cap ms (default 10000)"
                 },
                 "background": {
                     "type": "boolean",
-                    "description": "Default false. Set true to launch a known long task or service directly as a Runtime-managed background process and receive a task_id immediately. Do not also set wait_ms. The receipt proves only that managed spawn succeeded, not that the task or service is ready or complete; verify readiness, task status, or final artifacts before reporting completion."
+                    "description": "Start background task immediately (omit wait_ms)"
                 },
                 "keep_running": {
                     "type": "boolean",
-                    "description": "Default false. Set true only for a persistent service such as a dev server, watcher, or backend that should outlive this turn; the Runtime then does not block turn completion on it. Keep false for builds, tests, and scripts that eventually exit and whose result is needed in this turn."
+                    "description": "True only for persistent servers/watchers"
                 },
                 "sandbox_permissions": {
                     "type": "string",
                     "enum": ["use_default", "require_escalated"],
-                    "description": "Default use_default runs in the current native sandbox. If the receipt and stderr explicitly prove failure due to missing network, out-of-bound path, or secret environment access, and that capability is required, retry the same necessary command once with require_escalated. Do not retry ordinary errors, protected_paths, or approval denials blindly."
+                    "description": "Default use_default; require_escalated only after boundary error"
                 },
                 "requested_permissions": {
                     "type": "object",
-                    "description": "Minimal additional capabilities requested with require_escalated. approval_scope controls whether the exact capability boundary may be reused; approval never disables the sandbox.",
+                    "description": "Minimal grants for require_escalated",
                     "properties": {
-                        "network": {
-                            "type": "boolean",
-                            "description": "Whether this command requests network access."
-                        },
+                        "network": { "type": "boolean" },
                         "read_paths": {
                             "type": "array",
                             "items": { "type": "string" },
-                            "description": "Additional read-only directories; relative paths resolve from workspace_root."
+                            "description": "Extra relative paths"
                         },
                         "write_paths": {
                             "type": "array",
                             "items": { "type": "string" },
-                            "description": "Additional writable directories; relative paths resolve from workspace_root."
+                            "description": "Extra relative paths"
                         },
                         "secret_env": {
                             "type": "array",
                             "items": { "type": "string" },
-                            "description": "Names of sensitive environment variables to inject into this child process. Pass names only, never values in command; one-time approval is required."
+                            "description": "Secret alias names only"
                         }
                     },
                     "additionalProperties": false
                 },
                 "justification": {
                     "type": "string",
-                    "description": "Required with require_escalated: explain the direct relationship between the additional capability and the current user task."
+                    "description": "Required for require_escalated"
                 },
                 "approval_scope": {
                     "type": "string",
                     "enum": ["once", "thread", "objective", "session"],
-                    "default": "thread",
-                    "description": "Requested authorization lifetime for this exact capability boundary. once applies only to this Job; thread applies to the current execution Thread; objective applies to all work supervised by the current Objective; session applies to subsequent work in this Session. A reviewer may always narrow the decision to once."
+                    "default": "thread"
                 }
             },
             "required": ["command"]
@@ -825,7 +821,7 @@ impl Tool for ExecuteCommandTool {
 
         ToolDefinition {
             name: "exec".to_string(),
-            description: "Run a Shell command in the operating system's native sandbox, which by default permits configured workspace paths and follows the Runtime's configured network policy (enabled by the built-in profile). Suitable for tests, builds, and formatting. Prefer list_files/search for discovery and edit/write for changes. Do not call ssh/scp/sftp directly on a local Target; resolve a managed_ssh Target and pass its ID as target so the Runtime manages the connection. Bind Managed SSH password aliases through resolve_target rather than requesting them as exec environment variables. When other network, path, or secret environment capabilities are truly needed, request the minimum through require_escalated for independent review. A boundary rejection receipt explains how to request it. Set background=true for a known long task or service that should be managed immediately; otherwise a foreground command automatically transitions after wait_ms. A background receipt is not task completion, so verify readiness or final output before reporting success. Never create an unmanaged background process with shell '&'; remove '&' and use background=true.".to_string(),
+            description: "Run a Shell command in the OS sandbox (prefer list_files/search/edit/write for files; use resolve_target+target for managed_ssh instead of ssh/scp). Use require_escalated only for needed network/path/secret grants. Use background=true (never shell '&') for long tasks and verify completion separately.".to_string(),
             parameters: params_json,
         }
     }

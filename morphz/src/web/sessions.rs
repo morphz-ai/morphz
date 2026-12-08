@@ -1966,14 +1966,29 @@ pub(super) async fn handle_get_session_context(
     }
 }
 
+#[derive(Default, serde::Deserialize)]
+pub(crate) struct ContextEncodingQuery {
+    pub(crate) principal_id: Option<String>,
+    pub(crate) posture: Option<String>,
+}
+
 pub(super) async fn handle_get_session_context_encoding(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<AuthQuery>,
+    Query(query): Query<ContextEncodingQuery>,
 ) -> impl IntoResponse {
     if !is_operator_authorized(&state, &headers) {
         return unauthorized_response();
+    }
+    if let Some(posture) = query.posture.as_deref() {
+        if !matches!(posture, "active" | "chat" | "work") {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid posture '{posture}'; expected active, chat, or work"),
+            )
+            .into_response();
+        }
     }
     let session =
         match authorize_session_read(&state, &headers, query.principal_id.as_deref(), &session_id)
@@ -1984,14 +1999,20 @@ pub(super) async fn handle_get_session_context_encoding(
         };
     match state
         .runtime
-        .context_encoding(&session.context_id, &session_id)
+        .inspect_context_encoding_for_posture(
+            &session.context_id,
+            &session_id,
+            query.posture.as_deref(),
+        )
         .await
     {
-        Ok(context) => Json(json!({
+        Ok((context, encoded, posture, active_posture)) => Json(json!({
             "context_id": context.context_id,
             "session_id": context.active_session_id,
             "mind_revision": context.state.version,
-            "encoding": context.sexpr,
+            "posture": posture,
+            "active_posture": active_posture,
+            "encoding": encoded,
         }))
         .into_response(),
         Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),

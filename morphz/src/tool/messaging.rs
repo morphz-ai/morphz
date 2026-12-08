@@ -31,18 +31,12 @@ impl Tool for SendMessageTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Proactively send a message to another Session of the same Agent. This is not a reply to the active Session, does not end the current Evaluation, and does not trigger evaluation in the target Session. Reply to the active Session using the active response format and its enabled annotation contract.".to_string(),
+            description: "Send a passive message to another Session of the same Agent (does not end current Evaluation or wake target; never target active Session).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "session_id": {
-                        "type": "string",
-                        "description": "Target Session ID; it must belong to the current Agent and cannot be the active Session"
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "Non-empty message to send to the target Session"
-                    }
+                    "session_id": { "type": "string" },
+                    "content": { "type": "string" }
                 },
                 "required": ["session_id", "content"],
                 "additionalProperties": false
@@ -187,18 +181,12 @@ impl Tool for SessionSignalTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Send an internal coordination message to another Session of the same Agent and actively evaluate it there. The target receives a distinct internal message, not a User or Assistant message. This call does not end the current Evaluation; the target may respond with the same tool.".to_string(),
+            description: "Send an internal coordination signal to wake a DialogueTurn in another Session of the same Agent (does not end current Evaluation).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "session_id": {
-                        "type": "string",
-                        "description": "Target Session ID owned by the current Agent; it cannot be the active Session"
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "Non-empty coordination message for the target Session"
-                    }
+                    "session_id": { "type": "string" },
+                    "content": { "type": "string" }
                 },
                 "required": ["session_id", "content"],
                 "additionalProperties": false

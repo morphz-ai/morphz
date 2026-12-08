@@ -117,7 +117,7 @@ fn fail(message: impl Into<String>) -> IoError {
 pub fn model_tools(tools: &[ToolDefinition]) -> IoResult<Vec<ToolDefinition>> {
     tools.iter().map(|original| {
         let mut tool = original.clone();
-        if tool.name == "deliver_message" {
+        if tool.name == "deliver_message" || tool.name == "morph" {
             return Ok(tool);
         }
         let root = tool.parameters.as_object_mut()
@@ -139,13 +139,10 @@ pub fn model_tools(tools: &[ToolDefinition]) -> IoResult<Vec<ToolDefinition>> {
 }
 
 fn step_schema() -> Value {
-    let mut schema = crate::response_annotations::annotation_schema();
-    schema["properties"]
-        .as_object_mut()
-        .unwrap()
-        .remove("calls");
-    schema["description"] = json!("Runtime display metadata, not business arguments or authority. When annotations are enabled, provide intent for this action and applicable execution title/progress. Reference only actual earlier results; never claim this pending action succeeded. Runtime removes this field before original tool validation. Do not create another call for metadata.");
-    schema
+    json!({
+        "type": "object",
+        "description": "Display metadata"
+    })
 }
 
 fn caller_schema(caller: &ReturnBinding) -> Option<Value> {
@@ -180,6 +177,7 @@ pub fn prepare_projected(
     }
     if tools.iter().any(|tool| {
         tool.name != "deliver_message"
+            && tool.name != "morph"
             && tool
                 .parameters
                 .get("properties")
@@ -226,7 +224,7 @@ pub fn prepare_projected(
         message_encoding,
         metadata_tools: tools
             .iter()
-            .filter(|tool| tool.name != "deliver_message")
+            .filter(|tool| tool.name != "deliver_message" && tool.name != "morph")
             .map(|tool| tool.name.clone())
             .collect(),
         tools_sha256: super::hash(&tools),
@@ -356,7 +354,10 @@ pub fn decode(raw: &Response, binding: &Binding, attempt: &str) -> IoResult<Resp
         // create a call. Association always uses this actual native call.
         fields.remove("calls");
         if let Some(intent) = fields.remove("intent") {
-            if call.func_name == "no_reply" || call.func_name == crate::user_input::TOOL_NAME {
+            if call.func_name == "no_reply"
+                || call.func_name == crate::user_input::TOOL_NAME
+                || call.func_name == "morph"
+            {
                 diagnostics.push(format!(
                     "{} display intent ignored: a control is not a work step",
                     call.func_name

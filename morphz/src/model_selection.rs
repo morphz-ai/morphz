@@ -118,8 +118,7 @@ impl ModelSelection {
 pub(crate) fn reasoning_effort_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "string",
-        "enum": ["provider_default", "none", "low", "medium", "high", "xhigh", "max"],
-        "description": "Task-scoped thinking depth; omit to inherit. provider_default explicitly uses the selected Provider/model default."
+        "enum": ["provider_default", "none", "low", "medium", "high", "xhigh", "max"]
     })
 }
 

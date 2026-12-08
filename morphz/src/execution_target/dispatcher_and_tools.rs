@@ -864,7 +864,7 @@ impl Tool for ListTargetsTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "List a compact index of Execution Targets available to the current identity. Use the stable IDs returned here in physical-tool target parameters. Runtime-managed SSH dials per command and holds no persistent SSH lease: offline may mean only that the current Runtime route needs rehydration, not that the remote host is physically offline. Follow recommended_action and call resolve_target to restore it.".to_string(),
+            description: "List Execution Targets available to this identity; use returned stable IDs in physical-tool target params. Use resolve_target if a managed_ssh route needs rehydration.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -1552,18 +1552,18 @@ impl Tool for ResolveTargetTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Deterministically resolve an Execution Target available to the current identity by stable ID or by capabilities, platform, and backend. Runtime-managed SSH has no persistent connection lease: when list_targets reports route_needs_rehydration, pass target_id to rebuild the route; that report does not mean the remote host is offline. Managed SSH may also register an existing host OpenSSH alias on demand. SSH credentials bind Secret Store aliases to the Target; never place a private key, passphrase, or password value in tool arguments. Explicitly use the returned stable target_id in subsequent non-local physical tool calls.".to_string(),
+            description: "Resolve an Execution Target by ID or capabilities/platform/kind (also rebuilds managed_ssh routes or registers OpenSSH aliases on demand). Bind credentials via Secret Store aliases—never pass raw keys/passphrases/passwords.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "target_id": {
                         "type": "string",
-                        "description": "Optional stable Target ID. Pass it to rebuild a Runtime Managed SSH route in place; do not combine it with host, user, or port"
+                        "description": "Rebuild managed_ssh in place (XOR host/user/port)"
                     },
                     "capabilities": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "All physical tool names the Target must provide; Managed SSH v1 requires exec, not ssh"
+                        "description": "Required tools (managed_ssh uses exec)"
                     },
                     "platform": {"type": "string"},
                     "kind": {
@@ -1572,42 +1572,42 @@ impl Tool for ResolveTargetTool {
                     },
                     "host": {
                         "type": "string",
-                        "description": "An SSH config Host, DNS hostname, or IPv4 address. Used only for managed_ssh; the Runtime creates a Target on demand when none exists"
+                        "description": "SSH alias/host/IP (managed_ssh)"
                     },
                     "user": {
                         "type": "string",
-                        "description": "Optional SSH username; omission uses OpenSSH config or the host default"
+                        "description": "Default OpenSSH config"
                     },
                     "port": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 65535,
-                        "description": "Optional SSH port; omission uses OpenSSH config or port 22"
+                        "description": "Default OpenSSH/22"
                     },
                     "auth_mode": {
                         "type": "string",
                         "enum": ["key_only", "password_only", "key_then_password"],
-                        "description": "Managed SSH authentication mode. password modes require password_secret; key modes may bind private_key_secret or use host OpenSSH discovery; key_only is the default"
+                        "description": "Default key_only"
                     },
                     "private_key_secret": {
                         "type": "string",
-                        "description": "Secret Store alias containing an OpenSSH private key. The key value is never accepted here or persisted in the Target. May be combined with target_id to bind or rotate an existing Runtime Managed SSH Target"
+                        "description": "Secret Store alias"
                     },
                     "private_key_passphrase_secret": {
                         "type": "string",
-                        "description": "Optional Secret Store alias containing the passphrase for private_key_secret. It is invalid without a private-key binding"
+                        "description": "Secret Store alias"
                     },
                     "password_secret": {
                         "type": "string",
-                        "description": "Secret Store alias containing the SSH password. The value is never accepted here. May be combined with target_id to bind or rotate an existing Runtime Managed SSH Target"
+                        "description": "Secret Store alias"
                     },
                     "workspace_root": {
                         "type": "string",
-                        "description": "Optional remote Workspace hint recorded when a managed_ssh Target is created on demand"
+                        "description": "Remote path hint"
                     },
                     "allow_offline_queue": {
                         "type": "boolean",
-                        "description": "Whether to allow an Edge Target with durable offline queueing or a Managed SSH Target backed by an Edge Provider"
+                        "description": "Edge offline queue"
                     }
                 },
                 "additionalProperties": false

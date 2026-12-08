@@ -70,28 +70,21 @@ impl Tool for WriteFileTool {
         let params_json = serde_json::json!({
             "type": "object",
             "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Path of the file to write, for example test.txt"
-                },
-                "content": {
-                    "type": "string",
-                    "description": "Text content to write"
-                },
+                "path": { "type": "string" },
+                "content": { "type": "string" },
                 "mode": {
                     "type": "string",
                     "enum": ["create", "overwrite"],
-                    "description": "create permits only a new file; overwrite permits only an existing file and requires expected_sha256"
+                    "description": "create=new; overwrite=needs expected_sha256"
                 },
                 "expected_sha256": {
                     "type": "string",
-                    "description": "Required for overwrite and must equal the SHA-256 from the latest read; mismatch rejects the write"
+                    "description": "Required for overwrite"
                 },
                 "approval_scope": {
                     "type": "string",
                     "enum": ["once", "thread", "objective", "session"],
-                    "default": "thread",
-                    "description": "Requested lifetime only if this write crosses the permission boundary: once, this Thread, its supervising Objective, or this Session. The reviewer may still grant only once."
+                    "default": "thread"
                 }
             },
             "required": ["path", "content", "mode"]
@@ -99,7 +92,7 @@ impl Tool for WriteFileTool {
 
         ToolDefinition {
             name: "write".to_string(),
-            description: "Atomically create or explicitly overwrite a UTF-8 text file. Prefer edit for existing code. overwrite requires expected_sha256 from read to prevent clobbering concurrent changes. Success returns diff/hash and creates a file_change observation.".to_string(),
+            description: "Create or overwrite a UTF-8 file (prefer edit for existing code; overwrite requires expected_sha256 from read).".to_string(),
             parameters: params_json,
         }
     }
@@ -340,57 +333,52 @@ impl Tool for ReadFileTool {
         let params_json = serde_json::json!({
             "type": "object",
             "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Path of the file to read, for example test.txt"
-                },
+                "path": { "type": "string" },
                 "offset": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "Unicode-character offset into the selected text; default 0. Continue with the returned next_offset and the same line/query selectors."
+                    "description": "Char offset (next_offset)"
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": READ_TEXT_MAX_CHARS,
-                    "default": READ_TEXT_DEFAULT_CHARS,
-                    "description": "Maximum Unicode characters in a text page, including line/query formatting. Every text read is bounded, even a single long line or a large explicit range."
+                    "default": READ_TEXT_DEFAULT_CHARS
                 },
                 "expected_sha256": {
                     "type": "string",
-                    "description": "SHA-256 from a previous page. Supply on continuation to reject a changed file instead of mixing versions."
+                    "description": "Prior page SHA-256"
                 },
                 "start_line": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "Optional 1-based start line; combine with end_line for an exact range"
+                    "description": "1-based"
                 },
                 "end_line": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "Optional 1-based inclusive end line"
+                    "description": "1-based inclusive"
                 },
                 "query": {
                     "type": "string",
-                    "description": "Optional case-insensitive literal query returning line-numbered matching context. Very long matching lines show an explicitly marked excerpt around the first match with character columns; read that line range separately to page through the complete line."
+                    "description": "Case-insensitive literal line match"
                 },
                 "context_lines": {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 20,
-                    "description": "Context lines before and after each query match; default 3"
+                    "description": "Default 3"
                 },
                 "max_matches": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 100,
-                    "description": "Maximum query matches to show; default 20"
+                    "description": "Default 20"
                 },
                 "approval_scope": {
                     "type": "string",
                     "enum": ["once", "thread", "objective", "session"],
-                    "default": "thread",
-                    "description": "Requested lifetime only if this read crosses the configured permission boundary."
+                    "default": "thread"
                 }
             },
             "required": ["path"]
@@ -398,7 +386,7 @@ impl Tool for ReadFileTool {
 
         ToolDefinition {
             name: "read".to_string(),
-            description: "Explicitly read a file from the current Execution Target. Attaching a file to a message only registers its metadata; use its workspace_path here when its contents are needed. UTF-8 text always returns a bounded page (default 8000, maximum 12000 Unicode characters), byte count, SHA-256, and next_offset. Continue with offset and expected_sha256, or narrow evidence with query/start_line/end_line; selectors never bypass the page bound. JPEG, PNG, GIF, and WebP return a model-visible image only after this explicit read; do not pass text selectors or pagination for images."
+            description: "Read a file (UTF-8 text returns a bounded page, default 8000 / max 12000 chars, SHA-256, next_offset; images return visual content with no text selectors)."
                 .to_string(),
             parameters: params_json,
         }
@@ -777,21 +765,21 @@ impl Tool for EditFileTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "edit".to_string(),
-            description: "Perform exact text replacements in a previously read UTF-8 file under a SHA-256 version precondition. By default old_text must match exactly once; set replace_all=true explicitly to replace every match. All edits are validated before one atomic commit. Success returns diff/hash and creates a file_change observation.".to_string(),
+            description: "Apply exact text edits atomically to a UTF-8 file under expected_sha256 (each old_text must match uniquely unless replace_all=true).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Existing text file in the workspace" },
-                    "expected_sha256": { "type": "string", "description": "Complete SHA-256 returned by the latest read" },
+                    "path": { "type": "string" },
+                    "expected_sha256": { "type": "string", "description": "From latest read" },
                     "edits": {
                         "type": "array",
                         "minItems": 1,
                         "items": {
                             "type": "object",
                             "properties": {
-                                "old_text": { "type": "string", "minLength": 1, "description": "Text that must occur exactly in the original file" },
-                                "new_text": { "type": "string", "description": "Replacement text; an empty string deletes the match" },
-                                "replace_all": { "type": "boolean", "default": false, "description": "When false old_text must be unique; when true replace every match" }
+                                "old_text": { "type": "string", "minLength": 1 },
+                                "new_text": { "type": "string" },
+                                "replace_all": { "type": "boolean", "default": false }
                             },
                             "required": ["old_text", "new_text"]
                         }
@@ -799,8 +787,7 @@ impl Tool for EditFileTool {
                     "approval_scope": {
                         "type": "string",
                         "enum": ["once", "thread", "objective", "session"],
-                        "default": "thread",
-                        "description": "Requested lifetime only if this edit crosses the permission boundary."
+                        "default": "thread"
                     }
                 },
                 "required": ["path", "expected_sha256", "edits"]
@@ -1061,20 +1048,19 @@ impl Tool for ListFilesTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "list_files".to_string(),
-            description: "Recursively discover files inside directories allowed by the current Permission Profile. Supports glob, result limits, hidden-file control, and a fixed traversal ceiling; truncated=true means either ceiling was reached. Use for code navigation instead of uncontrolled exec/ls/find output.".to_string(),
+            description: "Bounded recursive file listing (prefer over exec ls/find).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "default": ".", "description": "Search root directory" },
-                    "glob": { "type": "string", "default": "**/*", "description": "Glob relative to path, for example **/*.rs" },
+                    "path": { "type": "string", "default": "." },
+                    "glob": { "type": "string", "default": "**/*" },
                     "max_results": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 500 },
                     "include_hidden": { "type": "boolean", "default": false },
                     "include_directories": { "type": "boolean", "default": false },
                     "approval_scope": {
                         "type": "string",
                         "enum": ["once", "thread", "objective", "session"],
-                        "default": "thread",
-                        "description": "Requested lifetime only if discovery crosses the configured permission boundary."
+                        "default": "thread"
                     }
                 }
             }),
@@ -1223,13 +1209,13 @@ impl Tool for SearchTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "search".to_string(),
-            description: "Run a size- and traversal-bounded literal text search over UTF-8 source files inside directories allowed by the current Permission Profile. Returns paths, line numbers, context, and truncated=true when a bound is reached. Use for code location instead of exec/rg/grep.".to_string(),
+            description: "Bounded literal text search across UTF-8 workspace files (prefer over exec rg/grep).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "minLength": 1, "description": "Literal search text, not a regular expression" },
-                    "paths": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "List of files or directories" },
-                    "glob": { "type": "string", "default": "**/*", "description": "File filter within directories, for example **/*.rs" },
+                    "query": { "type": "string", "minLength": 1, "description": "Literal (not regex)" },
+                    "paths": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+                    "glob": { "type": "string", "default": "**/*" },
                     "max_matches": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100 },
                     "context_lines": { "type": "integer", "minimum": 0, "maximum": 20, "default": 2 },
                     "case_sensitive": { "type": "boolean", "default": false },
@@ -1237,8 +1223,7 @@ impl Tool for SearchTool {
                     "approval_scope": {
                         "type": "string",
                         "enum": ["once", "thread", "objective", "session"],
-                        "default": "thread",
-                        "description": "Requested lifetime only if search crosses the configured permission boundary."
+                        "default": "thread"
                     }
                 },
                 "required": ["query", "paths"]

@@ -837,49 +837,18 @@ impl ScheduleOperation {
 
 pub(in crate::tool) fn schedule_objective_binding_schema() -> serde_json::Value {
     serde_json::json!({
-        "oneOf": [
-            {
-                "type": "object",
-                "properties": {"mode": {"const": "current"}},
-                "required": ["mode"],
-                "additionalProperties": false
-            },
-            {
-                "type": "object",
-                "properties": {
-                    "mode": {"const": "existing"},
-                    "objective_id": {"type": "string"}
-                },
-                "required": ["mode", "objective_id"],
-                "additionalProperties": false
-            },
-            {
-                "type": "object",
-                "properties": {
-                    "mode": {"const": "create"},
-                    "stated_objective": {"type": "string", "description": "New objective with an independent pause, resume, cancellation, and acceptance lifecycle"},
-                    "completion_criteria": {"type": "string", "description": "Explicit completion criteria for the new Objective"},
-                    "token_budget": {"type": "integer", "minimum": 1},
-                    "model": {"type": "string", "description": "Agent-authorized default model route for the new Objective"},
-                    "reasoning_effort": crate::model_selection::reasoning_effort_schema()
-                },
-                "required": ["mode", "stated_objective", "completion_criteria"],
-                "additionalProperties": false
-            }
-        ]
-    })
-}
-
-pub(in crate::tool) fn schedule_promote_operation_schema() -> serde_json::Value {
-    serde_json::json!({
         "type": "object",
+        "description": "current | existing(objective_id) | create(stated_objective,completion_criteria,token_budget?,model?,reasoning_effort?)",
         "properties": {
-            "op": {"const": "promote"},
-            "thread_id": {"type": "string", "description": "Open attached Thread owned by the current parent Thread generation"},
-            "expected_revision": {"type": "integer", "minimum": 1, "description": "Revision returned when the Thread was created or inspected; a stale value returns conflict"},
-            "objective": schedule_objective_binding_schema()
+            "mode": {"type": "string", "enum": ["current", "existing", "create"]},
+            "objective_id": {"type": "string"},
+            "stated_objective": {"type": "string"},
+            "completion_criteria": {"type": "string"},
+            "token_budget": {"type": "integer", "minimum": 1},
+            "model": {"type": "string"},
+            "reasoning_effort": crate::model_selection::reasoning_effort_schema()
         },
-        "required": ["op", "thread_id", "expected_revision", "objective"],
+        "required": ["mode"],
         "additionalProperties": false
     })
 }
@@ -896,7 +865,6 @@ impl Tool for ScheduleTxTool {
 
     fn definition(&self) -> ToolDefinition {
         let objective_binding_schema = schedule_objective_binding_schema();
-        let promote_operation_schema = schedule_promote_operation_schema();
         let allowed_evaluation_models = self.allowed_evaluation_models();
         let mut allowed_models = allowed_evaluation_models
             .iter()
@@ -905,12 +873,11 @@ impl Tool for ScheduleTxTool {
         allowed_models.sort();
         let model_schema = serde_json::json!({
             "type": "string",
-            "enum": allowed_models,
-            "description": "Agent-authorized logical model route for this Evaluation; omit to inherit the Session or Runtime primary model"
+            "enum": allowed_models
         });
         ToolDefinition {
             name: self.name().to_string(),
-            description: "Create or control supervised Thread schedules. One call may atomically create multiple sibling tasks: operations without `after` are independent and may run concurrently; array order does not serialize them. For two or more spawns, every spawn must provide a unique client_id so receipts and dependencies remain stable. spawn requires a lifetime: attached keeps the current parent request open until the child terminates and is wrong for delayed monitoring when the user expects an immediate scheduling receipt; durable must bind a current, existing, or newly created Objective; disposable is best effort with no recovery or delivery guarantee. Multiple siblings may form one authoritative group(all|any) barrier. enqueue/spawn/reschedule accept model and reasoning_effort. Explicit controls override durable Thread/Objective defaults, then Session/Runtime defaults; omission preserves inheritance. reschedule preserves omitted controls. provider_default explicitly requests the Provider default thinking policy. Model choices must be Agent-authorized. Explicit invalid or unauthorized models fail the whole transaction without fallback. promote atomically transfers an already started attached Thread from the current parent to a current/existing/create Objective without restarting work or duplicating its Schedule. objective.mode=create atomically commits an independent Objective, initial wait, Thread, Group, and Schedule. Multiple inspect operations may be batched together. promote and pause/resume/reschedule/cancel must be submitted alone; mutations use expected_revision to prevent stale writes. inspect cannot be mixed with create or mutating operations. not_before or delay_seconds sets timing, every_seconds sets recurrence, and after declares Thread dependencies. Cancelling a Schedule stops only that wake source; to cancel the actual work use thread_control(action=cancel), which closes the Thread and settles its group. schedule_tx must be the only tool call in the response.".to_string(),
+            description: "Atomic Thread schedule tx (sole call). Concurrent unless `after` orders them; >=2 spawns require unique `client_id` (`$client_id`). `spawn` lifetime: `attached` blocks parent, `durable` binds Objective (use for delayed monitors), `disposable` is best-effort. Optional `group(all|any)`. `promote` moves attached child to `current`/`existing`/`create` Objective. Batch `inspect`; submit `promote`/`pause`/`resume`/`reschedule`/`cancel` alone with `expected_revision`. Cancel Thread work via `thread_control(action=cancel)`.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -918,114 +885,39 @@ impl Tool for ScheduleTxTool {
                         "type": "array",
                         "minItems": 1,
                         "maxItems": MAX_SCHEDULE_OPERATIONS,
-                        "description": "Schedule operations committed atomically. Array order is used only for deterministic receipts; operations run concurrently unless `after` declares a dependency.",
                         "items": {
-                            "oneOf": [
-                                {
+                            "type": "object",
+                            "description": "Ops: enqueue(intent,thread_id?,not_before|delay_seconds?,after?,model?,reasoning_effort?); spawn(intent,lifetime,client_id?,not_before|delay_seconds?,every_seconds?,after?,target?,objective?,completion?,model?,reasoning_effort?); promote(thread_id,expected_revision,objective); inspect(schedule_id); pause|resume|cancel(schedule_id,expected_revision); reschedule(schedule_id,expected_revision,not_before|delay_seconds?,every_seconds?,model?,reasoning_effort?).",
+                            "properties": {
+                                "op": {
+                                    "type": "string",
+                                    "enum": ["enqueue", "spawn", "promote", "inspect", "pause", "resume", "reschedule", "cancel"]
+                                },
+                                "thread_id": {"type": "string"},
+                                "schedule_id": {"type": "string"},
+                                "expected_revision": {"type": "integer", "minimum": 1},
+                                "client_id": {"type": "string"},
+                                "intent": {"type": "string"},
+                                "lifetime": {"type": "string", "enum": ["attached", "durable", "disposable"]},
+                                "not_before": {"type": "string", "description": "Local RFC3339 (prefer delay_seconds)"},
+                                "delay_seconds": {"type": "integer", "minimum": 0},
+                                "every_seconds": {"type": "integer", "minimum": 1},
+                                "after": {"type": "array", "items": {"type": "string"}, "description": "Thread IDs or $client_id"},
+                                "target": {"type": "string"},
+                                "objective": objective_binding_schema,
+                                "completion": {
                                     "type": "object",
                                     "properties": {
-                                        "op": {"const": "enqueue"},
-                                        "thread_id": {"type": "string", "description": "Target Thread ID; omit for the current Thread"},
-                                        "intent": {"type": "string", "description": "Natural-language intent to execute when the Thread wakes"},
-                                        "not_before": {"type": "string", "description": "RFC3339 absolute time expressed in evaluation-environment.local-time with an explicit offset; prefer delay_seconds for a relative wait"},
-                                        "delay_seconds": {"type": "integer", "minimum": 0},
-                                        "after": {"type": "array", "items": {"type": "string"}, "description": "Dependency Thread IDs or $client_id references to spawns in this transaction"},
-                                        "model": model_schema.clone(),
-                                        "reasoning_effort": crate::model_selection::reasoning_effort_schema()
+                                        "required": {"type": "boolean", "default": true},
+                                        "contract": {"type": "object"}
                                     },
-                                    "required": ["op", "intent"],
                                     "additionalProperties": false
                                 },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "op": {"const": "spawn"},
-                                        "client_id": {"type": "string", "description": "Transaction-local name referenced by later after entries as $client_id"},
-                                        "intent": {"type": "string"},
-                                        "not_before": {"type": "string", "description": "RFC3339 absolute time expressed in evaluation-environment.local-time with an explicit offset; prefer delay_seconds for a relative wait"},
-                                        "delay_seconds": {"type": "integer", "minimum": 0},
-                                        "every_seconds": {"type": "integer", "minimum": 1, "description": "Fixed recurrence interval; each due time creates an independent occurrence Thread"},
-                                        "after": {"type": "array", "items": {"type": "string"}},
-                                        "target": {"type": "string", "description": "Stable Execution Target ID for the new Execution Thread; omit to remain unbound until its first physical action"},
-                                        "lifetime": {
-                                            "type": "string",
-                                            "enum": ["attached", "durable", "disposable"],
-                                            "description": "attached keeps the parent request open until this child terminates; for long delayed monitoring with an immediate scheduling receipt use durable plus an Objective; disposable cannot be a required dependency"
-                                        },
-                                        "objective": {
-                                            "oneOf": objective_binding_schema["oneOf"].clone(),
-                                            "description": "Used only with lifetime=durable. current names the bound Objective; create is only for a genuinely independent durable lifecycle"
-                                        },
-                                        "completion": {
-                                            "type": "object",
-                                            "properties": {
-                                                "required": {"type": "boolean", "default": true},
-                                                "contract": {"type": "object", "description": "Bounded completion contract verifiable by the Runtime or Harness"}
-                                            },
-                                            "additionalProperties": false
-                                        },
-                                        "model": model_schema.clone(),
-                                        "reasoning_effort": crate::model_selection::reasoning_effort_schema()
-                                    },
-                                    "required": ["op", "intent", "lifetime"],
-                                    "additionalProperties": false
-                                },
-                                promote_operation_schema,
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "op": {"const": "inspect"},
-                                        "schedule_id": {"type": "string"}
-                                    },
-                                    "required": ["op", "schedule_id"],
-                                    "additionalProperties": false
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "op": {"const": "pause"},
-                                        "schedule_id": {"type": "string"},
-                                        "expected_revision": {"type": "integer", "minimum": 1, "description": "Current revision returned by inspect; a stale value returns conflict"}
-                                    },
-                                    "required": ["op", "schedule_id", "expected_revision"],
-                                    "additionalProperties": false
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "op": {"const": "resume"},
-                                        "schedule_id": {"type": "string"},
-                                        "expected_revision": {"type": "integer", "minimum": 1}
-                                    },
-                                    "required": ["op", "schedule_id", "expected_revision"],
-                                    "additionalProperties": false
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "op": {"const": "reschedule"},
-                                        "schedule_id": {"type": "string"},
-                                        "expected_revision": {"type": "integer", "minimum": 1},
-                                        "not_before": {"type": "string", "description": "New local RFC3339 absolute time with an explicit offset; mutually exclusive with delay_seconds"},
-                                        "delay_seconds": {"type": "integer", "minimum": 0},
-                                        "every_seconds": {"type": "integer", "minimum": 1, "description": "New recurrence interval; omit to make the schedule one-shot"},
-                                        "model": model_schema.clone(),
-                                        "reasoning_effort": crate::model_selection::reasoning_effort_schema()
-                                    },
-                                    "required": ["op", "schedule_id", "expected_revision"],
-                                    "additionalProperties": false
-                                },
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "op": {"const": "cancel"},
-                                        "schedule_id": {"type": "string"},
-                                        "expected_revision": {"type": "integer", "minimum": 1}
-                                    },
-                                    "required": ["op", "schedule_id", "expected_revision"],
-                                    "additionalProperties": false
-                                }
-                            ]
+                                "model": model_schema,
+                                "reasoning_effort": crate::model_selection::reasoning_effort_schema()
+                            },
+                            "required": ["op"],
+                            "additionalProperties": false
                         }
                     },
                     "group": {
@@ -1035,7 +927,7 @@ impl Tool for ScheduleTxTool {
                             "completion_contract": {"type": "object"}
                         },
                         "additionalProperties": false,
-                        "description": "Create a durable join barrier for sibling Threads in this transaction; attached spawns automatically create an all Group"
+                        "description": "Join barrier"
                     }
                 },
                 "required": ["operations"],

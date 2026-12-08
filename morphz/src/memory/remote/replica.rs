@@ -79,17 +79,21 @@ fn resolve_replica_base_candidates(
             return Ok((vec![path], true));
         }
     }
-    let mut candidates = Vec::new();
     #[cfg(target_os = "linux")]
-    if std::env::var_os("TMPDIR").is_none_or(|v| v.is_empty()) {
-        let var_tmp = std::path::Path::new("/var/tmp");
-        if std::fs::symlink_metadata(var_tmp)
-            .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
-        {
-            candidates.push(var_tmp.to_path_buf());
-        }
-    }
-    candidates.push(std::env::temp_dir());
+    let persistent_tmp = (std::env::var_os("TMPDIR").is_none_or(|v| v.is_empty()))
+        .then(|| {
+            let var_tmp = std::path::Path::new("/var/tmp");
+            std::fs::symlink_metadata(var_tmp)
+                .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+                .then(|| var_tmp.to_path_buf())
+        })
+        .flatten();
+    #[cfg(not(target_os = "linux"))]
+    let persistent_tmp = None;
+    let candidates = persistent_tmp
+        .into_iter()
+        .chain(std::iter::once(std::env::temp_dir()))
+        .collect();
     Ok((candidates, false))
 }
 

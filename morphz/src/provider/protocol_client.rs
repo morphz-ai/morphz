@@ -227,7 +227,14 @@ impl ProtocolClient {
         let max_breakpoints = match protocol {
             ModelProtocol::OpenaiResponses => OPENAI_MAX_EXPLICIT_CACHE_BOUNDARIES,
             ModelProtocol::AnthropicMessages if wire_mode.plans_cache_boundaries() => {
-                anthropic_message_cache_slots(&anthropic_system_text(&messages), tools)
+                if self.adapter == "claude-code" {
+                    claude_oauth::message_cache_slots(
+                        model,
+                        !anthropic_system_text(&messages).is_empty(),
+                    )
+                } else {
+                    anthropic_message_cache_slots(&anthropic_system_text(&messages), tools)
+                }
             }
             _ => return Ok(messages),
         };
@@ -247,14 +254,14 @@ impl ProtocolClient {
                     let history = lineages.history_mut(&cohort_key);
                     let history_before = history.len();
                     let candidate_count = incremental_cache_boundary_candidates(&segmented).len();
-                    if let Some(current) =
-                        plan_incremental_cache_boundaries(&mut segmented, history, max_breakpoints)
-                    {
-                        if record_current_boundary {
+                    let planned =
+                        plan_incremental_cache_boundaries(&mut segmented, history, max_breakpoints);
+                    if record_current_boundary {
+                        for current in planned {
                             history.retain(|prior| prior != &current);
                             history.push_front(current);
-                            history.truncate(OPENAI_TRACKED_CACHE_BOUNDARIES);
                         }
+                        history.truncate(OPENAI_TRACKED_CACHE_BOUNDARIES);
                     }
                     let cohort_prefix = cohort_key.chars().take(16).collect::<String>();
                     let selected_boundaries = prompt_cache_boundary_diagnostics(&segmented);
@@ -449,10 +456,23 @@ impl ProtocolClient {
             .map(|profile| profile.prompt_cache_strategy)
             .unwrap_or_default();
         if self.protocol_for_model(model) == ModelProtocol::AnthropicMessages {
-            // Claude Code owns its 1h breakpoints in the OAuth adapter. Do not
-            // place generic 5m markers before them or exhaust the four slots.
+            // Claude Code upgrades message breakpoints to 1h within the 4-slot
+            // OAuth budget; reserve header slots before emitting message boundaries.
             if self.adapter == "claude-code" {
-                return PromptCacheWireMode::ImplicitText;
+                return match strategy {
+                    PromptCacheStrategy::Disabled | PromptCacheStrategy::ImplicitPrefix => {
+                        PromptCacheWireMode::ImplicitText
+                    }
+                    PromptCacheStrategy::ImplicitContentBoundaries => {
+                        PromptCacheWireMode::ImplicitContentBoundaries
+                    }
+                    PromptCacheStrategy::Auto
+                    | PromptCacheStrategy::ExplicitContentBoundaries
+                    | PromptCacheStrategy::ImplicitMessageBoundaries
+                    | PromptCacheStrategy::ExperimentalStructuredDeltas => {
+                        PromptCacheWireMode::ExplicitContentBoundaries
+                    }
+                };
             }
             return match strategy {
                 PromptCacheStrategy::ExplicitContentBoundaries => {
@@ -464,6 +484,11 @@ impl ProtocolClient {
                     PromptCacheWireMode::ExplicitContentBoundaries
                 }
                 PromptCacheStrategy::ImplicitContentBoundaries => {
+                    PromptCacheWireMode::ImplicitContentBoundaries
+                }
+                PromptCacheStrategy::ExperimentalStructuredDeltas
+                    if cfg!(feature = "experimental-structured-context-delta-cache") =>
+                {
                     PromptCacheWireMode::ImplicitContentBoundaries
                 }
                 _ => PromptCacheWireMode::ImplicitText,

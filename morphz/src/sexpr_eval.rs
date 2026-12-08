@@ -3186,15 +3186,13 @@ impl EvalTool {
     /// published once as `protocol.language-card` in Context Encoding.
     pub fn description(callable: &[String]) -> String {
         let tools = if callable.is_empty() {
-            "(this deployment exposes no tools inside the tree; the program may use only structural operators and infer)".to_string()
+            "(this deployment exposes no tools inside the tree; structural ops + infer only)"
+                .to_string()
         } else {
-            format!(
-                "{} (use ordinary Function Calling for all other tools)",
-                callable.join(" ")
-            )
+            callable.join(" ")
         };
         format!(
-            "Execute one typed, unversioned Yao program with an explicit (eval ...) root. Use the sole (language-card ...) in Context Encoding for syntax and semantics; this Tool does not define another dialect. The Runtime validates the complete program before any effect, lowers it to durable Plan IR, and rechecks authority at effect boundaries. (requires (tools ...)) may only narrow this deployment boundary. Callable tools: {tools}"
+            "Execute a typed Yao program with an (eval ...) root (see protocol.language-card). Runtime validates before lowering to durable Plan IR. Callable tools: {tools}"
         )
     }
 }
@@ -3228,7 +3226,7 @@ impl crate::tool::Tool for EvalTool {
                 "properties": {
                     "program": {
                         "type": "string",
-                        "description": "One unversioned typed Yao source artifact with an explicit (eval ...) root. Follow protocol.language-card in Context Encoding."
+                        "description": "Typed Yao S-expr with (eval ...) root per protocol.language-card"
                     }
                 },
                 "required": ["program"]
