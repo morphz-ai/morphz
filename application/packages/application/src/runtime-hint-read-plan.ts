@@ -29,6 +29,7 @@ export function runtimeHintReadPlan(topic?: string) {
       "chat/user_message",
       "chat/steering",
       "chat/tool_output",
+      "runtime/tool_calls_selected",
       "chat/delegate",
       "runtime/session_restored",
       "runtime/observer_scope_added",

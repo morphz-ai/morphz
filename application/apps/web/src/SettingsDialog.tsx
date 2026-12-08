@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import {
   Bell,
+  Cloud,
   Keyboard,
   Palette,
   Plug,
@@ -15,6 +16,7 @@ import { ConnectionSettings } from "./ConnectionDetails.js";
 import { NotificationPreferences } from "./Notifications.js";
 import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
 import { AppearanceChoices } from "./AppearanceControls.js";
+import { CloudWorkspaceSettings } from "./CloudWorkspaceSettings.js";
 import type { InterfacePreferences } from "./interface-preferences.js";
 import {
   Button,
@@ -32,7 +34,8 @@ export type SettingsSection =
   | "appearance"
   | "input"
   | "notifications"
-  | "connection";
+  | "connection"
+  | "cloud";
 
 export function SettingsDialog({
   client,
@@ -60,6 +63,9 @@ export function SettingsDialog({
     { id: "input" as const, label: "输入", icon: Keyboard },
     { id: "notifications" as const, label: "通知", icon: Bell },
     { id: "connection" as const, label: "智能体连接", icon: Plug },
+    ...(typeof window !== "undefined" && window.morphzDesktop?.cloud
+      ? [{ id: "cloud" as const, label: "云端账号", icon: Cloud }]
+      : []),
   ];
   const first =
     sections.find((s) => s.id === initialSection)?.id ?? sections[0]!.id;
@@ -69,8 +75,9 @@ export function SettingsDialog({
   const [modelBusy, setModelBusy] = useState(false);
   const [connectionBusy, setConnectionBusy] = useState(false);
   const [notificationBusy, setNotificationBusy] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState(false);
   const [, setProfileBusy] = useState(false);
-  const busy = modelBusy || connectionBusy || notificationBusy;
+  const busy = modelBusy || connectionBusy || notificationBusy || cloudBusy;
   const content = useRef<HTMLDivElement>(null),
     closeButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -326,6 +333,13 @@ export function SettingsDialog({
               />
             </div>
           )}
+          {typeof window !== "undefined" &&
+            window.morphzDesktop?.cloud &&
+            visited.includes("cloud") && (
+              <div hidden={active !== "cloud"}>
+                <CloudWorkspaceSettings onBusy={setCloudBusy} />
+              </div>
+            )}
         </div>
       </div>
     </Dialog>

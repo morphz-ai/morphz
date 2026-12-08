@@ -1,6 +1,7 @@
 import {
   Bell,
   ChevronsUpDown,
+  Cloud,
   LogOut,
   Palette,
   Search,
@@ -21,6 +22,9 @@ export function ProfileMenu({
   onAppearance,
   onNotifications,
   onSettings,
+  onCloudWorkspace,
+  cloudLabel,
+  cloudBadge,
   onLogout,
   onProfile,
   avatarSrc,
@@ -39,6 +43,9 @@ export function ProfileMenu({
   onAppearance?: () => void;
   onNotifications?: () => void;
   onSettings: () => void;
+  onCloudWorkspace?: () => void;
+  cloudLabel?: string;
+  cloudBadge?: string;
   onLogout?: () => void;
   onProfile?: () => void;
   avatarSrc?: string;
@@ -123,6 +130,16 @@ export function ProfileMenu({
             text: "通知",
             icon: <Bell />,
             onSelect: onNotifications,
+          },
+        ]
+      : []),
+    ...(onCloudWorkspace
+      ? [
+          {
+            label: cloudLabel ?? "云端账号",
+            text: cloudBadge,
+            icon: <Cloud />,
+            onSelect: onCloudWorkspace,
           },
         ]
       : []),

@@ -185,6 +185,57 @@ impl Orchestrator {
         Ok(())
     }
 
+    async fn promote_dialogue_turn_to_execution(
+        &self,
+        session_store: &dyn SessionStore,
+        mut thread: ThreadRecord,
+        attempt_id: Option<&str>,
+    ) -> Result<ThreadRecord, DynError> {
+        if thread.kind == ThreadKind::DialogueTurn {
+            match session_store
+                .update_thread(
+                    &thread.id,
+                    thread.revision,
+                    Some(ThreadKind::Execution),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await?
+            {
+                ThreadMutation::Updated(updated) => thread = updated,
+                ThreadMutation::Conflict { current } if current.kind == ThreadKind::Execution => {
+                    thread = current;
+                }
+                ThreadMutation::Conflict { current } => {
+                    return Err(format!(
+                        "physical-execution upgrade for Thread '{}' encountered a concurrency conflict; current kind is '{}'",
+                        current.id,
+                        current.kind.as_str()
+                    )
+                    .into());
+                }
+                ThreadMutation::NotFound => {
+                    return Err(format!(
+                        "Thread '{}' disappeared during physical-execution promotion",
+                        thread.id
+                    )
+                    .into());
+                }
+            }
+        }
+        if thread.kind == ThreadKind::Execution {
+            if let Some(attempt_id) = attempt_id {
+                if let Some(mut route) = self.activation_routes.get_mut(attempt_id) {
+                    route.thread_kind = ThreadKind::Execution.as_str();
+                }
+            }
+        }
+        Ok(thread)
+    }
+
     pub(in crate::orchestrator::orchestrator) async fn run_attempt_inner(
         &self,
         session_id: &str,
@@ -376,39 +427,9 @@ impl Orchestrator {
         // intentionally irrelevant: Context-maintenance continuations remain
         // DialogueTurns even if another durable turn is queued.
         if thread.kind == ThreadKind::DialogueTurn && persisted_physical_plan {
-            match session_store
-                .update_thread(
-                    &thread.id,
-                    thread.revision,
-                    Some(ThreadKind::Execution),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-                .await?
-            {
-                ThreadMutation::Updated(updated) => thread = updated,
-                ThreadMutation::Conflict { current } if current.kind == ThreadKind::Execution => {
-                    thread = current;
-                }
-                ThreadMutation::Conflict { current } => {
-                    return Err(format!(
-                        "physical-execution upgrade for Thread '{}' encountered a concurrency conflict; current kind is '{}'",
-                        current.id,
-                        current.kind.as_str()
-                    )
-                    .into());
-                }
-                ThreadMutation::NotFound => {
-                    return Err(format!(
-                        "Thread '{}' disappeared during physical-execution promotion",
-                        thread.id
-                    )
-                    .into());
-                }
-            }
+            thread = self
+                .promote_dialogue_turn_to_execution(session_store.as_ref(), thread, None)
+                .await?;
         }
         let thread_kind = thread.kind.as_str();
         let response_annotations = thread.response_annotations;
@@ -1444,6 +1465,13 @@ impl Orchestrator {
                 if let Some(lease) = dialogue_lease.as_mut() {
                     lease.release();
                 }
+                let _promoted_thread = self
+                    .promote_dialogue_turn_to_execution(
+                        session_store.as_ref(),
+                        thread,
+                        Some(&attempt_id),
+                    )
+                    .await?;
                 self.refill_activation_admission_queue().await?;
                 // `run_attempt_inner` already carries a large async state
                 // machine. Keep the coordination tool executor behind a heap
@@ -3192,6 +3220,10 @@ impl Orchestrator {
                 .tool_calls
                 .iter()
                 .all(|call| call.func_name == "context_tx");
+            let has_physical_tool_plan = response
+                .tool_calls
+                .iter()
+                .any(|call| call.func_name != "context_tx" && call.func_name != "no_reply");
             if !context_maintenance_only {
                 if dialogue_lease.is_some()
                     && session_store
@@ -3207,6 +3239,15 @@ impl Orchestrator {
                 }
                 if let Some(lease) = dialogue_lease.as_mut() {
                     lease.release();
+                }
+                if has_physical_tool_plan {
+                    let _promoted_thread = self
+                        .promote_dialogue_turn_to_execution(
+                            session_store.as_ref(),
+                            thread,
+                            Some(&attempt_id),
+                        )
+                        .await?;
                 }
                 // A later user message may already be durably queued behind
                 // this Activation. Releasing the process-local gate alone

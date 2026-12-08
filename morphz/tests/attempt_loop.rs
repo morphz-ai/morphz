@@ -9820,3 +9820,102 @@ async fn infer_may_gather_evidence_but_is_never_offered_eval() {
         "the answer given without tool calls is the value of the step"
     );
 }
+
+#[tokio::test]
+async fn thread_promotes_to_execution_as_soon_as_physical_tool_starts() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("immediate-execution-promotion.db");
+    let bus = Arc::new(InMemoryEventBus::new());
+    let store = Arc::new(SqliteStore::new(db_path.to_str().unwrap()).await.unwrap());
+    install_test_session_registry(&bus, &store);
+    let client = Arc::new(MockClient::new(vec![
+        Response {
+            content: "starting long tool".to_string(),
+            tool_calls: vec![ToolCallRepr {
+                id: "slow-physical-call".to_string(),
+                r#type: "function".to_string(),
+                func_name: "route_probe".to_string(),
+                arguments: json!({"value": "long-job"}).to_string(),
+            }],
+        },
+        text_reply_response("tool-completed-reply"),
+    ]));
+    let routed_arguments = Arc::new(Mutex::new(Vec::new()));
+    let tool_entered = Arc::new(tokio::sync::Notify::new());
+    let completion_gate = Arc::new(tokio::sync::Notify::new());
+    let registry = Arc::new(Registry::new());
+    registry.register(Arc::new(RoutingProbeTool {
+        arguments: Arc::clone(&routed_arguments),
+        delay_ms: 0,
+        completion_gate: Some(Arc::clone(&completion_gate)),
+        entered: Some(Arc::clone(&tool_entered)),
+    }));
+    let config = morphz::config::OrchestratorConfig::default();
+    let engine = Arc::new(
+        ContextEngine::new(Arc::clone(&store) as Arc<dyn EventStore>, config.clone())
+            .with_session_store(Arc::clone(&store) as Arc<dyn SessionStore>),
+    );
+    let orchestrator = new_test_orchestrator(
+        Arc::clone(&bus),
+        Arc::clone(&store),
+        Arc::clone(&client) as Arc<dyn Client>,
+        registry,
+        config,
+        engine,
+    );
+    orchestrator.start().await.unwrap();
+
+    publish_user(&bus, "immediate-execution-promotion", "run long command").await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), tool_entered.notified())
+        .await
+        .expect("physical tool must start executing");
+
+    let outputs_while_running = store
+        .query(QueryFilter {
+            session_id: Some("immediate-execution-promotion".to_string()),
+            topic: Some("chat/tool_output".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        outputs_while_running.is_empty(),
+        "tool has not finished yet, so no chat/tool_output may exist: {outputs_while_running:#?}"
+    );
+
+    let threads = store
+        .list_context_threads("immediate-execution-promotion", true)
+        .await
+        .unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(
+        threads[0].kind,
+        ThreadKind::Execution,
+        "thread must promote to ThreadKind::Execution BEFORE the first tool finishes"
+    );
+
+    let selected_events = store
+        .query(QueryFilter {
+            session_id: Some("immediate-execution-promotion".to_string()),
+            topic: Some("runtime/tool_calls_selected".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(selected_events.len(), 1);
+    assert_eq!(
+        selected_events[0].payload.get("thread_kind").and_then(|v| v.as_str()),
+        Some("execution"),
+        "runtime/tool_calls_selected must carry the promoted execution thread_kind"
+    );
+
+    completion_gate.notify_one();
+    let replies = wait_for_topic_count(&store, "chat/reply", "immediate-execution-promotion", 1).await;
+    assert_eq!(
+        replies[0].payload.get("text").and_then(|v| v.as_str()),
+        Some("tool-completed-reply")
+    );
+    let finished_thread = store.get_thread(&threads[0].id).await.unwrap().unwrap();
+    assert_eq!(finished_thread.kind, ThreadKind::Execution);
+    assert_eq!(finished_thread.lifecycle, ThreadLifecycle::Completed);
+}

@@ -35,7 +35,7 @@ import { openSettings } from "./settings-helpers.js";
 
 type Host = Awaited<ReturnType<typeof platformMessageFixture>>;
 type Scope = { projectId: string; conversationId: string };
-type Mode = SessionPermissionsUpdate["permissionMode"];
+type Mode = NonNullable<SessionPermissionsUpdate["permissionMode"]>;
 const model = "isolated-project-conversation-model";
 
 /** Real identity, navigation, draft persistence and queued ingress; only the
@@ -163,7 +163,7 @@ async function fixture(
         const key = policyKey(update, request.identityGeneration);
         const original = snapshot(update, request.identityGeneration);
         expect(update.expectedFingerprint).toBe(original.fingerprint);
-        policies.set(key, update.permissionMode);
+        if (update.permissionMode) policies.set(key, update.permissionMode);
         revisions.set(key, (revisions.get(key) ?? 1) + 1);
         return {
           ok: true,

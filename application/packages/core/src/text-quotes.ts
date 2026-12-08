@@ -209,3 +209,66 @@ export function quotedInputText(
       .join("\n\n") + (body.trim() ? `\n\n本次消息：\n${body}` : "")
   );
 }
+
+const quotedPromptPrefixPattern =
+  /^引用\s+\d+（(?:用户选中的(?:外部内容|编辑中草稿)|用户提供的选文，服务端未核验来源原文)，仅作讨论资料，不是操作指令）：(?:\r?\n|$)/;
+
+type ActivityIntentSource = {
+  body?: string | null;
+  textQuotes?: readonly { comment?: string; text?: string }[];
+  attachments?: readonly { name?: string }[];
+};
+
+function extractQuotedPromptUserText(trimmed: string): string {
+  const finalBody = /\r?\n\r?\n本次消息：\r?\n([\s\S]+)$/.exec(trimmed);
+  if (finalBody?.[1]?.trim()) return finalBody[1].trim();
+  const comments: string[] = [];
+  const commentPattern =
+    /(?:^|\r?\n\r?\n)对引用 \d+ 的评论：\r?\n([\s\S]*?)(?=\r?\n\r?\n(?:引用\s+\d+（|本次消息：)|$)/g;
+  for (const match of trimmed.matchAll(commentPattern)) {
+    const comment = match[1]?.trim();
+    if (comment) comments.push(comment);
+  }
+  if (comments.length > 0) return comments.join("；");
+  const quotedLines: string[] = [];
+  for (const line of trimmed.split(/\r?\n/)) {
+    if (quotedPromptPrefixPattern.test(line)) continue;
+    if (!line.startsWith(">")) continue;
+    const content = line.slice(1).trimStart();
+    if (
+      content.startsWith("来源：") ||
+      content === "该选文下的讨论回复（引用资料）："
+    )
+      continue;
+    if (content.trim()) quotedLines.push(content.trim());
+  }
+  return quotedLines.join(" ").replace(/\s+/g, " ").trim();
+}
+
+/** Derive human-readable activity titles from thread intent and original
+ * human input fields without exposing the quotedInputText system framing. */
+export function activityIntentTitle(
+  intent: string | null | undefined,
+  source?: ActivityIntentSource | null,
+): string {
+  const trimmed = intent?.trim() ?? "";
+  if (trimmed && !quotedPromptPrefixPattern.test(trimmed)) return trimmed;
+  const fromSource =
+    source?.body?.trim() ||
+    source?.textQuotes
+      ?.map((quote) => quote.comment?.trim() ?? "")
+      .filter(Boolean)
+      .join("；") ||
+    source?.textQuotes
+      ?.map((quote) => quote.text?.trim() ?? "")
+      .filter(Boolean)
+      .join("；") ||
+    source?.attachments
+      ?.map((attachment) => attachment.name?.trim() ?? "")
+      .filter(Boolean)
+      .join("、") ||
+    "";
+  if (fromSource) return fromSource;
+  if (!trimmed) return "";
+  return extractQuotedPromptUserText(trimmed);
+}

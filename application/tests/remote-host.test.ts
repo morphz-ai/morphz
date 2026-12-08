@@ -414,3 +414,59 @@ test("远端身份切换期间禁止新操作，取消旧请求并隔离迟到�
   assert.equal(writes, 1);
   remote.close();
 });
+
+test("远端桥接受 discussion-replies 订阅且不触发网络请求或 ZodError 重连", async () => {
+  let requests = 0;
+  const remote = new RemoteApplicationConnection(
+    "https://fixture.invalid",
+    async (input) => {
+      requests++;
+      if (String(input).endsWith("/api/platform/bootstrap"))
+        return Response.json({ csrfToken: "reply-gen" });
+      throw new Error(`unexpected remote fetch: ${String(input)}`);
+    },
+  );
+  try {
+    const boot = (await remote.call("platform.bootstrap")) as {
+      csrfToken: string;
+    };
+    let closedCount = 0;
+    const subId = randomUUID();
+    await remote.observe(
+      subId,
+      {
+        kind: "discussion-replies",
+        projectId: "proj-1",
+        conversationId: "conv-1",
+      },
+      boot.csrfToken,
+      () => {},
+      () => {
+        closedCount++;
+      },
+    );
+    assert.equal(requests, 1, "no HTTP SSE request issued for discussion-replies");
+    assert.equal(closedCount, 0);
+    remote.unobserve(subId);
+    assert.equal(closedCount, 1, "unobserve closes idle discussion-replies stream");
+
+    const subId2 = randomUUID();
+    await remote.observe(
+      subId2,
+      {
+        kind: "discussion-replies",
+        projectId: "proj-1",
+        conversationId: "conv-1",
+      },
+      boot.csrfToken,
+      () => {},
+      () => {
+        closedCount++;
+      },
+    );
+    remote.invalidate();
+    assert.equal(closedCount, 2, "invalidate cleans up discussion-replies stream");
+  } finally {
+    remote.close();
+  }
+});

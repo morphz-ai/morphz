@@ -24,6 +24,10 @@ import {
   type WorkspaceChange,
 } from "../../core/src/workspace-changes.js";
 import {
+  runtimeStatusScopeSchema,
+  type RuntimeStatusFrame,
+} from "../../core/src/runtime-status-stream.js";
+import {
   Application,
   applicationFailure,
   invokeApplication,
@@ -380,6 +384,7 @@ export class LocalApplicationConnection {
       value:
         | ConversationStream
         | WorkspaceChange
+        | RuntimeStatusFrame
         | TerminalChange
         | DiscussionReplyNotices,
     ) => void,
@@ -418,6 +423,15 @@ export class LocalApplicationConnection {
       }
       if (workspaceChangeScopeSchema.safeParse(scope).success) {
         dispose = await session.observeWorkspaceChanges(
+          emit,
+          close,
+          controller.signal,
+        );
+        if (disposed) dispose();
+        return;
+      }
+      if (runtimeStatusScopeSchema.safeParse(scope).success) {
+        dispose = await session.observeRuntimeStatus(
           emit,
           close,
           controller.signal,

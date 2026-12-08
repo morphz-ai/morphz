@@ -20,6 +20,7 @@ import {
   type ConversationRuntime,
 } from "../../../packages/core/src/conversation.js";
 import type {
+  PlatformBoot,
   PlatformClient,
   PlatformContent,
   PlatformContentDelivery,
@@ -96,6 +97,10 @@ export type PlatformWorkspaceCatalog = {
   // definition is not a UI package or an authorization to launch/execute.
   cognitiveApps: CognitiveAppCatalogSnapshot;
   versionTitles?: ContentVersionTitle[];
+  contentDeliveriesCache?: {
+    key: string;
+    items: PlatformContentDelivery[];
+  };
 };
 
 export type PlatformNavigationCache = {
@@ -432,6 +437,12 @@ export async function readPlatformWorkspace(
   preparedPersonal?: PlatformWorkspaceCatalog["personal"],
   historyVersion?: string,
   retainedHistory?: CachedHistory,
+  onShellReady?: (shell: {
+    workspace: Workspace;
+    runtime: ConversationRuntime;
+    catalog: PlatformWorkspaceCatalog;
+    historyScope: HistoryScope;
+  }) => void,
 ): Promise<{
   workspace: Workspace;
   runtime: ConversationRuntime;
@@ -563,6 +574,43 @@ export async function readPlatformWorkspace(
           signal,
         )
       : null;
+  if (
+    !previous &&
+    onShellReady &&
+    historyScope &&
+    historyHead?.kind === "read" &&
+    !selection.preferences?.artifactId
+  ) {
+    const shellCatalog: PlatformWorkspaceCatalog = {
+      ...baseCatalog,
+      scriptLibrary: baseCatalog.contents
+        .filter(
+          (entry) =>
+            entry.appId === "morphz.script-studio" &&
+            entry.kind === "script" &&
+            entry.availability === "available",
+        )
+        .map(scriptLibraryEntryFromContent),
+    };
+    const shellWorkspace = buildWorkspaceSnapshot({
+      boot: client.boot,
+      revision,
+      projects,
+      conversations,
+      tasks: headTasks,
+      artifacts: headTasks.map(taskArtifactFromHead),
+      taskOrderRevision: shellCatalog.taskOrderRevision,
+      uiPackages: shellCatalog.uiPackages,
+      instances: legacyInstances,
+      inputs: [],
+    });
+    onShellReady({
+      workspace: shellWorkspace,
+      runtime: runtimeSnapshot,
+      catalog: shellCatalog,
+      historyScope,
+    });
+  }
   let historyUnavailable = false;
   let historyValue: PlatformHistory | null = null;
   if (historyHead) {
@@ -589,9 +637,28 @@ export async function readPlatformWorkspace(
   const visibleInputIds = histories.flatMap((history) =>
     history.inputs.map((input) => input.id),
   );
-  const contentDeliveries = visibleInputIds.length
-    ? await client.contentDeliveries(visibleInputIds, signal)
-    : [];
+  const contentDeliveriesKey = visibleInputIds.length
+    ? JSON.stringify([
+        historyScope?.projectId ?? "",
+        historyScope?.conversationId ?? "",
+        historyVersion ?? "",
+        visibleInputIds,
+      ])
+    : "";
+  const canReuseContentDeliveries =
+    visibleInputIds.length > 0 &&
+    historyHead?.kind === "cached" &&
+    !historyUnavailable &&
+    cachedCatalog?.contentDeliveriesCache?.key === contentDeliveriesKey;
+  const contentDeliveries = !visibleInputIds.length
+    ? []
+    : canReuseContentDeliveries
+      ? cachedCatalog!.contentDeliveriesCache!.items
+      : !historyUnavailable &&
+          historyHead?.kind === "read" &&
+          historyValue?.contentDeliveries !== undefined
+        ? historyValue.contentDeliveries
+        : await client.contentDeliveries(visibleInputIds, signal);
   const scriptOutputs = histories.flatMap((history) => history.scriptOutputs);
   // Message cards need the current authorized directory entry, not every
   // draft/version/candidate in the production. Only real editor targets below
@@ -673,24 +740,54 @@ export async function readPlatformWorkspace(
       .map((entry) => entry.appObjectId),
   );
   const resolveScript = limitConcurrentReads(8, signal);
-  const openedScripts = await Promise.all(
-    [...referencedScriptIds]
-      .filter((id) => !knownScriptObjects.has(id))
-      .map((productionId) =>
-        resolveScript(async () => {
-          try {
-            return await client.resolveContent(
-              { appId: "morphz.script-studio", appObjectId: productionId },
-              signal,
-            );
-          } catch (error) {
-            if (error instanceof RequestError && error.status === 404)
-              return null;
-            throw error;
-          }
-        }),
-      ),
+  const resolveTask = limitConcurrentReads(8, signal);
+  const preliminaryContentIds = new Set(
+    [
+      ...baseCatalog.headContents,
+      ...retainedContents,
+      ...retainedScripts,
+      ...referencedContents,
+    ].map((entry) => entry.id),
   );
+  const knownTaskIds = new Set(headTasks.map((task) => task.id));
+  const [openedScripts, openedTasks] = await Promise.all([
+    Promise.all(
+      [...referencedScriptIds]
+        .filter((id) => !knownScriptObjects.has(id))
+        .map((productionId) =>
+          resolveScript(async () => {
+            try {
+              return await client.resolveContent(
+                { appId: "morphz.script-studio", appObjectId: productionId },
+                signal,
+              );
+            } catch (error) {
+              if (error instanceof RequestError && error.status === 404)
+                return null;
+              throw error;
+            }
+          }),
+        ),
+    ),
+    Promise.all(
+      [...openedArtifactIds]
+        .filter((id) => !knownTaskIds.has(id) && !preliminaryContentIds.has(id))
+        .map((id) =>
+          resolveTask(async () => {
+            try {
+              return await client.taskHead(id, signal);
+            } catch (error) {
+              if (
+                error instanceof RequestError &&
+                [403, 404].includes(error.status)
+              )
+                return null;
+              throw error;
+            }
+          }),
+        ),
+    ),
+  ]);
   const contents = [
     ...new Map(
       [
@@ -702,27 +799,6 @@ export async function readPlatformWorkspace(
       ].map((entry) => [entry.id, entry]),
     ).values(),
   ];
-  const knownTaskIds = new Set(headTasks.map((task) => task.id));
-  const contentIds = new Set(contents.map((entry) => entry.id));
-  const resolveTask = limitConcurrentReads(8, signal);
-  const openedTasks = await Promise.all(
-    [...openedArtifactIds]
-      .filter((id) => !knownTaskIds.has(id) && !contentIds.has(id))
-      .map((id) =>
-        resolveTask(async () => {
-          try {
-            return await client.taskHead(id, signal);
-          } catch (error) {
-            if (
-              error instanceof RequestError &&
-              [403, 404].includes(error.status)
-            )
-              return null;
-            throw error;
-          }
-        }),
-      ),
-  );
   const tasks = [
     ...headTasks,
     ...openedTasks.filter((task): task is PlatformTask => !!task),
@@ -752,6 +828,10 @@ export async function readPlatformWorkspace(
       baseCatalog.versionTitles,
       signal,
     ),
+    contentDeliveriesCache:
+      contentDeliveriesKey && !historyUnavailable
+        ? { key: contentDeliveriesKey, items: contentDeliveries }
+        : undefined,
   };
   // App-owned scripts have an independent paged editor read model. Only the
   // selected object originals are projected here; no script body is hydrated.
@@ -850,11 +930,6 @@ export async function readPlatformWorkspace(
       }),
     ),
   ]);
-  const principals = new Set<string>([
-    client.boot.principalId,
-    morphzAgentAccess.principalId,
-    ...projects.flatMap((project) => project.memberPrincipalIds),
-  ]);
   const inputs = new Map<string, Workspace["inputs"][number]>();
   for (const history of histories)
     for (const input of history.inputs)
@@ -866,26 +941,92 @@ export async function readPlatformWorkspace(
         targetActantId: input.targetActantId,
         status: "recorded",
       });
-  const workspace = stateSchema.parse({
+  const workspace = buildWorkspaceSnapshot({
+    boot: client.boot,
+    revision,
+    projects,
+    conversations,
+    tasks,
+    artifacts: [
+      ...taskArtifacts,
+      ...contentArtifacts.filter((value): value is Artifact => value !== null),
+    ],
+    taskOrderRevision: catalog.taskOrderRevision,
+    uiPackages: catalog.uiPackages,
+    instances: legacyInstances,
+    inputs: [...inputs.values()].sort((a, b) =>
+      a.createdAt.localeCompare(b.createdAt),
+    ),
+  });
+  return {
+    workspace,
+    runtime: platformRuntime(
+      historyUnavailable
+        ? {
+            ...runtimeSnapshot,
+            error: "对话历史暂时无法读取；已保留现有消息，请恢复连接后重试。",
+          }
+        : runtimeSnapshot,
+      histories,
+    ),
+    historyScope,
+    history: histories[0] ?? null,
+    historyUnavailable,
+    catalog,
+    contentDeliveries,
+    scriptOutputs,
+  };
+}
+
+function buildWorkspaceSnapshot(options: {
+  boot: PlatformBoot;
+  revision: number;
+  projects: readonly PlatformProject[];
+  conversations: readonly PlatformConversation[];
+  tasks: readonly PlatformTask[];
+  artifacts: readonly Artifact[];
+  taskOrderRevision: number;
+  uiPackages: readonly UiPackageSummary[];
+  instances: Workspace["applicationInstances"];
+  inputs: Workspace["inputs"];
+}): Workspace {
+  const {
+    boot,
+    revision,
+    projects,
+    conversations,
+    tasks,
+    artifacts,
+    taskOrderRevision,
+    uiPackages,
+    instances,
+    inputs,
+  } = options;
+  const principals = new Set<string>([
+    boot.principalId,
+    morphzAgentAccess.principalId,
+    ...projects.flatMap((project) => project.memberPrincipalIds),
+  ]);
+  return stateSchema.parse({
     schemaVersion: 1,
-    id: client.boot.centerId,
+    id: boot.centerId,
     name: "我的工作空间",
     revision,
     principals: [...principals].map((id) => ({
       id,
       name:
-        id === client.boot.principalId
-          ? client.boot.displayName
+        id === boot.principalId
+          ? boot.displayName
           : id === morphzAgentAccess.principalId
             ? "Morphz"
             : id,
     })),
     actants: [
       {
-        id: client.boot.actantId,
+        id: boot.actantId,
         kind: "human",
-        name: client.boot.displayName,
-        principalId: client.boot.principalId,
+        name: boot.displayName,
+        principalId: boot.principalId,
       },
       {
         id: morphzAgentAccess.actantId,
@@ -919,17 +1060,14 @@ export async function readPlatformWorkspace(
     })),
     scriptProductions: [],
     scriptPreparations: [],
-    artifacts: [
-      ...taskArtifacts,
-      ...contentArtifacts.filter((value): value is Artifact => value !== null),
-    ],
+    artifacts: [...artifacts],
     bookmarks: [],
     readingMarks: [],
     readingStates: [],
     taskOrder: [...tasks]
       .sort((a, b) => a.orderRank - b.orderRank)
       .map((task) => task.id),
-    taskOrderRevision: catalog.taskOrderRevision,
+    taskOrderRevision,
     applications: [
       ...[
         browserApplication,
@@ -939,41 +1077,21 @@ export async function readPlatformWorkspace(
         terminalApplication,
       ].map((manifest) => ({
         ...manifest,
-        installedBy: client.boot.principalId,
+        installedBy: boot.principalId,
       })),
-      ...catalog.uiPackages
+      ...uiPackages
         .filter((entry) => !entry.cognitive)
         .map(({ header }) => ({
           ...header,
-          installedBy: client.boot.principalId,
+          installedBy: boot.principalId,
         })),
     ],
-    applicationInstances: legacyInstances,
+    applicationInstances: instances,
     relations: [],
     annotations: [],
-    inputs: [...inputs.values()].sort((a, b) =>
-      a.createdAt.localeCompare(b.createdAt),
-    ),
+    inputs,
     taskResponses: [],
   });
-  return {
-    workspace,
-    runtime: platformRuntime(
-      historyUnavailable
-        ? {
-            ...runtimeSnapshot,
-            error: "对话历史暂时无法读取；已保留现有消息，请恢复连接后重试。",
-          }
-        : runtimeSnapshot,
-      histories,
-    ),
-    historyScope,
-    history: histories[0] ?? null,
-    historyUnavailable,
-    catalog,
-    contentDeliveries,
-    scriptOutputs,
-  };
 }
 
 /** One limit shared by task, object, reader and script reads. Queued requests

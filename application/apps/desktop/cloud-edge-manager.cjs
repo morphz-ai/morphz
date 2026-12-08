@@ -1,0 +1,899 @@
+const {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} = require("node:fs");
+const { execFile, spawn } = require("node:child_process");
+const { createHash, randomUUID } = require("node:crypto");
+const { homedir, hostname } = require("node:os");
+const { dirname, isAbsolute, join } = require("node:path");
+const { promisify } = require("node:util");
+
+const execFileAsync = promisify(execFile);
+
+function edgeBinaryName() {
+  return process.platform === "win32" ? "morphz-edge.exe" : "morphz-edge";
+}
+
+function edgePlatformTarget() {
+  if (process.platform === "darwin" && process.arch === "arm64") return "darwin-arm64";
+  if (process.platform === "darwin" && process.arch === "x64") return "darwin-x64";
+  if (process.platform === "linux" && process.arch === "x64") return "linux-x64";
+  if (process.platform === "linux" && process.arch === "arm64") return "linux-arm64";
+  if (process.platform === "win32" && process.arch === "x64") return "win32-x64";
+  return null;
+}
+
+function normalizeServerUrl(value) {
+  return String(value ?? "").trim().replace(/\/+$/u, "");
+}
+
+function defaultTargetDisplayName() {
+  const host = hostname().trim();
+  return host || "Morphz Desktop";
+}
+
+function defaultDelay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function defaultKillProcess(pid, signal) {
+  process.kill(pid, signal);
+}
+
+class CloudEdgeManager {
+  constructor(options) {
+    this.session = options.session;
+    this.spawnImpl = options.spawn ?? spawn;
+    this.execFileImpl = options.execFileAsync ?? execFileAsync;
+    this.fetchImpl = options.fetch ?? ((...args) => this.session.createAuthedFetch()(...args));
+    this.rawFetchImpl = options.rawFetch ?? fetch;
+    this.homeDir = options.homeDir ?? homedir();
+    this.resourcesPath = options.resourcesPath ?? process.resourcesPath ?? null;
+    this.env = options.env ?? process.env;
+    this.delayImpl = options.delay ?? defaultDelay;
+    this.killProcess = options.killProcess ?? defaultKillProcess;
+    this.onStateChanged = options.onStateChanged ?? (() => {});
+    this.dialog = options.dialog ?? null;
+    this.extraBinaryCandidates = Array.isArray(options.binaryCandidates)
+      ? options.binaryCandidates
+      : null;
+
+    const cfg = this.session.getEdgeConfig();
+    this.edgeState = {
+      enabled: cfg.enabled,
+      state: "off",
+      nodeId: null,
+      targetId: null,
+      workspaceDir: cfg.workspaceDir,
+      lockWorkspace: cfg.lockWorkspace,
+      credentialPath: cfg.credentialPath,
+      binaryPath: null,
+      holderPid: null,
+      holderOwner: null,
+      holderWorkspace: null,
+      error: null,
+    };
+
+    this.managedChild = null;
+    this.stoppingChild = null;
+    this.opQueue = Promise.resolve();
+  }
+
+  getEdgeState() {
+    const cfg = this.session.getEdgeConfig();
+    return {
+      ...this.edgeState,
+      enabled: cfg.enabled,
+      workspaceDir: cfg.workspaceDir,
+      lockWorkspace: cfg.lockWorkspace,
+      credentialPath: this.edgeState.credentialPath ?? cfg.credentialPath,
+    };
+  }
+
+  isConnectedLocal() {
+    return (
+      this.edgeState.state === "managed_online" ||
+      this.edgeState.state === "attached_external"
+    );
+  }
+
+  _updateEdgeState(patch) {
+    this.edgeState = {
+      ...this.edgeState,
+      ...patch,
+    };
+    const snapshot = this.getEdgeState();
+    try {
+      this.onStateChanged(snapshot);
+    } catch {}
+    return snapshot;
+  }
+
+  _enqueue(task) {
+    const run = this.opQueue.then(task, task);
+    this.opQueue = run.catch(() => {});
+    return run;
+  }
+
+  _edgeDir() {
+    return join(this.homeDir, ".morphz", "edge");
+  }
+
+  _candidateBinaries() {
+    if (this.extraBinaryCandidates) return this.extraBinaryCandidates;
+    const binName = edgeBinaryName();
+    const explicit = [
+      this.env.MORPHZ_EDGE_BIN || null,
+      this.resourcesPath ? join(this.resourcesPath, "bin", binName) : null,
+    ].filter(Boolean);
+
+    const buildCandidates = [
+      join(__dirname, "../../../target/release", binName),
+      join(__dirname, "../../../target/debug", binName),
+      join(__dirname, "../../../morphz/target/release", binName),
+      join(__dirname, "../../../morphz/target/debug", binName),
+    ]
+      .map((candidate) => {
+        try {
+          const info = lstatSync(candidate, { throwIfNoEntry: false });
+          if (info && info.isFile() && !info.isSymbolicLink()) {
+            return { candidate, mtimeMs: info.mtimeMs };
+          }
+        } catch {}
+        return null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .map((entry) => entry.candidate);
+
+    return [
+      ...explicit,
+      ...buildCandidates,
+      join(this.homeDir, ".local", "bin", binName),
+    ];
+  }
+
+  async _supportsLockStatus(candidate) {
+    try {
+      await this.execFileImpl(candidate, ["lock-status", "--help"], {
+        timeout: 3000,
+      });
+      return true;
+    } catch (error) {
+      const text = `${error?.stderr ?? ""}\n${error?.message ?? ""}`;
+      if (/(?:unrecognized|unknown|invalid)\s+subcommand/iu.test(text)) {
+        return false;
+      }
+      return false;
+    }
+  }
+
+  async resolveBinary() {
+    for (const candidate of this._candidateBinaries()) {
+      try {
+        const info = lstatSync(candidate, { throwIfNoEntry: false });
+        if (!info || !info.isFile() || info.isSymbolicLink()) continue;
+        if (!(await this._supportsLockStatus(candidate))) continue;
+        this._updateEdgeState({ binaryPath: candidate });
+        return candidate;
+      } catch {}
+    }
+
+    const target = edgePlatformTarget();
+    if (!target) {
+      throw new Error(`当前系统平台（${process.platform}/${process.arch}）暂不支持自动下载 morphz-edge。`);
+    }
+    const binName = edgeBinaryName();
+    const { cloudApiOrigin } = this.session.getState();
+    const baseUrl = `${cloudApiOrigin}/edge/releases/${target}/${binName}`;
+    const destDir = join(this.homeDir, ".local", "bin");
+    const destPath = join(destDir, binName);
+    this._updateEdgeState({ state: "downloading", error: null });
+
+    const [binRes, shaRes] = await Promise.all([
+      this.rawFetchImpl(baseUrl, { redirect: "follow" }),
+      this.rawFetchImpl(`${baseUrl}.sha256`, { redirect: "follow" }),
+    ]);
+    if (!binRes.ok || !shaRes.ok) {
+      throw new Error(
+        `自动下载 morphz-edge 失败（HTTP ${binRes.status}/${shaRes.status}）。`,
+      );
+    }
+    const bytes = Buffer.from(await binRes.arrayBuffer());
+    const shaText = await shaRes.text();
+    const expectedSha = /^([a-f0-9]{64})/i.exec(shaText.trim())?.[1]?.toLowerCase();
+    if (!expectedSha) {
+      throw new Error("morphz-edge 校验文件格式无效。");
+    }
+    const actualSha = createHash("sha256").update(bytes).digest("hex").toLowerCase();
+    if (actualSha !== expectedSha) {
+      throw new Error("morphz-edge 下载校验失败（SHA-256 不匹配）。");
+    }
+
+    mkdirSync(destDir, { recursive: true, mode: 0o755 });
+    const tempPath = `${destPath}.${randomUUID()}`;
+    writeFileSync(tempPath, bytes, { mode: 0o755, flag: "wx" });
+    chmodSync(tempPath, 0o755);
+    renameSync(tempPath, destPath);
+
+    if (process.platform === "darwin") {
+      try {
+        await this.execFileImpl("xattr", ["-d", "com.apple.quarantine", destPath], {
+          timeout: 3000,
+        });
+      } catch {}
+    }
+
+    this._updateEdgeState({ binaryPath: destPath });
+    return destPath;
+  }
+
+  _readValidCredential(filePath) {
+    if (!filePath || !isAbsolute(filePath)) return null;
+    try {
+      const info = lstatSync(filePath, { throwIfNoEntry: false });
+      if (!info || !info.isFile() || info.isSymbolicLink() || info.size > 64 * 1024) {
+        return null;
+      }
+      const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        typeof parsed.node_id !== "string" ||
+        !parsed.node_id ||
+        typeof parsed.server_url !== "string" ||
+        !parsed.server_url ||
+        typeof parsed.device_private_key_pkcs8 !== "string" ||
+        !parsed.device_private_key_pkcs8
+      ) {
+        return null;
+      }
+      return {
+        nodeId: parsed.node_id,
+        serverUrl: normalizeServerUrl(parsed.server_url),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  _scopedCredentialPath(workspaceOrigin, workspaceAgentId) {
+    const hash = createHash("sha256")
+      .update(`${workspaceOrigin}|${workspaceAgentId}`)
+      .digest("hex")
+      .slice(0, 12);
+    return join(this._edgeDir(), `desktop-${hash}.json`);
+  }
+
+  _listCandidateCredentialFiles(savedCredPath, defaultCredPath, scopedCredPath) {
+    const seen = new Set();
+    const candidates = [];
+    const push = (p) => {
+      if (p && !seen.has(p)) {
+        seen.add(p);
+        candidates.push(p);
+      }
+    };
+    push(savedCredPath);
+    push(defaultCredPath);
+    push(scopedCredPath);
+    const edgeDir = this._edgeDir();
+    try {
+      const entries = readdirSync(edgeDir).filter((name) => name.endsWith(".json")).sort();
+      for (const name of entries) {
+        push(join(edgeDir, name));
+      }
+    } catch {}
+    return candidates;
+  }
+
+  async resolveCredential(edgeBin) {
+    const state = this.session.getState();
+    const edgeCfg = this.session.getEdgeConfig();
+    const workspaceOrigin = state.workspaceOrigin;
+    const workspaceAgentId = state.account?.workspaceAgentId ?? "default";
+    const authedFetch = this.session.createAuthedFetch(this.fetchImpl);
+
+    const nodesRes = await authedFetch(
+      `${workspaceOrigin}/api/cloud/edge/nodes`,
+      { method: "GET", credentials: "omit", redirect: "error" },
+    );
+    if (!nodesRes.ok) {
+      const payload = await nodesRes.json().catch(() => ({}));
+      throw new Error(
+        payload?.error?.message || `读取云端执行节点列表失败（HTTP ${nodesRes.status}）`,
+      );
+    }
+    const nodesData = await nodesRes.json();
+    const serverUrl = normalizeServerUrl(nodesData.serverUrl);
+    const activeNodeIds = new Set(
+      (Array.isArray(nodesData.nodes) ? nodesData.nodes : [])
+        .filter((node) => node && !node.revoked_at && node.status !== "revoked")
+        .map((node) => String(node.id)),
+    );
+
+    const defaultCredPath = join(this._edgeDir(), "credentials.json");
+    const scopedCredPath = this._scopedCredentialPath(workspaceOrigin, workspaceAgentId);
+    const candidates = this._listCandidateCredentialFiles(
+      edgeCfg.credentialPath,
+      defaultCredPath,
+      scopedCredPath,
+    );
+
+    for (const candidatePath of candidates) {
+      const parsed = this._readValidCredential(candidatePath);
+      if (!parsed) continue;
+      if (
+        parsed.serverUrl === serverUrl &&
+        activeNodeIds.has(parsed.nodeId)
+      ) {
+        if (edgeCfg.credentialPath !== candidatePath) {
+          this.session.updateEdgeConfig({ credentialPath: candidatePath }, this.getEdgeState());
+        }
+        return {
+          credentialPath: candidatePath,
+          nodeId: parsed.nodeId,
+          serverUrl,
+        };
+      }
+    }
+
+    // Never overwrite a valid credentials.json belonging to another server/account.
+    const defaultExists = existsSync(defaultCredPath);
+    const destPath = defaultExists ? scopedCredPath : defaultCredPath;
+    mkdirSync(dirname(destPath), { recursive: true, mode: 0o700 });
+
+    this._updateEdgeState({ state: "pairing", error: null });
+    const pairRes = await authedFetch(
+      `${workspaceOrigin}/api/cloud/edge-pairing`,
+      { method: "POST", credentials: "omit", redirect: "error" },
+    );
+    if (!pairRes.ok) {
+      const payload = await pairRes.json().catch(() => ({}));
+      throw new Error(
+        payload?.error?.message || `创建云端配对码失败（HTTP ${pairRes.status}）`,
+      );
+    }
+    const pairing = await pairRes.json();
+    if (!pairing?.code || !pairing?.serverUrl) {
+      throw new Error("云端配对接口返回数据不完整。");
+    }
+
+    await this.execFileImpl(
+      edgeBin,
+      [
+        "--credential-file",
+        destPath,
+        "pair",
+        "--server-url",
+        String(pairing.serverUrl),
+        "--pairing-code",
+        String(pairing.code),
+        "--node-name",
+        hostname() || "Morphz Desktop",
+      ],
+      { timeout: 15000 },
+    );
+
+    const created = this._readValidCredential(destPath);
+    if (!created) {
+      throw new Error("本机节点配对完成，但未生成有效的凭据文件。");
+    }
+    this.session.updateEdgeConfig({ credentialPath: destPath }, this.getEdgeState());
+    return {
+      credentialPath: destPath,
+      nodeId: created.nodeId,
+      serverUrl: created.serverUrl,
+    };
+  }
+
+  async inspectLockStatus(edgeBin, credPath) {
+    const { stdout } = await this.execFileImpl(
+      edgeBin,
+      ["--credential-file", credPath, "lock-status", "--json"],
+      { timeout: 5000 },
+    );
+    return JSON.parse(String(stdout || "{}"));
+  }
+
+  async _stopManagedChild() {
+    const child = this.managedChild;
+    if (!child) return;
+    this.stoppingChild = child;
+    this.managedChild = null;
+    await new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(killTimer);
+        clearTimeout(giveUpTimer);
+        if (this.stoppingChild === child) this.stoppingChild = null;
+        resolve();
+      };
+      child.once?.("exit", done);
+      child.once?.("close", done);
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        done();
+        return;
+      }
+      const killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }, 3000);
+      const giveUpTimer = setTimeout(done, 4500);
+    });
+  }
+
+  async stopManaged() {
+    return this._enqueue(async () => {
+      await this._stopManagedChild();
+      const cfg = this.session.getEdgeConfig();
+      if (this.edgeState.state !== "attached_external") {
+        this._updateEdgeState({
+          enabled: cfg.enabled,
+          state: "off",
+          holderPid: null,
+          holderOwner: null,
+          holderWorkspace: null,
+          error: null,
+        });
+      }
+      return this.getEdgeState();
+    });
+  }
+
+  async _spawnManaged(edgeBin, credPath, expectedNodeId) {
+    const cfg = this.session.getEdgeConfig();
+    mkdirSync(cfg.workspaceDir, { recursive: true });
+    const args = [
+      "--credential-file",
+      credPath,
+      "--workspace",
+      cfg.workspaceDir,
+      ...(cfg.lockWorkspace ? ["--lock-workspace"] : []),
+      "run",
+      "--owner",
+      "desktop",
+      "--target-name",
+      defaultTargetDisplayName(),
+    ];
+    const child = this.spawnImpl(edgeBin, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    this.managedChild = child;
+
+    let stdoutBuffer = "";
+    let stderrBuffer = "";
+
+    child.stdout?.on("data", (chunk) => {
+      stdoutBuffer += String(chunk);
+      const lines = stdoutBuffer.split(/\r?\n/u);
+      stdoutBuffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const match = /Morphz Edge (\S+) is online; target=(\S+)/u.exec(line);
+        if (match && this.managedChild === child) {
+          this._updateEdgeState({
+            state: "managed_online",
+            nodeId: match[1],
+            targetId: match[2],
+            credentialPath: credPath,
+            binaryPath: edgeBin,
+            holderPid: child.pid ?? null,
+            holderOwner: "desktop",
+            holderWorkspace: cfg.workspaceDir,
+            error: null,
+          });
+        }
+      }
+    });
+
+    child.stderr?.on("data", (chunk) => {
+      if (stderrBuffer.length < 4096) {
+        stderrBuffer += String(chunk);
+      }
+    });
+
+    const readiness = await new Promise((resolve) => {
+      let settled = false;
+      const finish = (outcome) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(outcome);
+      };
+      const onData = (chunk) => {
+        const text = String(chunk);
+        const match = /Morphz Edge (\S+) is online; target=(\S+)/u.exec(text);
+        if (match) {
+          finish({
+            ok: true,
+            nodeId: match[1],
+            targetId: match[2],
+          });
+        }
+      };
+      child.stdout?.on("data", onData);
+      child.once("error", (error) => {
+        finish({ ok: false, reason: "error", message: error.message });
+      });
+      child.once("exit", (code, signal) => {
+        child.stdout?.off?.("data", onData);
+        if (this.stoppingChild === child) {
+          finish({ ok: false, reason: "stopped" });
+          return;
+        }
+        if (this.managedChild === child) {
+          this.managedChild = null;
+        }
+        if (/is already running/u.test(stderrBuffer)) {
+          finish({ ok: false, reason: "already_running" });
+          return;
+        }
+        finish({
+          ok: false,
+          reason: "exit",
+          message:
+            stderrBuffer.trim().split(/\r?\n/u).slice(-1)[0] ||
+            `morphz-edge 已退出（code=${code ?? "null"}, signal=${signal ?? "null"}）`,
+        });
+      });
+      const timer = setTimeout(() => {
+        child.stdout?.off?.("data", onData);
+        finish({ ok: true, pending: true });
+      }, 4000);
+    });
+
+    child.once?.("exit", (code, signal) => {
+      if (this.stoppingChild === child) return;
+      if (this.managedChild === child) {
+        this.managedChild = null;
+        const msg =
+          stderrBuffer.trim().split(/\r?\n/u).slice(-1)[0] ||
+          `本机执行节点意外停止（code=${code ?? "null"}, signal=${signal ?? "null"}）`;
+        this._updateEdgeState({
+          state: "error",
+          holderPid: null,
+          holderOwner: null,
+          error: msg,
+        });
+      }
+    });
+
+    if (readiness.ok) {
+      if (!readiness.pending) {
+        return this._updateEdgeState({
+          enabled: true,
+          state: "managed_online",
+          nodeId: readiness.nodeId ?? expectedNodeId,
+          targetId: readiness.targetId ?? `target-${expectedNodeId}-workspace`,
+          workspaceDir: cfg.workspaceDir,
+          lockWorkspace: cfg.lockWorkspace,
+          credentialPath: credPath,
+          binaryPath: edgeBin,
+          holderPid: child.pid ?? null,
+          holderOwner: "desktop",
+          holderWorkspace: cfg.workspaceDir,
+          error: null,
+        });
+      }
+      return this.getEdgeState();
+    }
+
+    if (readiness.reason === "already_running") {
+      const lockStatus = await this.inspectLockStatus(edgeBin, credPath).catch(() => null);
+      if (lockStatus?.running && lockStatus.holder) {
+        return this._updateEdgeState({
+          state: "attached_external",
+          nodeId: lockStatus.node_id ?? expectedNodeId,
+          targetId:
+            lockStatus.holder.target_id ||
+            `target-${lockStatus.node_id ?? expectedNodeId}-workspace`,
+          credentialPath: credPath,
+          binaryPath: edgeBin,
+          holderPid: lockStatus.holder.pid ?? null,
+          holderOwner: lockStatus.holder.owner ?? "cli",
+          holderWorkspace: lockStatus.holder.workspace_root ?? null,
+          error: null,
+        });
+      }
+    }
+
+    if (readiness.reason !== "stopped") {
+      this._updateEdgeState({
+        state: "error",
+        holderPid: null,
+        holderOwner: null,
+        error: readiness.message || "启动本机执行节点失败。",
+      });
+    }
+    return this.getEdgeState();
+  }
+
+  async reconcile() {
+    return this._enqueue(async () => {
+      return this._reconcileInternal();
+    });
+  }
+
+  async _reconcileInternal() {
+    const cloudState = this.session.getState();
+    const edgeCfg = this.session.getEdgeConfig();
+    if (
+      cloudState.mode !== "cloud" ||
+      !cloudState.hasSession ||
+      cloudState.account?.inviteRequired ||
+      !edgeCfg.enabled
+    ) {
+      await this._stopManagedChild();
+      return this._updateEdgeState({
+        enabled: edgeCfg.enabled,
+        state: "off",
+        holderPid: null,
+        holderOwner: null,
+        holderWorkspace: null,
+        error: null,
+      });
+    }
+
+    try {
+      const edgeBin = await this.resolveBinary();
+      const { credentialPath, nodeId } = await this.resolveCredential(edgeBin);
+      const lockStatus = await this.inspectLockStatus(edgeBin, credentialPath);
+      if (lockStatus.running && lockStatus.holder) {
+        if (
+          this.managedChild?.pid &&
+          lockStatus.holder.pid === this.managedChild.pid
+        ) {
+          return this._updateEdgeState({
+            enabled: true,
+            state: "managed_online",
+            nodeId: lockStatus.node_id ?? nodeId,
+            targetId:
+              lockStatus.holder.target_id || `target-${nodeId}-workspace`,
+            workspaceDir: edgeCfg.workspaceDir,
+            lockWorkspace: edgeCfg.lockWorkspace,
+            credentialPath,
+            binaryPath: edgeBin,
+            holderPid: lockStatus.holder.pid,
+            holderOwner: lockStatus.holder.owner ?? "desktop",
+            holderWorkspace: lockStatus.holder.workspace_root ?? edgeCfg.workspaceDir,
+            error: null,
+          });
+        }
+        await this._stopManagedChild();
+        return this._updateEdgeState({
+          enabled: true,
+          state: "attached_external",
+          nodeId: lockStatus.node_id ?? nodeId,
+          targetId:
+            lockStatus.holder.target_id || `target-${nodeId}-workspace`,
+          workspaceDir: edgeCfg.workspaceDir,
+          lockWorkspace: edgeCfg.lockWorkspace,
+          credentialPath,
+          binaryPath: edgeBin,
+          holderPid: lockStatus.holder.pid ?? null,
+          holderOwner: lockStatus.holder.owner ?? "cli",
+          holderWorkspace: lockStatus.holder.workspace_root ?? null,
+          error: null,
+        });
+      }
+
+      if (this.managedChild) {
+        return this.getEdgeState();
+      }
+      return await this._spawnManaged(edgeBin, credentialPath, nodeId);
+    } catch (error) {
+      return this._updateEdgeState({
+        state: "error",
+        error: error instanceof Error ? error.message : "本机执行节点状态同步失败。",
+      });
+    }
+  }
+
+  async setEnabled(enabled) {
+    return this._enqueue(async () => {
+      this.session.updateEdgeConfig({ enabled: Boolean(enabled) }, this.getEdgeState());
+      return this._reconcileInternal();
+    });
+  }
+
+  async chooseWorkspace(parentWindow) {
+    if (!this.dialog) {
+      throw new Error("当前环境不支持选择目录。");
+    }
+    const current = this.session.getEdgeConfig();
+    const res = await this.dialog.showOpenDialog(parentWindow, {
+      title: "选择本机执行节点工作目录",
+      defaultPath: current.workspaceDir,
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (res.canceled || !res.filePaths?.[0]) {
+      return this.getEdgeState();
+    }
+    const nextDir = res.filePaths[0];
+    return this._enqueue(async () => {
+      this.session.updateEdgeConfig({ workspaceDir: nextDir }, this.getEdgeState());
+      this._updateEdgeState({ workspaceDir: nextDir });
+      if (this.managedChild) {
+        await this._stopManagedChild();
+        return this._reconcileInternal();
+      }
+      return this.getEdgeState();
+    });
+  }
+
+  async setLockWorkspace(locked) {
+    return this._enqueue(async () => {
+      this.session.updateEdgeConfig({ lockWorkspace: Boolean(locked) }, this.getEdgeState());
+      this._updateEdgeState({ lockWorkspace: Boolean(locked) });
+      if (this.managedChild) {
+        await this._stopManagedChild();
+        return this._reconcileInternal();
+      }
+      return this.getEdgeState();
+    });
+  }
+
+  async takeOverFromExternal() {
+    return this._enqueue(async () => {
+      const edgeBin = await this.resolveBinary();
+      const credPath =
+        this.edgeState.credentialPath ??
+        this.session.getEdgeConfig().credentialPath;
+      if (!credPath) {
+        return this._reconcileInternal();
+      }
+      const lockStatus = await this.inspectLockStatus(edgeBin, credPath);
+      if (!lockStatus.running || !lockStatus.holder) {
+        return this._spawnManaged(
+          edgeBin,
+          credPath,
+          lockStatus.node_id ?? this.edgeState.nodeId ?? "edge-node",
+        );
+      }
+      const holderPid = Number(lockStatus.holder.pid);
+      if (this.managedChild?.pid && holderPid === this.managedChild.pid) {
+        return this.getEdgeState();
+      }
+      if (!Number.isSafeInteger(holderPid) || holderPid <= 1 || holderPid === process.pid) {
+        throw new Error("外部执行节点进程标识无效，无法安全接管。");
+      }
+
+      try {
+        this.killProcess(holderPid, "SIGTERM");
+      } catch (error) {
+        if (error?.code !== "ESRCH") {
+          throw new Error(
+            `无法停止原执行节点进程（PID ${holderPid}）：${error?.message || "权限不足"}`,
+          );
+        }
+      }
+
+      const deadline = Date.now() + 5000;
+      let latest = lockStatus;
+      while (latest.running && Date.now() < deadline) {
+        await this.delayImpl(250);
+        latest = await this.inspectLockStatus(edgeBin, credPath);
+      }
+      if (latest.running) {
+        const msg = "原有执行节点进程未在 5 秒内释放运行锁，请手动停止后重试。";
+        this._updateEdgeState({ error: msg });
+        throw new Error(msg);
+      }
+      return this._spawnManaged(
+        edgeBin,
+        credPath,
+        latest.node_id ?? this.edgeState.nodeId ?? "edge-node",
+      );
+    });
+  }
+
+  async listLocalLeases() {
+    const credPath =
+      this.edgeState.credentialPath ??
+      this.session.getEdgeConfig().credentialPath;
+    if (!credPath || !existsSync(credPath)) return [];
+    const edgeBin = await this.resolveBinary();
+    const { stdout } = await this.execFileImpl(
+      edgeBin,
+      ["--credential-file", credPath, "local-leases", "--json"],
+      { timeout: 5000 },
+    );
+    const parsed = JSON.parse(String(stdout || "[]"));
+    return Array.isArray(parsed) ? parsed : [];
+  }
+
+  async revokeLocalLease(leaseId) {
+    if (typeof leaseId !== "string" || !/^[a-zA-Z0-9._-]{1,200}$/u.test(leaseId)) {
+      throw new Error("本机授权租约标识无效。");
+    }
+    const credPath =
+      this.edgeState.credentialPath ??
+      this.session.getEdgeConfig().credentialPath;
+    if (!credPath || !existsSync(credPath)) return [];
+    const edgeBin = await this.resolveBinary();
+    await this.execFileImpl(
+      edgeBin,
+      ["--credential-file", credPath, "revoke-local-lease", leaseId],
+      { timeout: 5000 },
+    );
+    return this.listLocalLeases();
+  }
+
+  async revokeEdgeNode() {
+    return this._enqueue(async () => {
+      const credPath =
+        this.edgeState.credentialPath ??
+        this.session.getEdgeConfig().credentialPath;
+      const validCred = credPath ? this._readValidCredential(credPath) : null;
+      const nodeId = this.edgeState.nodeId ?? validCred?.nodeId;
+      await this._stopManagedChild();
+      if (nodeId) {
+        const { workspaceOrigin } = this.session.getState();
+        const authedFetch = this.session.createAuthedFetch(this.fetchImpl);
+        const res = await authedFetch(
+          `${workspaceOrigin}/api/cloud/edge/nodes/${encodeURIComponent(nodeId)}`,
+          { method: "DELETE", credentials: "omit", redirect: "error" },
+        );
+        if (!res.ok && res.status !== 404) {
+          const payload = await res.json().catch(() => ({}));
+          throw new Error(
+            payload?.error?.message || `解绑执行节点失败（HTTP ${res.status}）`,
+          );
+        }
+      }
+      if (
+        credPath &&
+        this.edgeState.state !== "attached_external" &&
+        existsSync(credPath)
+      ) {
+        try {
+          rmSync(credPath, { force: true });
+        } catch {}
+      }
+      this.session.updateEdgeConfig(
+        { enabled: false, credentialPath: null },
+        this.getEdgeState(),
+      );
+      return this._updateEdgeState({
+        enabled: false,
+        state: "off",
+        nodeId: null,
+        targetId: null,
+        credentialPath: null,
+        holderPid: null,
+        holderOwner: null,
+        holderWorkspace: null,
+        error: null,
+      });
+    });
+  }
+
+  async shutdown() {
+    await this._enqueue(async () => {
+      if (this.edgeState.state === "attached_external" && !this.managedChild) {
+        // Never terminate an external CLI/service Edge process on Desktop quit.
+        return;
+      }
+      await this._stopManagedChild();
+    });
+  }
+}
+
+module.exports = {
+  CloudEdgeManager,
+  normalizeServerUrl,
+  edgePlatformTarget,
+};

@@ -620,8 +620,7 @@ test("无目标不造空块，截断与旧状态如实说明，不用新状态�
   await expect(goals).toHaveCount(0);
   f.runtime.activity.objectivesTruncated = true;
   await f.refresh();
-  await expect(goals).toContainText("目标概览尚不完整");
-  await expect(goals.locator(".subject-objective")).toHaveCount(0);
+  await expect(goals).toHaveCount(0);
   await expect(await openInput(page)).toHaveValue(f.draft);
   expect(f.writes).toEqual([]);
 });

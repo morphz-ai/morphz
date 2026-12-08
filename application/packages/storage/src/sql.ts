@@ -82,6 +82,14 @@ export function hasSqlChanges(query: SqlQuery): boolean {
   return mutations.get(query)?.changed ?? false;
 }
 
+/** Mark that a Postgres write statement already issued pg_notify inside the transaction. */
+export function markSqlCommitNotified(query: SqlQuery): void {
+  const state = mutations.get(query);
+  if (!state) return;
+  state.changed = true;
+  state.prepared = true;
+}
+
 export async function prepareSqlCommit(
   query: SqlQuery,
   source: SqlChangeSource,

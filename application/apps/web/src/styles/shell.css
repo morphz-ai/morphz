@@ -1250,6 +1250,133 @@
     width: 100%;
     box-sizing: border-box;
   }
+
+  .startup-workspace-shell .sidebar-header {
+    justify-content: flex-start;
+  }
+
+  .startup-workspace-shell .wordmark {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 8px;
+  }
+
+  .startup-workspace-shell .wordmark .brand-mark {
+    width: 24px;
+    height: 24px;
+    color: var(--studio-accent);
+  }
+
+  .startup-workspace-shell .wordmark-label {
+    font-weight: 600;
+    color: var(--studio-ink);
+  }
+
+  .startup-sidebar-skeleton {
+    display: grid;
+    gap: 10px;
+    padding: 12px 6px;
+  }
+
+  .startup-skeleton-block,
+  .startup-skeleton-card {
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--studio-ink) 6%, transparent);
+    animation: startup-pulse 1.6s ease-in-out infinite;
+  }
+
+  .startup-skeleton-nav {
+    height: 32px;
+  }
+
+  .startup-skeleton-short {
+    width: 72%;
+  }
+
+  .startup-skeleton-topbar {
+    width: 140px;
+    height: 20px;
+    border-radius: 8px;
+  }
+
+  .startup-primary-panel {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    height: 100%;
+    min-height: 0;
+    padding: 20px 24px 18px;
+  }
+
+  .startup-conversation-status {
+    margin: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--studio-muted);
+    font-size: var(--text-sm, 13px);
+  }
+
+  .startup-composer-placeholder {
+    width: min(760px, 100%);
+    margin: 0 auto;
+    padding-top: 12px;
+  }
+
+  .startup-composer-box {
+    height: 84px;
+    border-radius: 16px;
+    border: 1px solid var(--studio-border);
+    background: color-mix(in srgb, var(--studio-ink) 3%, transparent);
+  }
+
+  .startup-inspector-skeleton {
+    display: grid;
+    gap: 12px;
+    padding: 16px;
+  }
+
+  .startup-skeleton-inspector-title {
+    width: 96px;
+    height: 18px;
+    border-radius: 6px;
+  }
+
+  .startup-skeleton-card {
+    height: 76px;
+  }
+
+  .startup-skeleton-card-short {
+    height: 54px;
+    opacity: 0.75;
+  }
+
+  @keyframes startup-pulse {
+    0%,
+    100% {
+      opacity: 0.55;
+    }
+    50% {
+      opacity: 0.9;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .startup-skeleton-block,
+    .startup-skeleton-card {
+      animation: none;
+    }
+  }
+
+  @media (max-width: 1120px) {
+    .startup-workspace-shell .workspace {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .startup-workspace-shell .startup-inspector {
+      display: none;
+    }
+  }
 }
 
 /* Native macOS Electron drag regions must sit outside CSS @layer to avoid

@@ -29,6 +29,9 @@ test('durable events invalidate shared projections by semantic scope', () => {
   assert.deepEqual(invalidatedQueriesForTopic('runtime/model_reasoning_summary'), [
     'scheduler', 'thread',
   ])
+  assert.deepEqual(invalidatedQueriesForTopic('runtime/tool_calls_selected'), [
+    'scheduler', 'thread',
+  ])
   assert.deepEqual(invalidatedQueriesForTopic('runtime/delegation_result'), [
     'delegations', 'catalog',
   ])

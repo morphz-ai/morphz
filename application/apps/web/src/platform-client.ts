@@ -12,6 +12,7 @@ import type {
 import { navigationRevisionsSchema } from "../../../packages/core/src/application-api.js";
 import { applicationCall, RequestError } from "./application-transport.js";
 import { createCognitiveAppClient } from "./cognitive-app-client.js";
+import { parseCognitiveAppCatalog } from "../../../packages/core/src/cognitive-app-api.js";
 import { storageScope } from "./local-preferences.js";
 import {
   morphzAgentAccess,
@@ -286,6 +287,7 @@ export const platformHistorySchema = z.object({
   ),
   runtime: conversationRuntimeSchema,
   scriptOutputs: z.array(scriptOutputSchema).default([]),
+  contentDeliveries: z.array(platformContentDeliverySchema).optional(),
   nextCursor: z.object({ createdAt: isoTime, id }).nullable(),
 });
 export type PlatformHistory = z.infer<typeof platformHistorySchema>;
@@ -352,32 +354,130 @@ function page<T, C>(
   };
 }
 
+const personalSpacesSchema = z.object({
+  deskId: id,
+  inboxId: id,
+  dialogueId: id,
+});
+const taskOrderSchema = z.object({
+  projectId: id.optional(),
+  revision: z.number().int().nonnegative(),
+});
+const navigationRuntimeSchema = z.object({
+  runtime: conversationRuntimeSchema,
+  activityPage: z
+    .object({
+      hasMore: z.boolean(),
+      nextCursor: z.string().min(1).max(128).nullable(),
+      retry: z.boolean().optional(),
+    })
+    .optional(),
+  activityByProject: z.record(id, isoTime),
+  catalogVersion: z.number().int().nonnegative(),
+  revisions: navigationRevisionsSchema,
+  historyVersion: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+});
+const platformStartupSchema = z.object({
+  personal: personalSpacesSchema,
+  appViews: z.array(applicationInstanceSchema).max(100),
+  navigation: navigationRuntimeSchema,
+  projects: z.array(platformProjectSchema).max(100),
+  conversations: z.array(platformConversationSchema).max(100),
+  taskCounts: z.array(taskCountSchema),
+  headContents: z.array(platformContentSchema).max(50),
+  contentCounts: z.array(platformContentCountSchema),
+  taskOrder: taskOrderSchema,
+  uiPackages: z.array(uiPackageSummarySchema).max(100),
+  cognitiveApps: z.unknown().optional(),
+});
+type PlatformStartupPrefill = {
+  personal?: z.infer<typeof personalSpacesSchema>;
+  appViews?: z.infer<typeof applicationInstanceSchema>[];
+  navigation?: z.infer<typeof navigationRuntimeSchema>;
+  projects?: PlatformProject[];
+  conversations?: PlatformConversation[];
+  taskCounts?: PlatformTaskCount[];
+  headContents?: PlatformContent[];
+  contentCounts?: PlatformContentCount[];
+  taskOrder?: z.infer<typeof taskOrderSchema>;
+  uiPackages?: UiPackageSummary[];
+  cognitiveApps?: unknown;
+};
+
 /** A Client reads each owner through a bounded domain request. No central
  * Workspace JSON or renderer-owned database credential is involved.
  */
 export class PlatformClient {
-  readonly cognitiveApps = createCognitiveAppClient((method, params, signal) =>
-    this.call(method, params, signal),
-  );
+  readonly cognitiveApps = createCognitiveAppClient((method, params, signal) => {
+    if (
+      method === "cognitive-apps.list" &&
+      this.startupPrefill?.cognitiveApps !== undefined &&
+      params &&
+      typeof params === "object" &&
+      !("appId" in params && params.appId !== undefined) &&
+      !("versionsAfter" in params && params.versionsAfter !== undefined) &&
+      !("connectionsAfter" in params && params.connectionsAfter !== undefined) &&
+      (params as { limit?: number }).limit === 100
+    ) {
+      const prefilled = this.startupPrefill.cognitiveApps;
+      this.startupPrefill.cognitiveApps = undefined;
+      return Promise.resolve(prefilled);
+    }
+    return this.call(method, params, signal);
+  });
 
   private constructor(
     private readonly caller: ApplicationCaller,
     readonly boot: PlatformBoot,
+    private startupPrefill?: PlatformStartupPrefill,
   ) {}
 
-  static async connect(caller: ApplicationCaller, signal?: AbortSignal) {
-    const boot = platformBootSchema.parse(
-      await caller
-        .call("platform.bootstrap", undefined, { signal })
-        .catch((error: unknown) => {
-          if (error instanceof RequestError) throw error;
-          throw new Error(
-            `platform.bootstrap: ${error instanceof Error ? error.message : "请求失败"}`,
-            { cause: error },
-          );
-        }),
-    );
-    return new PlatformClient(caller, boot);
+  static async connect(
+    caller: ApplicationCaller,
+    signal?: AbortSignal,
+    options?: { includeStartup?: boolean },
+  ) {
+    const raw = await caller
+      .call(
+        "platform.bootstrap",
+        options?.includeStartup ? { includeStartup: true } : undefined,
+        { signal },
+      )
+      .catch((error: unknown) => {
+        if (error instanceof RequestError) throw error;
+        throw new Error(
+          `platform.bootstrap: ${error instanceof Error ? error.message : "请求失败"}`,
+          { cause: error },
+        );
+      });
+    const boot = platformBootSchema.parse(raw);
+    let startupPrefill: PlatformStartupPrefill | undefined;
+    if (
+      options?.includeStartup &&
+      raw &&
+      typeof raw === "object" &&
+      "startup" in raw &&
+      raw.startup !== undefined
+    ) {
+      const parsed = platformStartupSchema.safeParse(raw.startup);
+      if (parsed.success) {
+        let cognitiveValid = true;
+        if (parsed.data.cognitiveApps !== undefined) {
+          try {
+            parseCognitiveAppCatalog(parsed.data.cognitiveApps);
+          } catch {
+            cognitiveValid = false;
+          }
+        }
+        if (cognitiveValid) {
+          startupPrefill = parsed.data;
+        }
+      }
+    }
+    return new PlatformClient(caller, boot, startupPrefill);
   }
 
   private call(
@@ -400,12 +500,22 @@ export class PlatformClient {
   }
 
   async ensurePersonalSpaces(signal?: AbortSignal) {
-    return z
-      .object({ deskId: id, inboxId: id, dialogueId: id })
-      .parse(await this.call("spaces.ensure", undefined, signal));
+    const prefilled = this.startupPrefill?.personal;
+    if (prefilled) {
+      this.startupPrefill!.personal = undefined;
+      return prefilled;
+    }
+    return personalSpacesSchema.parse(
+      await this.call("spaces.ensure", undefined, signal),
+    );
   }
 
   async uiPackages(signal?: AbortSignal): Promise<UiPackageSummary[]> {
+    const prefilled = this.startupPrefill?.uiPackages;
+    if (prefilled) {
+      this.startupPrefill!.uiPackages = undefined;
+      return prefilled;
+    }
     return z
       .array(uiPackageSummarySchema)
       .max(100)
@@ -417,6 +527,11 @@ export class PlatformClient {
   }
 
   async appViews(signal?: AbortSignal) {
+    const prefilled = this.startupPrefill?.appViews;
+    if (prefilled) {
+      this.startupPrefill!.appViews = undefined;
+      return prefilled;
+    }
     return z
       .array(applicationInstanceSchema)
       .max(100)
@@ -471,33 +586,25 @@ export class PlatformClient {
       loadMoreApprovals?: boolean;
     },
   ) {
-    return z
-      .object({
-        runtime: conversationRuntimeSchema,
-        activityPage: z
-          .object({
-            hasMore: z.boolean(),
-            nextCursor: z.string().min(1).max(128).nullable(),
-            retry: z.boolean().optional(),
-          })
-          .optional(),
-        activityByProject: z.record(id, isoTime),
-        catalogVersion: z.number().int().nonnegative(),
-        revisions: navigationRevisionsSchema,
-        historyVersion: z
-          .string()
-          .regex(/^[a-f0-9]{64}$/)
-          .optional(),
-      })
-      .parse(
-        await this.call(
-          "runtime.navigation",
-          options?.refreshActivity || options?.loadMoreApprovals
-            ? { ...scope, ...options }
-            : (scope ?? undefined),
-          signal,
-        ),
-      );
+    if (
+      !scope &&
+      !options?.refreshActivity &&
+      !options?.loadMoreApprovals &&
+      this.startupPrefill?.navigation
+    ) {
+      const prefilled = this.startupPrefill.navigation;
+      this.startupPrefill.navigation = undefined;
+      return prefilled;
+    }
+    return navigationRuntimeSchema.parse(
+      await this.call(
+        "runtime.navigation",
+        options?.refreshActivity || options?.loadMoreApprovals
+          ? { ...scope, ...options }
+          : (scope ?? undefined),
+        signal,
+      ),
+    );
   }
 
   async projects(
@@ -509,6 +616,19 @@ export class PlatformClient {
     signal?: AbortSignal,
   ): Promise<Page<PlatformProject, ProjectCursor>> {
     const limit = pageSize.parse(options.limit ?? 50);
+    if (
+      options.status === "all" &&
+      limit === 100 &&
+      !options.after &&
+      this.startupPrefill?.projects
+    ) {
+      const prefilled = this.startupPrefill.projects;
+      this.startupPrefill.projects = undefined;
+      return page(prefilled, limit, ({ updatedAt, id: projectId }) => ({
+        updatedAt,
+        projectId,
+      }));
+    }
     const items = z
       .array(platformProjectSchema)
       .max(limit)
@@ -625,6 +745,18 @@ export class PlatformClient {
     signal?: AbortSignal,
   ): Promise<Page<PlatformConversation, ConversationCursor>> {
     const limit = pageSize.parse(options.limit ?? 50);
+    if (
+      limit === 100 &&
+      !options.after &&
+      this.startupPrefill?.conversations
+    ) {
+      const prefilled = this.startupPrefill.conversations;
+      this.startupPrefill.conversations = undefined;
+      return page(prefilled, limit, ({ updatedAt, id: conversationId }) => ({
+        updatedAt,
+        conversationId,
+      }));
+    }
     const items = z
       .array(platformConversationSchema)
       .max(limit)
@@ -750,6 +882,11 @@ export class PlatformClient {
   }
 
   async taskCounts(signal?: AbortSignal): Promise<PlatformTaskCount[]> {
+    const prefilled = this.startupPrefill?.taskCounts;
+    if (prefilled) {
+      this.startupPrefill!.taskCounts = undefined;
+      return prefilled;
+    }
     return z
       .array(taskCountSchema)
       .parse(await this.call("tasks.counts", undefined, signal));
@@ -884,12 +1021,14 @@ export class PlatformClient {
   }
 
   async taskOrder(projectId?: string, signal?: AbortSignal) {
-    return z
-      .object({
-        projectId: id.optional(),
-        revision: z.number().int().nonnegative(),
-      })
-      .parse(await this.call("tasks.order", { projectId }, signal));
+    if (projectId === undefined && this.startupPrefill?.taskOrder) {
+      const prefilled = this.startupPrefill.taskOrder;
+      this.startupPrefill.taskOrder = undefined;
+      return prefilled;
+    }
+    return taskOrderSchema.parse(
+      await this.call("tasks.order", { projectId }, signal),
+    );
   }
 
   reorderTask(input: {
@@ -941,6 +1080,28 @@ export class PlatformClient {
     signal?: AbortSignal,
   ): Promise<Page<PlatformContent, ContentCursor>> {
     const limit = pageSize.parse(options.limit ?? 50);
+    if (
+      limit === 50 &&
+      options.projectId === undefined &&
+      options.contentIds === undefined &&
+      options.appObjectIds === undefined &&
+      options.appId === undefined &&
+      options.appIds === undefined &&
+      options.kind === undefined &&
+      options.kinds === undefined &&
+      options.availability === undefined &&
+      options.query === undefined &&
+      options.sort === undefined &&
+      options.before === undefined &&
+      this.startupPrefill?.headContents
+    ) {
+      const prefilled = this.startupPrefill.headContents;
+      this.startupPrefill.headContents = undefined;
+      return page(prefilled, limit, (entry) => ({
+        key: entry.updatedAt,
+        contentId: entry.id,
+      }));
+    }
     const items = z
       .array(platformContentSchema)
       .max(limit)
@@ -1069,6 +1230,22 @@ export class PlatformClient {
     } = {},
     signal?: AbortSignal,
   ): Promise<PlatformContentCount[]> {
+    if (
+      options.projectId === undefined &&
+      options.contentIds === undefined &&
+      options.appObjectIds === undefined &&
+      options.appId === undefined &&
+      options.appIds === undefined &&
+      options.kind === undefined &&
+      options.kinds === undefined &&
+      options.availability === undefined &&
+      options.query === undefined &&
+      this.startupPrefill?.contentCounts
+    ) {
+      const prefilled = this.startupPrefill.contentCounts;
+      this.startupPrefill.contentCounts = undefined;
+      return prefilled;
+    }
     return z
       .array(platformContentCountSchema)
       .parse(await this.call("content.counts", options, signal));

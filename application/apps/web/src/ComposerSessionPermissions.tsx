@@ -6,7 +6,8 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import { ChevronDown, FolderKey } from "lucide-react";
+import { ChevronDown, Cloud, Cpu, FolderKey, Laptop } from "lucide-react";
+import type { DesktopCloudState } from "./desktop.js";
 import { approvalLabel, ComposerApprovalIcon } from "./ComposerApprovalIcon.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import {
@@ -23,7 +24,42 @@ import { Tooltip } from "./ui/Tooltip.js";
 
 type Scope = { projectId: string; conversationId: string };
 type PermissionMode = SessionPermissionsUpdate["permissionMode"];
-const labels: Record<PermissionMode, string> = {
+
+export type ComposerTargetOption = {
+  id: string;
+  label: string;
+  hostName?: string | null;
+  isCloud: boolean;
+  isLocalEdge: boolean;
+  online: boolean;
+  workspaceRoot: string | null;
+  selected: boolean;
+};
+
+export type ComposerTargetControls = {
+  displayLabel: string;
+  selectedIsCloud: boolean;
+  selectedOnline: boolean;
+  disabled: boolean;
+  targets: ComposerTargetOption[];
+  onSelect(targetId: string): void;
+};
+
+export function isCloudSandboxTarget(target: {
+  name?: string | null;
+  workspaceRoot?: string | null;
+}) {
+  return (
+    target.name === "Cloud Sandbox" ||
+    (target.name === "Edge Workspace" && target.workspaceRoot === "/workspace")
+  );
+}
+
+const stripLegacyLocalPrefix = (value: string) =>
+  value.replace(/^本机\s*·\s*/u, "").trim() || value;
+
+const manualCloudTargetScopes = new Set<string>();
+const labels: Record<NonNullable<PermissionMode>, string> = {
   request_approval: "询问批准",
   auto_review: "自动审批",
   full_access: "完全访问",
@@ -63,6 +99,7 @@ export function ComposerSessionPermissions({
   directoryReady = true,
   directoryControls,
   onSnapshotChange,
+  onTargetControlsChange,
 }: {
   scope?: Scope;
   identityGeneration?: string;
@@ -73,6 +110,7 @@ export function ComposerSessionPermissions({
   directoryReady?: boolean;
   directoryControls?: ReactNode;
   onSnapshotChange?(snapshot: SessionPermissionsSnapshot | null): void;
+  onTargetControlsChange?(controls: ComposerTargetControls | null): void;
 }) {
   const identity = applicationIdentity();
   const key = JSON.stringify([
@@ -92,6 +130,8 @@ export function ComposerSessionPermissions({
   });
   const [refresh, setRefresh] = useState(0);
   const [confirmFull, setConfirmFull] = useState(false);
+  const [cloudState, setCloudState] = useState<DesktopCloudState | null>(null);
+  const autoSwitchedLocalRef = useRef<string>("");
   const approvalTrigger = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const confirmation = useRef<HTMLDivElement>(null);
@@ -106,6 +146,19 @@ export function ComposerSessionPermissions({
 
   useEffect(() => {
     mounted.current = true;
+    const cloudBridge = window.morphzDesktop?.cloud;
+    if (cloudBridge) {
+      void cloudBridge.state().then((next) => {
+        if (mounted.current) setCloudState(next);
+      }).catch(() => {});
+      const off = cloudBridge.onState((next) => {
+        if (mounted.current) setCloudState(next);
+      });
+      return () => {
+        mounted.current = false;
+        off();
+      };
+    }
     return () => {
       mounted.current = false;
     };
@@ -193,7 +246,52 @@ export function ComposerSessionPermissions({
     return () => controller.abort();
   }, [open, key, disabled, continuation, refresh]);
 
-  async function update(permissionMode: PermissionMode, confirmation = false) {
+  const localEdgeTargetId =
+    cloudState?.mode === "cloud" &&
+    (cloudState.edge.state === "managed_online" ||
+      cloudState.edge.state === "attached_external")
+      ? cloudState.edge.targetId
+      : null;
+
+  useEffect(() => {
+    if (
+      !scope ||
+      !identityGeneration ||
+      continuation ||
+      disabled ||
+      mutation.current ||
+      !snapshot?.canUpdate ||
+      !snapshot.fingerprint ||
+      !localEdgeTargetId
+    ) {
+      return;
+    }
+    const scopeKey = `${scope.projectId}:${scope.conversationId}`;
+    if (manualCloudTargetScopes.has(scopeKey)) return;
+    if (snapshot.workspace.targetId === localEdgeTargetId) return;
+    const localTarget = snapshot.targets.find(
+      (target) =>
+        target.id === localEdgeTargetId &&
+        (target.status === "online" || target.status === "ready"),
+    );
+    if (!localTarget) return;
+    const currentTarget = snapshot.targets.find(
+      (target) => target.id === snapshot.workspace.targetId,
+    );
+    const shouldOverrideToLocal =
+      !snapshot.workspace.targetId ||
+      (currentTarget ? isCloudSandboxTarget(currentTarget) : false);
+    if (!shouldOverrideToLocal) return;
+    const dedupeKey = `${key}:${localEdgeTargetId}:${snapshot.fingerprint}`;
+    if (autoSwitchedLocalRef.current === dedupeKey) return;
+    autoSwitchedLocalRef.current = dedupeKey;
+    void updateTarget(localEdgeTargetId);
+  }, [scope, identityGeneration, continuation, disabled, snapshot, localEdgeTargetId, key]);
+
+  async function update(
+    permissionMode: NonNullable<PermissionMode>,
+    confirmation = false,
+  ) {
     if (
       currentKey.current !== key ||
       !scope ||
@@ -270,6 +368,58 @@ export function ComposerSessionPermissions({
         // A new scope's read was deliberately deferred while this write was
         // in flight. Reconcile it now; never apply the old scope's response.
         else setRefresh((value) => value + 1);
+      }
+    }
+  }
+
+  async function updateTarget(defaultTargetId: string) {
+    if (
+      currentKey.current !== key ||
+      !scope ||
+      !identityGeneration ||
+      continuation ||
+      disabled ||
+      mutation.current ||
+      !snapshot?.canUpdate ||
+      !snapshot.fingerprint ||
+      (current?.loading && !snapshot) ||
+      current?.error
+    )
+      return;
+    const originatingKey = key;
+    const request: SessionPermissionsUpdate = {
+      ...scope,
+      defaultTargetId,
+      expectedFingerprint: snapshot.fingerprint,
+    };
+    mutation.current = true;
+    setView((old) => ({ ...old, saving: true, error: "" }));
+    try {
+      const next = sessionPermissionsSnapshotSchema.parse(
+        await applicationCall("session-permissions.update", request, {
+          identityGeneration,
+        }),
+      );
+      if (mounted.current && currentKey.current === originatingKey)
+        setView({
+          key: originatingKey,
+          snapshot: next,
+          loading: false,
+          saving: false,
+          error: "",
+        });
+    } catch (error) {
+      if (mounted.current && currentKey.current === originatingKey)
+        setView((old) => ({
+          ...old,
+          loading: false,
+          saving: false,
+          error: `${error instanceof Error ? error.message : "执行节点未切换成功。"} 请重新读取，不要重复提交。`,
+        }));
+    } finally {
+      mutation.current = false;
+      if (mounted.current && currentKey.current !== originatingKey) {
+        setRefresh((value) => value + 1);
       }
     }
   }
@@ -355,7 +505,7 @@ export function ComposerSessionPermissions({
             <ChevronDown aria-hidden="true" />
           </>
         }
-        options={(Object.keys(labels) as PermissionMode[]).map((mode) => ({
+        options={(Object.keys(labels) as NonNullable<PermissionMode>[]).map((mode) => ({
           label: labels[mode],
           icon: <ComposerApprovalIcon mode={mode} />,
           pressed: snapshot?.permissionMode === mode,
@@ -382,6 +532,126 @@ export function ComposerSessionPermissions({
     </div>
   );
 
+  const selectableTargets = (snapshot?.targets ?? []).filter(
+    (target) => target.kind !== "in_process_local" && target.id !== "local",
+  );
+  const formatTargetLabel = (target: {
+    id: string;
+    name: string;
+    status?: string | null;
+    workspaceRoot?: string | null;
+  }) => {
+    const cloud = isCloudSandboxTarget(target);
+    const base = cloud
+      ? "云端沙箱"
+      : target.id === localEdgeTargetId
+        ? "本机"
+        : target.name === "Edge Workspace"
+          ? "Edge 节点"
+          : stripLegacyLocalPrefix(target.name);
+    const online = target.status === "online" || target.status === "ready";
+    return online ? base : `${base}（离线）`;
+  };
+  const currentTarget = selectableTargets.find(
+    (target) => target.id === snapshot?.workspace.targetId,
+  );
+  const currentTargetIsCloud = currentTarget
+    ? isCloudSandboxTarget(currentTarget)
+    : snapshot?.workspace.targetName === "Cloud Sandbox" ||
+      (snapshot?.workspace.targetName === "Edge Workspace" &&
+        snapshot?.workspace.workspaceRoot === "/workspace");
+  const targetDisplayLabel = currentTarget
+    ? formatTargetLabel(currentTarget)
+    : currentTargetIsCloud
+      ? "云端沙箱"
+      : snapshot?.workspace.targetId &&
+          snapshot.workspace.targetId === localEdgeTargetId
+        ? "本机"
+        : (snapshot?.workspace.targetName
+            ? stripLegacyLocalPrefix(snapshot.workspace.targetName)
+            : "") || "默认执行节点";
+  const targetDisabled =
+    !scope ||
+    !identityGeneration ||
+    disabled ||
+    continuation ||
+    !snapshot?.canUpdate ||
+    (current?.loading && !snapshot) ||
+    current?.saving ||
+    !!current?.error;
+  const showTargetSelector =
+    !onTargetControlsChange &&
+    (selectableTargets.length > 1 ||
+      (Boolean(localEdgeTargetId) && selectableTargets.length >= 1));
+
+  const onTargetControlsRef = useRef(onTargetControlsChange);
+  onTargetControlsRef.current = onTargetControlsChange;
+  const updateTargetRef = useRef(updateTarget);
+  updateTargetRef.current = updateTarget;
+  const targetControlSignature = JSON.stringify([
+    Boolean(onTargetControlsChange),
+    continuation,
+    targetDisabled,
+    localEdgeTargetId,
+    snapshot?.workspace.targetId ?? null,
+    snapshot?.workspace.targetName ?? null,
+    snapshot?.workspace.workspaceRoot ?? null,
+    selectableTargets,
+  ]);
+
+  useEffect(() => {
+    const publish = onTargetControlsRef.current;
+    if (!publish) return;
+    if (continuation || selectableTargets.length === 0) {
+      publish(null);
+      return;
+    }
+    const targetOptions: ComposerTargetOption[] = selectableTargets.map((t) => {
+      const online = t.status === "online" || t.status === "ready";
+      const cloud = isCloudSandboxTarget(t);
+      return {
+        id: t.id,
+        label: formatTargetLabel(t),
+        hostName:
+          !cloud && t.name && t.name !== "Edge Workspace"
+            ? stripLegacyLocalPrefix(t.name)
+            : null,
+        isCloud: cloud,
+        isLocalEdge: t.id === localEdgeTargetId,
+        online,
+        workspaceRoot: t.workspaceRoot ?? null,
+        selected: snapshot?.workspace.targetId === t.id,
+      };
+    });
+    const selectedOption = targetOptions.find((t) => t.selected);
+    publish({
+      displayLabel: targetDisplayLabel,
+      selectedIsCloud: selectedOption ? selectedOption.isCloud : currentTargetIsCloud,
+      selectedOnline: selectedOption ? selectedOption.online : Boolean(snapshot?.workspace.ready),
+      disabled: targetDisabled,
+      targets: targetOptions,
+      onSelect: (targetId: string) => {
+        if (currentKey.current !== key || targetDisabled || !scope) return;
+        const chosen = selectableTargets.find((t) => t.id === targetId);
+        if (!chosen || chosen.id === snapshot?.workspace.targetId) return;
+        const scopeKey = `${scope.projectId}:${scope.conversationId}`;
+        if (chosen.id === localEdgeTargetId) {
+          manualCloudTargetScopes.delete(scopeKey);
+        } else {
+          manualCloudTargetScopes.add(scopeKey);
+        }
+        void updateTargetRef.current(chosen.id);
+      },
+    });
+  }, [key, targetControlSignature]);
+
+  useEffect(
+    () => () => {
+      onTargetControlsRef.current?.(null);
+    },
+    [],
+  );
+
   return (
     <section
       className="composer-session-permissions"
@@ -392,6 +662,60 @@ export function ComposerSessionPermissions({
         <Tooltip label={staticNote}>{approvalRow}</Tooltip>
       ) : (
         approvalRow
+      )}
+      {showTargetSelector && (
+        <div className="composer-setting-row">
+          <Cpu size={14} aria-hidden="true" />
+          <span className="visually-hidden">执行节点</span>
+          <ComposerOptions
+            label="当前会话执行节点"
+            menuLabel="执行节点选项"
+            triggerClassName="composer-approval-select"
+            menuClassName="composer-approval-menu"
+            triggerDisabled={!!unavailable || !open}
+            singleChoice
+            align="start"
+            description="本机节点在线时优先在本机执行；也可随时切换为云端沙箱。"
+            triggerIcon={
+              <>
+                <span className="composer-approval-value">
+                  {targetDisplayLabel}
+                </span>
+                <ChevronDown aria-hidden="true" />
+              </>
+            }
+            options={selectableTargets.map((target) => ({
+              label: formatTargetLabel(target),
+              icon:
+                target.name === "Cloud Sandbox" ? (
+                  <Cloud size={14} aria-hidden="true" />
+                ) : target.kind === "edge_node" || target.id === "target-default" ? (
+                  <Laptop size={14} aria-hidden="true" />
+                ) : (
+                  <Cpu size={14} aria-hidden="true" />
+                ),
+              pressed: snapshot?.workspace.targetId === target.id,
+              disabled: !!unavailable,
+              onSelect: () => {
+                if (
+                  currentKey.current !== key ||
+                  !open ||
+                  unavailable ||
+                  target.id === snapshot?.workspace.targetId ||
+                  !scope
+                )
+                  return;
+                const scopeKey = `${scope.projectId}:${scope.conversationId}`;
+                if (target.id === localEdgeTargetId) {
+                  manualCloudTargetScopes.delete(scopeKey);
+                } else if (target.name === "Cloud Sandbox") {
+                  manualCloudTargetScopes.add(scopeKey);
+                }
+                void updateTarget(target.id);
+              },
+            }))}
+          />
+        </div>
       )}
       {current?.error && (
         <div className="composer-permission-error" role="alert">

@@ -1,7 +1,7 @@
 import { expect, type Locator } from "@playwright/test";
 import type { SessionPermissionsUpdate } from "../packages/core/src/session-permissions.js";
 
-type Mode = SessionPermissionsUpdate["permissionMode"];
+type Mode = NonNullable<SessionPermissionsUpdate["permissionMode"]>;
 const labels: Record<Mode, string> = {
   request_approval: "询问批准",
   auto_review: "自动审批",

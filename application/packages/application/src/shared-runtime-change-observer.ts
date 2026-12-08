@@ -33,6 +33,9 @@ const ephemeral = new Set([
   "runtime/model_stream",
   "runtime/model_request_snapshot",
   "runtime/model_attempt_snapshot",
+  "runtime/model_reasoning_summary",
+  "runtime/model_usage",
+  "chat/context_inspect",
 ]);
 
 /** Operator Host invalidations. One bounded metadata stream, never one socket

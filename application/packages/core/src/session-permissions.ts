@@ -16,13 +16,32 @@ export const sessionPermissionsReadSchema = z
 export type SessionPermissionsRead = z.infer<
   typeof sessionPermissionsReadSchema
 >;
+export const sessionExecutionTargetSchema = z.object({
+  id: z.string().min(1).max(200),
+  name: z.string(),
+  kind: z.string().nullable().optional(),
+  providerNodeId: z.string().nullable().optional(),
+  status: z.string().nullable().optional(),
+  workspaceRoot: z.string().nullable().optional(),
+});
+export type SessionExecutionTarget = z.infer<
+  typeof sessionExecutionTargetSchema
+>;
 export const sessionPermissionsUpdateSchema = sessionPermissionsReadSchema
   .extend({
-    permissionMode: sessionPermissionPresetSchema,
+    permissionMode: sessionPermissionPresetSchema.optional(),
+    defaultTargetId: z.string().min(1).max(200).optional(),
     expectedFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
     confirmation: z.boolean().optional(),
   })
   .strict()
+  .refine(
+    (value) =>
+      value.permissionMode !== undefined || value.defaultTargetId !== undefined,
+    {
+      message: "请提供要更新的审批方式或执行节点。",
+    },
+  )
   .refine(
     (value) =>
       value.permissionMode !== "full_access" || value.confirmation === true,
@@ -61,6 +80,7 @@ export const sessionPermissionsSnapshotSchema = z.object({
     ready: z.boolean(),
     reason: z.string().nullable(),
   }),
+  targets: z.array(sessionExecutionTargetSchema).default([]),
 });
 export type SessionPermissionsSnapshot = z.infer<
   typeof sessionPermissionsSnapshotSchema

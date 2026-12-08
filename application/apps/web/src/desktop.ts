@@ -48,6 +48,7 @@ declare global {
                 kind?: "platform";
               }
             | import("../../../packages/core/src/workspace-changes.js").WorkspaceChangeScope
+            | import("../../../packages/core/src/runtime-status-stream.js").RuntimeStatusScope
             | import("../../../packages/core/src/comment-discussions.js").DiscussionReplyNoticeScope
             | import("zod").infer<
                 typeof import("../../../packages/core/src/terminal.js").terminalChangeScopeSchema
@@ -62,6 +63,7 @@ declare global {
             value?:
               | import("../../../packages/core/src/live-conversation.js").ConversationStream
               | import("../../../packages/core/src/workspace-changes.js").WorkspaceChange
+              | import("../../../packages/core/src/runtime-status-stream.js").RuntimeStatusFrame
               | import("../../../packages/core/src/comment-discussions.js").DiscussionReplyNotices
               | import("../../../packages/core/src/terminal.js").TerminalChange;
           }) => void,
@@ -201,6 +203,85 @@ declare global {
         ): Promise<{ found: boolean }>;
         close(pageId: string): Promise<void>;
       };
+      cloud?: {
+        state(): Promise<DesktopCloudState>;
+        onState(callback: (state: DesktopCloudState) => void): () => void;
+        refreshState(): Promise<DesktopCloudState>;
+        startLogin(): Promise<DesktopCloudState>;
+        cancelLogin(): Promise<DesktopCloudState>;
+        redeemInvite(code: string): Promise<DesktopCloudState>;
+        logout(): Promise<DesktopCloudState>;
+        switchMode(mode: "local" | "cloud"): Promise<DesktopCloudState>;
+        setEdgeEnabled(enabled: boolean): Promise<DesktopCloudState>;
+        chooseEdgeWorkspace(): Promise<DesktopCloudState>;
+        setEdgeLockWorkspace(locked: boolean): Promise<DesktopCloudState>;
+        takeOverEdge(): Promise<DesktopCloudState>;
+        revokeEdgeNode(): Promise<DesktopCloudState>;
+        listEdgeLocalLeases(): Promise<DesktopEdgeLocalLease[]>;
+        revokeEdgeLocalLease(leaseId: string): Promise<DesktopEdgeLocalLease[]>;
+      };
     };
   }
 }
+
+export type DesktopEdgeStateKind =
+  | "off"
+  | "paired_stopped"
+  | "managed_online"
+  | "attached_external"
+  | "pairing"
+  | "downloading"
+  | "error";
+
+export type DesktopCloudEdgeState = {
+  enabled: boolean;
+  state: DesktopEdgeStateKind;
+  nodeId: string | null;
+  targetId: string | null;
+  workspaceDir: string;
+  lockWorkspace: boolean;
+  credentialPath: string | null;
+  binaryPath: string | null;
+  holderPid: number | null;
+  holderOwner: string | null;
+  holderWorkspace: string | null;
+  error: string | null;
+};
+
+export type DesktopCloudState = {
+  mode: "local" | "cloud";
+  lockedToArgs: boolean;
+  hasSession: boolean;
+  workspaceOrigin: string;
+  cloudApiOrigin: string;
+  account: {
+    githubLogin: string;
+    githubId: number;
+    inviteRequired: boolean;
+    workspaceAgentId: string;
+  } | null;
+  loginFlow: {
+    state: string;
+    userCode: string;
+    authorizeUrl: string;
+    expiresAt: string;
+  } | null;
+  edge: DesktopCloudEdgeState;
+  error: string | null;
+};
+
+export type DesktopEdgeLocalLease = {
+  id: string;
+  principal_id: string;
+  agent_id: string;
+  session_id: string;
+  thread_id: string;
+  scope: string;
+  scope_id: string;
+  target_id: string;
+  capability: string;
+  capabilities: string[];
+  issued_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+};

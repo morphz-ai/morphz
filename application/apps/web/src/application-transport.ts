@@ -38,6 +38,10 @@ import {
   workspaceChangeSchema,
   type WorkspaceChange,
 } from "../../../packages/core/src/workspace-changes.js";
+import {
+  runtimeStatusFrameSchema,
+  type RuntimeStatusFrame,
+} from "../../../packages/core/src/runtime-status-stream.js";
 
 export { ApplicationRequestError as RequestError };
 const http = new HttpApplicationClient();
@@ -483,6 +487,18 @@ export function subscribeWorkspaceChanges(
     { kind: "workspace" },
     "/api/platform/workspace/stream",
     (raw) => workspaceChangeSchema.parse(raw),
+    update,
+    lifecycle,
+  );
+}
+export function subscribeRuntimeStatus(
+  update: (value: RuntimeStatusFrame) => void,
+  lifecycle: { onConnected?: () => void; onClosed?: () => void } = {},
+) {
+  return subscribeChangeHints(
+    { kind: "runtime-status" },
+    "/api/platform/runtime/stream",
+    (raw) => runtimeStatusFrameSchema.parse(raw),
     update,
     lifecycle,
   );

@@ -1041,44 +1041,65 @@ export async function openApplicationDomainsHost(
                 return "unavailable";
               }
             };
+            const mapBounded = async <T, R>(
+              items: readonly T[],
+              concurrency: number,
+              worker: (item: T) => Promise<R>,
+            ): Promise<R[]> => {
+              const results = new Array<R>(items.length);
+              let nextIndex = 0;
+              const workers = Array.from(
+                { length: Math.min(concurrency, items.length) },
+                async () => {
+                  while (nextIndex < items.length) {
+                    const currentIndex = nextIndex++;
+                    results[currentIndex] = await worker(items[currentIndex]!);
+                  }
+                },
+              );
+              await Promise.all(workers);
+              return results;
+            };
             const [originals, bookmarks, profile] = await Promise.all([
-              Promise.all(
-                before.contentRefs.map(async (ref) => [
-                  ref.appId,
-                  ref.objectId,
+              mapBounded(before.contentRefs, 4, async (ref) => {
+                const [primary, reader] = await Promise.all([
                   ref.appId === "morphz.objects"
-                    ? await readable(() =>
+                    ? readable(() =>
                         contentObjects.workspaceChangeVersion({
                           credential: actor.credential,
                           objectId: ref.objectId,
                         }),
                       )
                     : ref.appId === "morphz.script-studio"
-                      ? await readable(() =>
+                      ? readable(() =>
                           contentStudio.readProductionHead({
                             credential: actor.credential,
                             productionId: ref.objectId,
                           }),
                         )
                       : ref.appId === "morphz.reader"
-                        ? await readable(() =>
+                        ? readable(() =>
                             contentReader.readBookHead({
                               credential: actor.credential,
                               bookId: ref.objectId,
                             }),
                           )
-                        : null,
-                  await readable(() =>
+                        : Promise.resolve(null),
+                  readable(() =>
                     contentReader.workspaceChangeVersion({
                       credential: actor.credential,
                       ...ref,
                     }),
                   ),
-                ]),
-              ),
+                ]);
+                return [ref.appId, ref.objectId, primary, reader];
+              }),
               readable(() => contentBrowser.workspaceChangeVersion(actor)),
               readable(async () => {
-                const snapshot = await profiles.read(actor, assertActive);
+                const snapshot = await profiles.readChangeMetadata(
+                  actor,
+                  assertActive,
+                );
                 return [
                   snapshot.human.revision,
                   snapshot.human.available,

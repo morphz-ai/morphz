@@ -368,6 +368,11 @@ export function Conversation({
     awayFromLatest,
   } = viewport;
   const groups = conversationGroups(inputs, readScope.messages);
+  const groupMessagesByInputId = new Map(
+    groups
+      .filter((group) => group.inputId)
+      .map((group) => [group.inputId!, group.messages]),
+  );
   const publishedErrorInputs = new Set(
     readScope.messages
       .filter(
@@ -921,6 +926,45 @@ export function Conversation({
                 onInspect &&
                 workStatus &&
                 workStatus.kind !== "running";
+              const itemMessages = item
+                ? (groupMessagesByInputId.get(item.id) ?? [])
+                : [];
+              const itemAnswered = item
+                ? responseAnswered(itemMessages, item.id) ||
+                  outputs.some((o) => o.inputId === item.id) ||
+                  scriptOutputs.some((o) => o.inputId === item.id)
+                : false;
+              const deliveryActive = delivery
+                ? ["queued", "sending", "running"].includes(delivery.state) &&
+                  !delivery.error &&
+                  !delivery.cancelRequested
+                : submission?.state === "sending" ||
+                  submission?.state === "accepted";
+              const hasActiveLiveTool = itemMessages.some(
+                (m) =>
+                  m.kind === "tool" &&
+                  m.tool?.name !== "context_tx" &&
+                  ["running", "generating", "pending"].includes(
+                    m.tool?.status ?? "",
+                  ),
+              );
+              const hasCompletedLiveToolWhileRunning =
+                deliveryActive &&
+                !itemAnswered &&
+                itemMessages.some(
+                  (m) => m.kind === "tool" && m.tool?.name !== "context_tx",
+                );
+              const liveToolExecution = Boolean(
+                item &&
+                  client.online &&
+                  runtime.connected &&
+                  !delivery?.error &&
+                  !delivery?.cancelRequested &&
+                  (!delivery ||
+                    ["queued", "sending", "running"].includes(delivery.state)) &&
+                  ((streamConnected && hasActiveLiveTool) ||
+                    hasCompletedLiveToolWhileRunning),
+              );
               const approvals = item
                 ? (runtime.attention?.approvals.filter(
                     (a) => a.scope.inputId === item.id,
@@ -1007,6 +1051,9 @@ export function Conversation({
                     data-message-id={id}
                     data-starts-turn={startsTurn || undefined}
                     data-background-execution={activeBranch || undefined}
+                    data-tool-execution={
+                      (!activeBranch && liveToolExecution) || undefined
+                    }
                     data-execution-inspectable={inspectable || undefined}
                     data-execution-record={
                       (!activeBranch && inspectable && recordStatus?.kind) ||

@@ -329,6 +329,9 @@ function stop() {
 }
 process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
+process.on("SIGUSR2", () => {
+  void runtime?.refreshCapabilities();
+});
 process.on("SIGHUP", () => {
   if (!identity) return;
   identityReload = identityReload
