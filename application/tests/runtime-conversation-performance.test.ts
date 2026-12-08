@@ -1485,7 +1485,8 @@ test("observePlatformConversation 带失效观察时复用授权缓存，并在�
     let release!: () => void, started!: () => void;
     const observedInFlight = new Promise<void>((resolve) => { started = resolve; });
     heldRead = { started, release: new Promise<void>((resolve) => { release = resolve; }) };
-    const staleRead = feedOptions.authorize();
+    const staleRead = Promise.resolve(feedOptions.authorize());
+    void staleRead.catch(() => {});
     await observedInFlight;
     readable = false;
     triggerInvalidation?.();
