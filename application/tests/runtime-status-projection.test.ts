@@ -271,33 +271,20 @@ test("runtime status stream schemas validate strict push scopes and frames", () 
   );
 });
 
-test("client.ts subscribes to dedicated runtime status stream and never fabricates activity unavailability on navigation_changed", () => {
+test("client.ts scopes the Runtime status stream to a live hosted identity", () => {
   const clientSource = readFileSync("apps/web/src/client.ts", "utf8");
-  assert.ok(
-    clientSource.includes("subscribeRuntimeStatus("),
-    "client subscribes to push runtime status stream",
+  assert.match(
+    clientSource,
+    /setRuntimeStreamEnabled\(cloudProjection && source\.boot\.capabilities\.runtime\)/,
   );
-  const catchStart = clientSource.indexOf(
-    'e instanceof RequestError &&\n          e.code === "navigation_changed"',
+  assert.match(
+    clientSource,
+    /if \(!expected \|\| !runtimeStreamEnabled \|\| authenticationRequired\) return;/,
   );
-  assert.ok(catchStart >= 0, "navigation_changed catch handler exists");
-  const catchSlice = clientSource.slice(
-    catchStart,
-    clientSource.indexOf("bootstrapRequired.current = true;", catchStart),
+  assert.match(
+    clientSource,
+    /return subscribeRuntimeStatus\(\(frame\) => \{\s*if \(!owned\(\)\) return;/,
   );
-  assert.equal(
-    catchSlice.includes("delegationsAvailable: false"),
-    false,
-    "navigation_changed must not mark delegations unavailable",
-  );
-  assert.equal(
-    catchSlice.includes("currentAvailable: false"),
-    false,
-    "navigation_changed must not mark readScopes unavailable (? icon)",
-  );
-  assert.equal(
-    catchSlice.includes("openWorkComplete: false"),
-    false,
-    "navigation_changed must not mark openWorkComplete false",
-  );
+  // Stale-activity behavior after navigation conflicts is exercised by the
+  // mounted runtime-navigation-client tests, including the retry count.
 });
