@@ -60,6 +60,7 @@ import { isDeepStrictEqual } from "node:util";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { runtimeStatusFrameBytes, runtimeStatusPageRows } from "../../core/src/runtime-status-stream.js";
 import { executionModelSchema } from "../../core/src/inference.js";
 import {
   sessionContextBudgetSnapshotSchema,
@@ -3198,6 +3199,12 @@ export class RuntimeBridge {
   >();
   private busy = false;
   private workspaceChangeListeners = new Set<() => void>();
+  private runtimeStatusListeners = new Set<() => void>();
+  private runtimeStatusWitness?: {
+    connection: string;
+    activity: z.infer<typeof storedSchema>["activity"];
+    attention: ExecutionAttention;
+  };
   private workspaceChangeFingerprint = "";
   private executionObserver?: SharedRuntimeChangeObserver;
   private terminalChangeListeners = new Set<
@@ -3227,6 +3234,25 @@ export class RuntimeBridge {
     return () => {
       this.workspaceChangeListeners.delete(listener);
       if (
+        !this.workspaceChangeListeners.size &&
+        !this.runtimeStatusListeners.size &&
+        !this.started &&
+        !this.terminalChangeListeners.size
+      ) {
+        this.executionObserver?.close();
+        this.executionObserver = undefined;
+        this.executionObserverSessions = "";
+      }
+    };
+  }
+  observeRuntimeStatusChanges(listener: () => void): () => void {
+    this.runtimeStatusListeners.add(listener);
+    this.ensureExecutionObserver();
+    return () => {
+      this.runtimeStatusListeners.delete(listener);
+      if (!this.runtimeStatusListeners.size) this.runtimeStatusWitness = undefined;
+      if (
+        !this.runtimeStatusListeners.size &&
         !this.workspaceChangeListeners.size &&
         !this.started &&
         !this.terminalChangeListeners.size
@@ -3290,7 +3316,7 @@ export class RuntimeBridge {
             this.scheduleChangedSessions();
           } else {
             this.scheduleChangedSessions();
-            this.publishWorkspaceChange();
+            this.publishWorkspaceChange(false);
           }
         },
       });
@@ -3370,7 +3396,19 @@ export class RuntimeBridge {
     this.executionObserverSessions = next;
     void this.executionObserver.sync();
   }
-  private notifyWorkspaceChanges() {
+  private notifyWorkspaceChanges(deliveriesChanged = false) {
+    if (this.runtimeStatusListeners.size) {
+      const connection = JSON.stringify(this.platformStatus());
+      const { activity } = this.state;
+      const attention = this.attention;
+      const witness = this.runtimeStatusWitness;
+      if (deliveriesChanged || witness?.connection !== connection ||
+        witness.activity !== activity || witness.attention !== attention) {
+        this.runtimeStatusWitness = { connection, activity, attention };
+        this.publishRuntimeStatusChange();
+      }
+    }
+    if (!this.workspaceChangeListeners.size) return;
     const next = createHash("sha256")
       .update(
         JSON.stringify(
@@ -3400,9 +3438,16 @@ export class RuntimeBridge {
       .digest("hex");
     if (next === this.workspaceChangeFingerprint) return;
     this.workspaceChangeFingerprint = next;
-    this.publishWorkspaceChange();
+    this.publishWorkspaceChange(false);
   }
-  private publishWorkspaceChange() {
+  private publishRuntimeStatusChange() {
+    for (const listener of this.runtimeStatusListeners)
+      queueMicrotask(() => {
+        if (this.runtimeStatusListeners.has(listener)) listener();
+      });
+  }
+  private publishWorkspaceChange(runtimeStatus = true) {
+    if (runtimeStatus) this.publishRuntimeStatusChange();
     for (const listener of this.workspaceChangeListeners)
       queueMicrotask(() => {
         if (this.workspaceChangeListeners.has(listener)) listener();
@@ -3527,7 +3572,7 @@ export class RuntimeBridge {
     this.changedDiscussionReplyOwners.clear();
     for (const key of admittedKeys)
       for (const wake of this.inputAdmissionListeners.get(key) ?? []) wake();
-    this.notifyWorkspaceChanges();
+    this.notifyWorkspaceChanges(admittedKeys.length > 0);
     this.syncExecutionObserverSessions();
   }
   bindPlatformInputAuthority(
@@ -3720,6 +3765,7 @@ export class RuntimeBridge {
           if (
             !this.started &&
             !this.terminalChangeListeners.size &&
+            !this.runtimeStatusListeners.size &&
             !this.workspaceChangeListeners.size
           ) {
             this.executionObserver?.close();
@@ -7843,6 +7889,163 @@ export class RuntimeBridge {
       deliveries: [],
       messages: [],
     };
+  }
+
+  /** A status frame is a bounded projection, not a directory or conversation
+   * read. Live delivery keys seek a partial index. A previously advertised
+   * delivery is read by exact input id so disappearance never means success. */
+  capturePlatformRuntimeStatus(access: AccessContext, previousActive: readonly string[]) {
+    const limit = runtimeStatusPageRows;
+    const liveKeys = this.store.runtimeLiveDeliveryKeys(
+      this.teamIdentity ? null : access.principalId,
+      limit + 1,
+    );
+    const owns = (source: PlatformInputSource) =>
+      this.teamIdentity || source.author.principalId === access.principalId;
+    const live = new Set(liveKeys.slice(0, limit));
+    const deliveries = [...new Set([...previousActive.slice(0, limit), ...live])].flatMap((key) => {
+      const delivery = this.deliveriesByInputId.get(key)?.delivery;
+      const source = delivery?.platformSource;
+      return delivery && source && owns(source)
+        ? [{ key, projectId: source.projectId, value: this.deliveryView(delivery) }]
+        : [];
+    });
+    const current = this.state.activity;
+    const { approvals, hasMore } = this.attention;
+    const canReadInput = (projectId: string, inputId: string) => {
+      const source = this.activitySources.get(inputId) ??
+        this.deliveriesByInputId.get(inputId)?.delivery.platformSource;
+      return source?.projectId === projectId && owns(source);
+    };
+    const threads = (current?.threads ?? []).slice(0, limit).flatMap((thread) => {
+      if (thread.projectId && thread.inputId) {
+        if (!canReadInput(thread.projectId, thread.inputId)) return [];
+        const author = this.deliveriesByInputId.get(thread.inputId)?.delivery.platformSource?.author;
+        const { continuation: _continuation, continuationSource: _source, ...readOnly } = thread;
+        return [{ projectId: thread.projectId, value:
+          author?.principalId === access.principalId && author.actantId === access.actantId
+            ? thread : readOnly }];
+      }
+      if (thread.projectId !== null || thread.inputId !== null || thread.conversationId !== null ||
+        thread.initiatingPrincipalId !== (this.teamIdentity ? this.principalId(access.principalId) : access.principalId)) return [];
+      const session = this.state.sessions[thread.sessionId];
+      if (!session?.platform || thread.contextId !== this.contextId(session.projectId)) return [];
+      const binding = this.state.threadBindings[thread.id];
+      if (binding && (binding.sessionId !== thread.sessionId || binding.rootId !== thread.rootId ||
+        this.contextId(binding.projectId) !== thread.contextId)) return [];
+      const rootProject = this.store.runtimeDeliveryProjectForRoot(thread.sessionId, thread.rootId);
+      // A former association cannot turn into an unscoped private execution.
+      // Require all independent scope facts to agree before showing it here.
+      if (rootProject === false || (rootProject && rootProject !== session.projectId) ||
+        (binding && binding.projectId !== session.projectId)) return [];
+      const { continuation: _continuation, continuationSource: _source, ...readOnly } = thread;
+      return [{ projectId: binding?.projectId ?? rootProject ?? session.projectId, value: readOnly }];
+    });
+    const objectives = (current?.objectives ?? []).slice(0, limit).filter((goal) => canReadInput(goal.projectId, goal.inputId));
+    const schedules = (current?.schedules ?? []).slice(0, limit).filter((schedule) => {
+      const source = this.activitySources.get(schedule.inputId);
+      return source?.projectId === schedule.projectId && source.conversationId === schedule.conversationId &&
+        source.author.principalId === access.principalId && source.author.actantId === access.actantId;
+    });
+    const attention = approvals.slice(0, limit).filter(({ scope }) => !!scope.inputId && canReadInput(scope.projectId, scope.inputId));
+    const projects = [...new Set([
+      ...deliveries.map((entry) => entry.projectId),
+      ...threads.map((entry) => entry.projectId),
+      ...objectives.map((entry) => entry.projectId),
+      ...schedules.map((entry) => entry.projectId),
+      ...attention.map((entry) => entry.scope.projectId),
+    ])].sort();
+    const status = this.platformStatus();
+    const attentionAvailable = status.connected && this.attention.available;
+    const deliveryOverflow = liveKeys.length > limit;
+    const activity = current && {
+      available: current.available,
+      truncated: current.truncated,
+      openWorkComplete: current.openWorkComplete,
+      limit: current.limit,
+      objectivesTruncated: current.objectivesTruncated || (current.objectives?.length ?? 0) > limit,
+      schedulesAvailable: current.schedulesAvailable,
+      schedulesTruncated: current.schedulesTruncated || (current.schedules?.length ?? 0) > limit,
+      delegationsAvailable: current.delegationsAvailable,
+      delegationsTruncated: current.delegationsTruncated,
+      readScopes: current.readScopes?.slice(0, limit),
+    };
+    const activityOverflow = (current?.threads.length ?? 0) > limit ||
+      (current?.readScopes?.length ?? 0) > limit;
+    return { projects, project: (allowed: ReadonlySet<string>) => {
+      let budget = runtimeStatusFrameBytes - 512;
+      let deliveryBytesTruncated = false, activityBytesTruncated = false,
+        attentionBytesTruncated = false;
+      const fit = (value: unknown) => {
+        const bytes = Buffer.byteLength(JSON.stringify(value)) + 1;
+        if (bytes > budget) return false;
+        budget -= bytes;
+        return true;
+      };
+      const availableStatus = fit(status);
+      const selected = deliveries.filter(({ projectId, value }) => {
+        if (!allowed.has(projectId)) return false;
+        if (!fit(value)) {
+          deliveryBytesTruncated = true;
+          return false;
+        }
+        return true;
+      });
+      const limitedAttention = attention.filter((entry) => {
+        if (!allowed.has(entry.scope.projectId)) return false;
+        if (fit(entry)) return true;
+        attentionBytesTruncated = true;
+        return false;
+      });
+      const includeActivity = activity && fit(activity);
+      const fitsActivity = (value: unknown) => {
+        if (fit(value)) return true;
+        activityBytesTruncated = true;
+        return false;
+      };
+      const visible = includeActivity ? threads.filter(({ projectId, value }) => allowed.has(projectId) && fitsActivity(value)).map(({ value }) => value) : [];
+      const threadIds = new Set(visible.map((t) => t.id));
+      const contexts = new Set([...allowed].map((id) => this.contextId(id)));
+      for (const thread of visible) if (thread.contextId) contexts.add(thread.contextId);
+      const limitedGoals = includeActivity ? objectives.filter((goal) => allowed.has(goal.projectId)).map((goal) => ({
+        ...goal,
+        controlAllowed: this.activitySources.get(goal.inputId)?.author.principalId === access.principalId,
+        threadIds: goal.threadIds.filter((id) => threadIds.has(id)),
+      })).filter(fitsActivity) : [];
+      const limitedSchedules = includeActivity ? schedules.filter((s) => allowed.has(s.projectId) && fitsActivity(s)) : [];
+      const deliveryIncomplete = deliveryOverflow || deliveryBytesTruncated;
+      const activityIncomplete = activityOverflow || activityBytesTruncated || deliveryIncomplete || activity?.objectivesTruncated;
+      const runtime: ConversationRuntime = {
+        ...(availableStatus ? status : { ...status, harnesses: null, retainedHarnesses: null, model: "", error: "运行状态超出传输预算，请查看对应页面。" }),
+        attention: {
+          available: attentionAvailable,
+          ...(hasMore || attentionBytesTruncated || approvals.length > limit ? { hasMore: true } : {}),
+          approvals: limitedAttention,
+        },
+        ...(includeActivity && activity ? { activity: {
+          ...activity,
+          truncated: activity.truncated || activityOverflow || activityBytesTruncated,
+          ...(activityIncomplete ? { openWorkComplete: false } : {}),
+          ...(activityOverflow || activityBytesTruncated || (current?.objectives?.length ?? 0) > limit || (current?.schedules?.length ?? 0) > limit ? { projectionLimited: true as const } : {}),
+          ...(activityBytesTruncated ? { objectivesTruncated: true, schedulesTruncated: true } : {}),
+          readScopes: activity.readScopes?.filter(({ contextId }) => contexts.has(contextId)),
+          threads: visible,
+          objectives: limitedGoals,
+          schedules: limitedSchedules,
+        } } : activity ? { activity: { available: false, truncated: true, projectionLimited: true, openWorkComplete: false, threads: [] } } : {}),
+        deliveries: selected.map(({ value }) => value),
+      };
+      // Carry the exact representation of previously exposed active states
+      // until a native terminal value is sent; budget omission is not absence.
+      const selectedKeys = new Set(selected.map(({ key }) => key));
+      return {
+        runtime,
+        active: deliveries.filter(({ key, projectId, value }) => allowed.has(projectId) && (
+          (["queued", "sending", "running"].includes(value.state) && selectedKeys.has(key)) ||
+          (previousActive.includes(key) && !selectedKeys.has(key))
+        )).slice(0, limit).map(({ key }) => key),
+      };
+    } };
   }
 
   /** Seeing another participant's execution does not grant its steering
@@ -13161,7 +13364,7 @@ export class RuntimeBridge {
       if (!changedSessions || attentionHintPending)
         await this.refreshAttention();
       if (publishExecutionChange || harnessesChanged)
-        this.publishWorkspaceChange();
+        this.publishWorkspaceChange(harnessesChanged);
     } catch (error) {
       try {
         this.host.reportFailure?.("runtime.reconcile", error);

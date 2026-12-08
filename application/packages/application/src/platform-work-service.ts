@@ -690,6 +690,15 @@ export class PlatformWorkService {
   conversationNavigation(actor: PlatformActor) {
     return this.platform.conversationNavigation(actor);
   }
+  runtimeStatusAccessRevision(actor: PlatformActor) {
+    return this.platform.runtimeStatusAccessRevision(actor);
+  }
+  changeSource() {
+    return this.platform.changeSource();
+  }
+  runtimeStatusReadableProjects(actor: PlatformActor, candidates: readonly string[]) {
+    return this.platform.runtimeStatusReadableProjects(actor, candidates);
+  }
 
   startConversation(actor: PlatformActor, raw: unknown) {
     return this.platform.startConversation(actor, conversationStart.parse(raw));

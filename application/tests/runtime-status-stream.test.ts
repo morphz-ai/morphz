@@ -4,7 +4,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { Pool } from "pg";
 import { createAppServer } from "../apps/service/src/http.js";
 import { Application } from "../packages/application/src/application.js";
 import { HumanPlatformAuthority } from "../packages/application/src/human-platform-authority.js";
@@ -15,16 +17,21 @@ import { WorkspaceStore } from "../packages/application/src/store.js";
 import { localAccess, type AccessContext } from "../packages/core/src/model.js";
 import {
   runtimeStatusFrameSchema,
+  runtimeStatusFrameBytes,
+  runtimeStatusPageRows,
   type RuntimeStatusFrame,
 } from "../packages/core/src/runtime-status-stream.js";
-import { PlatformStore } from "../packages/platform/src/store.js";
+import { PlatformStore, runtimeStatusProjectPointQuery } from "../packages/platform/src/store.js";
+import { liveRuntimeDeliveryKeyQueries, runtimeDeliveryProjectForRootQuery } from "../packages/application/src/runtime-ledger.js";
+import { observeSqlChanges, postgresCommitChannel } from "../packages/storage/src/commit-notifications.js";
 import {
   pause,
   runtimeChangeFixture,
   until,
 } from "./runtime-change-fixture.js";
 
-async function streamFixture() {
+const postgres = process.env.MORPHZ_TEST_POSTGRES_URL;
+async function streamFixture(backend: "sqlite" | "postgres" = "sqlite") {
   const directory = mkdtempSync(
     join(tmpdir(), "morphz-runtime-status-stream-"),
   );
@@ -110,9 +117,7 @@ async function streamFixture() {
       };
     }
   });
-  const platform = await PlatformStore.sqlite(
-    join(directory, "platform.sqlite"),
-    authority.verifier({
+  const capabilities = authority.verifier({
       async resolveActor({ credential }) {
         const [scope, principalId] = credential.split(":");
         if (!scope || !principalId) return null;
@@ -136,9 +141,15 @@ async function streamFixture() {
       async verifyApplicationObject() {
         return false;
       },
-    }),
-  );
-  const store = new WorkspaceStore(":memory:");
+    });
+  const schema = `runtime_status_${randomUUID().replaceAll("-", "")}`;
+  const admin = backend === "postgres" ? new Pool({ connectionString: postgres }) : undefined;
+  if (admin) await admin.query(`CREATE SCHEMA "${schema}"`);
+  const storeFile = join(directory, "runtime.sqlite");
+  const store = new WorkspaceStore(storeFile);
+  const platformFile = join(directory, "platform.sqlite");
+  const platform = admin ? await PlatformStore.postgres({ connectionString: postgres!, schema }, capabilities)
+    : await PlatformStore.sqlite(platformFile, capabilities);
   await platform.provisionTenant(tenantId);
   const credential = (access: AccessContext) => ({
     credential: `${tenantId}:${access.principalId}`,
@@ -196,6 +207,14 @@ async function streamFixture() {
       },
     ],
   });
+  const calls = { statusPage: 0, accessHead: 0, projectPoints: 0, legacy: 0 };
+  const count = <K extends keyof typeof calls, A extends unknown[], R>(name: K, run: (...args: A) => R) =>
+    (...args: A) => { calls[name]++; return run(...args); };
+  store.runtimeLiveDeliveryKeys = count("statusPage", store.runtimeLiveDeliveryKeys.bind(store));
+  platform.runtimeStatusAccessRevision = count("accessHead", platform.runtimeStatusAccessRevision.bind(platform));
+  platform.runtimeStatusReadableProjects = count("projectPoints", platform.runtimeStatusReadableProjects.bind(platform));
+  platform.conversationNavigation = count("legacy", platform.conversationNavigation.bind(platform));
+  platform.workspaceChangeVersion = count("legacy", platform.workspaceChangeVersion.bind(platform));
   const runtime = new RuntimeBridge(
     store,
     { url: peer.origin, token: peer.token, namespace },
@@ -232,6 +251,13 @@ async function streamFixture() {
     authority,
     workspaceChanges,
     application,
+    calls,
+    admin,
+    schema,
+    tenantId,
+    credential,
+    platformFile,
+    storeFile,
     setPhase(next: string) {
       phase = next;
       revision++;
@@ -241,16 +267,30 @@ async function streamFixture() {
       await peer.close();
       await platform.close();
       store.close();
+      if (admin) {
+        await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
+        await admin.end();
+      }
       rmSync(directory, { recursive: true, force: true });
     },
   };
 }
 
-test("observeRuntimeStatus pushes initial snapshot, pushes key transitions without polling, deduplicates irrelevant chat noise, and closes on access change", async () => {
-  const x = await streamFixture();
+for (const backend of ["sqlite", "postgres"] as const) test(`${backend}: Runtime status owns bounded reads and closes only on a revoked exposed scope`, { skip: backend === "postgres" && !postgres }, async () => {
+  const x = await streamFixture(backend);
   const frames: RuntimeStatusFrame[] = [];
   let closed = 0;
   const session = x.application.session(localAccess, () => {});
+  // Harness initialization and the real WS upgrade create a bounded series
+  // of startup/repair reads. The observable scheduler queues and owned tick
+  // generation, not a fixed sleep, are the initial settlement barrier.
+  const startup = x.runtime as unknown as {
+    wakeTimer?: object;
+    retryTimer?: object;
+    changedSessions: Set<string>;
+    reconciliation?: Promise<void>;
+    activityRefresh: Promise<void> | null;
+  };
   x.runtime.start();
   const dispose = await session.observeRuntimeStatus(
     (frame) => frames.push(runtimeStatusFrameSchema.parse(frame)),
@@ -271,21 +311,33 @@ test("observeRuntimeStatus pushes initial snapshot, pushes key transitions witho
       "connected runtime-status frame arrives automatically via push",
     );
     await x.runtime.refreshPlatformActivity(localAccess, ["visible"]);
+    // Join the initial pass *and* the subscribe-before-read gap. Its current
+    // state read is a legitimate startup owner, not a healthy idle poll.
+    await x.runtime.tick();
+    const gap = () => x.peer.requests.filter(({ path }) => path === "/api/admin/status").length;
+    await until(() => x.peer.active() > 0 && gap() >= 2 && !startup.wakeTimer &&
+      !startup.retryTimer && !startup.changedSessions.size && !startup.reconciliation &&
+      !startup.activityRefresh, "initial Runtime reconciliation and WebSocket gap did not settle");
     await until(
-      () => frames.some((f) => f.runtime.connected && f.runtime.activity?.available),
+      () => frames.some((f) => f.runtime.connected && f.runtime.activity?.available && f.runtime.attention?.available),
       "connected runtime-status frame with settled activity arrives via push",
     );
-    await pause(100);
     const connectedCount = frames.length;
     const reqsBeforeIdle = x.peer.requests.length;
+    const readsBeforeIdle = { ...x.calls };
 
     await pause(300);
-    assert.equal(frames.length, connectedCount, "healthy idle emits 0 frames");
+    assert.equal(frames.length, connectedCount,
+      `healthy idle emits 0 frames: ${JSON.stringify(frames.slice(connectedCount).map(({ runtime }) => ({
+        connected: runtime.connected, activity: runtime.activity?.available, attention: runtime.attention?.available,
+        scope: runtime.activity?.readScopes, problem: runtime.error,
+      })))}`);
     assert.equal(
       x.peer.requests.length,
       reqsBeforeIdle,
-      "healthy idle sends 0 Runtime HTTP polls",
+      `healthy idle sends 0 Runtime HTTP polls; observed ${x.peer.requests.slice(reqsBeforeIdle).map(({ path }) => path).join(", ")}`,
     );
+    assert.deepEqual(x.calls, readsBeforeIdle, "healthy idle runs no runtime or Platform query");
 
     x.peer.append("chat-noise-session", "runtime/model_stream", { delta: "abc" });
     await pause(250);
@@ -294,6 +346,14 @@ test("observeRuntimeStatus pushes initial snapshot, pushes key transitions witho
       connectedCount,
       "irrelevant chat stream noise pushes 0 status frames",
     );
+    assert.deepEqual(x.calls, readsBeforeIdle, "chat delta does not run a status or grant query");
+    assert.equal(x.peer.requests.length, reqsBeforeIdle, "a raw model stream delta is not a Runtime read trigger");
+
+    await x.platform.renameProject(x.credential(localAccess), {
+      commandId: "rename-unrelated-to-status", projectId: "visible", expectedRevision: 1, title: "Renamed",
+    });
+    await pause(150);
+    assert.deepEqual(x.calls, readsBeforeIdle, "unrelated data commit does not wake the status stream");
 
     x.setPhase("waiting");
     x.peer.append("visible-session", "runtime/thread_phase_changed", {
@@ -305,21 +365,144 @@ test("observeRuntimeStatus pushes initial snapshot, pushes key transitions witho
     );
     const latest = frames.at(-1)!;
     assert.ok(latest.sequence > frames[0]!.sequence);
+    assert.equal(x.calls.accessHead, readsBeforeIdle.accessHead);
+    assert.equal(x.calls.projectPoints, readsBeforeIdle.projectPoints + 1, "a new protected frame authorizes its exact candidate projects once");
+    assert.equal(x.calls.legacy, 0);
 
     await x.platform.createProject(
-      { credential: "stream-tenant:local-owner" },
+      { credential: "stream-tenant:other" },
       {
         commandId: "create-second",
         projectId: "second",
         title: "Second project",
       },
     );
+    await until(() => x.calls.accessHead > readsBeforeIdle.accessHead, "other access commit should reach the access channel");
+    assert.equal(closed, 0, "unrelated grant cannot evict this window");
+    x.peer.append("visible-session", "chat/reply", { root_turn_id: "root-live", text: "finished" });
+    await until(
+      () => frames.some(({ runtime }) => runtime.deliveries.some((d) => d.inputId === "input-live" && d.state === "completed")),
+      "the exact advertised delivery gets a terminal value",
+    );
+    assert.ok(frames.every(({ runtime }) => !runtime.messages.length));
+    await x.platform.reconcileOperatorMembers(x.tenantId, [{ ...localAccess, enabled: false, projectIds: [] }]);
     await until(
       () => closed >= 1,
       "stream should close when accessVersion changes",
     );
   } finally {
     dispose();
+    await x.close();
+  }
+});
+
+test("Runtime status looks up a bounded authorized projection despite 26000 retained rows; actual SQLite and PostgreSQL seek plans", async (t) => {
+  for (const backend of ["sqlite", "postgres"] as const) await t.test(backend, { skip: backend === "postgres" && !postgres }, async () => {
+    const x = await streamFixture(backend);
+    const database = new DatabaseSync(x.storeFile);
+    const history = 26_000;
+    const projects = 26_000;
+    const candidateIds = ["not-readable", "visible", "does-not-exist"];
+    const candidateBindings = [...candidateIds, x.tenantId, localAccess.principalId, x.tenantId];
+    try {
+      if (backend === "sqlite") {
+        database.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<${history})
+            INSERT INTO runtime_deliveries(key,ordinal,session_id,project_id,state,body)
+            SELECT 'test-'||i,i+1,'visible-session','visible','completed',
+            json_object('rootId','historic-'||i,'platformSource',json_object('author',json_object('principalId','local-owner'))) FROM n;
+          ANALYZE`);
+        assert.deepEqual(x.store.runtimeLiveDeliveryKeys(localAccess.principalId, runtimeStatusPageRows + 1), ["input-live"]);
+        for (const [query, values, index] of [
+          [liveRuntimeDeliveryKeyQueries.shared, [33], "runtime_deliveries_live"],
+          [liveRuntimeDeliveryKeyQueries.owned, [localAccess.principalId, 33], "runtime_deliveries_live_owner"],
+          [runtimeDeliveryProjectForRootQuery, ["visible-session", "root-live"], "runtime_deliveries_root_project"],
+        ] as const) {
+          const plan = database.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...values).map(({ detail }) => String(detail)).join("\n");
+          assert.match(plan, new RegExp(`USING (?:COVERING )?INDEX ${index}\\b`));
+          assert.doesNotMatch(plan, /TEMP B-TREE/);
+          if (query !== liveRuntimeDeliveryKeyQueries.shared) assert.match(plan, /SEARCH runtime_deliveries/);
+        }
+        const authority = new DatabaseSync(x.platformFile);
+        try {
+          authority.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<${projects})
+            INSERT INTO projects(tenant_id,project_id,kind,owner_principal_id,title,revision,created_at,updated_at)
+            SELECT ?, 'large-'||i, 'project', 'local-owner', 'History', 1, '2026', '2026' FROM n`).run(x.tenantId);
+          authority.prepare("INSERT INTO project_members(tenant_id,project_id,principal_id) SELECT tenant_id,project_id,? FROM projects WHERE tenant_id=? AND project_id LIKE 'large-%'").run(localAccess.principalId, x.tenantId);
+          authority.exec("ANALYZE");
+          const plan = authority.prepare(`EXPLAIN QUERY PLAN ${runtimeStatusProjectPointQuery(candidateIds.length)}`).all(...candidateBindings).map(({ detail }) => String(detail)).join("\n");
+          assert.match(plan, /SEARCH m USING (?:COVERING )?INDEX/);
+          assert.match(plan, /SEARCH p USING (?:COVERING )?INDEX/);
+          assert.doesNotMatch(plan, /SCAN [mp]\b|TEMP B-TREE/);
+        } finally {
+          authority.close();
+        }
+      } else {
+        const pg = await x.admin!.connect();
+        try {
+          await pg.query(`SET search_path TO "${x.schema}", pg_catalog`);
+          await pg.query(`INSERT INTO projects(tenant_id,project_id,kind,owner_principal_id,title,revision,created_at,updated_at)
+            SELECT $1,'large-'||i,'project','local-owner','History',1,'2026','2026' FROM generate_series(1,${projects}) AS i`, [x.tenantId]);
+          await pg.query("INSERT INTO project_members(tenant_id,project_id,principal_id) SELECT tenant_id,project_id,$1 FROM projects WHERE tenant_id=$2 AND project_id LIKE 'large-%'", [localAccess.principalId, x.tenantId]);
+          await pg.query("ANALYZE projects; ANALYZE project_members");
+          let parameter = 0;
+          const query = runtimeStatusProjectPointQuery(candidateIds.length).replaceAll("?", () => `$${++parameter}`);
+          const plan = (await pg.query(`EXPLAIN (ANALYZE, COSTS OFF) ${query}`, candidateBindings)).rows.map((row) => row["QUERY PLAN"]).join("\n");
+          assert.match(plan, /Index(?: Only)? Scan.*on project_members/);
+          assert.match(plan, /Index(?: Only)? Scan.*on projects/);
+          assert.doesNotMatch(plan, /Seq Scan|Hash Join|Sort/);
+        } finally {
+          pg.release();
+        }
+      }
+      const outsider = { credential: `${x.tenantId}:other` };
+      await x.platform.createProject(outsider, { commandId: "private", projectId: "not-readable", title: "Other" });
+      assert.deepEqual(await x.platform.runtimeStatusReadableProjects(x.credential(localAccess), candidateIds), ["visible"]);
+      const projected = x.runtime.capturePlatformRuntimeStatus(localAccess, []).project(new Set(["visible"]));
+      assert.deepEqual(projected.runtime.deliveries.map(({ inputId }) => inputId), ["input-live"]);
+      assert.equal(x.calls.legacy, 0);
+      assert.ok(Buffer.byteLength(JSON.stringify(projected.runtime)) < runtimeStatusFrameBytes);
+    } finally {
+      database.close();
+      await x.close();
+    }
+  });
+});
+
+test("PostgreSQL access LISTEN reconnect has a gap witness and only committed access writes wake it", { skip: !postgres }, async () => {
+  const x = await streamFixture("postgres");
+  const hints: string[] = [];
+  const sub = observeSqlChanges(x.platform.changeSource(), ({ reason }) => { hints.push(reason); }, "access");
+  const channel = postgresCommitChannel(x.schema, "access");
+  try {
+    await sub.ready;
+    await until(() => hints.length > 0, "initial authorized subscribe witness missing");
+    assert.deepEqual(hints, ["resync"]);
+    await x.platform.renameProject(x.credential(localAccess), {
+      commandId: "write-does-not-notify-access", projectId: "visible", expectedRevision: 1, title: "Unrelated write",
+    });
+    const crossConnection = await x.admin!.connect();
+    try {
+      await crossConnection.query("BEGIN");
+      await crossConnection.query("SELECT pg_notify($1, '')", [channel]);
+      await crossConnection.query("ROLLBACK");
+      await pause(50);
+      assert.deepEqual(hints, ["resync"], "ordinary commits and rolled-back access notifications are silent");
+      // Terminate only this fixture's dedicated listener, found by the exact
+      // issued LISTEN command and current isolated test database.
+      const killed = await crossConnection.query<{ killed: boolean }>(
+        "SELECT pg_terminate_backend(pid) AS killed FROM pg_stat_activity WHERE datname=current_database() AND usename=current_user AND pid<>pg_backend_pid() AND query=$1",
+        [`LISTEN "${channel}"`],
+      );
+      assert.deepEqual(killed.rows, [{ killed: true }]);
+      await until(() => hints.includes("disconnected"), "access listener must signal its observation gap");
+      await until(() => hints.filter((hint) => hint === "resync").length === 2, "new listener must resync after LISTEN succeeds");
+      await crossConnection.query("SELECT pg_notify($1, '')", [channel]);
+      await until(() => hints.at(-1) === "commit", "cross-connection committed access notification missing");
+    } finally {
+      crossConnection.release();
+    }
+  } finally {
+    await sub.close();
     await x.close();
   }
 });

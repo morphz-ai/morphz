@@ -51,7 +51,7 @@ import {
 } from "../../core/src/session-permissions.js";
 import { maxMessageAttachmentBytes } from "../../core/src/message-attachment-policy.js";
 import type { LocalRuntimeConnection } from "./runtime-connection.js";
-import { disconnectedRuntime } from "../../../packages/core/src/conversation.js";
+import { disconnectedRuntime, type ConversationRuntime } from "../../../packages/core/src/conversation.js";
 import { conversationSearchRequestSchema } from "../../../packages/core/src/conversation-search.js";
 import {
   executionScopeSchema,
@@ -4505,6 +4505,7 @@ export class ApplicationSession {
     emit: (value: RuntimeStatusFrame) => void,
     onClose: () => void,
     signal?: AbortSignal,
+    verifySharedSession?: () => Promise<void>,
   ): Promise<() => void> {
     this.active();
     signal?.throwIfAborted();
@@ -4512,16 +4513,25 @@ export class ApplicationSession {
       ready = false,
       draining = false,
       dirty = false,
+      accessPending = true,
+      runtimePending = true,
       sequence = 0,
       lastFingerprint = "";
+    let accessRevision: string | undefined;
+    let candidateKey: string | undefined;
+    let authorized = new Set<string>();
+    const publishedProjectGrants = new Set<string>();
+    let activeDeliveryKeys: string[] = [];
+    let recheckCandidates = false;
+    let pausedForAccessGap = false;
     let disposeRuntime: (() => void) | undefined;
-    let disposeAccess: (() => void) | undefined;
+    let accessSubscription: ReturnType<typeof observeSqlChanges> | undefined;
     const close = () => {
       if (closed) return;
       closed = true;
       signal?.removeEventListener("abort", close);
       disposeRuntime?.();
-      disposeAccess?.();
+      void accessSubscription?.close().catch(() => {});
       onClose();
     };
     signal?.addEventListener("abort", close, { once: true });
@@ -4531,25 +4541,99 @@ export class ApplicationSession {
       try {
         while (dirty && !closed) {
           dirty = false;
+          if (pausedForAccessGap) break;
           this.active();
-          const { projectIds } = await this.work((service, actor) =>
-            service.conversationNavigation(actor),
-          );
-          if (closed) break;
+          if (accessPending && this.options.platformWork) {
+            accessPending = false;
+            await verifySharedSession?.();
+            if (closed) break;
+            if (pausedForAccessGap) break;
+            if (accessPending) continue;
+            const revision = await this.work((service, actor) =>
+              service.runtimeStatusAccessRevision(actor),
+            );
+            if (closed) break;
+            if (accessPending) continue;
+            if (accessRevision !== undefined && (accessRevision !== revision || recheckCandidates)) {
+              // A commit head is only a hint. Unrelated grants need not
+              // invalidate this stream; losing an exposed grant must do so.
+              const exposed = [...publishedProjectGrants];
+              if (exposed.length) {
+                const stillReadable = await this.work((service, actor) =>
+                  service.runtimeStatusReadableProjects(actor, exposed),
+                );
+                if (closed) break;
+                if (accessPending) continue;
+                if (stillReadable.length !== exposed.length) {
+                  close();
+                  break;
+                }
+              }
+              candidateKey = undefined;
+            }
+            recheckCandidates = false;
+            if (accessRevision === revision && !runtimePending) continue;
+            accessRevision = revision;
+          }
+          runtimePending = false;
+          const snapshot = this.options.runtime?.capturePlatformRuntimeStatus(this.access, activeDeliveryKeys);
+          const key = JSON.stringify(snapshot?.projects ?? []);
+          let checkedGrants = false;
+          if (candidateKey !== key && snapshot?.projects.length) {
+            const readable = await this.work((service, actor) =>
+              service.runtimeStatusReadableProjects(actor, snapshot.projects),
+            );
+            if (closed) break;
+            if (pausedForAccessGap || accessPending) {
+              runtimePending = true;
+              continue;
+            }
+            authorized = new Set(readable);
+            checkedGrants = true;
+            candidateKey = key;
+            if (runtimePending) continue;
+          } else if (!snapshot?.projects.length) authorized = new Set();
+          candidateKey = key;
           this.active();
-          const runtime =
-            this.options.runtime?.platformNavigationSnapshot(
-              this.access,
-              projectIds,
-            ).runtime ?? disconnectedRuntime;
-          const fingerprint = createHash("sha256")
-            .update(
-              JSON.stringify(runtime, (key, value) =>
-                key === "checkedAt" ? undefined : value,
-              ),
-            )
-            .digest("hex");
+          let projection = snapshot?.project(authorized);
+          let runtime = projection?.runtime ?? disconnectedRuntime;
+          const fingerprintOf = (value: ConversationRuntime) => createHash("sha256")
+            .update(JSON.stringify(value, (key, field) => key === "checkedAt" ? undefined : field)).digest("hex");
+          let fingerprint = fingerprintOf(runtime);
+          if (!checkedGrants && snapshot?.projects.length &&
+            (sequence === 0 || fingerprint !== lastFingerprint)) {
+            // Cached grants can suppress duplicate frames, never authorize new
+            // protected facts. A cross-Host revoke may have committed while its
+            // LISTEN notification was still in transit.
+            const readable = await this.work((service, actor) =>
+              service.runtimeStatusReadableProjects(actor, snapshot.projects),
+            );
+            if (closed) break;
+            if (accessPending || runtimePending || pausedForAccessGap) {
+              runtimePending = true;
+              continue;
+            }
+            this.active();
+            const verified = new Set(readable);
+            if ([...authorized].some((id) => !verified.has(id))) {
+              close();
+              break;
+            }
+            authorized = verified;
+            projection = snapshot.project(authorized);
+            runtime = projection.runtime;
+            fingerprint = fingerprintOf(runtime);
+          }
+          activeDeliveryKeys = projection?.active ?? [];
           if (sequence === 0 || fingerprint !== lastFingerprint) {
+            for (const projectId of snapshot?.projects ?? [])
+              if (authorized.has(projectId)) publishedProjectGrants.add(projectId);
+            // A stream never stores an unbounded lifetime set of disclosures.
+            // The next connection starts from its current authorized window.
+            if (publishedProjectGrants.size > 256) {
+              close();
+              break;
+            }
             lastFingerprint = fingerprint;
             emit({
               kind: "runtime-status",
@@ -4562,36 +4646,37 @@ export class ApplicationSession {
         close();
       } finally {
         draining = false;
-        if (dirty && !closed) void drain();
+        if (dirty && !closed && !pausedForAccessGap) void drain();
       }
     };
-    const wake = () => {
+    const wake = (scope: "runtime" | "access" | "reconnect") => {
       if (closed) return;
+      if (scope === "reconnect") pausedForAccessGap = false;
+      if (scope !== "runtime") accessPending = true;
+      if (scope !== "access") runtimePending = true;
+      if (scope === "reconnect") recheckCandidates = true;
       dirty = true;
       void drain();
     };
     try {
-      disposeRuntime = this.options.runtime?.observeWorkspaceChanges(() =>
-        wake(),
+      disposeRuntime = this.options.runtime?.observeRuntimeStatusChanges(() =>
+        wake("runtime"),
       );
-      if (this.options.workspaceChanges) {
-        disposeAccess = await this.observeWorkspaceChanges(
-          (change) => {
-            if (change.accessChanged) {
-              close();
-              return;
-            }
-            if (change.reason === "resync" && change.sequence > 1) wake();
-          },
-          close,
-          signal,
-          { accessOnly: true },
-        );
+      const source = this.options.platformWork?.service.changeSource();
+      if (source) {
+        accessSubscription = observeSqlChanges(source, (hint) => {
+          if (hint.reason === "disconnected") {
+            pausedForAccessGap = true;
+            return;
+          }
+          wake(hint.reason === "resync" ? "reconnect" : "access");
+        }, "access");
+        await accessSubscription.ready;
       }
       if (closed) return close;
       this.active();
       ready = true;
-      wake();
+      wake("reconnect");
       return close;
     } catch (error) {
       close();

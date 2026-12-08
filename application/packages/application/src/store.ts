@@ -171,6 +171,12 @@ export class WorkspaceStore {
   runtimeInputAdmission(inputId: string) {
     return this.runtimeLedger.inputAdmission(inputId);
   }
+  runtimeLiveDeliveryKeys(principalId: string | null, limit: number) {
+    return this.runtimeLedger.liveDeliveryKeys(principalId, limit);
+  }
+  runtimeDeliveryProjectForRoot(sessionId: string, rootId: string) {
+    return this.runtimeLedger.deliveryProjectForRoot(sessionId, rootId);
+  }
   close() {
     this.db.close();
   }

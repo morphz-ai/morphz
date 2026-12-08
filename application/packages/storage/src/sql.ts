@@ -74,6 +74,12 @@ const mutations = new WeakMap<
   SqlQuery,
   { changed: boolean; prepared: boolean; published: boolean }
 >();
+const accessChanges = new WeakSet<SqlQuery>();
+
+/** In the same transaction as the durable access revision update. */
+export function markSqlAccessChanged(query: SqlQuery): void {
+  accessChanges.add(query);
+}
 
 /** Row changes are an invalidation hint, not proof that a user-visible field
  * differs. Idempotent replay/zero affected rows do not request a refresh.
@@ -95,10 +101,15 @@ export async function prepareSqlCommit(
   source: SqlChangeSource,
 ): Promise<void> {
   const state = mutations.get(query);
-  if (!state?.changed || state.prepared || source.driver !== "postgres") return;
+  if (!state?.changed || source.driver !== "postgres") return;
   const schema = sqlChangeSchema(source)!;
   // NOTIFY becomes visible only if the enclosing transaction actually commits.
-  await query.all("SELECT pg_notify(?, '')", [postgresCommitChannel(schema)]);
+  if (!state.prepared && accessChanges.has(query))
+    await query.all("SELECT pg_notify(?, ''),pg_notify(?, '')", [postgresCommitChannel(schema), postgresCommitChannel(schema, "access")]);
+  else if (!state.prepared)
+    await query.all("SELECT pg_notify(?, '')", [postgresCommitChannel(schema)]);
+  else if (accessChanges.has(query))
+    await query.all("SELECT pg_notify(?, '')", [postgresCommitChannel(schema, "access")]);
   state.prepared = true;
 }
 
@@ -108,8 +119,9 @@ export function publishSqlCommit(
 ): void {
   const state = mutations.get(query);
   if (!state?.changed || state.published) return;
-  if (source.driver === "sqlite") publishSqliteCommit(source);
-  else if (source.driver === "postgres") publishPostgresCommit(source);
+  const publish = source.driver === "sqlite" ? publishSqliteCommit : publishPostgresCommit;
+  publish(source);
+  if (accessChanges.has(query)) publish(source, "access");
   state.published = true;
 }
 

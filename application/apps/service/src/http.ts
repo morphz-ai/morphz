@@ -1716,6 +1716,13 @@ export function createAppServer(
               send,
               close,
               controller.signal,
+              options.identity ? async () => {
+                const current = await options.identity!.authenticateShared(req.headers.cookie);
+                if (!current || current.sessionHash !== authentication?.sessionHash ||
+                  current.access.principalId !== access.principalId ||
+                  current.access.actantId !== access.actantId)
+                  throw new DomainError("forbidden", "运行状态会话已失效。");
+              } : undefined,
             );
             if (closed) dispose();
           } catch (error) {

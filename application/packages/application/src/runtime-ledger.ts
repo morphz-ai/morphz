@@ -3,6 +3,14 @@ import { DatabaseSync } from "node:sqlite";
 type Row = { key: string; body: string };
 type Rows = Map<string, string>;
 type BridgeEventCursor = { events: unknown[]; persisted: number };
+const liveDeliveryWhere =
+  "project_id IS NOT NULL AND state IN ('queued','sending','running')";
+export const liveRuntimeDeliveryKeyQueries = {
+  shared: `SELECT key FROM runtime_deliveries INDEXED BY runtime_deliveries_live WHERE ${liveDeliveryWhere} ORDER BY key LIMIT ?`,
+  owned: `SELECT key FROM runtime_deliveries INDEXED BY runtime_deliveries_live_owner WHERE ${liveDeliveryWhere} AND json_extract(body,'$.platformSource.author.principalId')=? ORDER BY key LIMIT ?`,
+};
+export const runtimeDeliveryProjectForRootQuery =
+  "SELECT project_id FROM runtime_deliveries INDEXED BY runtime_deliveries_root_project WHERE session_id=? AND json_extract(body,'$.rootId')=? AND project_id IS NOT NULL ORDER BY ordinal LIMIT 2";
 /** The live Host explicitly marks every changed local delivery. An absent
  * delta means a complete state replacement; an empty delta changes none.
  * Existing deliveries are never removed or reordered by this append/update API.
@@ -62,6 +70,15 @@ export class RuntimeLedger {
         ON runtime_deliveries(session_id,state,key);
       CREATE INDEX IF NOT EXISTS runtime_deliveries_by_ordinal
         ON runtime_deliveries(ordinal,key);
+      CREATE INDEX IF NOT EXISTS runtime_deliveries_live
+        ON runtime_deliveries(key)
+        WHERE ${liveDeliveryWhere};
+      CREATE INDEX IF NOT EXISTS runtime_deliveries_live_owner
+        ON runtime_deliveries(json_extract(body,'$.platformSource.author.principalId'),key)
+        WHERE ${liveDeliveryWhere};
+      CREATE INDEX IF NOT EXISTS runtime_deliveries_root_project
+        ON runtime_deliveries(session_id,json_extract(body,'$.rootId'),ordinal,project_id)
+        WHERE project_id IS NOT NULL;
       CREATE TABLE IF NOT EXISTS runtime_publications (
         key TEXT PRIMARY KEY, body TEXT NOT NULL
       );
@@ -109,6 +126,21 @@ export class RuntimeLedger {
           discussion_id: string | null;
         }
       | undefined;
+  }
+
+  liveDeliveryKeys(principalId: string | null, limit: number) {
+    const statement = this.db.prepare(principalId === null
+      ? liveRuntimeDeliveryKeyQueries.shared : liveRuntimeDeliveryKeyQueries.owned);
+    const rows = (principalId === null
+      ? statement.all(limit)
+      : statement.all(principalId, limit)) as Array<{ key: string }>;
+    return rows.map((row) => row.key);
+  }
+
+  deliveryProjectForRoot(sessionId: string, rootId: string) {
+    const rows = this.db.prepare(runtimeDeliveryProjectForRootQuery)
+      .all(sessionId, rootId) as Array<{ project_id: string }>;
+    return rows.length > 1 ? false as const : rows[0]?.project_id;
   }
 
   readEnvelope(): unknown {

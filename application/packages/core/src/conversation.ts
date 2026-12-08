@@ -47,6 +47,8 @@ export const runtimeScheduleSchema = z.object({
 export type RuntimeSchedule = z.infer<typeof runtimeScheduleSchema>;
 export const activitySchema = z.object({
   available: z.boolean(),
+  /** Bounded status is not an authoritative replacement for a visible page. */
+  projectionLimited: z.literal(true).optional(),
   /** Host invalidation generation; visible readers own history HTTP reads. */
   historyVersion: z.number().int().nonnegative().optional(),
   /** Read observations, not execution/control authority. A failed Context must

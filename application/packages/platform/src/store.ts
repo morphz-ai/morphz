@@ -116,6 +116,7 @@ import {
   verifySchemaObjects,
   sqliteQuery,
   withSqliteWriteGate,
+  markSqlAccessChanged,
   prepareSqlCommit,
   publishSqlCommit,
   hasSqlChanges,
@@ -821,6 +822,19 @@ function personalSpaceId(
   kind: "desk" | "inbox" | "dialogue",
 ) {
   return `${kind}-${fingerprint([tenantId, principalId, kind]).slice(0, 32)}`;
+}
+
+/** An explicit candidate set drives two composite point reads per id. Scalar
+ * bounded lookups prevent the PostgreSQL planner from hashing all memberships. */
+export function runtimeStatusProjectPointQuery(count: number) {
+  if (!Number.isInteger(count) || count < 1 || count > 256)
+    throw new Error("Invalid Runtime status candidate count");
+  return `WITH candidates(project_id) AS (VALUES ${Array.from({ length: count }, () => "(CAST(? AS TEXT))").join(",")})
+    SELECT c.project_id FROM candidates c
+    WHERE (SELECT 1 FROM project_members m
+      WHERE m.tenant_id=? AND m.project_id=c.project_id AND m.principal_id=? LIMIT 1)=1
+    AND (SELECT 1 FROM projects p WHERE p.tenant_id=?
+      AND p.project_id=c.project_id AND p.deleted_at IS NULL LIMIT 1)=1`;
 }
 /** Platform-owned relations only. No App body, user file bytes or Runtime Session. */
 export class PlatformStore {
@@ -3542,12 +3556,13 @@ export class PlatformStore {
     requireId(tenantId, "租户标识");
     if (!/^[a-f0-9]{64}$/.test(sessionHash))
       throw new PlatformStorageError("invalid", "登录会话标识无效。");
-    await this.transaction((q) =>
-      q.change(
+    await this.transaction(async (q) => {
+      const changed = await q.change(
         "DELETE FROM team_login_sessions WHERE tenant_id=? AND session_hash=?",
         [tenantId, sessionHash],
-      ),
-    );
+      );
+      if (changed) markSqlAccessChanged(q);
+    });
   }
 
   /** Apply the operator's existing team membership configuration to the
@@ -6818,6 +6833,10 @@ export class PlatformStore {
       actor.tenantId,
       this.navigationEffects(operation),
     );
+    // Creation can make a previously inaccessible candidate readable without
+    // invalidating every existing navigation cache, which retains its scope.
+    if (operation === "create-project" || operation === "create-project-for-content")
+      markSqlAccessChanged(q);
   }
 
   /** Enumerate business effects, not event-name prefixes or outbox delivery.
@@ -6884,6 +6903,7 @@ export class PlatformStore {
         "conflict",
         "租户目录修订缺失，操作未提交。",
       );
+    if (effects.includes("access")) markSqlAccessChanged(q);
   }
 
   /** A personal conversation may address another project only when it has
@@ -7589,6 +7609,39 @@ export class PlatformStore {
             objectId: c.app_object_id,
           })),
       };
+    }, "read");
+  }
+
+  /** Global commit generation is only a private wake-up fence. It is not the
+   * caller's grant and must never be sent to a renderer. */
+  async runtimeStatusAccessRevision(access: PlatformActor) {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human")
+      throw new PlatformStorageError("forbidden", "运行状态通知需要用户身份。");
+    return this.transaction(async (q) => {
+      const [head] = await q.all<{ access_revision: number | string; projects_revision: number | string }>(
+        "SELECT access_revision,projects_revision FROM navigation_heads WHERE tenant_id=?",
+        [actor.tenantId],
+      );
+      if (!head)
+        throw new PlatformStorageError("not_found", "租户目录尚未建立。");
+      return `${safeInteger(head.access_revision, "访问范围修订")}:${safeInteger(head.projects_revision, "项目导航修订")}`;
+    }, "read");
+  }
+
+  /** Authorize only projects that the bounded live projection actually needs.
+   * Candidate ids and the result stay in Host memory; no directory read. */
+  async runtimeStatusReadableProjects(access: PlatformActor, candidates: readonly string[]) {
+    const actor = await this.authorize(access);
+    if (actor.kind !== "human" || candidates.length > 256)
+      throw new PlatformStorageError("forbidden", "运行状态通知的访问范围无效。");
+    if (!candidates.length) return [];
+    return this.transaction(async (q) => {
+      const rows = await q.all<{ project_id: string }>(
+        runtimeStatusProjectPointQuery(candidates.length),
+        [...candidates, actor.tenantId, actor.principalId, actor.tenantId],
+      );
+      return rows.map((row) => row.project_id);
     }, "read");
   }
 

@@ -8,7 +8,8 @@ export type SqlChangeSource = Readonly<{
   driver: "sqlite" | "postgres";
   identity: string;
 }>;
-export type SqlChangeHint = Readonly<{ reason: "commit" | "resync" }>;
+export type SqlChangeHint = Readonly<{ reason: "commit" | "resync" | "disconnected" }>;
+export type SqlChangeTopic = "data" | "access";
 export type SqlChangeSubscription = {
   /** Subscribe first, await ready, then read the authoritative initial snapshot. */
   ready: Promise<void>;
@@ -100,10 +101,10 @@ export function postgresChangeSource(
 
 /** PostgreSQL channels are already scoped to a database. Never include a role,
  * password, SQL text or row contents in the channel or empty notification. */
-export function postgresCommitChannel(schema: string): string {
+export function postgresCommitChannel(schema: string, topic: SqlChangeTopic = "data"): string {
   if (!/^[a-z][a-z0-9_]{0,62}$/.test(schema))
     throw new Error("变化通知的数据库 schema 名称无效。");
-  return `morphz_commit_${hash(schema).slice(0, 32)}`;
+  return `morphz_commit_${hash(schema).slice(0, 32)}${topic === "access" ? "_access" : ""}`;
 }
 
 export function sqlChangeSchema(source: SqlChangeSource): string | null {
@@ -114,24 +115,24 @@ export function sqlChangeSchema(source: SqlChangeSource): string | null {
 
 /** Only transaction owners call this AFTER a successful SQLite COMMIT. The
  * observer is asynchronous; a snapshot read cannot block the committing gate. */
-export function publishSqliteCommit(source: SqlChangeSource): void {
+export function publishSqliteCommit(source: SqlChangeSource, topic: SqlChangeTopic = "data"): void {
   const value = details.get(source);
   if (!value || value.driver !== "sqlite") return;
   if (value.database.isTransaction)
     throw new Error("不能在事务提交前发布变化通知。");
-  const listeners = sqliteBus.get(source.identity);
+  const listeners = sqliteBus.get(`${source.identity}:${topic}`);
   if (listeners)
     for (const listener of [...listeners]) queueMicrotask(listener);
 }
 
 /** Notify in-process PostgreSQL observers immediately after COMMIT without
  * waiting on remote pg_notify / LISTEN delivery (e.g. transaction poolers). */
-export function publishPostgresCommit(source: SqlChangeSource): void {
+export function publishPostgresCommit(source: SqlChangeSource, topic: SqlChangeTopic = "data"): void {
   const value = details.get(source);
   if (!value || value.driver !== "postgres") return;
   const hub = postgresHubs.get(value.connectionIdentity);
   if (!hub) return;
-  const channel = postgresCommitChannel(value.schema);
+  const channel = postgresCommitChannel(value.schema, topic);
   const listeners = hub.channels.get(channel);
   if (!listeners) return;
   for (const listener of [...listeners]) listener("commit");
@@ -146,6 +147,7 @@ export function publishPostgresCommit(source: SqlChangeSource): void {
 export function observeSqlChanges(
   source: SqlChangeSource,
   onHint: (hint: SqlChangeHint) => void | Promise<void>,
+  topic: SqlChangeTopic = "data",
 ): SqlChangeSubscription {
   const value = details.get(source);
   if (!value) throw new Error("变化通知来源未注册。");
@@ -154,7 +156,7 @@ export function observeSqlChanges(
   const enqueue = (reason: SqlChangeHint["reason"]) => {
     if (closed) return;
     if (pending) {
-      if (reason === "resync") pending = reason;
+      if (reason !== "commit") pending = reason;
       return;
     }
     pending = reason;
@@ -172,10 +174,11 @@ export function observeSqlChanges(
     });
   };
   if (value.driver === "sqlite") {
+    const topicKey = `${source.identity}:${topic}`;
     const knownCommit = () => enqueue("commit");
-    const listeners = sqliteBus.get(source.identity) ?? new Set<() => void>();
+    const listeners = sqliteBus.get(topicKey) ?? new Set<() => void>();
     listeners.add(knownCommit);
-    sqliteBus.set(source.identity, listeners);
+    sqliteBus.set(topicKey, listeners);
     enqueue("resync");
     return {
       ready: Promise.resolve(),
@@ -183,11 +186,11 @@ export function observeSqlChanges(
         if (closed) return;
         closed = true;
         listeners.delete(knownCommit);
-        if (!listeners.size) sqliteBus.delete(source.identity);
+        if (!listeners.size) sqliteBus.delete(topicKey);
       },
     };
   }
-  const channel = postgresCommitChannel(value.schema);
+  const channel = postgresCommitChannel(value.schema, topic);
   const hubKey = value.connectionIdentity;
   let hub = postgresHubs.get(hubKey);
   if (!hub) {
@@ -263,7 +266,7 @@ export function observeSqlChanges(
       activeHub.connecting = false;
       activeHub.listened.clear();
       for (const activeChannel of [...activeHub.channels.keys()])
-        notifyChannel(activeChannel, "resync");
+        notifyChannel(activeChannel, activeChannel.endsWith("_access") ? "disconnected" : "resync");
       void next.end().catch(() => undefined);
       scheduleReconnect();
     };
