@@ -1,12 +1,16 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { disconnectedRuntime } from "../packages/core/src/conversation.js";
-import type { PlatformHistory } from "../apps/web/src/platform-client.js";
+import {
+  PlatformClient,
+  type PlatformHistory,
+} from "../apps/web/src/platform-client.js";
 import {
   mockPlatformConversation,
   test,
 } from "./platform-conversation-fixture.js";
 import { openInput } from "./interaction-helpers.js";
 import { openSettings } from "./settings-helpers.js";
+import { httpFixtureClient } from "./http-fixture-client.js";
 
 // Navigation refreshes can outlive the last assertion. Drain mocked responses
 // before Playwright disposes their APIRequestContext; do not swallow failures.
@@ -942,6 +946,22 @@ test("未来提醒归入定时任务，启动后才进入活动；详情保留�
 test("应用 Dock 固定可刷新恢复，真实启动不发消息或新建 Session，各工作现场草稿独立可恢复", async ({
   page,
 }) => {
+  // Reader is supposed to restore its last book. This test exercises the
+  // library/workbench input scene, so clear only the shared test view's
+  // saved location, leaving creation and switching to the real Dock click.
+  const platform = await PlatformClient.connect(httpFixtureClient());
+  const { deskId } = await platform.ensurePersonalSpaces();
+  const reader = (await platform.appViews()).find(
+    (view) =>
+      view.workspaceId === deskId && view.applicationId === "morphz.reader",
+  );
+  if (reader)
+    await platform.saveAppView({
+      commandId: crypto.randomUUID(),
+      viewId: reader.id,
+      expectedRevision: reader.revision,
+      state: { artifactId: null },
+    });
   const errors: string[] = [],
     writes: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
