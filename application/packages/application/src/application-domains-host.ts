@@ -1140,9 +1140,9 @@ export async function openApplicationDomainsHost(
           assertActive: () => void,
         ) {
           return human.withSession(access, assertActive, async (actor) => {
-            const current = await platform.workspaceChangeVersion(actor);
+            const current = await platform.runtimeStatusAccessRevision(actor);
             assertActive();
-            return current.accessVersion;
+            return current;
           });
         },
       },

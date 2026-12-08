@@ -2085,25 +2085,28 @@ export class RuntimeBridge {
     let authValid = false;
     let authInFlight: Promise<void> | null = null;
     let needsGrantRefresh = false;
+    let grantVersion = 0;
     const invalidateAuth = () => {
+      grantVersion++;
       authValid = false;
       needsGrantRefresh = true;
       void feed?.sync();
     };
-    const authorize = () => {
-      if (canCacheAuth && authValid && !needsGrantRefresh) {
-        return Promise.resolve();
-      }
-      if (!authInFlight) {
-        authInFlight = (async () => {
-          grant = await authorizeRead(baseScope, access);
-          authValid = canCacheAuth;
-          needsGrantRefresh = false;
-        })().finally(() => {
-          authInFlight = null;
-        });
-      }
-      return authInFlight;
+    const authorize = async () => {
+      do {
+        if (canCacheAuth && authValid && !needsGrantRefresh) return;
+        if (!authInFlight) {
+          const started = grantVersion;
+          authInFlight = (async () => {
+            const next = await authorizeRead(baseScope, access);
+            if (started !== grantVersion || closed) return;
+            grant = next;
+            authValid = canCacheAuth;
+            needsGrantRefresh = false;
+          })().finally(() => { authInFlight = null; });
+        }
+        await authInFlight;
+      } while (needsGrantRefresh && !closed);
     };
     let latestValue: ConversationStream | null = null;
     let publishLoop: Promise<void> | null = null;
@@ -2121,7 +2124,7 @@ export class RuntimeBridge {
               return route ? { raw, route } : null;
             }),
           );
-          if (!canCacheAuth) await authorize();
+          if (!canCacheAuth || needsGrantRefresh) await authorize();
           if (closed) return;
           const visible = candidates.flatMap((candidate) => {
             if (!candidate) return [];

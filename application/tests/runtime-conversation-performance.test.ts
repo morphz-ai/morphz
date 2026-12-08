@@ -1385,11 +1385,19 @@ test("observePlatformConversation 带失效观察时复用授权缓存，并在�
   let authorizations = 0;
   let publications = 0;
   let failures = 0;
+  let heldRead: { started(): void; release: Promise<void> } | undefined;
   let triggerInvalidation: (() => void) | undefined;
   let settle: (() => void) | undefined;
   bridge.bindPlatformReadAuthority(async () => {
     authorizations++;
-    if (!readable) throw new Error("authorization revoked");
+    const granted = readable;
+    const held = heldRead;
+    if (held) {
+      heldRead = undefined;
+      held.started();
+      await held.release;
+    }
+    if (!granted) throw new Error("authorization revoked");
     return { personalDefault: false, projectIds: ["project"] };
   });
   const runtime = bridge as unknown as {
@@ -1473,11 +1481,19 @@ test("observePlatformConversation 带失效观察时复用授权缓存，并在�
       before,
       "streaming deltas must reuse cached grant when observeChanges is active",
     );
+    triggerInvalidation?.();
+    let release!: () => void, started!: () => void;
+    const observedInFlight = new Promise<void>((resolve) => { started = resolve; });
+    heldRead = { started, release: new Promise<void>((resolve) => { release = resolve; }) };
+    const staleRead = feedOptions.authorize();
+    await observedInFlight;
     readable = false;
     triggerInvalidation?.();
+    release();
     await assert.rejects(
-      async () => feedOptions.authorize(),
+      staleRead,
       /authorization revoked/,
+      "the late result from an older authorization read cannot clear a new revocation",
     );
     await waitSettle(() =>
       feedOptions.changed({

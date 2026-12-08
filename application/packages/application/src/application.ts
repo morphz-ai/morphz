@@ -4467,8 +4467,10 @@ export class ApplicationSession {
       void drain();
     };
     try {
-      const targetSources =
-        accessOnly && domain.sources.length
+      const scopedAccess = accessOnly && this.options.platformWork;
+      const targetSources = scopedAccess
+        ? [scopedAccess.service.changeSource()]
+        : accessOnly && domain.sources.length
           ? [domain.sources[0]!]
           : domain.sources;
       const sources = new Map(
@@ -4479,7 +4481,16 @@ export class ApplicationSession {
       );
       for (const source of sources.values())
         subscriptions.push(
-          observeSqlChanges(source, (hint) => wake(hint.reason === "resync")),
+          observeSqlChanges(source, (hint) => {
+            if (hint.reason === "disconnected") {
+              // A conversation may cache its latest accepted grants. Stop
+              // that owner on transport loss rather than vouch for it while
+              // the source cannot announce a revoke.
+              close();
+              return;
+            }
+            wake(hint.reason === "resync");
+          }, scopedAccess ? "access" : "data"),
         );
       if (!accessOnly) {
         disposeRuntime = this.options.runtime?.observeWorkspaceChanges(() =>
@@ -4744,7 +4755,7 @@ export class ApplicationSession {
                 (change) => {
                   if (
                     change.accessChanged ||
-                    (change.reason === "resync" && change.sequence > 1)
+                    change.reason === "resync"
                   )
                     wake();
                 },
