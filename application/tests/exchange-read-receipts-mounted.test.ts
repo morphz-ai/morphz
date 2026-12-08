@@ -1,15 +1,25 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import test, { type TestContext } from "node:test";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import { build } from "esbuild";
-import { chromium, expect, type BrowserServer } from "@playwright/test";
+import {
+  _electron,
+  chromium,
+  expect,
+  type BrowserServer,
+  type ElectronApplication,
+  type Page,
+} from "@playwright/test";
 import { mountedAppAssets } from "./fixtures/mounted-app-assets.js";
 import { currentAppCSSImports } from "./fixtures/current-app-css.js";
 import { mountedFixtureObservation } from "./fixtures/mounted-fixture-observation.js";
+import { nativeTestEnvironment } from "./fixtures/native-test-environment.js";
 
 // Real React/StrictMode and actual Conversation, with in-memory presentation
 // facts and real browser storage/focus/scroll/dialogs. No Host, Runtime, model,
@@ -107,13 +117,28 @@ async function mountReceiptFixture(
     "exchange-read-receipts",
   );
   let server: Server | undefined, browserServer: BrowserServer | undefined;
+  let desktop: ElectronApplication | undefined, profile: string | undefined;
   let closingBrowser: Promise<void> | undefined;
   let killingBrowser: Promise<void> | undefined;
   let closingServer: Promise<void> | undefined;
   const closeBrowser = () =>
-    browserServer ? (closingBrowser ??= browserServer.close()) : undefined;
-  const killBrowser = () =>
-    browserServer ? (killingBrowser ??= browserServer.kill()) : undefined;
+    (closingBrowser ??= browserServer?.close() ?? desktop?.close());
+  const killBrowser = () => (killingBrowser ??= browserServer?.kill());
+  let desktopExited: Promise<void> | undefined;
+  const killDesktop = () => {
+    const child = desktop?.process();
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      if (process.platform === "win32") child.kill("SIGKILL");
+      else {
+        // Playwright owns this detached Electron process group and profile.
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
+      }
+    }
+  };
   const closeServer = () => {
     const owned = server;
     if (owned?.listening)
@@ -128,17 +153,30 @@ async function mountReceiptFixture(
     // A stalled Chromium may also ignore Browser.close. Reap only the owned
     // process tree on abort so it cannot outlive the test's wall deadline.
     void killBrowser()?.catch(() => observation.report("browser-kill-failed"));
+    try {
+      killDesktop();
+    } catch {
+      observation.report("electron-kill-failed");
+    }
     void closeServer()?.catch(() => observation.report("server-close-failed"));
   };
   context.signal.addEventListener("abort", onAbort, { once: true });
   context.after(async () => {
     try {
-      await (context.signal.aborted ? killBrowser() : closeBrowser());
+      if (context.signal.aborted) {
+        await (browserServer ? killBrowser() : desktopExited);
+      } else {
+        await closeBrowser();
+      }
     } finally {
       try {
         await closeServer();
       } finally {
-        context.signal.removeEventListener("abort", onAbort);
+        try {
+          if (profile) await rm(profile, { recursive: true, force: true });
+        } finally {
+          context.signal.removeEventListener("abort", onAbort);
+        }
       }
     }
   });
@@ -203,16 +241,28 @@ async function mountReceiptFixture(
   );
   const html =
     '<!doctype html><html><head><link rel="stylesheet" href="/__read-receipts.css"><style>main{display:flex;gap:20px}.test-lane{width:45%;min-width:0}.test-lane .conversation{height:180px;overflow:auto}.conversation-message{padding:12px}</style></head><body><div id="root" class="app"></div><script type="module" src="/__read-receipts.js"></script></body></html>';
+  let scriptRequests = 0,
+    stylesheetRequests = 0;
+  const queries: string[] = [];
   context.signal.throwIfAborted();
   server = createServer((request, response) => {
     response.setHeader("Cache-Control", "no-store");
     if (request.url === "/__read-receipts") {
       response.setHeader("Content-Type", "text/html; charset=utf-8");
       response.end(html);
+    } else if (request.url === "/favicon.ico") {
+      response.writeHead(204).end();
+    } else if (request.url === "/__read-receipts-other") {
+      response.setHeader("Content-Type", "text/html; charset=utf-8");
+      response.end(
+        '<!doctype html><button type="button">Other page focus</button>',
+      );
     } else if (request.url === "/__read-receipts.js") {
+      scriptRequests++;
       response.setHeader("Content-Type", "text/javascript; charset=utf-8");
       response.end(javascript.contents);
     } else if (request.url === "/__read-receipts.css") {
+      stylesheetRequests++;
       response.setHeader("Content-Type", "text/css; charset=utf-8");
       response.end(stylesheet.contents);
     } else if (assets.has(request.url ?? "")) {
@@ -234,27 +284,84 @@ async function mountReceiptFixture(
   context.signal.throwIfAborted();
   const address = server.address();
   assert(address && typeof address !== "string");
-  observation.stage(
-    nativeWindows ? "launch native browser" : "launch headless browser",
-  );
-  browserServer = await chromium.launchServer({
-    host: "127.0.0.1",
-    executablePath: executable || undefined,
-    headless: !nativeWindows,
-    // Reap a failed Chromium startup before the outer test's deadline.
-    timeout: 15_000,
-  });
+  const origin = `http://127.0.0.1:${address.port}`;
+  if (nativeWindows) {
+    observation.stage("launch isolated native Electron");
+    profile = await mkdtemp(resolve(tmpdir(), "morphz-native-receipts-"));
+    desktop = await _electron.launch({
+      args: [resolve("tests/fixtures/exchange-receipts-native-entry.cjs")],
+      env: {
+        ...nativeTestEnvironment(),
+        MORPHZ_RECEIPTS_NATIVE_ORIGIN: origin,
+        MORPHZ_RECEIPTS_NATIVE_PROFILE: profile,
+      },
+      timeout: 15_000,
+    });
+    const child = desktop.process();
+    if (child.exitCode === null && child.signalCode === null)
+      desktopExited = once(child, "close").then(() => undefined);
+  } else {
+    observation.stage("launch headless browser");
+    browserServer = await chromium.launchServer({
+      host: "127.0.0.1",
+      executablePath: executable || undefined,
+      headless: true,
+      timeout: 15_000,
+    });
+  }
+  if (context.signal.aborted) onAbort();
   context.signal.throwIfAborted();
-  const browser = await chromium.connect(browserServer.wsEndpoint(), {
-    timeout: 5000,
-  });
-  observation.stage("prepare initial browser page");
-  const browserContext = await browser.newContext();
-  const page = await browserContext.newPage();
-  const errors: string[] = [],
-    queries: string[] = [],
-    scripts: string[] = [],
-    styles: string[] = [];
+  let page: Page;
+  let openNativeWindow:
+    ((path: string) => Promise<{ page: Page; id: number }>) | undefined;
+  let primaryWindowId: number | undefined;
+  if (desktop) {
+    const owned = desktop;
+    openNativeWindow = async (path) => {
+      const url = origin + path;
+      observation.stage(`create native window: ${path}`);
+      const appeared = owned.waitForEvent("window", { timeout: 8_000 });
+      const creating = owned.evaluate(async (_electron, target) => {
+        const open = Reflect.get(globalThis, "openNativeReceiptWindow");
+        if (typeof open !== "function")
+          throw new Error("Native fixture is not ready");
+        return (await open(target)) as number;
+      }, path);
+      const [window, id] = await Promise.all([appeared, creating]);
+      observation.stage(`attach native window: ${path}`);
+      await window.waitForURL(url, {
+        waitUntil: "domcontentloaded",
+        timeout: 8_000,
+      });
+      const handle = await owned.browserWindow(window);
+      try {
+        assert.equal(await handle.evaluate((native) => native.id), id);
+      } finally {
+        await handle.dispose();
+      }
+      const cdp = await owned.context().newCDPSession(window);
+      try {
+        await cdp.send("Emulation.setFocusEmulationEnabled", {
+          enabled: false,
+        });
+      } finally {
+        await cdp.detach();
+      }
+      return { page: window, id };
+    };
+    ({ page, id: primaryWindowId } =
+      await openNativeWindow("/__read-receipts"));
+  } else {
+    assert(browserServer);
+    const browser = await chromium.connect(browserServer.wsEndpoint(), {
+      timeout: 5000,
+    });
+    observation.stage("prepare headless browser context");
+    const browserContext = await browser.newContext();
+    observation.stage("prepare initial headless page");
+    page = await browserContext.newPage();
+  }
+  const errors: string[] = [];
   let phase = "initial module mount",
     complete = false;
   context.after(() => {
@@ -264,46 +371,41 @@ async function mountReceiptFixture(
   observation.observe(page, "receipts");
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("request", (request) => {
-    if (request.resourceType() === "script") scripts.push(request.url());
-    if (request.resourceType() === "stylesheet") styles.push(request.url());
     if (
       ["fetch", "xhr"].includes(request.resourceType()) &&
       !request.url().includes("/@vite/")
     )
       queries.push(request.url());
   });
-  if (nativeWindows) {
-    phase = "raise initial native window";
+  if (!desktop) {
+    phase = "navigate to receipt fixture";
     observation.stage(phase);
-    // Creating a headful target is not an order to raise its OS window.
-    // Foreground the first window before asking it to navigate.
-    await page.bringToFront();
+    await page.goto(`${origin}/__read-receipts`, {
+      waitUntil: "domcontentloaded",
+      timeout: 12_000,
+    });
   }
-  phase = "navigate to receipt fixture";
-  observation.stage(phase);
-  await page.goto(`http://127.0.0.1:${address.port}/__read-receipts`, {
-    waitUntil: "domcontentloaded",
-    timeout: 12_000,
-  });
   phase = "mount receipt lanes";
   observation.stage(phase);
   await page.waitForSelector("#lane-production", { timeout: 6000 });
   observation.stage("receipt lanes mounted");
+  // Electron creates the window and starts loading before Playwright can
+  // observe its first resource events. Count the independent server receipts.
   assert.equal(
-    scripts.length,
+    scriptRequests,
     1,
     "Cold mounted receipt tests load one complete actual source bundle, not a development-server module waterfall",
   );
   assert.equal(
-    styles.length,
+    stylesheetRequests,
     1,
     "Actual imported component styles must be loaded",
   );
   context.diagnostic(
     JSON.stringify({
       receiptFixtureStartup: {
-        scriptRequests: scripts.length,
-        stylesheetRequests: styles.length,
+        scriptRequests,
+        stylesheetRequests,
       },
     }),
   );
@@ -342,9 +444,10 @@ async function mountReceiptFixture(
     return settled();
   };
   return {
-    browser,
+    desktop,
+    openNativeWindow,
+    primaryWindowId,
     page,
-    browserContext,
     errors,
     queries,
     report,
@@ -628,9 +731,10 @@ test(
   },
   async (context) => {
     const {
-      browser,
+      desktop,
+      openNativeWindow,
+      primaryWindowId,
       page,
-      browserContext,
       errors,
       queries,
       report,
@@ -639,11 +743,25 @@ test(
       setPhase,
       finish,
     } = await mountReceiptFixture(context, { nativeWindows: true });
-    // No focus emulation or fake focus events may satisfy this contract.
-    const cdp = await browserContext.newCDPSession(page);
-    await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+    assert(desktop && openNativeWindow && primaryWindowId !== undefined);
+    const focusNative = async (id: number) => {
+      await desktop.evaluate(({ app, BrowserWindow }, id) => {
+        const window = BrowserWindow.fromId(id);
+        if (!window?.isVisible())
+          throw new Error("Receipt window is not visible");
+        if (process.platform === "darwin") app.focus({ steal: true });
+        window.focus();
+      }, id);
+      await expect
+        .poll(() =>
+          desktop.evaluate(
+            ({ BrowserWindow }) => BrowserWindow.getFocusedWindow()?.id,
+          ),
+        )
+        .toBe(id);
+    };
     setPhase("native initial foreground activation");
-    await page.bringToFront();
+    await focusNative(primaryWindowId);
     const focusOptions = { polling: 100, timeout: 5000 };
     await page.waitForFunction(
       () => document.hasFocus(),
@@ -682,26 +800,12 @@ test(
     // instead both claim focus. Use a separate native Chromium window so
     // the original document becomes unfocused while remaining visible.
     setPhase("open separate native browser window");
-    const opened = browserContext.waitForEvent("page");
-    const browserCDP = await browser.newBrowserCDPSession();
-    const { targetInfo } = await cdp.send("Target.getTargetInfo");
-    assert.ok(targetInfo.browserContextId);
-    await browserCDP.send("Target.createTarget", {
-      url: "about:blank",
-      newWindow: true,
-      browserContextId: targetInfo.browserContextId,
-    });
-    const other = await opened;
-    await other.setContent('<button type="button">Other page focus</button>');
-    const otherCDP = await browserContext.newCDPSession(other);
-    await otherCDP.send("Emulation.setFocusEmulationEnabled", {
-      enabled: false,
-    });
-    const primaryWindow = await cdp.send("Browser.getWindowForTarget");
-    const secondaryWindow = await otherCDP.send("Browser.getWindowForTarget");
-    assert.notEqual(primaryWindow.windowId, secondaryWindow.windowId);
+    const { page: other, id: otherWindowId } = await openNativeWindow(
+      "/__read-receipts-other",
+    );
+    assert.notEqual(primaryWindowId, otherWindowId);
     setPhase("native background deactivation readiness");
-    await other.bringToFront();
+    await focusNative(otherWindowId);
     await other.locator("button").click();
     await other.waitForFunction(
       () => document.hasFocus(),
@@ -744,7 +848,7 @@ test(
     assert.deepEqual(current.production.saved, current.production.seen);
     await other.close();
     setPhase("native foreground reactivation readiness");
-    await page.bringToFront();
+    await focusNative(primaryWindowId);
     // Command completion or two RAFs do not establish native activation.
     await page.waitForFunction(
       () => document.hasFocus(),
@@ -773,6 +877,12 @@ test(
     assert.equal(current.production.unread, false);
     assert(current.production.seen["reply:background"]);
     assert.deepEqual(current.production.saved, current.production.seen);
+    assert.deepEqual(
+      await desktop.evaluate(() =>
+        Reflect.get(globalThis, "nativeReceiptWindowErrors"),
+      ),
+      [],
+    );
     assert.deepEqual(errors, []);
     assert.deepEqual(queries, []);
     finish();
