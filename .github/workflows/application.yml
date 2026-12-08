@@ -78,6 +78,7 @@ jobs:
           # Isolate file workloads just like the macOS inventory; deliberate
           # in-test transaction / actor races retain their own concurrency.
           MORPHZ_TEST_COVERAGE_LOG="$RUNNER_TEMP/linux-node-shard-${{ matrix.shard }}.log" \
+          MORPHZ_CREATION_NATIVE_XVFB=1 \
             xvfb-run -a npm test -- --test-concurrency=1 --test-shard=${{ matrix.shard }}/2
           python3 ../scripts/verify-application-node-shards.py capture \
             --log "$RUNNER_TEMP/linux-node-shard-${{ matrix.shard }}.log" \
@@ -247,6 +248,7 @@ jobs:
       - name: Require PostgreSQL and cloud conformance; audit every remaining skip
         env:
           MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres,s3
+          MORPHZ_CREATION_NATIVE_XVFB: "1"
         run: |
           node ../scripts/observe-ci-resources.mjs &
           resource_observer=$!

@@ -60,13 +60,25 @@ test(
     );
     observation.stage("bundle.prepare.end");
     const url = `${server.url}?mode=fresh`;
+    const environment = nativeTestEnvironment();
+    // Map the fixture only when its caller owns an isolated Xvfb display.
+    // A normal local or macOS run stays hidden.
+    const virtualDisplay =
+      process.platform === "linux" &&
+      process.env.MORPHZ_CREATION_NATIVE_XVFB === "1";
+    if (virtualDisplay)
+      assert.ok(
+        environment.DISPLAY && environment.XAUTHORITY,
+        "Linux native tests require their authorized Xvfb display",
+      );
     observation.stage("electron.launch.begin");
     const desktop = await _electron.launch({
       args: [resolve("tests/fixtures/composer-creation-native-entry.cjs")],
       env: {
-        ...nativeTestEnvironment(),
+        ...environment,
         MORPHZ_CREATION_NATIVE_PROFILE: profile,
         MORPHZ_CREATION_NATIVE_URL: url,
+        ...(virtualDisplay ? { MORPHZ_CREATION_NATIVE_XVFB: "1" } : {}),
       },
     });
     // Close owned Electron before removing its private profile and prepared server.
@@ -90,6 +102,10 @@ test(
       });
     observation.stage("textbox.wait.end");
     await assertPreparedAppDocument(page, "/__new-menu-native");
+    if (virtualDisplay)
+      await expect
+        .poll(() => page.evaluate(() => document.visibilityState))
+        .toBe("visible");
     await page.waitForFunction(
       () =>
         Reflect.get(window, "cognitiveChoiceAppFixture")
@@ -104,17 +120,19 @@ test(
       );
     const baseline = await report();
     const captureCompositor = () =>
-      desktop.evaluate(async ({ BrowserWindow }) => {
+      desktop.evaluate(async ({ BrowserWindow }, virtualDisplay) => {
         const image =
           await BrowserWindow.getAllWindows()[0]!.webContents.capturePage(
             undefined,
-            { stayHidden: true, stayAwake: true },
+            { stayHidden: !virtualDisplay, stayAwake: true },
           );
+        if (image.isEmpty())
+          throw new Error("Expected a rendered native compositor frame");
         return image.toPNG().toString("base64");
-      });
+      }, virtualDisplay);
     const capture = async (name: string) => {
       // Electron's own compositor capture avoids Playwright's page-zoom/DPR
-      // screenshot crop mismatch and never makes this automatic window visible.
+      // screenshot crop mismatch without exposing the local fixture window.
       await page.evaluate(async () => {
         const menu = document.querySelector(".composer-options:popover-open");
         await Promise.all(
@@ -139,8 +157,9 @@ test(
         resolve(evidenceDir, "observations.json"),
         JSON.stringify(
           {
-            scope:
-              "hidden automatic Electron window, controlled transport; not original App/manual/native-OS mouse acceptance",
+            scope: virtualDisplay
+              ? "automatic Electron window on CI Xvfb, controlled transport; not original App/manual/native-OS mouse acceptance"
+              : "hidden automatic Electron window, controlled transport; not original App/manual/native-OS mouse acceptance",
             ownedElectronPid,
             errors,
             observations,
@@ -167,17 +186,11 @@ test(
         name: "新建或添加",
         exact: true,
       });
-      // An already fixed-position control must fit without scrolling first.
-      // Playwright's scroll action waits for animation frames that an occluded
-      // window can withhold. Observe the actual compositor geometry instead;
-      // the following assertions and physical mouse click still have to pass.
+      // This fixed-position control must fit without scrolling first. Flush
+      // the paint after zoom, then check actual hit testing rather than moving
+      // the element into view as a side effect of the test.
       await expect(plus).toBeVisible();
-      const before = await captureCompositor();
-      await writeFile(
-        resolve(evidenceDir, `zoom-${zoom}-before.png`),
-        Buffer.from(before, "base64"),
-        { mode: 0o600 },
-      );
+      await capture(`zoom-${zoom}-before.png`);
       observation.stage(`zoom-${zoom}.geometry.begin`);
       const geometry = await plus.evaluate((node) => {
         const rect = node.getBoundingClientRect();

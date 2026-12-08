@@ -181,6 +181,7 @@ jobs:
       - name: Keep original assertions and real native display authorization
         env:
           MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres
+          MORPHZ_CREATION_NATIVE_XVFB: "1"
           MORPHZ_CREATION_NATIVE_EVIDENCE_ROOT: ${{ runner.temp }}/composer-creation-native
         run: |
           xvfb-run -a npm test -- \
