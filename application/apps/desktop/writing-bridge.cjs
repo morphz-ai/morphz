@@ -1,11 +1,18 @@
 /** The trusted workbench uses its existing local Principal and exact writing
  * Session. Browser guests, external application frames and team sessions do
  * not receive this private connection or its credentials. */
-function registerWritingBridge(ipcMain, requireMain, host, directory) {
+function registerWritingBridge(ipcMain, requireMain, hostOrGetter, directoryOrGetter) {
   let engine;
   const running = new Map();
+  const resolveHost = () =>
+    typeof hostOrGetter === "function" ? hostOrGetter() : hostOrGetter;
+  const resolveDirectory = () =>
+    typeof directoryOrGetter === "function"
+      ? directoryOrGetter()
+      : directoryOrGetter;
   function authorize(event, generation) {
     requireMain(event);
+    const host = resolveHost();
     if (!host || typeof generation !== "string")
       throw new Error("请在个人工作台打开写作。");
     host.connection.assertPersonalGeneration(generation);
@@ -13,7 +20,7 @@ function registerWritingBridge(ipcMain, requireMain, host, directory) {
   function open() {
     engine ??= import("../writing/desktop-runtime.mjs")
       .then(({ openDesktopWritingRuntime }) =>
-        openDesktopWritingRuntime(directory),
+        openDesktopWritingRuntime(resolveDirectory()),
       )
       .catch((error) => {
         engine = undefined;

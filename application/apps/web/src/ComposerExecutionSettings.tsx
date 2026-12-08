@@ -1,12 +1,15 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, FolderKey } from "lucide-react";
+import { ChevronDown, Cloud, FolderKey, Monitor } from "lucide-react";
 import type { SessionPermissionsSnapshot } from "../../../packages/core/src/session-permissions.js";
 import { approvalLabel, ComposerApprovalIcon } from "./ComposerApprovalIcon.js";
 import type { ReasoningEffort } from "../../../packages/core/src/inference.js";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { composerSettingsSummary } from "./composer-settings-summary.js";
-import { ComposerSessionPermissions } from "./ComposerSessionPermissions.js";
+import {
+  ComposerSessionPermissions,
+  type ComposerTargetControls,
+} from "./ComposerSessionPermissions.js";
 import { Button } from "./components/ui/index.js";
 
 export type ComposerExecutionSettingsProps = {
@@ -53,6 +56,9 @@ export function ComposerExecutionSettings({
   evaluation,
 }: ComposerExecutionSettingsProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [targetOpen, setTargetOpen] = useState(false);
+  const [targetControls, setTargetControls] =
+    useState<ComposerTargetControls | null>(null);
   const evaluationRef = useRef(evaluation);
   evaluationRef.current = evaluation;
   const onSettingsOpen = useCallback(
@@ -107,8 +113,74 @@ export function ComposerExecutionSettings({
     ? "补充沿用原工作模型与权限；此处不改变正在执行的工作"
     : `${summary.model} · ${summary.reasoning} · ${approvalLabel(permission?.permissionMode)} · ${permissionLabel}；${modelDescription}${modelState}${permission ? (permission.scope.kind === "global" ? "；审批在当前全局会话持续生效，跨项目" : "；审批仅当前会话持续生效") : ""}`;
   return (
-    <ComposerOptions
-      label="执行设置"
+    <>
+      {!continuation && targetControls && (
+        <ComposerOptions
+          label="默认执行节点"
+          menuLabel="执行节点选项"
+          triggerClassName="composer-target-trigger"
+          menuClassName="composer-approval-menu composer-target-menu"
+          triggerDisabled={targetControls.disabled}
+          singleChoice
+          align="end"
+          onOpenChange={setTargetOpen}
+          description="选择后续消息默认在哪台电脑或云端沙箱执行，点击立即切换。"
+          triggerIcon={
+            <>
+              {targetControls.selectedIsCloud ? (
+                <Cloud
+                  className="composer-target-icon"
+                  data-online={targetControls.selectedOnline}
+                  aria-hidden="true"
+                />
+              ) : (
+                <Monitor
+                  className="composer-target-icon"
+                  data-online={targetControls.selectedOnline}
+                  aria-hidden="true"
+                />
+              )}
+              <span className="composer-target-value">
+                {targetControls.displayLabel}
+              </span>
+              <ChevronDown
+                className="composer-settings-chevron"
+                aria-hidden="true"
+              />
+            </>
+          }
+          options={targetControls.targets.map((target) => ({
+            label: target.label,
+            title:
+              [
+                target.isLocalEdge && target.hostName ? target.hostName : "",
+                target.workspaceRoot ? `默认工作目录：${target.workspaceRoot}` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ") || undefined,
+            icon: target.isCloud ? (
+              <Cloud
+                className="composer-target-icon"
+                data-online={target.online}
+                aria-hidden="true"
+              />
+            ) : (
+              <Monitor
+                className="composer-target-icon"
+                data-online={target.online}
+                aria-hidden="true"
+              />
+            ),
+            pressed: target.selected,
+            disabled: targetControls.disabled,
+            onSelect: () => {
+              if (!target.selected) targetControls.onSelect(target.id);
+            },
+          }))}
+        />
+      )}
+      <ComposerOptions
+        label="执行设置"
       description={description}
       menuLabel="执行设置"
       triggerClassName="composer-settings-trigger"
@@ -204,16 +276,18 @@ export function ComposerExecutionSettings({
           <ComposerSessionPermissions
             scope={sessionScope}
             identityGeneration={sessionIdentity}
-            open={settingsOpen}
+            open={settingsOpen || targetOpen}
             disabled={disabled}
             continuation={continuation}
             directoryCount={directoryCount}
             directoryReady={directoryReady}
             directoryControls={permissionControls}
             onSnapshotChange={onPermissionSnapshot}
+            onTargetControlsChange={setTargetControls}
           />
         </>
       }
     />
+    </>
   );
 }

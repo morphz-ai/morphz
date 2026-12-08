@@ -205,12 +205,26 @@ function Link({
                       resourceScope,
                     ),
                   );
+                  let allowedLocalTarget =
+                    permissions.workspace.targetId === "target-default";
+                  if (
+                    !allowedLocalTarget &&
+                    window.morphzDesktop.cloud &&
+                    permissions.workspace.targetId
+                  ) {
+                    const cloudState = await window.morphzDesktop.cloud.state();
+                    allowedLocalTarget =
+                      cloudState.mode === "cloud" &&
+                      (cloudState.edge.state === "managed_online" ||
+                        cloudState.edge.state === "attached_external") &&
+                      cloudState.edge.targetId === permissions.workspace.targetId;
+                  }
                   if (
                     permissions.scope.projectId !== resourceScope.projectId ||
                     permissions.scope.conversationId !==
                       resourceScope.conversationId ||
                     !permissions.workspace.ready ||
-                    permissions.workspace.targetId !== "target-default" ||
+                    !allowedLocalTarget ||
                     !permissions.workspace.workspaceRoot
                   )
                     throw new Error(

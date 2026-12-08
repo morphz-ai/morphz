@@ -107,5 +107,33 @@ contextBridge.exposeInMainWorld(
       read: (request) => ipcRenderer.invoke("files:read", request),
       revoke: (request) => ipcRenderer.invoke("files:revoke", request),
     }),
+    cloud: process.argv.includes("--morphz-application-bridge")
+      ? Object.freeze({
+          state: () => ipcRenderer.invoke("cloud:state"),
+          onState: (callback) => {
+            const receive = (_event, state) => callback(state);
+            ipcRenderer.on("cloud:changed", receive);
+            return () => ipcRenderer.removeListener("cloud:changed", receive);
+          },
+          refreshState: () => ipcRenderer.invoke("cloud:refresh-state"),
+          startLogin: () => ipcRenderer.invoke("cloud:start-login"),
+          cancelLogin: () => ipcRenderer.invoke("cloud:cancel-login"),
+          redeemInvite: (code) => ipcRenderer.invoke("cloud:redeem-invite", code),
+          logout: () => ipcRenderer.invoke("cloud:logout"),
+          switchMode: (mode) => ipcRenderer.invoke("cloud:switch-mode", mode),
+          setEdgeEnabled: (enabled) =>
+            ipcRenderer.invoke("cloud:set-edge-enabled", enabled),
+          chooseEdgeWorkspace: () =>
+            ipcRenderer.invoke("cloud:choose-edge-workspace"),
+          setEdgeLockWorkspace: (locked) =>
+            ipcRenderer.invoke("cloud:set-edge-lock-workspace", locked),
+          takeOverEdge: () => ipcRenderer.invoke("cloud:take-over-edge"),
+          revokeEdgeNode: () => ipcRenderer.invoke("cloud:revoke-edge-node"),
+          listEdgeLocalLeases: () =>
+            ipcRenderer.invoke("cloud:list-edge-local-leases"),
+          revokeEdgeLocalLease: (leaseId) =>
+            ipcRenderer.invoke("cloud:revoke-edge-local-lease", leaseId),
+        })
+      : undefined,
   }),
 );

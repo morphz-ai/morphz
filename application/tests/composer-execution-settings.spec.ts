@@ -80,6 +80,7 @@ async function desktopFixture(page: Page, host: Host) {
             ready: false,
             reason: "not_started",
           },
+          targets: [],
         };
         return { ok: true, value: snapshot };
       }

@@ -20,6 +20,7 @@ const {
   nativeImage,
   clipboard,
   ClipboardItem,
+  safeStorage,
 } = require("electron");
 const { join, isAbsolute } = require("node:path");
 const { lstatSync, writeFileSync } = require("node:fs");
@@ -45,6 +46,8 @@ const { createMessageImageOutput } = require("./message-images.cjs");
 const { createLocalFileOpener } = require("./local-file-links.cjs");
 const { registerDesktopShutdown } = require("./shutdown.cjs");
 const { prepareNativeQuitGuard } = require("./native-quit-guard.cjs");
+const { CloudSessionManager } = require("./cloud-session.cjs");
+const { CloudEdgeManager } = require("./cloud-edge-manager.cjs");
 const {
   restorePath,
   emptyPage,
@@ -97,9 +100,38 @@ else {
   let host;
   let application;
   let connection;
+  let cloudSession;
+  let cloudEdgeManager;
   let preferences;
   let scriptExports;
   let messageImages;
+
+  function createSwitchableConnection(initialTarget) {
+    let target = initialTarget;
+    return {
+      current: () => target,
+      replace: (next) => {
+        target = next;
+      },
+      call: (...args) => target.call(...args),
+      invoke: (...args) => target.invoke(...args),
+      cancel: (...args) => target.cancel(...args),
+      observe: (...args) => target.observe(...args),
+      unobserve: (...args) => target.unobserve(...args),
+      observeBrowser: (...args) => target.observeBrowser(...args),
+      resource: (...args) => target.resource(...args),
+      readerOriginalMetadata: (...args) => target.readerOriginalMetadata(...args),
+      readerOriginalRange: (...args) => target.readerOriginalRange(...args),
+      cognitiveAppViewResource: (...args) =>
+        target.cognitiveAppViewResource(...args),
+      cognitiveAppDocumentResource: (...args) =>
+        target.cognitiveAppDocumentResource(...args),
+      invalidate: () => target.invalidate(),
+      close: () => target.close(),
+      assertPersonalGeneration: (generation) =>
+        target.assertPersonalGeneration?.(generation),
+    };
+  }
   app.on("web-contents-created", (_event, contents) =>
     browser?.created(contents),
   );
@@ -307,21 +339,56 @@ else {
         { dataDirectory },
         { openEmbeddedApplication, embeddedResources },
       ] = prepared.modules;
-      connection = connectionFromArgs(process.argv, dataDirectory);
+      const appSession = session.fromPartition(appPartition);
+      const argsConnection = connectionFromArgs(process.argv, dataDirectory);
+      const lockedToRemoteCenter = argsConnection.mode === "remote";
+      const localDirectory =
+        argsConnection.mode === "local" ? argsConnection.directory : null;
+
       if (hot) {
-        if (connection.mode !== "remote")
+        if (argsConnection.mode !== "remote")
           throw new Error(
             "显式热更新需要 --center 开发服务；本机内嵌模式使用打包界面。",
           );
         uiURL = rendererURL(
-          connection.url,
+          argsConnection.url,
           true,
           app.isPackaged && !developmentBundle,
         );
       }
       microphone = new MicrophoneGate(uiURL);
-      const appSession = session.fromPartition(appPartition);
-      if (connection.mode === "local") {
+
+      const pushCloudState = (snapshot) => {
+        if (!window || window.isDestroyed()) return;
+        try {
+          if (!trustedMainURL(window.webContents.getURL(), uiURL)) return;
+          window.webContents.send("cloud:changed", snapshot);
+        } catch {}
+      };
+
+      cloudSession = new CloudSessionManager({
+        userDataDir: app.getPath("userData"),
+        safeStorage,
+        lockedToArgs: lockedToRemoteCenter,
+        openExternal: async (href) => {
+          const parsed = new URL(href);
+          if (!["https:", "http:"].includes(parsed.protocol))
+            throw new Error("登录地址协议无效。");
+          await shell.openExternal(parsed.href);
+        },
+        getEdgeState: () => cloudEdgeManager?.getEdgeState() ?? null,
+        onStateChanged: (snapshot) => pushCloudState(snapshot),
+      });
+
+      cloudEdgeManager = new CloudEdgeManager({
+        session: cloudSession,
+        dialog,
+        onStateChanged: (edgeState) => {
+          pushCloudState(cloudSession.getState(edgeState));
+        },
+      });
+
+      const openLocalHost = async (directory) => {
         const { createReadingOcrEngine } = require("./reader-ocr.cjs");
         const ocrResources = embeddedResources(
           join(__dirname, "../../dist/web"),
@@ -331,8 +398,8 @@ else {
             },
           },
         );
-        host = await openEmbeddedApplication(
-          connection.directory,
+        return openEmbeddedApplication(
+          directory,
           app.getPath("userData"),
           async (name) => {
             for (const origin of legacyOrigins(process.argv)) {
@@ -353,16 +420,130 @@ else {
             session.fromPartition("morphz-runtime-network", { cache: false }),
           ),
         );
-        application = host.connection;
-      } else {
+      };
+
+      const createRemoteConnection = async (origin, requestFetch) => {
         const { RemoteApplicationConnection } =
           await import("../../dist/service/apps/desktop/remote-host.js");
-        application = new RemoteApplicationConnection(
+        return new RemoteApplicationConnection(origin, requestFetch);
+      };
+
+      const sessionFetch = (input, init) =>
+        appSession.fetch(input, { ...init, credentials: "include" });
+
+      let initialTarget;
+      if (lockedToRemoteCenter) {
+        connection = argsConnection;
+        initialTarget = await createRemoteConnection(
           connection.url,
-          (input, init) =>
-            appSession.fetch(input, { ...init, credentials: "include" }),
+          sessionFetch,
         );
+      } else if (cloudSession.shouldBootCloud()) {
+        connection = { mode: "cloud", url: cloudSession.workspaceOrigin };
+        initialTarget = await createRemoteConnection(
+          cloudSession.workspaceOrigin,
+          cloudSession.createAuthedFetch(sessionFetch),
+        );
+      } else {
+        connection = { mode: "local", directory: localDirectory };
+        host = await openLocalHost(localDirectory);
+        initialTarget = host.connection;
       }
+
+      application = createSwitchableConnection(initialTarget);
+
+      let modeSwitchQueue = Promise.resolve();
+      const runModeSwitch = (task) => {
+        const run = modeSwitchQueue.then(task, task);
+        modeSwitchQueue = run.catch(() => {});
+        return run;
+      };
+
+      const activateMode = (targetMode, { reload = true } = {}) =>
+        runModeSwitch(async () => {
+          if (lockedToRemoteCenter) {
+            throw new Error("当前由启动参数指定远端服务，无法切换模式。");
+          }
+          if (targetMode !== "local" && targetMode !== "cloud") {
+            throw new Error("无效的工作空间模式。");
+          }
+          if (targetMode === "cloud" && !cloudSession.getToken()) {
+            throw new Error("请先登录云端账号后再切换到云端工作空间。");
+          }
+
+          browser?.close();
+          scriptExports?.invalidate();
+          messageImages?.invalidate();
+          application.invalidate();
+
+          const previousHost = host;
+          const previousTarget = application.current();
+
+          if (targetMode === "cloud") {
+            const nextRemote = await createRemoteConnection(
+              cloudSession.workspaceOrigin,
+              cloudSession.createAuthedFetch(sessionFetch),
+            );
+            application.replace(nextRemote);
+            host = null;
+            connection = { mode: "cloud", url: cloudSession.workspaceOrigin };
+            if (previousHost) {
+              await previousHost.close();
+            } else if (previousTarget && previousTarget !== nextRemote) {
+              await previousTarget.close();
+            }
+            cloudSession.setMode("cloud", cloudEdgeManager.getEdgeState());
+            if (reload && window && !window.isDestroyed()) {
+              await window.loadURL(uiURL + "/");
+              window.webContents.navigationHistory.clear();
+            }
+            void cloudSession
+              .refreshAccount(cloudEdgeManager.getEdgeState())
+              .then(() => cloudEdgeManager.reconcile())
+              .catch(() => {});
+          } else {
+            await cloudEdgeManager.stopManaged();
+            const nextHost =
+              previousHost ?? (await openLocalHost(localDirectory));
+            application.replace(nextHost.connection);
+            host = nextHost;
+            connection = { mode: "local", directory: localDirectory };
+            if (!previousHost && previousTarget && previousTarget !== nextHost.connection) {
+              await previousTarget.close();
+            }
+            cloudSession.setMode("local", cloudEdgeManager.getEdgeState());
+            if (reload && window && !window.isDestroyed()) {
+              await window.loadURL(uiURL + "/");
+              window.webContents.navigationHistory.clear();
+            }
+          }
+        });
+
+      cloudSession.onLoginCompleted = async (snapshot) => {
+        if (
+          !lockedToRemoteCenter &&
+          connection?.mode === "cloud" &&
+          !snapshot.account?.inviteRequired
+        ) {
+          await activateMode("cloud", { reload: true });
+        }
+      };
+
+      if (!lockedToRemoteCenter && connection?.mode === "cloud") {
+        void cloudSession
+          .refreshAccount(cloudEdgeManager.getEdgeState())
+          .then((snapshot) => {
+            if (!snapshot.account?.inviteRequired && snapshot.hasSession) {
+              return cloudEdgeManager.reconcile();
+            }
+          })
+          .catch(() => {});
+      } else if (!lockedToRemoteCenter && cloudSession.getToken()) {
+        void cloudSession
+          .refreshAccount(cloudEdgeManager.getEdgeState())
+          .catch(() => {});
+      }
+
       const resources = embeddedResources(
         join(__dirname, "../../dist/web"),
         application,
@@ -403,8 +584,13 @@ else {
         messageImages?.invalidate();
         host?.persistAuthentication();
       });
-      if (connection.mode === "local")
-        registerWritingBridge(ipcMain, requireMain, host, connection.directory);
+      if (connection.mode === "local" || !lockedToRemoteCenter)
+        registerWritingBridge(
+          ipcMain,
+          requireMain,
+          () => host,
+          () => connection.directory ?? localDirectory,
+        );
       const { buildScriptDocx } =
         await import("../../dist/service/packages/core/src/script-studio-docx.js");
       scriptExports = createScriptExportSaver({
@@ -492,9 +678,91 @@ else {
         createLocalFileOpener({
           requireMain,
           shell,
-          isLocal: () => !!host && connection?.mode === "local",
+          isLocal: () =>
+            (!!host && connection?.mode === "local") ||
+            (connection?.mode === "cloud" &&
+              Boolean(cloudEdgeManager?.isConnectedLocal())),
         }),
       );
+      ipcMain.handle("cloud:state", (event) => {
+        requireMain(event);
+        return cloudSession.getState(cloudEdgeManager.getEdgeState());
+      });
+      ipcMain.handle("cloud:refresh-state", async (event) => {
+        requireMain(event);
+        await cloudSession.refreshAccount(cloudEdgeManager.getEdgeState());
+        if (connection?.mode === "cloud") {
+          await cloudEdgeManager.reconcile();
+        }
+        return cloudSession.getState(cloudEdgeManager.getEdgeState());
+      });
+      ipcMain.handle("cloud:start-login", async (event) => {
+        requireMain(event);
+        return cloudSession.startLogin();
+      });
+      ipcMain.handle("cloud:cancel-login", (event) => {
+        requireMain(event);
+        return cloudSession.cancelLogin();
+      });
+      ipcMain.handle("cloud:redeem-invite", async (event, code) => {
+        requireMain(event);
+        const next = await cloudSession.redeemInvite(code);
+        if (
+          connection?.mode === "cloud" &&
+          !next.account?.inviteRequired
+        ) {
+          await activateMode("cloud", { reload: true });
+        }
+        return cloudSession.getState(cloudEdgeManager.getEdgeState());
+      });
+      ipcMain.handle("cloud:logout", async (event) => {
+        requireMain(event);
+        await cloudEdgeManager.stopManaged();
+        const wasCloud = connection?.mode === "cloud";
+        await cloudSession.logout();
+        if (wasCloud && !lockedToRemoteCenter) {
+          await activateMode("local", { reload: true });
+        }
+        return cloudSession.getState(cloudEdgeManager.getEdgeState());
+      });
+      ipcMain.handle("cloud:switch-mode", async (event, mode) => {
+        requireMain(event);
+        await activateMode(mode, { reload: true });
+        return cloudSession.getState(cloudEdgeManager.getEdgeState());
+      });
+      ipcMain.handle("cloud:set-edge-enabled", async (event, enabled) => {
+        requireMain(event);
+        const edge = await cloudEdgeManager.setEnabled(enabled);
+        return cloudSession.getState(edge);
+      });
+      ipcMain.handle("cloud:choose-edge-workspace", async (event) => {
+        requireMain(event);
+        const edge = await cloudEdgeManager.chooseWorkspace(window);
+        return cloudSession.getState(edge);
+      });
+      ipcMain.handle("cloud:set-edge-lock-workspace", async (event, locked) => {
+        requireMain(event);
+        const edge = await cloudEdgeManager.setLockWorkspace(locked);
+        return cloudSession.getState(edge);
+      });
+      ipcMain.handle("cloud:take-over-edge", async (event) => {
+        requireMain(event);
+        const edge = await cloudEdgeManager.takeOverFromExternal();
+        return cloudSession.getState(edge);
+      });
+      ipcMain.handle("cloud:revoke-edge-node", async (event) => {
+        requireMain(event);
+        const edge = await cloudEdgeManager.revokeEdgeNode();
+        return cloudSession.getState(edge);
+      });
+      ipcMain.handle("cloud:list-edge-local-leases", async (event) => {
+        requireMain(event);
+        return cloudEdgeManager.listLocalLeases();
+      });
+      ipcMain.handle("cloud:revoke-edge-local-lease", async (event, leaseId) => {
+        requireMain(event);
+        return cloudEdgeManager.revokeLocalLease(leaseId);
+      });
       ipcMain.handle("open-external", async (event, value) => {
         requireMain(event);
         if (typeof value !== "string" || value.length > 8192)
@@ -618,6 +886,7 @@ else {
       return createWindow();
     })
     .catch(async (error) => {
+      await cloudEdgeManager?.shutdown().catch(() => {});
       if (host) await host.close();
       else application?.close();
       dialog.showErrorBox(
@@ -650,6 +919,7 @@ else {
     app,
     hasApplication: () => Boolean(application),
     close: async () => {
+      await cloudEdgeManager?.shutdown();
       if (host) await host.close();
       else await application?.close();
     },
