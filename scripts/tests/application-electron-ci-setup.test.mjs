@@ -250,6 +250,7 @@ test("Intel signature and native Notes regressions keep five complete real passe
   function verify(candidate) {
     const job = jobSource(candidate, "macos-intel-publication-regressions");
     assert.match(job, /runs-on: macos-26-intel/);
+    assert.match(job, /^    timeout-minutes: 35$/m);
     assert.match(job, /for round in 1 2 3 4 5; do/);
     assert.match(job, /MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres/);
     assert.match(job, /npm test -- --test-concurrency=1 tests\/desktop-bundle-native\.test\.ts tests\/cognitive-notes-native-production\.test\.ts/);
@@ -261,7 +262,8 @@ test("Intel signature and native Notes regressions keep five complete real passe
   }
   verify(source);
   const job = jobSource(source, "macos-intel-publication-regressions");
-  for (const changed of [job.replace("for round in 1 2 3 4 5; do", "for round in 1; do"),
+  for (const changed of [job.replace("timeout-minutes: 35", "timeout-minutes: 20"),
+    job.replace("for round in 1 2 3 4 5; do", "for round in 1; do"),
     job.replace("tests/desktop-bundle-native.test.ts tests/cognitive-notes-native-production.test.ts", "tests/desktop-bundle-native.test.ts"),
     job.replace("npx playwright install chromium", "echo missing-browser"),
     job.replace("MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres", "MORPHZ_TEST_REQUIRED_CAPABILITIES: none")])

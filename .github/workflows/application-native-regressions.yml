@@ -332,7 +332,9 @@ jobs:
     # Reproduce the actual Intel failures early, without replacing the full
     # Desktop inventory or weakening any signature/read assertion deadline.
     runs-on: macos-26-intel
-    timeout-minutes: 20
+    # The first four complete passes took 15m30s after setup in
+    # 48124193360/147682877130. Leave bounded room for the fifth and cleanup.
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: application
