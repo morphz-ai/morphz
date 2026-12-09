@@ -16,6 +16,7 @@ import {
 import type { WorkspaceClient } from "./client.js";
 import { CloudSandboxPanel } from "./AddExecutionNodeDialog.js";
 import { invalidateExecutionTargetsCache } from "./ComposerSessionPermissions.js";
+import { writeDesktopCloudModeHint } from "./StartupButterflyStage.js";
 import { useShowDesktopCloudEntry } from "./desktop-cloud-entry.js";
 import type {
   CloudEdgeNodeSummary,
@@ -812,7 +813,11 @@ export function CloudWorkspaceSettings({
               disabled={busy || state.lockedToArgs}
               onClick={() =>
                 void runAction(
-                  () => cloudBridge.switchMode(isCloudMode ? "local" : "cloud"),
+                  () => {
+                    const nextMode = isCloudMode ? "local" : "cloud";
+                    writeDesktopCloudModeHint(nextMode);
+                    return cloudBridge.switchMode(nextMode);
+                  },
                   "切换工作空间模式失败。",
                 )
               }

@@ -256,7 +256,7 @@ export async function mountStartupButterflyEngine(
   renderer.toneMappingExposure = 1.0;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x02040a);
+  scene.background = new THREE.Color(0x000000);
   const camera = new THREE.PerspectiveCamera(34, 16 / 9, 0.05, 80);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -957,27 +957,27 @@ export async function mountStartupButterflyEngine(
     camera.updateProjectionMatrix();
     viewOffsetApplied = false;
 
-    const skyTopPx = 24;
-    const skyBottomPx = Math.max(skyTopPx + 140, vh - 88);
-    const skyHeightPx = Math.max(140, skyBottomPx - skyTopPx);
+    const skyTopPx = 44;
+    const skyBottomPx = Math.max(skyTopPx + 220, vh - 96);
+    const skyHeightPx = Math.max(220, skyBottomPx - skyTopPx);
     const skyCenterYPx = skyTopPx + skyHeightPx * 0.5;
     skyCenterOffsetY = vh * 0.5 - skyCenterYPx;
 
     const visWorldH = 2 * 3.25 * Math.tan((fov * Math.PI) / 360);
     const pxPerUnit = vh / Math.max(0.1, visWorldH);
-    const maxScaleByH = (skyHeightPx * 0.64) / (0.68 * pxPerUnit);
-    const maxScaleByW = (vw * 0.62) / (0.98 * pxPerUnit);
-    const maxScaleCap = vw < 560 ? 0.82 : 0.96;
+    const maxScaleByH = (skyHeightPx * 0.68) / (0.68 * pxPerUnit);
+    const maxScaleByW = (vw * 0.64) / (0.98 * pxPerUnit);
+    const maxScaleCap = vw < 640 ? 0.86 : 1.0;
     heroScale = clamp(
       Math.min(maxScaleCap, maxScaleByH, maxScaleByW),
-      0.46,
+      0.48,
       maxScaleCap,
     );
 
     const halfBflyPxH = 0.34 * heroScale * pxPerUnit;
-    const idealSettledY = skyTopPx + skyHeightPx * 0.52;
-    const minSettledY = skyTopPx + halfBflyPxH + 10;
-    const maxSettledY = Math.max(minSettledY, skyBottomPx - halfBflyPxH - 12);
+    const idealSettledY = Math.min(vh * 0.44, skyTopPx + skyHeightPx * 0.5);
+    const minSettledY = skyTopPx + halfBflyPxH + 12;
+    const maxSettledY = Math.max(minSettledY, skyBottomPx - halfBflyPxH - 16);
     const settledCenterYPx = clamp(idealSettledY, minSettledY, maxSettledY);
     screenPxToWorld(vw * 0.5, settledCenterYPx, 0, originPerch);
 
@@ -1172,12 +1172,12 @@ export async function mountStartupButterflyEngine(
       camera.lookAt(finalLook);
       camera.updateMatrixWorld();
 
-      // Gentle alive aerial figure-8 orbit while waiting on longer cloud wakes
+      // Gentle alive fullscreen figure-8 orbit drifting behind centered hero wordmark
       const orbitTime = Math.max(0, worldTime - 4.0);
       goalWorld.set(
-        originPerch.x + Math.sin(orbitTime * 0.48) * 0.36,
-        originPerch.y + Math.sin(orbitTime * 0.96) * 0.14,
-        originPerch.z + Math.cos(orbitTime * 0.48) * 0.14,
+        originPerch.x + Math.sin(orbitTime * 0.42) * 0.72,
+        originPerch.y + Math.sin(orbitTime * 0.84) * 0.26,
+        originPerch.z + Math.cos(orbitTime * 0.42) * 0.18,
       );
 
       const wanderX =

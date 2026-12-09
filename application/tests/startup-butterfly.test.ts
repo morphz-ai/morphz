@@ -9,9 +9,67 @@ import { createServer, transformWithOxc, type ViteDevServer } from "vite";
 import { resourceMime } from "../packages/core/src/resource-policy.js";
 import { isColdStartErrorCode } from "../apps/web/src/startup-preload.js";
 import {
+  DESKTOP_CLOUD_MODE_HINT_KEY,
+  isLoopbackHost,
+  shouldShowImmediateSplash,
+  writeDesktopCloudModeHint,
+} from "../apps/web/src/StartupButterflyStage.js";
+import {
   currentAppCSSImports,
   mountedAppPostcss,
 } from "./fixtures/current-app-css.js";
+
+test("shouldShowImmediateSplash differentiates desktop local/cloud hints and remote/loopback web hosts", () => {
+  assert.equal(isLoopbackHost("localhost"), true);
+  assert.equal(isLoopbackHost("127.0.0.1"), true);
+  assert.equal(isLoopbackHost("::1"), true);
+  assert.equal(isLoopbackHost("[::1]"), true);
+  assert.equal(isLoopbackHost("app.localhost"), true);
+  assert.equal(isLoopbackHost("morphz.ai"), false);
+
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      store.set(key, value);
+    },
+  };
+  try {
+    // Desktop local defaults to false (300ms grace period), desktop cloud returns true (0ms)
+    (globalThis as { window: unknown }).window = {
+      morphzDesktop: {},
+      location: { hostname: "127.0.0.1" },
+      localStorage: storage,
+    };
+    assert.equal(shouldShowImmediateSplash(), false);
+    assert.equal(shouldShowImmediateSplash("local"), false);
+    assert.equal(shouldShowImmediateSplash("cloud"), true);
+    writeDesktopCloudModeHint("cloud");
+    assert.equal(store.get(DESKTOP_CLOUD_MODE_HINT_KEY), "cloud");
+    assert.equal(shouldShowImmediateSplash(), true);
+    writeDesktopCloudModeHint("local");
+    assert.equal(shouldShowImmediateSplash(), false);
+
+    // Web mode skips loopback (uses 300ms grace period) and enables 0ms immediate splash on morphz.ai
+    (globalThis as { window: unknown }).window = {
+      location: { hostname: "127.0.0.1" },
+      localStorage: storage,
+    };
+    assert.equal(shouldShowImmediateSplash(), false);
+    (globalThis as { window: unknown }).window = {
+      location: { hostname: "morphz.ai" },
+      localStorage: storage,
+    };
+    assert.equal(shouldShowImmediateSplash(), true);
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window: unknown }).window = originalWindow;
+    }
+  }
+});
 
 test("resourceMime serves .webp wing textures with image/webp and isColdStartErrorCode covers transient wake errors", () => {
   assert.equal(resourceMime[".webp"], "image/webp");
@@ -41,8 +99,14 @@ function stageFixtureSource(): string {
   return `
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { StartupButterflyStage } from "/src/StartupButterflyStage.tsx";
+import {
+  StartupSplashOverlay,
+  StartupSplashPresence,
+  STARTUP_SPLASH_DELAY_MS,
+} from "/src/StartupButterflyStage.tsx";
 import { DesktopCloudMenu } from "/src/DesktopCloudMenu.tsx";
+import { AppearanceMenu } from "/src/AppearanceControls.tsx";
+import { Notifications } from "/src/Notifications.tsx";
 ${currentAppCSSImports()}
 
 window.morphzDesktop = {
@@ -78,47 +142,152 @@ window.morphzDesktop = {
   },
 };
 
+const mockNotificationsClient = {
+  online: false,
+  workspaceConnection: "disconnected",
+  boot: null,
+  domainChangeRevisions: { notifications: 0 },
+  workspaceChangeRevision: 0,
+};
+
 function Fixture() {
-  const [mounted, setMounted] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [ready, setReady] = useState(false);
   const [status, setStatus] = useState("正在加载工作空间…");
   const [mode, setMode] = useState("cloud");
+  const [enable3D, setEnable3D] = useState(true);
+  const [immediate, setImmediate] = useState(false);
   return (
-    <div className="app" data-color-mode="dark" data-appearance="dark" style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
-      <div style={{ display: "flex", gap: 8, padding: 8 }}>
-        <button type="button" onClick={() => setMounted((v) => !v)}>切换挂载</button>
+    <>
+      <div className="app" data-color-mode="dark" data-appearance="dark" style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
+        <aside className="sidebar" style={{ width: 280 }}>
+          <div className="sidebar-header">
+            <div className="sidebar-tools">
+              <DesktopCloudMenu
+                state={{
+                  mode,
+                  lockedToArgs: false,
+                  hasSession: true,
+                  cloudApiOrigin: "https://morphz.cloud",
+                  workspaceOrigin: "https://morphz.ai",
+                  account: { githubLogin: "shafreeck", githubId: 418483, inviteRequired: false, workspaceAgentId: "u-418483" },
+                  expiresAt: "2027-01-01T00:00:00.000Z",
+                  loginFlow: null,
+                  error: null,
+                  edge: {
+                    state: "off",
+                    enabled: true,
+                    workspaceDir: "/Users/test/.morphz/workspace",
+                    lockWorkspace: false,
+                    credentialPath: null,
+                    nodeId: null,
+                    holderPid: null,
+                    holderWorkspace: null,
+                    error: null,
+                  },
+                }}
+                onOpenSettings={() => {}}
+                onHide={() => {}}
+              />
+              <AppearanceMenu
+                prefs={{ appearance: "dark", accent: "cyan" }}
+                onPreference={() => {}}
+                onSettings={() => {}}
+              />
+              <Notifications
+                client={mockNotificationsClient}
+                onOpen={() => {}}
+                onSettings={() => {}}
+              />
+            </div>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 8 }}>
+            <button type="button" onClick={() => setMode((m) => (m === "cloud" ? "local" : "cloud"))}>切换图标模式</button>
+            <button
+              type="button"
+              onClick={() => {
+                setReady(false);
+                setLoading(true);
+                window.setTimeout(() => {
+                  setReady(true);
+                  setLoading(false);
+                }, 80);
+              }}
+            >
+              模拟快开
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStatus("正在加载工作空间…");
+                setEnable3D(true);
+                setImmediate(false);
+                setReady(false);
+                setLoading(true);
+              }}
+            >
+              重新慢速加载
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStatus("正在唤醒云端工作空间，请稍候…");
+                setEnable3D(true);
+                setImmediate(true);
+                setReady(false);
+                setLoading(true);
+              }}
+            >
+              模拟桌面云端即刻开屏
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStatus("正在唤醒云端工作空间，请稍候…");
+                setEnable3D(false);
+                setImmediate(true);
+                setReady(false);
+                setLoading(true);
+              }}
+            >
+              模拟网页云端纯净开屏
+            </button>
+          </div>
+        </aside>
+        {loading && (
+          <div className="startup-workspace-shell" data-desktop="mac">
+            <StartupSplashPresence
+              statusText={status}
+              isMacDesktop
+              enable3D={enable3D}
+              immediate={immediate}
+            />
+          </div>
+        )}
+      </div>
+      <div style={{ position: "fixed", top: 12, right: 12, zIndex: 999, display: "flex", gap: 8 }}>
         <button type="button" onClick={() => setStatus("正在唤醒云端工作空间，请稍候…")}>切换唤醒文案</button>
-        <button type="button" onClick={() => setMode((m) => (m === "cloud" ? "local" : "cloud"))}>切换图标模式</button>
-        <DesktopCloudMenu
-          state={{
-            mode,
-            lockedToArgs: false,
-            hasSession: true,
-            cloudApiOrigin: "https://morphz.cloud",
-            workspaceOrigin: "https://morphz.ai",
-            account: { githubLogin: "shafreeck", githubId: 418483, inviteRequired: false, workspaceAgentId: "u-418483" },
-            expiresAt: "2027-01-01T00:00:00.000Z",
-            loginFlow: null,
-            error: null,
-            edge: {
-              state: "off",
-              enabled: true,
-              workspaceDir: "/Users/test/.morphz/workspace",
-              lockWorkspace: false,
-              credentialPath: null,
-              nodeId: null,
-              holderPid: null,
-              holderWorkspace: null,
-              error: null,
-            },
+        <button
+          type="button"
+          onClick={() => {
+            setReady(true);
+            setLoading(false);
           }}
-          onOpenSettings={() => {}}
-          onHide={() => {}}
-        />
+        >
+          数据就绪交叉淡出
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setReady(false);
+            setLoading(false);
+          }}
+        >
+          切到阻塞错误
+        </button>
       </div>
-      <div className="primary-panel startup-primary-panel" style={{ flex: 1 }}>
-        {mounted && <StartupButterflyStage statusText={status} />}
-      </div>
-    </div>
+      <StartupSplashOverlay ready={ready} delayMs={STARTUP_SPLASH_DELAY_MS} minVisibleMs={350} exitMs={280} />
+    </>
   );
 }
 
@@ -228,16 +397,31 @@ test(
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
       await page.goto(`http://127.0.0.1:${address.port}/__startup-butterfly`);
+      const shell = page.locator(".startup-workspace-shell");
+      const overlay = page.locator(".startup-splash-overlay");
       const stage = page.locator(".startup-butterfly-stage");
-      await expect(stage).toBeVisible();
-      await expect(page.getByRole("status")).toContainText("正在加载工作空间…");
 
-      // DesktopCloudMenu shows bespoke MinimalCloudIcon for cloud mode and Monitor for local mode
-      const trigger = page.locator(".desktop-cloud-trigger");
-      await expect(trigger.locator('svg[data-icon="minimal-cloud"]')).toHaveCount(1);
-      await page.getByRole("button", { name: "切换图标模式" }).click();
-      await expect(trigger.locator('svg[data-icon="minimal-cloud"]')).toHaveCount(0);
-      await expect(trigger.locator("svg")).toHaveCount(1);
+      // 1. Grace period: passive shell is visible right away, butterfly overlay is NOT shown yet (<300ms)
+      await expect(shell).toBeVisible();
+      await page.waitForTimeout(100);
+      await expect(overlay).toHaveCount(0);
+
+      // 2. After 300ms delay threshold, butterfly overlay fades in fullscreen over the 1280x800 viewport
+      await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 2000 });
+      await expect(stage).toBeVisible();
+      await expect(stage.locator(".startup-butterfly-hero .brand-mark")).toBeVisible();
+      await expect(stage.locator(".startup-butterfly-wordmark")).toHaveText("Morphz");
+      const wordmarkFontSize = await stage
+        .locator(".startup-butterfly-wordmark")
+        .evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+      assert.ok(wordmarkFontSize >= 40, `expected hero wordmark >= 40px, got ${wordmarkFontSize}`);
+      await expect(page.getByRole("status")).toContainText("正在加载工作空间…");
+      const overlayBox = await overlay.boundingBox();
+      assert.deepEqual(
+        { width: overlayBox?.width, height: overlayBox?.height },
+        { width: 1280, height: 800 },
+      );
+      await expect(overlay.locator(".sidebar, .startup-sidebar-skeleton, .startup-inspector")).toHaveCount(0);
 
       // Update status caption cleanly (as during silent cold-start retry)
       await page.getByRole("button", { name: "切换唤醒文案" }).click();
@@ -245,14 +429,78 @@ test(
         "正在唤醒云端工作空间，请稍候…",
       );
 
-      // Reduced motion switches cleanly to BrandMark fallback without errors
-      await page.emulateMedia({ reducedMotion: "reduce" });
-      await expect(stage).toHaveAttribute("data-fallback", "true");
-      await expect(stage.locator(".startup-butterfly-fallback .brand-mark")).toBeVisible();
+      // 3. Ready crossfade: transitions to exiting (pointer-events: none) then unmounts
+      await page.getByRole("button", { name: "数据就绪交叉淡出" }).click();
+      await expect(overlay).toHaveAttribute("data-phase", "exiting", { timeout: 2000 });
+      assert.equal(
+        await overlay.evaluate((el) => getComputedStyle(el).pointerEvents),
+        "none",
+      );
+      await expect(overlay).toHaveCount(0, { timeout: 2000 });
 
-      // Unmounts cleanly with zero uncaught errors
-      await page.getByRole("button", { name: "切换挂载" }).click();
-      await expect(stage).toHaveCount(0);
+      // 4. Fast path (<300ms): overlay never mounts, zero flash
+      await page.evaluate(() => {
+        (window as unknown as { __splashSeen: number }).__splashSeen = 0;
+        const obs = new MutationObserver(() => {
+          if (document.querySelector(".startup-splash-overlay")) {
+            (window as unknown as { __splashSeen: number }).__splashSeen += 1;
+          }
+        });
+        obs.observe(document.body, { childList: true, subtree: true });
+        (window as unknown as { __splashObs: MutationObserver }).__splashObs = obs;
+      });
+      await page.getByRole("button", { name: "模拟快开" }).click();
+      await page.waitForTimeout(500);
+      const splashSeenDuringFastOpen = await page.evaluate(() => {
+        (window as unknown as { __splashObs: MutationObserver }).__splashObs.disconnect();
+        return (window as unknown as { __splashSeen: number }).__splashSeen;
+      });
+      assert.equal(splashSeenDuringFastOpen, 0);
+
+      // 5. Desktop cloud mode (enable3D=true, immediate=true) renders 0ms immediate 3D overlay
+      await page.getByRole("button", { name: "模拟桌面云端即刻开屏" }).click();
+      await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 250 });
+      await expect(overlay).toHaveAttribute("data-immediate", "true");
+      await expect(stage).toHaveAttribute("data-mode", "3d");
+      await page.getByRole("button", { name: "切到阻塞错误" }).click();
+      await expect(overlay).toHaveCount(0, { timeout: 400 });
+
+      // 6. Web cloud mode (enable3D=false, immediate=true) renders 0ms ambient hero without Three.js canvas
+      await page.getByRole("button", { name: "模拟网页云端纯净开屏" }).click();
+      await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 250 });
+      await expect(overlay).toHaveAttribute("data-immediate", "true");
+      await expect(stage).toHaveAttribute("data-mode", "ambient");
+      await expect(stage.locator("canvas")).toHaveCount(0);
+      await expect(stage.locator(".startup-butterfly-hero .brand-mark")).toBeVisible();
+      await expect(stage.locator(".startup-butterfly-wordmark")).toBeVisible();
+      await page.getByRole("button", { name: "切到阻塞错误" }).click();
+      await expect(overlay).toHaveCount(0, { timeout: 400 });
+
+      // 7. Reduced motion fallback + immediate dismiss on blocking error (ready=false)
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.getByRole("button", { name: "重新慢速加载" }).click();
+      await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 2000 });
+      await expect(stage).toHaveAttribute("data-fallback", "true");
+      await expect(stage.locator(".startup-butterfly-hero .brand-mark")).toBeVisible();
+      await expect(stage.locator(".startup-butterfly-wordmark")).toBeVisible();
+      await page.getByRole("button", { name: "切到阻塞错误" }).click();
+      await expect(overlay).toHaveCount(0, { timeout: 400 });
+
+      // 6. DesktopCloudMenu uses 18x18 CloudWorkspaceIcon + Monitor
+      const trigger = page.locator(".desktop-cloud-trigger");
+      const cloudSvg = trigger.locator('svg[data-icon="cloud-workspace"]');
+      await expect(cloudSvg).toHaveCount(1);
+      const cloudBox = await cloudSvg.boundingBox();
+      assert.equal(Math.round(cloudBox?.width ?? 0), 18);
+      assert.equal(Math.round(cloudBox?.height ?? 0), 18);
+
+      await page.getByRole("button", { name: "切换图标模式" }).click();
+      await expect(trigger.locator('svg[data-icon="cloud-workspace"]')).toHaveCount(0);
+      const monitorSvg = trigger.locator("svg");
+      await expect(monitorSvg).toHaveCount(1);
+      const monitorBox = await monitorSvg.boundingBox();
+      assert.equal(Math.round(monitorBox?.width ?? 0), 18);
+      assert.equal(Math.round(monitorBox?.height ?? 0), 18);
       assert.deepEqual(pageErrors, []);
     } finally {
       await browser?.close().catch(() => {});

@@ -4508,7 +4508,7 @@ summary:focus-visible {
   justify-content: center;
 }
 .app .desktop-cloud-trigger {
-  color: var(--studio-muted);
+  color: var(--studio-ink-secondary);
   background: transparent;
 }
 .app .desktop-cloud-trigger:hover:not(:disabled),
@@ -4517,8 +4517,8 @@ summary:focus-visible {
   color: var(--studio-ink);
 }
 .app .desktop-cloud-trigger svg {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
 }
 .app .desktop-cloud-menu {
   width: min(264px, calc(100vw - 16px));

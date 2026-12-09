@@ -145,7 +145,12 @@ import {
 import { type ComposerOption } from "./ComposerOptions.js";
 import { ExchangePanel, ExchangeControls } from "./ExchangePanel.js";
 import { BrandMark } from "./BrandMark.js";
-import { StartupButterflyStage } from "./StartupButterflyStage.js";
+import {
+  shouldShowImmediateSplash,
+  StartupSplashOverlay,
+  StartupSplashPresence,
+  writeDesktopCloudModeHint,
+} from "./StartupButterflyStage.js";
 import { isColdStartErrorCode } from "./startup-preload.js";
 import { NavigationIcon } from "./NavigationIcon.js";
 import { ObjectCollection } from "./ObjectCollection.js";
@@ -327,13 +332,19 @@ export function App() {
   if (client.boot) {
     storageScope(client.boot.centerId, client.boot.principalId);
   }
-  if (!nextIdentity) return <WorkspaceConnection client={client} />;
   return (
-    <WorkspaceNavigationHost
-      key={JSON.stringify(nextIdentity)}
-      client={client}
-      identity={nextIdentity}
-    />
+    <>
+      {!nextIdentity ? (
+        <WorkspaceConnection client={client} />
+      ) : (
+        <WorkspaceNavigationHost
+          key={JSON.stringify(nextIdentity)}
+          client={client}
+          identity={nextIdentity}
+        />
+      )}
+      <StartupSplashOverlay ready={Boolean(client.boot)} />
+    </>
   );
 }
 function WorkspaceConnection({
@@ -397,11 +408,15 @@ function WorkspaceConnection({
     void cloudBridge
       .state()
       .then((next) => {
-        if (active) setCloudState(next);
+        if (!active) return;
+        writeDesktopCloudModeHint(next.mode);
+        setCloudState(next);
       })
       .catch(() => {});
     const off = cloudBridge.onState((next) => {
-      if (active) setCloudState(next);
+      if (!active) return;
+      writeDesktopCloudModeHint(next.mode);
+      setCloudState(next);
     });
     return () => {
       active = false;
@@ -417,6 +432,8 @@ function WorkspaceConnection({
       (showCloudRecovery &&
         (cloudState?.loginFlow || cloudState?.account?.inviteRequired)),
   );
+  const isDesktop =
+    typeof window !== "undefined" && Boolean(window.morphzDesktop);
   const isMacDesktop =
     typeof navigator !== "undefined" &&
     /Electron\//.test(navigator.userAgent) &&
@@ -425,60 +442,19 @@ function WorkspaceConnection({
   if (!showBlockingCard) {
     return (
       <div
-        className="app without-collaboration startup-workspace-shell"
+        className="startup-workspace-shell"
         data-desktop={isMacDesktop ? "mac" : undefined}
       >
-        <aside className="sidebar" aria-label="工作空间导航">
-          <div className="sidebar-header">
-            <div className="wordmark">
-              <BrandMark />
-              <span className="wordmark-label">Morphz</span>
-            </div>
-          </div>
-          <div className="startup-sidebar-skeleton" aria-hidden="true">
-            <div className="startup-skeleton-block startup-skeleton-nav" />
-            <div className="startup-skeleton-block startup-skeleton-nav" />
-            <div className="startup-skeleton-block startup-skeleton-nav startup-skeleton-short" />
-          </div>
-        </aside>
-        <div
-          className="workspace"
-          data-inspector-mode="docked"
-          style={{ "--inspector-width": "320px" } as CSSProperties}
-        >
-          <div className="workspace-canvas">
-            <div className="topbar" aria-hidden="true">
-              <div className="startup-skeleton-block startup-skeleton-topbar" />
-            </div>
-            <div className="workspace-body">
-              <div className="primary-panel startup-primary-panel">
-                <StartupButterflyStage
-                  statusText={
-                    autoRetryingColdStart
-                      ? "正在唤醒云端工作空间，请稍候…"
-                      : "正在加载工作空间…"
-                  }
-                />
-              </div>
-            </div>
-          </div>
-          <aside
-            className="workspace-inspector startup-inspector"
-            aria-label="活动侧栏"
-          >
-            <div className="inspector-header">
-              <div
-                className="startup-skeleton-block startup-skeleton-inspector-title"
-                aria-hidden="true"
-              />
-            </div>
-            <div className="startup-inspector-skeleton" aria-hidden="true">
-              <div className="startup-skeleton-card" />
-              <div className="startup-skeleton-card" />
-              <div className="startup-skeleton-card startup-skeleton-card-short" />
-            </div>
-          </aside>
-        </div>
+        <StartupSplashPresence
+          isMacDesktop={isMacDesktop}
+          enable3D={isDesktop}
+          immediate={shouldShowImmediateSplash(cloudState?.mode)}
+          statusText={
+            autoRetryingColdStart
+              ? "正在唤醒云端工作空间，请稍候…"
+              : "正在加载工作空间…"
+          }
+        />
       </div>
     );
   }
@@ -550,6 +526,7 @@ function WorkspaceConnection({
                 onClick={() => {
                   setCloudBusy(true);
                   setCloudError("");
+                  writeDesktopCloudModeHint("local");
                   void cloudBridge!
                     .switchMode("local")
                     .catch((e) =>
@@ -767,6 +744,7 @@ function WorkspaceLogin({
                 setBusy(true);
                 setError("");
                 try {
+                  writeDesktopCloudModeHint("local");
                   setCloudState(await cloudBridge.switchMode("local"));
                 } catch (cause) {
                   setError(
@@ -949,11 +927,15 @@ function WorkspaceApp({
     void cloudBridge
       .state()
       .then((next) => {
-        if (active) setCloudState(next);
+        if (!active) return;
+        writeDesktopCloudModeHint(next.mode);
+        setCloudState(next);
       })
       .catch(() => {});
     const off = cloudBridge.onState((next) => {
-      if (active) setCloudState(next);
+      if (!active) return;
+      writeDesktopCloudModeHint(next.mode);
+      setCloudState(next);
     });
     return () => {
       active = false;

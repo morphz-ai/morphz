@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Check, ExternalLink, Monitor } from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
 import type { DesktopCloudState } from "./desktop.js";
+import { writeDesktopCloudModeHint } from "./StartupButterflyStage.js";
 import {
   Badge,
   Button,
@@ -9,8 +10,8 @@ import {
   Separator,
 } from "./components/ui/index.js";
 
-function MinimalCloudIcon({
-  size = 16,
+function CloudWorkspaceIcon({
+  size = 18,
   className,
 }: {
   size?: number;
@@ -23,14 +24,18 @@ function MinimalCloudIcon({
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.75}
+      strokeWidth={1.85}
       strokeLinecap="round"
       strokeLinejoin="round"
       className={className}
-      data-icon="minimal-cloud"
+      data-icon="cloud-workspace"
       aria-hidden="true"
     >
-      <path d="M7 18H17A3.6 3.6 0 0 0 17.5 11A5.25 5.25 0 0 0 7.5 10A4.1 4.1 0 0 0 7 18Z" />
+      <path d="M 6.2 14.8 C 3.7 14.8 2 13.1 2 10.8 C 2 8.7 3.5 7 5.7 6.7 C 6.5 4 9 2.5 12 2.5 C 15.3 2.5 18 4.6 18.5 7.6 C 20.5 7.9 22 9.4 22 11.3 C 22 13.4 20.3 14.8 18 14.8 Z" />
+      <path d="M 12 14.8 V 18.1" />
+      <circle cx="12" cy="19.6" r="1.5" />
+      <path d="M 6.8 19.6 H 10.5" />
+      <path d="M 13.5 19.6 H 17.2" />
     </svg>
   );
 }
@@ -108,9 +113,9 @@ export function DesktopCloudMenu({
 
   const triggerIcon =
     hasSession && !isCloudMode && !inviteRequired ? (
-      <Monitor size={16} strokeWidth={1.75} aria-hidden="true" />
+      <Monitor size={18} strokeWidth={1.85} aria-hidden="true" />
     ) : (
-      <MinimalCloudIcon size={16} />
+      <CloudWorkspaceIcon size={18} />
     );
 
   return (
@@ -149,7 +154,7 @@ export function DesktopCloudMenu({
                   )
                 }
               >
-                <MinimalCloudIcon size={14} />
+                <CloudWorkspaceIcon size={15} />
                 使用 GitHub 登录
               </Button>
               <Separator className="my-2" />
@@ -271,12 +276,13 @@ export function DesktopCloudMenu({
                       return;
                     }
                     void runAction(async () => {
+                      writeDesktopCloudModeHint("cloud");
                       await cloudBridge.switchMode("cloud");
                       close();
                     }, "切换到云端工作空间失败。");
                   }}
                 >
-                  <MinimalCloudIcon size={15} className="shrink-0" />
+                  <CloudWorkspaceIcon size={16} className="shrink-0" />
                   <span className="desktop-cloud-mode-copy">
                     <strong>云端工作空间</strong>
                     <small>{workspaceHost} · 多端同步</small>
@@ -301,14 +307,15 @@ export function DesktopCloudMenu({
                       return;
                     }
                     void runAction(async () => {
+                      writeDesktopCloudModeHint("local");
                       await cloudBridge.switchMode("local");
                       close();
                     }, "切换到本机工作空间失败。");
                   }}
                 >
                   <Monitor
-                    size={15}
-                    strokeWidth={1.75}
+                    size={16}
+                    strokeWidth={1.85}
                     className="shrink-0"
                     aria-hidden="true"
                   />

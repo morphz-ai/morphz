@@ -1,6 +1,257 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { BrandMark } from "./BrandMark.js";
 import type { StartupButterflyHandle } from "./startup-butterfly-engine.js";
+
+export const STARTUP_SPLASH_DELAY_MS = 300;
+export const STARTUP_SPLASH_MIN_VISIBLE_MS = 850;
+export const STARTUP_SPLASH_EXIT_MS = 420;
+export const DESKTOP_CLOUD_MODE_HINT_KEY = "morphz:desktop-cloud-mode-hint";
+const REDUCED_MOTION_EXIT_MS = 140;
+
+export function readDesktopCloudModeHint(): "local" | "cloud" | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const raw = window.localStorage?.getItem(DESKTOP_CLOUD_MODE_HINT_KEY);
+    return raw === "local" || raw === "cloud" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeDesktopCloudModeHint(mode: "local" | "cloud"): void {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage?.setItem(DESKTOP_CLOUD_MODE_HINT_KEY, mode);
+  } catch {}
+}
+
+export function isLoopbackHost(
+  hostname: string | undefined =
+    typeof window !== "undefined" ? window.location.hostname : "",
+): boolean {
+  const host = (hostname ?? "").trim().toLowerCase();
+  return (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host === "[::1]" ||
+    host.endsWith(".localhost")
+  );
+}
+
+export function shouldShowImmediateSplash(
+  cloudMode?: "local" | "cloud" | null,
+): boolean {
+  if (typeof window === "undefined") return false;
+  if (window.morphzDesktop) {
+    return (cloudMode ?? readDesktopCloudModeHint()) === "cloud";
+  }
+  return !isLoopbackHost();
+}
+
+type SplashPresenceEntry = {
+  id: number;
+  statusText: string;
+  isMacDesktop: boolean;
+  enable3D: boolean;
+  immediate: boolean;
+};
+
+let nextPresenceId = 1;
+const splashPresenceMap = new Map<number, SplashPresenceEntry>();
+const splashListeners = new Set<() => void>();
+let cachedLatestPresence: SplashPresenceEntry | null = null;
+
+function recomputeSplashPresence() {
+  let latest: SplashPresenceEntry | null = null;
+  for (const entry of splashPresenceMap.values()) {
+    latest = entry;
+  }
+  if (
+    latest?.id === cachedLatestPresence?.id &&
+    latest?.statusText === cachedLatestPresence?.statusText &&
+    latest?.isMacDesktop === cachedLatestPresence?.isMacDesktop &&
+    latest?.enable3D === cachedLatestPresence?.enable3D &&
+    latest?.immediate === cachedLatestPresence?.immediate
+  ) {
+    return;
+  }
+  cachedLatestPresence = latest;
+  for (const listener of splashListeners) {
+    listener();
+  }
+}
+
+function subscribeSplashPresence(listener: () => void) {
+  splashListeners.add(listener);
+  return () => {
+    splashListeners.delete(listener);
+  };
+}
+
+function getSplashPresenceSnapshot() {
+  return cachedLatestPresence;
+}
+
+export function StartupSplashPresence({
+  statusText,
+  isMacDesktop = false,
+  enable3D = typeof window !== "undefined" && Boolean(window.morphzDesktop),
+  immediate = shouldShowImmediateSplash(),
+}: {
+  statusText: string;
+  isMacDesktop?: boolean;
+  enable3D?: boolean;
+  immediate?: boolean;
+}) {
+  const idRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const id = idRef.current ?? nextPresenceId++;
+    idRef.current = id;
+    splashPresenceMap.set(id, {
+      id,
+      statusText,
+      isMacDesktop,
+      enable3D,
+      immediate,
+    });
+    recomputeSplashPresence();
+    return () => {
+      splashPresenceMap.delete(id);
+      recomputeSplashPresence();
+    };
+  }, [statusText, isMacDesktop, enable3D, immediate]);
+  return null;
+}
+
+export function StartupSplashOverlay({
+  ready,
+  delayMs = STARTUP_SPLASH_DELAY_MS,
+  minVisibleMs = STARTUP_SPLASH_MIN_VISIBLE_MS,
+  exitMs = STARTUP_SPLASH_EXIT_MS,
+}: {
+  ready: boolean;
+  delayMs?: number;
+  minVisibleMs?: number;
+  exitMs?: number;
+}) {
+  const presence = useSyncExternalStore(
+    subscribeSplashPresence,
+    getSplashPresenceSnapshot,
+    () => null,
+  );
+  const active = Boolean(presence);
+  const [phase, setPhase] = useState<"idle" | "visible" | "exiting">("idle");
+  const shownAtRef = useRef(0);
+  const lastMetaRef = useRef<{
+    statusText: string;
+    isMacDesktop: boolean;
+    enable3D: boolean;
+    immediate: boolean;
+  }>({
+    statusText: "正在加载工作空间…",
+    isMacDesktop: false,
+    enable3D: typeof window !== "undefined" && Boolean(window.morphzDesktop),
+    immediate: shouldShowImmediateSplash(),
+  });
+
+  if (presence) {
+    lastMetaRef.current = {
+      statusText: presence.statusText,
+      isMacDesktop: presence.isMacDesktop,
+      enable3D: presence.enable3D,
+      immediate: presence.immediate,
+    };
+  }
+
+  const effectiveDelayMs = presence?.immediate ? 0 : delayMs;
+
+  useLayoutEffect(() => {
+    if (active && phase === "idle" && effectiveDelayMs <= 0) {
+      shownAtRef.current = performance.now();
+      setPhase("visible");
+    }
+  }, [active, phase, effectiveDelayMs]);
+
+  useEffect(() => {
+    if (active) {
+      if (phase === "idle") {
+        if (effectiveDelayMs <= 0) return;
+        const timer = window.setTimeout(() => {
+          shownAtRef.current = performance.now();
+          setPhase("visible");
+        }, effectiveDelayMs);
+        return () => window.clearTimeout(timer);
+      }
+      if (phase === "exiting") {
+        shownAtRef.current = performance.now();
+        setPhase("visible");
+      }
+      return;
+    }
+
+    if (phase === "idle") return;
+
+    if (!ready) {
+      setPhase("idle");
+      return;
+    }
+
+    if (phase === "visible") {
+      if (prefersReducedMotion()) {
+        setPhase("exiting");
+        return;
+      }
+      const elapsed = performance.now() - shownAtRef.current;
+      const holdMs = Math.max(0, minVisibleMs - elapsed);
+      if (holdMs <= 0) {
+        setPhase("exiting");
+        return;
+      }
+      const holdTimer = window.setTimeout(() => {
+        setPhase("exiting");
+      }, holdMs);
+      return () => window.clearTimeout(holdTimer);
+    }
+
+    const effectiveExitMs = prefersReducedMotion()
+      ? Math.min(exitMs, REDUCED_MOTION_EXIT_MS)
+      : exitMs;
+    const exitTimer = window.setTimeout(() => {
+      setPhase("idle");
+    }, effectiveExitMs);
+    return () => window.clearTimeout(exitTimer);
+  }, [active, ready, phase, effectiveDelayMs, minVisibleMs, exitMs]);
+
+  if (phase === "idle") {
+    return null;
+  }
+
+  const displayMeta = presence ?? lastMetaRef.current;
+
+  return (
+    <div
+      className="startup-splash-overlay"
+      data-phase={phase}
+      data-immediate={displayMeta.immediate ? "true" : "false"}
+      data-desktop={displayMeta.isMacDesktop ? "mac" : undefined}
+    >
+      {displayMeta.isMacDesktop && (
+        <div className="startup-window-drag-region" aria-hidden="true" />
+      )}
+      <StartupButterflyStage
+        statusText={displayMeta.statusText}
+        enable3D={displayMeta.enable3D}
+      />
+    </div>
+  );
+}
 
 function prefersReducedMotion(): boolean {
   if (typeof window === "undefined") return false;
@@ -10,8 +261,10 @@ function prefersReducedMotion(): boolean {
 
 export function StartupButterflyStage({
   statusText,
+  enable3D = true,
 }: {
   statusText: string;
+  enable3D?: boolean;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -36,7 +289,7 @@ export function StartupButterflyStage({
     };
   }, []);
 
-  const use3D = !reducedMotion && !webglFailed;
+  const use3D = enable3D && !reducedMotion && !webglFailed;
 
   useEffect(() => {
     if (!use3D) {
@@ -87,6 +340,7 @@ export function StartupButterflyStage({
       ref={stageRef}
       className="startup-butterfly-stage"
       data-ready={ready ? "true" : "false"}
+      data-mode={use3D ? "3d" : "ambient"}
       data-fallback={use3D ? "false" : "true"}
     >
       {use3D ? (
@@ -96,11 +350,13 @@ export function StartupButterflyStage({
           aria-hidden="true"
         />
       ) : (
-        <div className="startup-butterfly-fallback" aria-hidden="true">
-          <BrandMark lively={false} />
-        </div>
+        <div className="startup-butterfly-fallback" aria-hidden="true" />
       )}
       <div className="startup-butterfly-scrim" aria-hidden="true" />
+      <div className="startup-butterfly-hero" aria-hidden="true">
+        <BrandMark />
+        <span className="startup-butterfly-wordmark">Morphz</span>
+      </div>
       <div
         className="startup-butterfly-status"
         role="status"
