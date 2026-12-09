@@ -472,18 +472,25 @@ test(
       const page = await context.newPage();
       page.on("pageerror", (err) => pageErrors.push(err.message));
 
+      const clockOrigin = new Date("2026-10-20T00:00:00Z");
+      await page.clock.install({ time: clockOrigin });
+      await page.clock.pauseAt(new Date(clockOrigin.getTime() + 1000));
       await page.goto(`http://127.0.0.1:${address.port}/__startup-butterfly`);
       const shell = page.locator(".startup-workspace-shell");
       const overlay = page.locator(".startup-splash-overlay");
       const stage = page.locator(".startup-butterfly-stage");
 
-      // 1. Grace period: passive shell is visible right away, butterfly overlay is NOT shown yet (<300ms)
+      // 1. Measure the actual 300ms boundary without charging runner or
+      // Playwright scheduling delay to the app's own clock.
       await expect(shell).toBeVisible();
-      await page.waitForTimeout(100);
+      await page.clock.runFor(299);
       await expect(overlay).toHaveCount(0);
 
-      // 2. After 300ms delay threshold, butterfly overlay fades in fullscreen over the 1280x800 viewport
+      // 2. At 300ms the real fullscreen overlay is mounted; normal frame
+      // timing resumes before verifying the painted stage and exit.
+      await page.clock.runFor(1);
       await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 2000 });
+      await page.clock.resume();
       await expect(stage).toBeVisible();
       await expect(stage.locator(".startup-butterfly-hero .brand-mark")).toBeVisible();
       await expect(stage.locator(".startup-butterfly-wordmark")).toHaveText("Morphz");
