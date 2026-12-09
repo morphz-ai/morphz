@@ -305,7 +305,7 @@ test.describe("触控执行节点与工具栏不重叠", () => {
   for (const width of [390, 320]) {
     test(`${width}px 触控下在线执行节点图标不与加号重叠且无巨型箭头`, async ({
       page,
-    }) => {
+    }, info) => {
       await page.setViewportSize({ width, height: 844 });
       await page.route("**/api/session-permissions*", (route) => {
         const url = new URL(route.request().url());
@@ -352,7 +352,7 @@ test.describe("触控执行节点与工具栏不重叠", () => {
           },
         });
       });
-      await prepare(page);
+      const f = await prepare(page);
       const targetBtn = page.getByRole("button", {
         name: "默认执行节点",
         exact: true,
@@ -401,6 +401,36 @@ test.describe("触控执行节点与工具栏不重叠", () => {
       for (const box of svgBoxes) {
         expect(box.w).toBeLessThanOrEqual(16);
         expect(box.h).toBeLessThanOrEqual(16);
+      }
+      await page.locator(".app").evaluate((el) => {
+        el.setAttribute("data-appearance", "dark");
+      });
+      await f.input.focus();
+      await page.waitForTimeout(200);
+      if (width === 390) {
+        await page.screenshot({
+          path: info.outputPath("mobile-composer-edge-node-dark.png"),
+          animations: "disabled",
+        });
+        await page
+          .getByRole("button", { name: "展开应用 Dock", exact: true })
+          .tap();
+        await expect(
+          page.getByRole("button", { name: "收起应用 Dock", exact: true }),
+        ).toBeVisible();
+        await page.waitForTimeout(200);
+        await page.screenshot({
+          path: info.outputPath("mobile-dock-expanded-dark.png"),
+          animations: "disabled",
+        });
+        await page
+          .getByRole("button", { name: "收起应用 Dock", exact: true })
+          .tap();
+      } else {
+        await page.screenshot({
+          path: info.outputPath("mobile-composer-edge-node-320-dark.png"),
+          animations: "disabled",
+        });
       }
     });
   }

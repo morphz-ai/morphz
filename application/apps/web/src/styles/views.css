@@ -11525,6 +11525,10 @@ button.needs-input::before,
 .application-dock-pins:empty {
   display: none;
 }
+.app .application-dock-toggle[hidden],
+.app .application-dock-collapse[hidden] {
+  display: none;
+}
 .app .application-dock-shortcut {
   flex: 0 0 32px;
   width: 32px;

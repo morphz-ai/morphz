@@ -54,32 +54,79 @@ export function ApplicationDock({
   const pins = useRef<HTMLDivElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
   const mobileToggle = useRef<HTMLButtonElement>(null);
-  const pendingFocusToggle = useRef(false);
+  const collapseButton = useRef<HTMLButtonElement>(null);
   const menuScope = useRef<string | undefined>(undefined);
   const [desktopCompact, setDesktopCompact] = useState(false);
   const [mobileDrawer, setMobileDrawer] = useState(false);
   const [mobileExpanded, setMobileExpanded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const mobileExpandedRef = useRef(false);
+  const menuOpenRef = useRef(false);
   mobileExpandedRef.current = mobileExpanded;
+  menuOpenRef.current = menuOpen;
   const compact = desktopCompact || (mobileDrawer && !mobileExpanded);
+
+  function focusToggleBeforeHide() {
+    const toggle = mobileToggle.current;
+    if (!toggle) return false;
+    toggle.hidden = false;
+    toggle.focus({ preventScroll: true });
+    return document.activeElement === toggle;
+  }
+
+  function collapseMobile(restoreFocus = false) {
+    if (
+      restoreFocus ||
+      (dockRef.current?.contains(document.activeElement) &&
+        document.activeElement !== mobileToggle.current)
+    ) {
+      focusToggleBeforeHide();
+    }
+    setMobileExpanded(false);
+  }
+
+  function expandMobile() {
+    const dock = dockRef.current;
+    if (dock && document.activeElement === mobileToggle.current) {
+      dock.setAttribute("data-mobile-expanded", "true");
+      dock.removeAttribute("data-compact");
+      const target =
+        pins.current?.querySelector<HTMLElement>("button:not(:disabled)") ??
+        launcher.current;
+      target?.focus({ preventScroll: true });
+    }
+    setMobileExpanded(true);
+  }
 
   useLayoutEffect(() => {
     const panel = shortcuts.current?.closest<HTMLElement>(".exchange-panel");
     if (!panel) return;
     const measure = () => {
       const narrow = window.innerWidth <= 560;
+      const keepExpandedForMenu = narrow && menuOpenRef.current;
+      if (keepExpandedForMenu && !mobileExpandedRef.current) {
+        setMobileExpanded(true);
+      }
       const nextDesktopCompact =
         !narrow && compactWithExchange && panel.clientWidth <= 440;
-      // Move focus before hiding its current node. A CSS-only breakpoint would
-      // leave an invisible focus target, or dismiss the unpinned input.
+      // Move focus synchronously to an already-mounted node before hiding the
+      // currently focused button, so focus never briefly drops to document.body.
       if (
         narrow &&
         !mobileExpandedRef.current &&
+        !keepExpandedForMenu &&
         dockRef.current?.contains(document.activeElement) &&
         document.activeElement !== mobileToggle.current
       ) {
-        pendingFocusToggle.current = true;
+        focusToggleBeforeHide();
+      } else if (
+        !narrow &&
+        (document.activeElement === mobileToggle.current ||
+          document.activeElement === collapseButton.current)
+      ) {
+        dockRef.current?.removeAttribute("data-mobile-drawer");
+        dockRef.current?.removeAttribute("data-compact");
+        launcher.current?.focus({ preventScroll: true });
       } else if (
         nextDesktopCompact &&
         pins.current?.contains(document.activeElement)
@@ -102,29 +149,18 @@ export function ApplicationDock({
     };
   }, [compactWithExchange]);
 
-  useLayoutEffect(() => {
-    if (!pendingFocusToggle.current) return;
-    if (mobileDrawer && !mobileExpanded && mobileToggle.current) {
-      pendingFocusToggle.current = false;
-      mobileToggle.current.focus({ preventScroll: true });
-    } else if (!mobileDrawer) {
-      pendingFocusToggle.current = false;
-    }
-  }, [mobileDrawer, mobileExpanded]);
-
   useEffect(() => {
     if (!mobileDrawer || !mobileExpanded || menuOpen) return;
     const onPointerDown = (event: globalThis.PointerEvent) => {
       const target = event.target as Node | null;
       if (target && dockRef.current?.contains(target)) return;
-      setMobileExpanded(false);
+      collapseMobile(false);
     };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      pendingFocusToggle.current = true;
-      setMobileExpanded(false);
+      collapseMobile(true);
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKeyDown, true);
@@ -155,7 +191,7 @@ export function ApplicationDock({
         (app.gui === "available" && cognitiveChoice?.onOpen
           ? cognitiveChoice.onOpen
           : cognitiveChoice?.onChoose)?.(app, scopeKey);
-        if (mobileDrawer) setMobileExpanded(false);
+        if (mobileDrawer) collapseMobile(true);
       }
       return;
     }
@@ -165,7 +201,7 @@ export function ApplicationDock({
     setError("");
     try {
       await onLaunch(app.application);
-      if (mobileDrawer) setMobileExpanded(false);
+      if (mobileDrawer) collapseMobile(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : "应用暂时无法打开。");
     } finally {
@@ -185,23 +221,22 @@ export function ApplicationDock({
       {...interaction.handlers}
     >
       <div className="application-dock-buttons" ref={shortcuts}>
-        {mobileDrawer && !mobileExpanded && (
-          <Button
-            ref={mobileToggle}
-            unstyled
-            className="application-dock-toggle"
-            aria-label="展开应用 Dock"
-            title="展开应用 Dock"
-            aria-expanded={false}
-            onClick={() => setMobileExpanded(true)}
-          >
-            <span className="application-dock-dots" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </span>
-          </Button>
-        )}
+        <Button
+          ref={mobileToggle}
+          unstyled
+          hidden={!mobileDrawer || mobileExpanded}
+          className="application-dock-toggle"
+          aria-label="展开应用 Dock"
+          title="展开应用 Dock"
+          aria-expanded={false}
+          onClick={expandMobile}
+        >
+          <span className="application-dock-dots" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+        </Button>
         <div
           className="application-dock-pins"
           ref={pins}
@@ -383,7 +418,7 @@ export function ApplicationDock({
                 className="application-dock-manage"
                 onClick={() => {
                   close();
-                  if (mobileDrawer) setMobileExpanded(false);
+                  if (mobileDrawer) collapseMobile(false);
                   onManage();
                 }}
               >
@@ -392,21 +427,18 @@ export function ApplicationDock({
             </>
           )}
         />
-        {mobileDrawer && mobileExpanded && (
-          <Button
-            unstyled
-            className="application-dock-collapse"
-            aria-label="收起应用 Dock"
-            title="收起应用 Dock"
-            aria-expanded={true}
-            onClick={() => {
-              pendingFocusToggle.current = true;
-              setMobileExpanded(false);
-            }}
-          >
-            <ChevronDown aria-hidden="true" />
-          </Button>
-        )}
+        <Button
+          ref={collapseButton}
+          unstyled
+          hidden={!(mobileDrawer && mobileExpanded)}
+          className="application-dock-collapse"
+          aria-label="收起应用 Dock"
+          title="收起应用 Dock"
+          aria-expanded={true}
+          onClick={() => collapseMobile(true)}
+        >
+          <ChevronDown aria-hidden="true" />
+        </Button>
       </div>
       {error && (
         <p role="alert" className="application-dock-error">

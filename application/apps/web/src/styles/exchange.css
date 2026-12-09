@@ -390,6 +390,11 @@
     min-width: 0;
   }
 
+  .app .application-dock-toggle[hidden],
+  .app .application-dock-collapse[hidden] {
+    display: none;
+  }
+
   .application-dock-pins {
     display: flex;
     align-items: center;

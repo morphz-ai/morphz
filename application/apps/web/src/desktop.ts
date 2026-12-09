@@ -216,7 +216,11 @@ declare global {
         chooseEdgeWorkspace(): Promise<DesktopCloudState>;
         setEdgeLockWorkspace(locked: boolean): Promise<DesktopCloudState>;
         takeOverEdge(): Promise<DesktopCloudState>;
-        revokeEdgeNode(): Promise<DesktopCloudState>;
+        listEdgeNodes(cursor?: string): Promise<CloudEdgeNodesPage>;
+        revokeEdgeNode(
+          nodeId?: string,
+          expectedRevision?: number,
+        ): Promise<DesktopCloudState>;
         listEdgeLocalLeases(): Promise<DesktopEdgeLocalLease[]>;
         revokeEdgeLocalLease(leaseId: string): Promise<DesktopEdgeLocalLease[]>;
       };
@@ -284,4 +288,23 @@ export type DesktopEdgeLocalLease = {
   issued_at: string;
   expires_at: string;
   revoked_at: string | null;
+};
+
+export type CloudEdgeNodeSummary = {
+  id: string;
+  revision?: number;
+  name?: string | null;
+  status?: string | null;
+  platform?: string | null;
+  last_seen_at?: string | null;
+  created_at?: string | null;
+  revoked_at?: string | null;
+};
+
+export type CloudEdgeNodesPage = {
+  agentId?: string;
+  serverUrl?: string;
+  sandboxNodeId?: string | null;
+  nextCursor?: string | null;
+  nodes: CloudEdgeNodeSummary[];
 };

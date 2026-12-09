@@ -128,7 +128,10 @@ contextBridge.exposeInMainWorld(
           setEdgeLockWorkspace: (locked) =>
             ipcRenderer.invoke("cloud:set-edge-lock-workspace", locked),
           takeOverEdge: () => ipcRenderer.invoke("cloud:take-over-edge"),
-          revokeEdgeNode: () => ipcRenderer.invoke("cloud:revoke-edge-node"),
+          listEdgeNodes: (cursor) =>
+            ipcRenderer.invoke("cloud:list-edge-nodes", cursor),
+          revokeEdgeNode: (nodeId, expectedRevision) =>
+            ipcRenderer.invoke("cloud:revoke-edge-node", nodeId, expectedRevision),
           listEdgeLocalLeases: () =>
             ipcRenderer.invoke("cloud:list-edge-local-leases"),
           revokeEdgeLocalLease: (leaseId) =>

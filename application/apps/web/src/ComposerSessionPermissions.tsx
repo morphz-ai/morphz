@@ -60,6 +60,17 @@ const stripLegacyLocalPrefix = (value: string) =>
   value.replace(/^本机\s*·\s*/u, "").trim() || value;
 
 const manualCloudTargetScopes = new Set<string>();
+
+/**
+ * Invalidates cached session execution targets and asks mounted composer pickers
+ * to reconcile on demand after a node is bound or revoked.
+ */
+export function invalidateExecutionTargetsCache(): void {
+  composerPopoverCache.deleteByPrefix("perms:");
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("morphz:execution-targets-changed"));
+  }
+}
 const labels: Record<NonNullable<PermissionMode>, string> = {
   request_approval: "询问批准",
   auto_review: "自动审批",
@@ -144,6 +155,7 @@ export function ComposerSessionPermissions({
   const confirmation = useRef<HTMLDivElement>(null);
   const mutation = useRef(false);
   const readSequence = useRef(0);
+  const reconcileTargetsRef = useRef(false);
   const mounted = useRef(false);
   const current = view.key === key ? view : null;
   const snapshot = current?.snapshot;
@@ -153,6 +165,12 @@ export function ComposerSessionPermissions({
 
   useEffect(() => {
     mounted.current = true;
+    const onTargetsChanged = () => {
+      if (!mounted.current) return;
+      reconcileTargetsRef.current = true;
+      setRefresh((n) => n + 1);
+    };
+    window.addEventListener("morphz:execution-targets-changed", onTargetsChanged);
     const cloudBridge = window.morphzDesktop?.cloud;
     if (cloudBridge) {
       void cloudBridge.state().then((next) => {
@@ -163,11 +181,19 @@ export function ComposerSessionPermissions({
       });
       return () => {
         mounted.current = false;
+        window.removeEventListener(
+          "morphz:execution-targets-changed",
+          onTargetsChanged,
+        );
         off();
       };
     }
     return () => {
       mounted.current = false;
+      window.removeEventListener(
+        "morphz:execution-targets-changed",
+        onTargetsChanged,
+      );
     };
   }, []);
 
@@ -207,7 +233,13 @@ export function ComposerSessionPermissions({
     const cached = composerPopoverCache.get(cacheKey) as
       | SessionPermissionsSnapshot
       | undefined;
-    if (!open && ((current?.snapshot && !current.error) || (cached && refresh === 0))) {
+    const forceReconcile = reconcileTargetsRef.current;
+    reconcileTargetsRef.current = false;
+    if (
+      !forceReconcile &&
+      !open &&
+      ((current?.snapshot && !current.error) || (cached && refresh === 0))
+    ) {
       if (cached && !current?.snapshot) {
         setView({
           key,

@@ -750,11 +750,21 @@ else {
         const edge = await cloudEdgeManager.takeOverFromExternal();
         return cloudSession.getState(edge);
       });
-      ipcMain.handle("cloud:revoke-edge-node", async (event) => {
+      ipcMain.handle("cloud:list-edge-nodes", async (event, cursor) => {
         requireMain(event);
-        const edge = await cloudEdgeManager.revokeEdgeNode();
-        return cloudSession.getState(edge);
+        return cloudEdgeManager.listCloudEdgeNodes({ cursor });
       });
+      ipcMain.handle(
+        "cloud:revoke-edge-node",
+        async (event, nodeId, expectedRevision) => {
+          requireMain(event);
+          const edge = await cloudEdgeManager.revokeEdgeNode(
+            nodeId,
+            expectedRevision,
+          );
+          return cloudSession.getState(edge);
+        },
+      );
       ipcMain.handle("cloud:list-edge-local-leases", async (event) => {
         requireMain(event);
         return cloudEdgeManager.listLocalLeases();

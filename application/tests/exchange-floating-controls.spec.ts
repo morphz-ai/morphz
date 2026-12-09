@@ -864,6 +864,12 @@ test("窄宽与 CSS 200% 下悬浮两组不碰撞，更多菜单和 Launcher 持
       await expect(input).toHaveValue(draft);
       expect(await savedInputDrafts(page)).toEqual(savedDrafts);
     }
+    const mobileLauncherView = width <= 560 * zoom;
+    if (mobileLauncherView) {
+      await page
+        .getByRole("button", { name: "展开应用 Dock", exact: true })
+        .click();
+    }
     const launcherButton = page.getByRole("button", {
       name: "全部应用",
       exact: true,
@@ -897,6 +903,11 @@ test("窄宽与 CSS 200% 下悬浮两组不碰撞，更多菜单和 Launcher 持
     await page.keyboard.press("Escape");
     await expect(launcherButton).toBeFocused();
     await expect(launcher).toBeHidden();
+    if (mobileLauncherView) {
+      await page
+        .getByRole("button", { name: "收起应用 Dock", exact: true })
+        .click();
+    }
     await expect(page.locator(".primary-panel")).toHaveAttribute(
       "data-interaction",
       "input",
@@ -1196,6 +1207,7 @@ test.describe("粗指针悬浮操作层", () => {
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const input = await workbench(page);
+    await exchangeAction(page, "固定输入框");
     await expect(
       page.getByRole("button", { name: "展开应用 Dock", exact: true }),
     ).toBeVisible();
@@ -1205,13 +1217,11 @@ test.describe("粗指针悬浮操作层", () => {
     await expect(
       page.getByRole("button", { name: "收起应用 Dock", exact: true }),
     ).toBeVisible();
-    // Tap outside Dock collapses it without wiping input draft
-    const outside = await outsideCanvasPoint(page);
-    await page.mouse.click(outside.x, outside.y);
+    // Tap outside Dock (on composer textarea) collapses it without losing draft
+    await input.tap();
     await expect(
       page.getByRole("button", { name: "展开应用 Dock", exact: true }),
     ).toBeVisible();
-    await openInput(page);
     await expect(input).toHaveValue(draft);
     // Re-expand and tap first pinned app to launch & auto-collapse
     await page.getByRole("button", { name: "展开应用 Dock", exact: true }).tap();

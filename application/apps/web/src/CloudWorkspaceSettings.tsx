@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Cloud,
   ExternalLink,
@@ -9,7 +9,10 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
+import type { WorkspaceClient } from "./client.js";
+import { invalidateExecutionTargetsCache } from "./ComposerSessionPermissions.js";
 import type {
+  CloudEdgeNodeSummary,
   DesktopCloudState,
   DesktopEdgeLocalLease,
   DesktopEdgeStateKind,
@@ -52,12 +55,23 @@ function workspaceDisplayHost(origin?: string) {
   }
 }
 
+function formatNodeTimestamp(value?: string | null): string {
+  if (!value) return "";
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return "";
+  return new Date(time).toLocaleString();
+}
+
 export function CloudWorkspaceSettings({
+  client,
   onBusy,
 }: {
+  client?: WorkspaceClient;
   onBusy?: (busy: boolean) => void;
 }) {
   const cloudBridge = window.morphzDesktop?.cloud;
+  const isWebCloudWorkspace =
+    !cloudBridge && Boolean(client?.boot?.capabilities.cloudWorkspaceProjection);
   const [state, setState] = useState<DesktopCloudState | null>(null);
   const [inviteCode, setInviteCode] = useState("");
   const [leases, setLeases] = useState<DesktopEdgeLocalLease[] | null>(null);
@@ -65,10 +79,19 @@ export function CloudWorkspaceSettings({
   const [busy, setBusy] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [cloudNodes, setCloudNodes] = useState<CloudEdgeNodeSummary[] | null>(null);
+  const [sandboxNodeId, setSandboxNodeId] = useState<string | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [nodesLoading, setNodesLoading] = useState(false);
+  const [nodesError, setNodesError] = useState("");
+  const [confirmRemoveNodeId, setConfirmRemoveNodeId] = useState<string | null>(
+    null,
+  );
+  const [removingNodeId, setRemovingNodeId] = useState<string | null>(null);
 
   useEffect(() => {
-    onBusy?.(busy);
-  }, [busy, onBusy]);
+    onBusy?.(busy || Boolean(removingNodeId));
+  }, [busy, removingNodeId, onBusy]);
 
   useEffect(() => () => onBusy?.(false), [onBusy]);
 
@@ -94,7 +117,264 @@ export function CloudWorkspaceSettings({
     };
   }, [cloudBridge]);
 
+  const canListCloudNodes = Boolean(
+    (cloudBridge &&
+      state?.mode === "cloud" &&
+      state?.hasSession &&
+      !state?.account?.inviteRequired) ||
+      isWebCloudWorkspace,
+  );
+
+  const fetchCloudNodes = useCallback(
+    async (cursor?: string) => {
+      setNodesLoading(true);
+      setNodesError("");
+      try {
+        let pageData: {
+          sandboxNodeId?: string | null;
+          nextCursor?: string | null;
+          nodes: CloudEdgeNodeSummary[];
+        };
+        if (cloudBridge) {
+          pageData = await cloudBridge.listEdgeNodes(cursor);
+        } else {
+          const qs = cursor
+            ? `?limit=50&cursor=${encodeURIComponent(cursor)}`
+            : "";
+          const res = await fetch(`/api/cloud/edge/nodes${qs}`, {
+            method: "GET",
+            credentials: "same-origin",
+          });
+          if (!res.ok) {
+            const payload = (await res.json().catch(() => ({}))) as {
+              error?: { message?: string };
+              message?: string;
+            };
+            throw new Error(
+              payload?.error?.message ||
+                payload?.message ||
+                `读取云端执行节点列表失败（HTTP ${res.status}）`,
+            );
+          }
+          pageData = (await res.json()) as {
+            sandboxNodeId?: string | null;
+            nextCursor?: string | null;
+            nodes: CloudEdgeNodeSummary[];
+          };
+        }
+        const activeList = (
+          Array.isArray(pageData.nodes) ? pageData.nodes : []
+        ).filter((node) => node && node.status !== "revoked" && !node.revoked_at);
+        setSandboxNodeId(pageData.sandboxNodeId ?? null);
+        setNextCursor(pageData.nextCursor ?? null);
+        setCloudNodes((prev) => {
+          if (!cursor || !prev) return activeList;
+          const seen = new Set(prev.map((item) => item.id));
+          return [...prev, ...activeList.filter((item) => !seen.has(item.id))];
+        });
+      } catch (cause) {
+        setNodesError(
+          errorMessage(cause, "未能读取云端已绑定执行节点列表。"),
+        );
+      } finally {
+        setNodesLoading(false);
+      }
+    },
+    [cloudBridge],
+  );
+
+  useEffect(() => {
+    if (!canListCloudNodes) {
+      setCloudNodes(null);
+      setSandboxNodeId(null);
+      setNextCursor(null);
+      return;
+    }
+    void fetchCloudNodes();
+  }, [canListCloudNodes, fetchCloudNodes]);
+
+  async function removeCloudNode(node: CloudEdgeNodeSummary) {
+    setRemovingNodeId(node.id);
+    setNodesError("");
+    try {
+      if (cloudBridge) {
+        await cloudBridge.revokeEdgeNode(node.id, node.revision);
+      } else {
+        const res = await fetch(
+          `/api/cloud/edge/nodes/${encodeURIComponent(node.id)}`,
+          {
+            method: "DELETE",
+            credentials: "same-origin",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(
+              typeof node.revision === "number"
+                ? { expected_revision: node.revision }
+                : {},
+            ),
+          },
+        );
+        if (!res.ok && res.status !== 404) {
+          const payload = (await res.json().catch(() => ({}))) as {
+            error?: { message?: string };
+            message?: string;
+          };
+          throw new Error(
+            payload?.error?.message ||
+              payload?.message ||
+              `移除执行节点失败（HTTP ${res.status}）`,
+          );
+        }
+      }
+      setCloudNodes((prev) =>
+        prev ? prev.filter((item) => item.id !== node.id) : prev,
+      );
+      setConfirmRemoveNodeId((curr) => (curr === node.id ? null : curr));
+      if (cloudBridge && state?.edge.nodeId === node.id) {
+        setLeases(null);
+        setLeasesLoaded(false);
+      }
+      invalidateExecutionTargetsCache();
+    } catch (cause) {
+      setNodesError(errorMessage(cause, "移除云端执行节点失败。"));
+    } finally {
+      setRemovingNodeId(null);
+    }
+  }
+
+  function renderCloudNodesSection() {
+    return (
+      <>
+        <Separator className="my-3" />
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="settings-subheading m-0">云端已绑定执行节点</h3>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy || nodesLoading || Boolean(removingNodeId)}
+            onClick={() => void fetchCloudNodes()}
+          >
+            <RefreshCw
+              size={14}
+              className={`mr-1 ${nodesLoading ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+            刷新
+          </Button>
+        </div>
+        <p className="settings-note">
+          查看当前云端工作空间绑定的所有执行设备；可移除重复或已不用的离线节点（同步更新可用执行节点列表）。
+        </p>
+        {nodesError && <FieldError className="mt-2">{nodesError}</FieldError>}
+        {nodesLoading && !cloudNodes ? (
+          <p className="settings-note">正在加载云端执行节点…</p>
+        ) : !cloudNodes?.length ? (
+          <p className="settings-note">暂无已绑定的云端执行节点。</p>
+        ) : (
+          <ul className="mt-2 space-y-2">
+            {cloudNodes.map((node) => {
+              const isOnline = node.status === "online";
+              const isCurrentLocal = Boolean(
+                cloudBridge && state?.edge.nodeId && state.edge.nodeId === node.id,
+              );
+              const isManagedSandbox =
+                (sandboxNodeId !== null && sandboxNodeId === node.id) ||
+                node.name === "Cloud Sandbox";
+              const lastSeen = formatNodeTimestamp(node.last_seen_at);
+              const confirming = confirmRemoveNodeId === node.id;
+              const removing = removingNodeId === node.id;
+              return (
+                <li
+                  key={node.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-foreground truncate">
+                        {node.name || node.id}
+                      </span>
+                      <Badge variant={isOnline ? "accent" : "outline"}>
+                        {isOnline ? "在线" : "离线"}
+                      </Badge>
+                      {isCurrentLocal && <Badge variant="default">当前电脑</Badge>}
+                      {isManagedSandbox && <Badge variant="outline">托管沙箱</Badge>}
+                    </div>
+                    <div className="font-mono text-[11px] text-muted-foreground break-all">
+                      {node.id}
+                      {node.platform ? ` · ${node.platform}` : ""}
+                      {lastSeen ? ` · 最后活跃：${lastSeen}` : ""}
+                    </div>
+                  </div>
+                  {isManagedSandbox ? (
+                    <span className="text-muted-foreground shrink-0">云端托管</span>
+                  ) : !confirming ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy || Boolean(removingNodeId)}
+                      onClick={() => setConfirmRemoveNodeId(node.id)}
+                    >
+                      <Trash2 size={14} className="mr-1" aria-hidden="true" />
+                      移除
+                    </Button>
+                  ) : (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={removing}
+                        onClick={() => setConfirmRemoveNodeId(null)}
+                      >
+                        取消
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        disabled={removing}
+                        onClick={() => void removeCloudNode(node)}
+                      >
+                        {removing ? "移除中…" : "确认移除"}
+                      </Button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {nextCursor && (
+          <div className="mt-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || nodesLoading || Boolean(removingNodeId)}
+              onClick={() => void fetchCloudNodes(nextCursor)}
+            >
+              加载更多节点
+            </Button>
+          </div>
+        )}
+      </>
+    );
+  }
+
   if (!cloudBridge) {
+    if (isWebCloudWorkspace) {
+      return (
+        <section aria-label="云端执行节点设置面板">
+          <header className="flex items-center justify-between gap-2">
+            <h2>云端执行节点</h2>
+            <Badge variant="accent">
+              <Cloud size={12} className="mr-1" aria-hidden="true" />
+              云端工作空间
+            </Badge>
+          </header>
+          <p className="settings-note">
+            查看并管理当前云端个人空间下的所有执行设备，可直接移除重复、换机或长期离线的旧节点。
+          </p>
+          {renderCloudNodesSection()}
+        </section>
+      );
+    }
     return (
       <section aria-label="云端账号设置面板">
         <header>
@@ -487,10 +767,17 @@ export function CloudWorkspaceSettings({
                     disabled={busy}
                     onClick={() =>
                       void runAction(async () => {
+                        const revokedId = edge.nodeId;
                         await cloudBridge.revokeEdgeNode();
                         setConfirmRevoke(false);
                         setLeases(null);
                         setLeasesLoaded(false);
+                        if (revokedId) {
+                          setCloudNodes((prev) =>
+                            prev ? prev.filter((item) => item.id !== revokedId) : prev,
+                          );
+                        }
+                        invalidateExecutionTargetsCache();
                       }, "解绑执行节点失败。")
                     }
                   >
@@ -558,6 +845,7 @@ export function CloudWorkspaceSettings({
               ))}
             </ul>
           )}
+          {isCloudMode && renderCloudNodesSection()}
         </>
       )}
     </section>

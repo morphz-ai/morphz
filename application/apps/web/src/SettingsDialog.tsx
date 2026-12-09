@@ -63,8 +63,16 @@ export function SettingsDialog({
     { id: "input" as const, label: "输入", icon: Keyboard },
     { id: "notifications" as const, label: "通知", icon: Bell },
     { id: "connection" as const, label: "智能体连接", icon: Plug },
-    ...(typeof window !== "undefined" && window.morphzDesktop?.cloud
-      ? [{ id: "cloud" as const, label: "云端账号", icon: Cloud }]
+    ...(typeof window !== "undefined" &&
+    (window.morphzDesktop?.cloud ||
+      client.boot?.capabilities.cloudWorkspaceProjection)
+      ? [
+          {
+            id: "cloud" as const,
+            label: window.morphzDesktop?.cloud ? "云端账号" : "云端执行节点",
+            icon: Cloud,
+          },
+        ]
       : []),
   ];
   const first =
@@ -335,10 +343,11 @@ export function SettingsDialog({
             </div>
           )}
           {typeof window !== "undefined" &&
-            window.morphzDesktop?.cloud &&
+            (window.morphzDesktop?.cloud ||
+              client.boot?.capabilities.cloudWorkspaceProjection) &&
             visited.includes("cloud") && (
               <div hidden={active !== "cloud"}>
-                <CloudWorkspaceSettings onBusy={setCloudBusy} />
+                <CloudWorkspaceSettings client={client} onBusy={setCloudBusy} />
               </div>
             )}
         </div>
