@@ -5484,6 +5484,7 @@ function WorkspaceApp({
         <CosmicButterflyBackdrop
           enabled
           variant={ambientBackdropMode}
+          butterflyScale={prefs.butterflyScale}
           reducedMotion={
             prefs.motion === "reduce" || ambientEnv.systemReducedMotion
           }

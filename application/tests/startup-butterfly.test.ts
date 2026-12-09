@@ -327,6 +327,7 @@ function Fixture() {
           <CosmicButterflyBackdrop
             enabled
             variant={ambientBackdropMode}
+            butterflyScale={prefs.butterflyScale}
             reducedMotion={prefs.motion === "reduce" || systemReducedMotion}
             suspended={splashActive}
           />
@@ -569,8 +570,7 @@ test(
       assert.equal(Math.round(monitorBox?.width ?? 0), 18);
       assert.equal(Math.round(monitorBox?.height ?? 0), 18);
 
-      // 8. Ambient Backdrop: default "stars" (2D Canvas, zero WebGL), 3-way selector ("星空" / "星空蝴蝶" / "纯色"),
-      // dark-only, reduced-motion static starfield, splash suspension & blur/focus
+      // 8. Ambient Backdrop + quick AppearanceMenu popover + butterfly scale slider:
       await page.emulateMedia({ reducedMotion: "no-preference" });
       const backdrop = page.locator(".cosmic-backdrop");
       await expect(backdrop).toHaveCount(1);
@@ -581,9 +581,51 @@ test(
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
       await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "stars");
 
-      // Open Appearance Settings and verify 3-way segmented control ("暗色背景")
+      // Open quick AppearanceMenu popover right from the sidebar trigger
+      await page.getByRole("button", { name: "外观设置", exact: true }).click();
+      const quickMenu = page.locator(".appearance-menu");
+      await expect(quickMenu).toBeVisible();
+      const quickBackdropGroup = quickMenu.locator('[role="group"][aria-label="暗色背景"]');
+      await expect(quickBackdropGroup.getByRole("button", { name: "星空", exact: true })).toHaveAttribute("aria-pressed", "true");
+      await expect(quickMenu.getByRole("slider", { name: "蝴蝶大小" })).toHaveCount(0);
+
+      // Select "星空蝴蝶" inside quick menu: slider appears immediately at 100%
+      await quickBackdropGroup.getByRole("button", { name: "星空蝴蝶", exact: true }).click();
+      await expect(backdrop).toHaveAttribute("data-variant", "cosmos");
+      await expect(backdrop).toHaveAttribute("data-butterfly-scale", "1");
+      const quickSlider = quickMenu.getByRole("slider", { name: "蝴蝶大小" });
+      await expect(quickSlider).toBeVisible();
+      await expect(quickMenu.locator(".appearance-butterfly-scale output")).toHaveText("100%");
+
+      // Adjust butterfly size slider live without remounting the WebGL canvas DOM node
+      await page.evaluate(() => {
+        (window as unknown as { __canvasRef: Element | null }).__canvasRef =
+          document.querySelector(".cosmic-backdrop-canvas");
+      });
+      await quickSlider.fill("1.45");
+      await expect(quickMenu.locator(".appearance-butterfly-scale output")).toHaveText("145%");
+      await expect(backdrop).toHaveAttribute("data-butterfly-scale", "1.45");
+      const sameCanvasMounted = await page.evaluate(() => {
+        return (
+          document.querySelector(".cosmic-backdrop-canvas") ===
+          (window as unknown as { __canvasRef: Element | null }).__canvasRef
+        );
+      });
+      assert.equal(sameCanvasMounted, true, "butterfly size slider must update live without remounting WebGL canvas");
+
+      // Select "纯色" in quick menu -> hides slider & removes backdrop; restore "星空" -> close popover
+      await quickBackdropGroup.getByRole("button", { name: "纯色", exact: true }).click();
+      await expect(quickMenu.getByRole("slider", { name: "蝴蝶大小" })).toHaveCount(0);
+      await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
+      await quickBackdropGroup.getByRole("button", { name: "星空", exact: true }).click();
+      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await page.keyboard.press("Escape");
+      await expect(quickMenu).toBeHidden();
+
+      // Open Appearance Settings dialog and verify synced 3-way segmented control ("暗色背景") + slider
       await page.getByRole("button", { name: "打开外观设置" }).click();
-      const backdropGroup = page.locator('[role="group"][aria-label="暗色背景"]');
+      const settingsDialog = page.getByRole("dialog");
+      const backdropGroup = settingsDialog.locator('[role="group"][aria-label="暗色背景"]');
       await expect(backdropGroup.getByRole("button", { name: "星空", exact: true })).toHaveAttribute("aria-pressed", "true");
 
       // Switch to "纯色": removes backdrop cleanly
@@ -591,10 +633,12 @@ test(
       await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
       await expect(page.locator(".app")).not.toHaveAttribute("data-ambient-backdrop", /.+/);
 
-      // Switch to "星空蝴蝶": mounts WebGL cosmos variant
+      // Switch to "星空蝴蝶": mounts WebGL cosmos variant and synced 145% slider
       await backdropGroup.getByRole("button", { name: "星空蝴蝶", exact: true }).click();
       await expect(backdrop).toHaveCount(1);
       await expect(backdrop).toHaveAttribute("data-variant", "cosmos");
+      await expect(backdrop).toHaveAttribute("data-butterfly-scale", "1.45");
+      await expect(settingsDialog.getByRole("slider", { name: "蝴蝶大小" })).toBeVisible();
       await expect(backdrop).toHaveAttribute("data-reduced-motion", "false");
       await expect(backdrop).toHaveAttribute("data-suspended", "false");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);

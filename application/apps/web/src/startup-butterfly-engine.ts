@@ -3,12 +3,14 @@ import type * as ThreeTypes from "three";
 export interface StartupButterflyHandle {
   dispose: () => void;
   setPaused: (paused: boolean) => void;
+  setButterflyScale?: (scale: number) => void;
 }
 
 export interface MountStartupButterflyOptions {
   canvas: HTMLCanvasElement;
   container: HTMLElement;
   mode?: "splash" | "ambient" | "stars";
+  butterflyScale?: number;
   onFirstFrame?: () => void;
   onWebGLError?: () => void;
 }
@@ -1076,7 +1078,7 @@ export async function mountStartupButterflyEngine(
     spVel[i * 3 + 2] = (Math.random() - 0.5) * 0.12;
     spLife[i] = 0;
     spMax[i] = 0.72 + Math.random() * 0.68;
-    spSize[i] = 2.4 + Math.random() * 2.8;
+    spSize[i] = (2.4 + Math.random() * 2.8) * Math.sqrt(butterflyScale);
     spAlpha[i] = opacityScale;
   };
   const burstPollen = (count: number, scale = 1) => {
@@ -1222,7 +1224,14 @@ export async function mountStartupButterflyEngine(
     );
     compQuat.setFromRotationMatrix(mInit);
   }
-  let compScale = heroScale;
+  let butterflyScale = isAmbient
+    ? clamp(
+        Number.isFinite(options.butterflyScale) ? options.butterflyScale! : 1,
+        0.35,
+        1.6,
+      )
+    : 1;
+  let compScale = heroScale * butterflyScale;
 
   const pointer = {
     x: 0,
@@ -1508,7 +1517,8 @@ export async function mountStartupButterflyEngine(
         flightMix,
       );
 
-      compScale += (heroScale - compScale) * (1 - Math.exp(-dt * 4.5));
+      const targetScale = heroScale * butterflyScale;
+      compScale += (targetScale - compScale) * (1 - Math.exp(-dt * 8.5));
       bfly.scale.setScalar(compScale);
 
       m4.lookAt(camera.position, bfly.position, camera.up);
@@ -1726,6 +1736,10 @@ export async function mountStartupButterflyEngine(
     setPaused(paused: boolean) {
       externalPaused = paused;
       syncPlayback();
+    },
+    setButterflyScale(scale: number) {
+      if (!isAmbient) return;
+      butterflyScale = clamp(Number.isFinite(scale) ? scale : 1, 0.35, 1.6);
     },
     dispose() {
       disposed = true;

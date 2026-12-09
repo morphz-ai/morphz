@@ -8,6 +8,8 @@ export interface CosmicButterflyBackdropProps {
   enabled: boolean;
   /** "stars" mounts the exact cosmos starfield without butterfly; "cosmos" includes the 3D butterfly. */
   variant?: CosmicBackdropVariant;
+  /** User scale multiplier for ambient butterfly (0.35–1.6). */
+  butterflyScale?: number;
   /** Honor reduced motion (OS or user setting): keep static void backdrop without GPU loop. */
   reducedMotion: boolean;
   /** Pause/unmount WebGL canvas while startup splash stage owns screen focus. */
@@ -22,12 +24,15 @@ export interface CosmicButterflyBackdropProps {
 export function CosmicButterflyBackdrop({
   enabled,
   variant = "stars",
+  butterflyScale = 1,
   reducedMotion,
   suspended,
 }: CosmicButterflyBackdropProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const handleRef = useRef<StartupButterflyHandle | null>(null);
+  const butterflyScaleRef = useRef(butterflyScale);
+  butterflyScaleRef.current = butterflyScale;
   const [webglFailed, setWebglFailed] = useState(false);
   const [ready, setReady] = useState(false);
 
@@ -63,6 +68,7 @@ export function CosmicButterflyBackdrop({
           canvas,
           container,
           mode: variant === "cosmos" ? "ambient" : "stars",
+          butterflyScale: butterflyScaleRef.current,
           onFirstFrame: () => {
             if (!disposed) {
               setReady(true);
@@ -99,6 +105,10 @@ export function CosmicButterflyBackdrop({
     };
   }, [shouldRenderCanvas, variant]);
 
+  useEffect(() => {
+    handleRef.current?.setButterflyScale?.(butterflyScale);
+  }, [butterflyScale]);
+
   if (!enabled) {
     return null;
   }
@@ -109,6 +119,9 @@ export function CosmicButterflyBackdrop({
       className="cosmic-backdrop"
       data-testid="cosmic-backdrop"
       data-variant={variant}
+      data-butterfly-scale={
+        variant === "cosmos" ? String(butterflyScale) : undefined
+      }
       data-ready={ready ? "true" : "false"}
       data-reduced-motion={reducedMotion ? "true" : "false"}
       data-suspended={suspended ? "true" : "false"}
