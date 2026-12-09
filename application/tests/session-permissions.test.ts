@@ -1737,3 +1737,107 @@ test("readSessionPermissions 与 updateSessionPermissions 优先解析 Cloud San
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("当 /api/edge/nodes 瞬时失败时，/workspace 下十六进制容器 ID 仍兜底识别为 Cloud Sandbox", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-perms-sandbox-fallback-"));
+  const store = new WorkspaceStore(join(directory, "transport.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, store);
+  try {
+    const { RuntimeBridge } = await import(
+      "../packages/application/src/runtime.js"
+    );
+    const { Application } = await import(
+      "../packages/application/src/application.js"
+    );
+    const namespace = randomUUID();
+    const containerId =
+      "b9814f0c9c1627960bc03d66a3512714b65701b621dac54dbfc3d8d0a6cd8e18";
+    const cloudBridge = new RuntimeBridge(
+      store,
+      { url: "https://runtime.invalid", token: "tok", namespace },
+      undefined,
+      false,
+      {
+        allowCloudOwnerModelSettings: true,
+        request: async (url) => {
+          const path = new URL(
+            typeof url === "string"
+              ? url
+              : url instanceof URL
+                ? url.href
+                : url.url,
+          ).pathname;
+          const reply = (value: unknown, status = 200) =>
+            new Response(JSON.stringify(value), {
+              status,
+              headers: { "Content-Type": "application/json" },
+            });
+          if (path === "/api/admin/status") {
+            return reply({
+              model: "deepseek-flash",
+              permission_mode: "request_approval",
+              sandbox_mode: "workspace-write",
+              reviewer: "user",
+            });
+          }
+          if (path === "/api/edge/nodes") {
+            return reply({ error: "transient_failure" }, 500);
+          }
+          if (path.endsWith("/execution-targets")) {
+            return reply({
+              session_id: path.split("/")[3]!,
+              selected_target_id: "target-node_sb_down-workspace",
+              effective_target_id: "target-node_sb_down-workspace",
+              ready: true,
+              reason: "ready",
+              targets: [
+                {
+                  id: "target-node_sb_down-workspace",
+                  name: containerId,
+                  kind: "edge_node",
+                  provider_node_id: "node_sb_down",
+                  status: "online",
+                  workspace_root: "/workspace",
+                },
+              ],
+            });
+          }
+          const sessionId = path.split("/")[3]!;
+          return reply({
+            id: sessionId,
+            context_id: `mw-context-${namespace}`,
+            permission_mode: "request_approval",
+            sandbox_mode: null,
+            default_target_id: "target-node_sb_down-workspace",
+          });
+        },
+      },
+    );
+    await cloudBridge.stop();
+    const binding = domains.bindRuntime(cloudBridge);
+    const application = new Application(store, {
+      runtime: cloudBridge,
+      platformWork: domains.work,
+      workspaceChanges: domains.workspaceChanges,
+    });
+    const session = application.session(localAccess);
+    try {
+      const { dialogueId } = await session.ensurePlatformSpaces();
+      const snapshot = await session.readSessionPermissions({
+        projectId: dialogueId,
+        conversationId: dialogueId,
+      });
+      assert.equal(snapshot.workspace.targetId, "target-node_sb_down-workspace");
+      assert.equal(snapshot.workspace.targetName, "Cloud Sandbox");
+      assert.equal(snapshot.targets[0]?.name, "Cloud Sandbox");
+    } finally {
+      await domains.unbindRuntime(binding.authority);
+    }
+  } finally {
+    await domains.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

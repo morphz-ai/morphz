@@ -1269,6 +1269,12 @@ export class RuntimeBridge {
       if (edgeNodeName === "Cloud Sandbox") return "Cloud Sandbox";
       const trimmedItemName = item.name?.trim() || "";
       if (
+        item.workspace_root === "/workspace" &&
+        /^[0-9a-f]{12,64}$/iu.test(trimmedItemName)
+      ) {
+        return "Cloud Sandbox";
+      }
+      if (
         trimmedItemName &&
         trimmedItemName !== "Edge Workspace" &&
         trimmedItemName !== item.provider_node_id &&
@@ -12168,7 +12174,11 @@ export class RuntimeBridge {
         seenCursors.add(parsed.next_cursor);
         cursor = parsed.next_cursor;
       }
-    } catch {
+    } catch (error) {
+      console.warn(
+        "readEdgeNodesById failed:",
+        error instanceof Error ? error.message : String(error),
+      );
       return byId;
     }
     return byId;

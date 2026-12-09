@@ -50,9 +50,11 @@ export function isCloudSandboxTarget(target: {
   name?: string | null;
   workspaceRoot?: string | null;
 }) {
+  const trimmed = target.name?.trim() ?? "";
   return (
-    target.name === "Cloud Sandbox" ||
-    (target.name === "Edge Workspace" && target.workspaceRoot === "/workspace")
+    trimmed === "Cloud Sandbox" ||
+    (target.workspaceRoot === "/workspace" &&
+      (trimmed === "Edge Workspace" || /^[0-9a-f]{12,64}$/iu.test(trimmed)))
   );
 }
 
@@ -667,9 +669,10 @@ export function ComposerSessionPermissions({
   );
   const currentTargetIsCloud = currentTarget
     ? isCloudSandboxTarget(currentTarget)
-    : snapshot?.workspace.targetName === "Cloud Sandbox" ||
-      (snapshot?.workspace.targetName === "Edge Workspace" &&
-        snapshot?.workspace.workspaceRoot === "/workspace");
+    : isCloudSandboxTarget({
+        name: snapshot?.workspace.targetName,
+        workspaceRoot: snapshot?.workspace.workspaceRoot,
+      });
   const targetDisplayLabel = currentTarget
     ? formatTargetLabel(currentTarget)
     : currentTargetIsCloud
