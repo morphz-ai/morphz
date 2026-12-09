@@ -319,10 +319,14 @@ test(
       const page = await context.newPage();
       await page.goto(`http://127.0.0.1:${address.port}/__desktop-cloud-entry`);
 
-      // 1. Signed-out state: trigger visible, not active; opens popover with GitHub login and hide option.
+      // 1. Signed-out state: trigger visible, neutral transparent resting background; opens popover with GitHub login and hide option.
       const trigger = page.locator(".desktop-cloud-trigger");
       await expect(trigger).toBeVisible();
-      await expect(trigger).not.toHaveClass(/desktop-cloud-trigger-active/);
+      await expect(trigger).toHaveAttribute("aria-label", "云端工作空间");
+      assert.equal(
+        await trigger.evaluate((el) => getComputedStyle(el).backgroundColor),
+        "rgba(0, 0, 0, 0)",
+      );
 
       await trigger.click();
       const menu = page.locator(".desktop-cloud-menu");
@@ -333,7 +337,7 @@ test(
       // 2. Login flow active state: code + cancel.
       await expect(menu.getByText("正在登录云端")).toBeVisible();
       await expect(menu.getByText("CODE-1234")).toBeVisible();
-      await expect(trigger).toHaveClass(/desktop-cloud-trigger-active/);
+      await expect(trigger).toHaveAttribute("aria-label", "正在登录云端…");
       await menu.getByRole("button", { name: "取消" }).click();
       await expect(menu.getByText("Morphz 云端")).toBeVisible();
 
@@ -391,7 +395,15 @@ test(
         });
       });
 
-      await expect(trigger).toHaveClass(/desktop-cloud-trigger-active/);
+      await page.mouse.move(0, 0);
+      await expect(trigger).toHaveAttribute(
+        "aria-label",
+        "云端工作空间（点击切换或管理）",
+      );
+      assert.equal(
+        await trigger.evaluate((el) => getComputedStyle(el).backgroundColor),
+        "rgba(0, 0, 0, 0)",
+      );
       await trigger.click();
       await expect(menu).toBeVisible();
       await expect(menu.getByText("@shafreeck")).toBeVisible();
@@ -420,13 +432,24 @@ test(
       // Clicking local radio switches to local mode.
       await trigger.click();
       await localRadio.click();
-      await expect(trigger).not.toHaveClass(/desktop-cloud-trigger-active/);
+      await page.mouse.move(0, 0);
+      await expect(trigger).toHaveAttribute(
+        "aria-label",
+        "本机工作空间（点击切换云端）",
+      );
+      assert.equal(
+        await trigger.evaluate((el) => getComputedStyle(el).backgroundColor),
+        "rgba(0, 0, 0, 0)",
+      );
       await trigger.click();
       await expect(
         menu.getByRole("radio", { name: /本机工作空间/ }),
       ).toHaveAttribute("aria-checked", "true");
       await menu.getByRole("radio", { name: /云端工作空间/ }).click();
-      await expect(trigger).toHaveClass(/desktop-cloud-trigger-active/);
+      await expect(trigger).toHaveAttribute(
+        "aria-label",
+        "云端工作空间（点击切换或管理）",
+      );
 
       // Settings button delegates to onOpenSettings.
       await trigger.click();

@@ -81,11 +81,11 @@ export function DesktopCloudMenu({
           : "云端工作空间";
 
   const triggerIcon =
-    hasSession && !isCloudMode && !inviteRequired ? <Laptop /> : <Cloud />;
-  const triggerClassName =
-    isCloudMode || isLoggingIn
-      ? "icon-button desktop-cloud-trigger desktop-cloud-trigger-active"
-      : "icon-button desktop-cloud-trigger";
+    hasSession && !isCloudMode && !inviteRequired ? (
+      <Laptop size={16} aria-hidden="true" />
+    ) : (
+      <Cloud size={16} aria-hidden="true" />
+    );
 
   return (
     <ComposerOptions
@@ -93,7 +93,7 @@ export function DesktopCloudMenu({
       triggerTitle={triggerLabel}
       menuLabel="云端工作空间菜单"
       below
-      triggerClassName={triggerClassName}
+      triggerClassName="icon-button desktop-cloud-trigger"
       triggerIcon={triggerIcon}
       menuClassName="desktop-cloud-menu"
       options={[]}

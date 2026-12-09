@@ -4507,9 +4507,18 @@ summary:focus-visible {
   width: 100%;
   justify-content: center;
 }
-.app .desktop-cloud-trigger-active {
-  color: var(--studio-accent);
-  background: var(--studio-accent-soft, color-mix(in srgb, var(--studio-accent) 12%, transparent));
+.app .desktop-cloud-trigger {
+  color: var(--studio-muted);
+  background: transparent;
+}
+.app .desktop-cloud-trigger:hover:not(:disabled),
+.app .desktop-cloud-trigger[aria-expanded="true"] {
+  background: var(--studio-hover);
+  color: var(--studio-ink);
+}
+.app .desktop-cloud-trigger svg {
+  width: 16px;
+  height: 16px;
 }
 .app .desktop-cloud-menu {
   width: min(264px, calc(100vw - 16px));
@@ -4540,8 +4549,8 @@ summary:focus-visible {
   background: var(--studio-hover);
 }
 .app .desktop-cloud-mode-option[aria-checked="true"] {
-  border-color: var(--studio-accent);
-  background: var(--studio-accent-soft, color-mix(in srgb, var(--studio-accent) 10%, transparent));
+  border-color: var(--studio-border-strong);
+  background: var(--studio-hover);
 }
 .app .desktop-cloud-mode-option:disabled {
   opacity: 0.55;
