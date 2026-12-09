@@ -154,15 +154,15 @@ export function AgentDirectories({
             )}
           </span>
           <Button
-            unstyled
             type="button"
-            className="icon-button"
+            variant="ghost"
+            size="icon-sm"
             disabled={disabled || busy}
             aria-label={`撤销 ${grant.name} 的读写权限`}
             title="撤销权限，包括进行中工作的后续文件访问"
             onClick={() => void revoke(grant)}
           >
-            <X />
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
           </Button>
         </span>
       ))}
@@ -171,10 +171,13 @@ export function AgentDirectories({
   return (
     <>
       <Button
-        unstyled
         ref={trigger}
+        variant={variant === "settings" ? "secondary" : "ghost"}
+        size={variant === "settings" ? "sm" : "icon"}
         className={
-          variant === "settings" ? "composer-directory-action" : "icon-button"
+          variant === "settings"
+            ? "composer-directory-action mt-2"
+            : "icon-button"
         }
         type="button"
         aria-label="授权 Agent 读写目录"
@@ -182,12 +185,16 @@ export function AgentDirectories({
         disabled={disabled || busy || grants.length >= 8}
         onClick={() => void choose()}
       >
-        <FolderKey />
+        <FolderKey className="w-4 h-4" aria-hidden="true" />
         {variant === "settings" && <span>添加读写目录</span>}
       </Button>
       {variant === "settings" && (
         <>
-          {!ready && <p>正在读取此对话的目录权限…</p>}
+          {!ready && (
+            <p role="status" className="text-xs text-muted-foreground">
+              正在读取此对话的目录权限…
+            </p>
+          )}
           {grantList}
         </>
       )}

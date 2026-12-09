@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Bell,
   Cloud,
@@ -79,7 +79,8 @@ export function SettingsDialog({
   const [, setProfileBusy] = useState(false);
   const busy = modelBusy || connectionBusy || notificationBusy || cloudBusy;
   const content = useRef<HTMLDivElement>(null),
-    closeButton = useRef<HTMLButtonElement>(null);
+    closeButton = useRef<HTMLButtonElement>(null),
+    titleId = useId();
   useLayoutEffect(() => {
     if (content.current) content.current.scrollTop = 0;
   }, [active]);
@@ -93,15 +94,15 @@ export function SettingsDialog({
   return (
     <Dialog
       className="settings-dialog"
-      aria-label="设置"
+      aria-labelledby={titleId}
       initialFocus={closeButton}
       fallbackFocus={visibleProfileMenuTrigger}
       busy={busy}
       onClose={onClose}
       size="xl"
     >
-      <DialogHeader className="items-center">
-        <DialogTitle>设置</DialogTitle>
+      <DialogHeader>
+        <DialogTitle id={titleId}>设置</DialogTitle>
         <DialogClose
           ref={closeButton}
           aria-label="关闭设置"

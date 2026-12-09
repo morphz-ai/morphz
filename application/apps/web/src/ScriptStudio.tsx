@@ -45,6 +45,9 @@ import {
 import {
   Button,
   Checkbox,
+  DialogFooter,
+  Field,
+  FieldError,
   Input,
   Select,
   Textarea,
@@ -773,10 +776,9 @@ function ExportDialog({
             );
         }}
       >
-        <label>
+        <Field>
           导出用途
           <Select
-            unstyled
             aria-label="导出用途"
             value={workingCopy ? "working-copy" : "delivery"}
             onChange={(event) => {
@@ -788,7 +790,7 @@ function ExportDialog({
             <option value="working-copy">创作文稿 · 无需审阅</option>
             <option value="delivery">正式交付 · 仅已审阅锁稿版本</option>
           </Select>
-        </label>
+        </Field>
         <p className="script-hint">
           {workingCopy
             ? "导出已保存的正文，不改变文稿状态；文件标记为创作副本，不含本机未保存的修改。"
@@ -804,9 +806,8 @@ function ExportDialog({
               </span>
               <div className="script-export-toolbar-actions">
                 <Button
-                  unstyled
-                  type="button"
-                  className="text-button"
+                  variant="link"
+                  size="xs"
                   disabled={
                     eligible.size === 0 || selected.size === eligible.size
                   }
@@ -815,9 +816,8 @@ function ExportDialog({
                   全选
                 </Button>
                 <Button
-                  unstyled
-                  type="button"
-                  className="text-button"
+                  variant="link"
+                  size="xs"
                   disabled={selected.size === 0}
                   onClick={() => setSelected(new Set())}
                 >
@@ -829,7 +829,6 @@ function ExportDialog({
           {items.map((item) => (
             <label key={item.id} className="script-checkbox">
               <Checkbox
-                unstyled
                 checked={selected.has(item.id)}
                 disabled={!eligible.has(item.id)}
                 onChange={(event) =>
@@ -853,26 +852,27 @@ function ExportDialog({
                 (workingCopy ? " · 尚无已保存正文" : " · 需完成审阅锁稿")}
             </label>
           ))}
-          {!items.length && <p>尚无分集或分场。</p>}
+          {!items.length && (
+            <p className="text-muted-foreground">尚无分集或分场。</p>
+          )}
         </fieldset>
-        <footer>
+        <DialogFooter>
           <Button
-            unstyled
+            variant="secondary"
+            className="secondary-action"
+            onClick={onClose}
+          >
+            取消
+          </Button>
+          <Button
+            variant="primary"
             className="primary"
             type="submit"
             disabled={!selected.size}
           >
             导出所选
           </Button>
-          <Button
-            unstyled
-            className="secondary-action"
-            type="button"
-            onClick={onClose}
-          >
-            取消
-          </Button>
-        </footer>
+        </DialogFooter>
       </form>
     </StudioDialog>
   );
@@ -895,6 +895,7 @@ function CreateDialog({
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
+          setError("");
           try {
             await onSubmit(name);
           } catch (e) {
@@ -904,9 +905,9 @@ function CreateDialog({
           }
         }}
       >
-        <div className="dialog-input-row">
+        <Field>
+          剧本名称
           <Input
-            unstyled
             aria-label="剧本名称"
             placeholder="剧本名称"
             value={name}
@@ -914,26 +915,26 @@ function CreateDialog({
             maxLength={180}
             required
           />
-          <footer>
-            <Button
-              unstyled
-              className="primary"
-              type="submit"
-              disabled={busy || !name.trim()}
-            >
-              创建
-            </Button>
-            <Button
-              unstyled
-              className="secondary-action"
-              type="button"
-              onClick={onClose}
-            >
-              取消
-            </Button>
-          </footer>
-        </div>
-        {error && <p role="alert">{error}</p>}
+        </Field>
+        {error && <FieldError>{error}</FieldError>}
+        <DialogFooter>
+          <Button
+            variant="secondary"
+            className="secondary-action"
+            disabled={busy}
+            onClick={onClose}
+          >
+            取消
+          </Button>
+          <Button
+            variant="primary"
+            className="primary"
+            type="submit"
+            disabled={busy || !name.trim()}
+          >
+            {busy ? "创建中…" : "创建"}
+          </Button>
+        </DialogFooter>
       </form>
     </StudioDialog>
   );
@@ -964,6 +965,7 @@ function CreateItemDialog({
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
+          setError("");
           try {
             const draft = emptyScriptDraft(title, production.items.length);
             if (kind === "scene") {
@@ -990,10 +992,9 @@ function CreateItemDialog({
           }
         }}
       >
-        <label>
+        <Field>
           类型
           <Select
-            unstyled
             aria-label="条目类型"
             value={kind}
             onChange={(e) => setKind(e.target.value as ScriptItem["kind"])}
@@ -1004,23 +1005,22 @@ function CreateItemDialog({
               </option>
             ))}
           </Select>
-        </label>
-        <label>
+        </Field>
+        <Field>
           标题
           <Input
-            unstyled
             aria-label="条目标题"
+            placeholder="输入条目标题"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             required
             maxLength={180}
           />
-        </label>
+        </Field>
         {kind === "scene" && (
-          <label>
+          <Field>
             所属分集
             <Select
-              unstyled
               aria-label="所属分集"
               value={parent}
               onChange={(e) => setParent(e.target.value)}
@@ -1035,27 +1035,27 @@ function CreateItemDialog({
                   </option>
                 ))}
             </Select>
-          </label>
+          </Field>
         )}
-        {error && <p role="alert">{error}</p>}
-        <footer>
+        {error && <FieldError>{error}</FieldError>}
+        <DialogFooter>
           <Button
-            unstyled
+            variant="secondary"
+            className="secondary-action"
+            disabled={busy}
+            onClick={onClose}
+          >
+            取消
+          </Button>
+          <Button
+            variant="primary"
             className="primary"
             type="submit"
             disabled={busy || !title.trim()}
           >
             创建条目
           </Button>
-          <Button
-            unstyled
-            className="secondary-action"
-            type="button"
-            onClick={onClose}
-          >
-            取消
-          </Button>
-        </footer>
+        </DialogFooter>
       </form>
     </StudioDialog>
   );
@@ -1090,6 +1090,7 @@ function ProductionSettings({
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
+          setError("");
           try {
             await run({
               action: "update-production",
@@ -1112,21 +1113,19 @@ function ProductionSettings({
           创作要求、资料说明或审阅人变更需要重新审阅；改名和 Word
           排版不影响已批准的稿件。
         </p>
-        <label>
+        <Field>
           剧名
           <Input
-            unstyled
             value={value.title}
             required
             maxLength={180}
             onChange={(e) => setValue({ ...value, title: e.target.value })}
           />
-        </label>
+        </Field>
         <div className="script-form-grid">
-          <label>
+          <Field>
             创作方式
             <Select
-              unstyled
               value={brief.mode}
               onChange={(e) =>
                 setValue({
@@ -1141,11 +1140,10 @@ function ProductionSettings({
               <option value="original">原创</option>
               <option value="adaptation">改编</option>
             </Select>
-          </label>
-          <label>
+          </Field>
+          <Field>
             集数
             <Input
-              unstyled
               type="number"
               min={1}
               max={500}
@@ -1157,11 +1155,10 @@ function ProductionSettings({
                 })
               }
             />
-          </label>
-          <label>
+          </Field>
+          <Field>
             每集秒数
             <Input
-              unstyled
               type="number"
               min={15}
               max={14400}
@@ -1173,7 +1170,7 @@ function ProductionSettings({
                 })
               }
             />
-          </label>
+          </Field>
         </div>
         {(
           [
@@ -1184,10 +1181,9 @@ function ProductionSettings({
             ["rightsStatement", "资料来源与使用说明", 5000],
           ] as const
         ).map(([field, label, max]) => (
-          <label key={field}>
+          <Field key={field}>
             {label}
             <Textarea
-              unstyled
               rows={2}
               maxLength={max}
               value={brief[field]}
@@ -1198,14 +1194,13 @@ function ProductionSettings({
                 })
               }
             />
-          </label>
+          </Field>
         ))}
         <fieldset>
           <legend>指定审阅人（人工）</legend>
           {people.map((a) => (
             <label key={a.id} className="script-checkbox">
               <Checkbox
-                unstyled
                 checked={value.reviewerPrincipalIds.includes(a.principalId)}
                 onChange={(e) =>
                   setValue({
@@ -1229,115 +1224,115 @@ function ProductionSettings({
         </fieldset>
         <details>
           <summary>Word 交付模板</summary>
-          <label>
-            模板标题
-            <Input
-              unstyled
-              value={template.title}
-              maxLength={100}
-              required
-              onChange={(e) =>
-                setValue({
-                  ...value,
-                  template: { ...template, title: e.target.value },
-                })
-              }
-            />
-          </label>
-          <label>
-            场景标题前缀
-            <Input
-              unstyled
-              value={template.sceneHeading}
-              maxLength={80}
-              required
-              onChange={(e) =>
-                setValue({
-                  ...value,
-                  template: { ...template, sceneHeading: e.target.value },
-                })
-              }
-            />
-          </label>
-          <div className="script-form-grid">
-            <label>
-              字体
-              <Select
-                unstyled
-                value={template.font}
-                onChange={(e) =>
-                  setValue({
-                    ...value,
-                    template: {
-                      ...template,
-                      font: e.target.value as typeof template.font,
-                    },
-                  })
-                }
-              >
-                {["宋体", "等线", "Microsoft YaHei", "Arial"].map((font) => (
-                  <option key={font}>{font}</option>
-                ))}
-              </Select>
-            </label>
-            <label>
-              字号
+          <div className="mt-2 flex flex-col gap-3">
+            <Field>
+              模板标题
               <Input
-                unstyled
-                type="number"
-                min={9}
-                max={24}
-                value={template.fontSize}
+                value={template.title}
+                maxLength={100}
+                required
                 onChange={(e) =>
                   setValue({
                     ...value,
-                    template: { ...template, fontSize: Number(e.target.value) },
+                    template: { ...template, title: e.target.value },
                   })
                 }
               />
-            </label>
+            </Field>
+            <Field>
+              场景标题前缀
+              <Input
+                value={template.sceneHeading}
+                maxLength={80}
+                required
+                onChange={(e) =>
+                  setValue({
+                    ...value,
+                    template: { ...template, sceneHeading: e.target.value },
+                  })
+                }
+              />
+            </Field>
+            <div className="script-form-grid">
+              <Field>
+                字体
+                <Select
+                  value={template.font}
+                  onChange={(e) =>
+                    setValue({
+                      ...value,
+                      template: {
+                        ...template,
+                        font: e.target.value as typeof template.font,
+                      },
+                    })
+                  }
+                >
+                  {["宋体", "等线", "Microsoft YaHei", "Arial"].map((font) => (
+                    <option key={font}>{font}</option>
+                  ))}
+                </Select>
+              </Field>
+              <Field>
+                字号
+                <Input
+                  type="number"
+                  min={9}
+                  max={24}
+                  value={template.fontSize}
+                  onChange={(e) =>
+                    setValue({
+                      ...value,
+                      template: {
+                        ...template,
+                        fontSize: Number(e.target.value),
+                      },
+                    })
+                  }
+                />
+              </Field>
+            </div>
+            {(
+              [
+                ["includeNotes", "包含制作说明"],
+                ["includeContinuity", "包含连续性说明"],
+                ["pageBreakEpisodes", "按分集分页"],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="script-checkbox">
+                <Checkbox
+                  checked={template[key]}
+                  onChange={(e) =>
+                    setValue({
+                      ...value,
+                      template: { ...template, [key]: e.target.checked },
+                    })
+                  }
+                />
+                {label}
+              </label>
+            ))}
           </div>
-          {(
-            [
-              ["includeNotes", "包含制作说明"],
-              ["includeContinuity", "包含连续性说明"],
-              ["pageBreakEpisodes", "按分集分页"],
-            ] as const
-          ).map(([key, label]) => (
-            <label key={key} className="script-checkbox">
-              <Checkbox
-                unstyled
-                checked={template[key]}
-                onChange={(e) =>
-                  setValue({
-                    ...value,
-                    template: { ...template, [key]: e.target.checked },
-                  })
-                }
-              />
-              {label}
-            </label>
-          ))}
         </details>
-        {error && <p role="alert">{error}</p>}
-        <footer>
+        {error && <FieldError>{error}</FieldError>}
+        <DialogFooter>
           <Button
-            unstyled
-            className="primary"
-            type="submit"
-            disabled={busy || !value.reviewerPrincipalIds.length}
-          >
-            保存规范
-          </Button>
-          <Button
-            unstyled
+            variant="secondary"
             className="secondary-action"
-            type="button"
+            disabled={busy}
             onClick={onClose}
           >
             取消
           </Button>
-        </footer>
+          <Button
+            variant="primary"
+            className="primary"
+            type="submit"
+            disabled={busy || !value.reviewerPrincipalIds.length}
+          >
+            {busy ? "保存中…" : "保存规范"}
+          </Button>
+        </DialogFooter>
       </form>
     </StudioDialog>
   );

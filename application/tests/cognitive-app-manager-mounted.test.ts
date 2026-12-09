@@ -1848,8 +1848,8 @@ test(
             );
             if (variant.name.startsWith("wide"))
               assert.ok(
-                Math.abs(geometry.dialogWidth - 780) <= 1,
-                "wide fixture exercises the real two-column 780px manager, not the narrow container branch",
+                Math.abs(geometry.dialogWidth - 760) <= 1,
+                "wide fixture exercises the real two-column 760px xl manager, not the narrow container branch",
               );
             assert.ok(geometry.scrollable);
             for (const name of ["允许数据访问", "停用连接", "建立连接"]) {

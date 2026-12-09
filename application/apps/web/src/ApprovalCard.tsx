@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, MessagesSquare, Shield, Target } from "lucide-react";
 import {
   reusableApprovalScopes,
@@ -11,7 +11,9 @@ import type { WorkspaceClient } from "./client.js";
 import {
   Button,
   Dialog,
+  DialogBody,
   DialogClose,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -21,10 +23,12 @@ export function ApprovalDetails({
   approval,
   reusable = false,
   heading = true,
+  extraRows,
 }: {
   reusable?: boolean;
   heading?: boolean;
   approval: ExecutionSnapshot["approvals"][number];
+  extraRows?: ReactNode;
 }) {
   const action = approval.request.action;
   const requested = approval.request.requested;
@@ -94,6 +98,7 @@ export function ApprovalDetails({
           <code>{JSON.stringify(requested)}</code>
         )}
       </div>
+      {extraRows}
       <details className="approval-raw">
         <summary>查看完整请求</summary>
         <pre>
@@ -404,32 +409,39 @@ function ScopedApprovalConfirmation({
       className="execution-control-dialog"
       aria-label="确认授权范围"
       onClose={onClose}
-      size="sm"
+      size="md"
     >
-      <DialogHeader className="items-center">
-        <DialogTitle>{scope === "objective" ? "在此目标内允许" : "在此会话内允许"}</DialogTitle>
+      <DialogHeader>
+        <DialogTitle>
+          {scope === "objective" ? "在此目标内允许" : "在此会话内允许"}
+        </DialogTitle>
         <DialogClose aria-label="关闭" onClick={onClose} />
       </DialogHeader>
-      <p className="muted text-[12px] text-muted-foreground">
-        仅允许下列范围内的同类操作，批准后 {lifetime}内有效。
-      </p>
-      <ApprovalDetails
-        reusable
-        heading={false}
-        approval={{
-          ...approval,
-          request: { ...approval.request, requested: offer.requested },
-        }}
-      />
-      <div className="approval-operation flex items-center justify-between gap-2 rounded-control border border-border bg-surface-subtle px-2.5 py-2 text-xs">
-        <span className="text-muted-foreground">执行节点</span>
-        <code className="font-mono text-foreground">{offer.target_id}</code>
-      </div>
+      <DialogBody>
+        <DialogDescription>
+          仅允许下列范围内的同类操作，批准后 {lifetime}内有效。
+        </DialogDescription>
+        <ApprovalDetails
+          reusable
+          heading={false}
+          approval={{
+            ...approval,
+            request: { ...approval.request, requested: offer.requested },
+          }}
+          extraRows={
+            <div className="approval-operation">
+              <span>执行节点</span>
+              <code>{offer.target_id}</code>
+            </div>
+          }
+        />
+      </DialogBody>
       <DialogFooter>
-        <Button variant="secondary" onClick={onClose}>取消</Button>
+        <Button variant="secondary" onClick={onClose}>
+          取消
+        </Button>
         <Button
           variant="primary"
-          className="primary"
           disabled={disabled || !(duration > 0)}
           onClick={() => void onConfirm()}
         >

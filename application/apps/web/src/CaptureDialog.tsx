@@ -182,7 +182,7 @@ export function CaptureDialog({
   return (
     <Dialog
       className={`capture-dialog${picture ? " image-preview-dialog" : ""}`}
-      style={imageSize.style}
+      style={picture ? imageSize.style : undefined}
       data-capturing={busy ? "true" : undefined}
       aria-label="截图输入"
       size="lg"
@@ -193,22 +193,26 @@ export function CaptureDialog({
       }}
       onClose={onClose}
     >
-      <DialogHeader className="items-center">
+      <DialogHeader>
         <div className="flex items-baseline gap-2 min-w-0">
           <DialogTitle>截图</DialogTitle>
-          {artifactId && <small className="text-muted-foreground">当前对象 · v{artifactRevision}</small>}
+          {artifactId && (
+            <small className="text-muted-foreground">
+              当前对象 · v{artifactRevision}
+            </small>
+          )}
         </div>
         <div className="dialog-actions flex items-center gap-1.5 shrink-0">
           <Button
             ref={selectButton}
             variant="secondary"
             size="sm"
-            className="capture-start secondary-action"
+            className="capture-start"
             disabled={!window.morphzDesktop?.capture || busy || saving}
             title={`按住 ${/Mac/.test(navigator.platform) ? "Option" : "Alt"} 点击隐藏 Morphz`}
             onClick={(event) => void select(false, event.altKey)}
           >
-            <Scan className="w-4 h-4" />
+            <Scan className="w-4 h-4" aria-hidden="true" />
             {busy ? "截图中…" : picture ? "重新划区" : "开始划区"}
           </Button>
           <DialogClose aria-label="关闭截图输入" disabled={saving} onClick={onClose} />
@@ -248,7 +252,6 @@ export function CaptureDialog({
         <div className="capture-confirm-actions">
           <Button
             variant="secondary"
-            className="secondary-action"
             disabled={saving}
             onClick={onClose}
           >
@@ -256,7 +259,6 @@ export function CaptureDialog({
           </Button>
           <Button
             variant={onAttach ? "secondary" : "primary"}
-            className={onAttach ? "secondary-action" : "primary"}
             disabled={!picture || busy || saving || !title.trim()}
             onClick={() => void save()}
           >
@@ -265,7 +267,6 @@ export function CaptureDialog({
           {onAttach && (
             <Button
               variant="primary"
-              className="primary"
               disabled={!picture || busy || saving}
               onClick={() => void save(true)}
             >

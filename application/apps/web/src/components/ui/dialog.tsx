@@ -111,6 +111,7 @@ export function Dialog({
       lightDismiss &&
       !busy &&
       dialog &&
+      (event.pointerType !== "mouse" || event.button === 0) &&
       event.target === dialog &&
       isOutsideDialogBox(dialog, event.clientX, event.clientY),
     );

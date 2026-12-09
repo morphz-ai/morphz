@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -28,6 +29,8 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Field,
+  FieldError,
   Select,
   Slider,
   Textarea,
@@ -107,6 +110,7 @@ export function SpeechDialog({
   const live = useRef<LiveDictation | null>(null);
   const voiceDialogRef = useRef<HTMLDialogElement>(null);
   const focusBeforeDiscard = useRef<HTMLElement | null>(null);
+  const discardTitleId = useId();
   function makeQueue() {
     return new SpeechQueue({
       transcribe: (wav, signal) => client.transcribe(scope, wav, signal),
@@ -376,11 +380,43 @@ export function SpeechDialog({
       >
         <DialogHeader>
           <DialogTitle>使用{service?.label}识别录音</DialogTitle>
+          <DialogClose
+            aria-label="关闭语音输入授权"
+            onClick={() => {
+              setConsentOpen(false);
+              if (consentInfoOnly) setConsentInfoOnly(false);
+              else onClose();
+            }}
+          />
         </DialogHeader>
-        <p className="text-[13px] leading-relaxed text-ink-secondary">
-          录音持续分段发送至{service?.label}，可能消耗服务额度。
-          停止、关闭或离开输入区后结束收音。授权将记在本机，可随时撤销。
-        </p>
+        <DialogBody>
+          <DialogDescription>
+            录音持续分段发送至{service?.label}，可能消耗服务额度。
+            停止、关闭或离开输入区后结束收音。授权将记在本机，可随时撤销。
+          </DialogDescription>
+          {service && storage.readLocal(consentKey(service.provider), false) && (
+            <div>
+              <Button
+                variant="destructive-ghost"
+                size="sm"
+                onClick={() => {
+                  try {
+                    storage.writeLocal(consentKey(service.provider), false);
+                  } catch {
+                    setError("无法撤销语音授权，请检查本机存储。");
+                    return;
+                  }
+                  setConsentOpen(false);
+                  setConsentInfoOnly(false);
+                  onClose();
+                }}
+              >
+                撤销一键听写授权
+              </Button>
+            </div>
+          )}
+          {error && <FieldError>{error}</FieldError>}
+        </DialogBody>
         <DialogFooter>
           <Button
             variant={consentInfoOnly ? "primary" : "secondary"}
@@ -395,7 +431,6 @@ export function SpeechDialog({
           {!consentInfoOnly && (
             <Button
               variant="primary"
-              className="primary"
               disabled={!service}
               onClick={() => {
                 if (!service) return;
@@ -414,26 +449,6 @@ export function SpeechDialog({
             </Button>
           )}
         </DialogFooter>
-        {service && storage.readLocal(consentKey(service.provider), false) && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              try {
-                storage.writeLocal(consentKey(service.provider), false);
-              } catch {
-                setError("无法撤销语音授权，请检查本机存储。");
-                return;
-              }
-              setConsentOpen(false);
-              setConsentInfoOnly(false);
-              onClose();
-            }}
-          >
-            撤销一键听写授权
-          </Button>
-        )}
-        {error && <p role="alert" className="form-error">{error}</p>}
       </Dialog>
     );
   if (inlineTarget)
@@ -588,7 +603,7 @@ export function SpeechDialog({
           onClose();
         }}
       >
-        <DialogHeader className="items-center">
+        <DialogHeader>
           <div className="flex items-baseline gap-2 min-w-0">
             <DialogTitle>录音转文字</DialogTitle>
             <small className="text-muted-foreground truncate">
@@ -611,7 +626,7 @@ export function SpeechDialog({
         />
       {configured === false && <p role="status">尚未配置语音服务。</p>}
       <div className="voice-recorder" data-recording={phase === "recording"}>
-        <Mic />
+        <Mic aria-hidden="true" />
         <strong>
           {phase === "recording"
             ? "正在录音"
@@ -632,23 +647,23 @@ export function SpeechDialog({
       </div>
       <div className="inline">
         {phase === "recording" ? (
-          <Button unstyled onClick={() => void finish()}>
-            <Square />
+          <Button variant="destructive" onClick={() => void finish()}>
+            <Square size={14} aria-hidden="true" />
             结束录音
           </Button>
         ) : (
           <Button
-            unstyled
+            variant="primary"
             disabled={busy || configured !== true}
             onClick={() => void start()}
           >
-            <Mic />
+            <Mic size={14} aria-hidden="true" />
             {seconds ? "继续输入" : "开始录音"}
           </Button>
         )}
         {error && pending > 0 && !active && (
           <Button
-            unstyled
+            variant="secondary"
             onClick={() => {
               setError("");
               queue.current!.retry();
@@ -659,7 +674,7 @@ export function SpeechDialog({
         )}
         {pending > 0 && !active && (
           <Button
-            unstyled
+            variant="ghost"
             onClick={() => {
               queue.current!.cancel();
               queue.current = makeQueue();
@@ -674,10 +689,9 @@ export function SpeechDialog({
         )}
         {pending > 0 && <small role="status">待识别 {pending} 段</small>}
       </div>
-      <label className="field">
+      <Field>
         确认文字
         <Textarea
-          unstyled
           aria-label="语音识别文字"
           placeholder="转写文字"
           rows={7}
@@ -685,20 +699,16 @@ export function SpeechDialog({
           disabled={busy}
           onChange={(e) => setText(e.target.value)}
         />
-      </label>
+      </Field>
       {notice && (
         <p role="status" className="muted">
           {notice}
         </p>
       )}
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
+      {error && <FieldError>{error}</FieldError>}
       {statusFailed && !busy && (
         <Button
-          variant="outline"
+          variant="secondary"
           size="sm"
           className="self-start"
           onClick={() => setStatusAttempt((n) => n + 1)}
@@ -706,13 +716,17 @@ export function SpeechDialog({
           重试读取配置
         </Button>
       )}
-      <footer>
-        {!!text.trim() && <small>关闭将丢弃未保存的转写</small>}
-        <Button unstyled disabled={saving} onClick={requestClose}>
+      <DialogFooter>
+        {!!text.trim() && (
+          <small className="mr-auto text-xs text-muted-foreground">
+            关闭将丢弃未保存的转写
+          </small>
+        )}
+        <Button variant="secondary" disabled={saving} onClick={requestClose}>
           取消
         </Button>
         <Button
-          unstyled
+          variant="secondary"
           disabled={busy || !text.trim()}
           aria-busy={saving}
           onClick={async () => {
@@ -747,8 +761,7 @@ export function SpeechDialog({
           )}
         </Button>
         <Button
-          unstyled
-          className="primary"
+          variant="primary"
           disabled={busy || !text.trim()}
           onClick={() => {
             try {
@@ -760,17 +773,17 @@ export function SpeechDialog({
         >
           放入输入框
         </Button>
-      </footer>
+      </DialogFooter>
     </Dialog>
       {confirmDiscard && (
         <Dialog
           open
           size="sm"
-          aria-labelledby="speech-discard-title"
+          aria-labelledby={discardTitleId}
           onClose={closeConfirmDiscard}
         >
           <DialogHeader>
-            <DialogTitle id="speech-discard-title">
+            <DialogTitle id={discardTitleId}>
               放弃尚未保存的转写文字？
             </DialogTitle>
             <DialogClose onClick={closeConfirmDiscard} />
@@ -783,14 +796,12 @@ export function SpeechDialog({
           <DialogFooter>
             <Button
               variant="secondary"
-              size="sm"
               onClick={closeConfirmDiscard}
             >
               继续编辑
             </Button>
             <Button
               variant="destructive"
-              size="sm"
               onClick={() => {
                 setConfirmDiscard(false);
                 cancel();

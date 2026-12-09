@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { visibleProfileMenuTrigger } from "./profile-menu-focus.js";
 import { Bell, Settings2 } from "lucide-react";
 import { z } from "zod";
@@ -11,6 +11,7 @@ import {
   DialogClose,
   DialogHeader,
   DialogTitle,
+  FieldError,
   Radio,
 } from "./components/ui/index.js";
 
@@ -227,15 +228,15 @@ function ScopedNotificationPreferences({
       <header>
         <h2>通知</h2>
       </header>
-      {(error || loadError) && <p role="alert">{error || loadError}</p>}
+      {(error || loadError) && <FieldError>{error || loadError}</FieldError>}
       {view && loadError && (
-        <Button variant="secondary" size="sm" className="secondary-action" onClick={refresh}>
+        <Button variant="secondary" size="sm" onClick={refresh}>
           重试
         </Button>
       )}
       {!view &&
         (error || loadError ? (
-          <Button variant="secondary" size="sm" className="secondary-action" onClick={refresh}>
+          <Button variant="secondary" size="sm" onClick={refresh}>
             重试
           </Button>
         ) : (
@@ -354,6 +355,7 @@ function ScopedNotifications({
   }
   const trigger = useRef<HTMLButtonElement>(null),
     heading = useRef<HTMLHeadingElement>(null),
+    titleId = useId(),
     current = useRef(client);
   current.current = client;
   async function load(scope: NotificationReadScope) {
@@ -465,7 +467,7 @@ function ScopedNotifications({
           title="通知"
           onClick={() => setOpen(true)}
         >
-          <Bell size={17} />
+          <Bell size={16} aria-hidden="true" />
           {view.unread > 0 && (
             <Badge unstyled className="notification-badge" aria-hidden="true">
               {view.unread > 99 ? "99+" : view.unread}
@@ -476,14 +478,15 @@ function ScopedNotifications({
       {open && (
         <Dialog
           className="notification-dialog"
-          aria-label="通知"
+          aria-labelledby={titleId}
+          lightDismiss
           initialFocus={heading}
           fallbackFocus={visibleProfileMenuTrigger}
           onClose={() => setOpen(false)}
           size="md"
         >
-          <DialogHeader className="items-center">
-            <DialogTitle ref={heading} tabIndex={-1}>
+          <DialogHeader>
+            <DialogTitle id={titleId} ref={heading} tabIndex={-1}>
               通知
             </DialogTitle>
             <div className="flex items-center gap-1">
@@ -491,7 +494,7 @@ function ScopedNotifications({
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="h-7 px-2 text-xs"
+                  className="px-2 text-xs"
                   onClick={markAllRead}
                 >
                   全部标为已读
@@ -500,18 +503,17 @@ function ScopedNotifications({
               <Button
                 variant="ghost"
                 size="icon"
-                className="icon-button"
                 aria-label="通知设置"
                 onClick={settings}
               >
-                <Settings2 className="w-4 h-4" />
+                <Settings2 className="w-4 h-4" aria-hidden="true" />
               </Button>
               <DialogClose aria-label="关闭通知" onClick={() => setOpen(false)} />
             </div>
           </DialogHeader>
-          {(error || loadError) && <p role="alert" className="form-error">{error || loadError}</p>}
+          {(error || loadError) && <FieldError>{error || loadError}</FieldError>}
           {loadError && (
-            <Button variant="secondary" size="sm" className="secondary-action self-start" onClick={refresh}>
+            <Button variant="secondary" size="sm" className="self-start" onClick={refresh}>
               重试同步
             </Button>
           )}

@@ -14,6 +14,7 @@ import {
   Button,
   Dialog,
   DialogClose,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "../../components/ui/index.js";
@@ -40,9 +41,15 @@ export function CognitiveApplicationChoices({
           ? "明确选择此界面的数据连接；不会授权新访问、开始任务或发送输入。"
           : "选择应用和数据连接，仅用于本次输入；不会打开界面或开始工作。"}
       </p>
-      {disabledReason && <p role="status">{disabledReason}</p>}
+      {disabledReason && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {disabledReason}
+        </p>
+      )}
       {entries.length === 0 && (
-        <p role="status">当前没有可选择的应用，原草稿和应用目标仍保留。</p>
+        <p role="status" className="text-xs text-muted-foreground">
+          当前没有可选择的应用，原草稿和应用目标仍保留。
+        </p>
       )}
       {entries.map((entry) => {
         const targets = cognitiveApplicationTargets(entry);
@@ -153,11 +160,12 @@ export function CognitiveApplicationPicker({
     <Dialog
       className="cognitive-application-picker"
       aria-labelledby={id}
+      lightDismiss
       initialFocus={heading}
       onClose={onClose}
       size="md"
     >
-      <DialogHeader className="items-center">
+      <DialogHeader>
         <DialogTitle id={id} ref={heading} tabIndex={-1}>
           {purpose === "view" ? "打开应用界面" : "本次输入使用的应用"}
         </DialogTitle>
@@ -171,19 +179,14 @@ export function CognitiveApplicationPicker({
           purpose={purpose}
           onChoose={onChoose}
         />
-        {purpose === "input" && current && onClear && (
-          <div className="cognitive-application-picker-footer mt-3 flex justify-end">
-            <Button
-              variant="secondary"
-              size="sm"
-              className="secondary-action"
-              onClick={onClear}
-            >
-              不使用应用
-            </Button>
-          </div>
-        )}
       </div>
+      {purpose === "input" && current && onClear && (
+        <DialogFooter className="cognitive-application-picker-footer">
+          <Button variant="secondary" onClick={onClear}>
+            不使用应用
+          </Button>
+        </DialogFooter>
+      )}
     </Dialog>
   );
 }

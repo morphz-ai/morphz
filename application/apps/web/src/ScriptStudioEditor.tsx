@@ -54,6 +54,8 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Field,
+  FieldError,
   Input,
   Select,
   TabsList,
@@ -1514,11 +1516,10 @@ function NoteDialog({
         }}
       >
         {context && <p className="script-hint">{context}</p>}
-        {blocked && <p role="alert">{blocked}</p>}
-        <label>
+        {blocked && <FieldError>{blocked}</FieldError>}
+        <Field>
           说明
           <Textarea
-            unstyled
             aria-label="决定说明"
             value={note}
             onChange={(e) => setNote(e.target.value)}
@@ -1526,26 +1527,26 @@ function NoteDialog({
             required={required}
             rows={3}
           />
-        </label>
-        {error && <p role="alert">{error}</p>}
-        <footer>
+        </Field>
+        {error && <FieldError>{error}</FieldError>}
+        <DialogFooter>
           <Button
-            unstyled
+            variant="secondary"
+            className="secondary-action"
+            disabled={busy}
+            onClick={onClose}
+          >
+            取消
+          </Button>
+          <Button
+            variant="primary"
             className="primary"
             type="submit"
             disabled={busy || !!blocked || (required && !note.trim())}
           >
             确认
           </Button>
-          <Button
-            unstyled
-            className="secondary-action"
-            type="button"
-            onClick={onClose}
-          >
-            取消
-          </Button>
-        </footer>
+        </DialogFooter>
       </form>
     </StudioDialog>
   );
@@ -1738,6 +1739,7 @@ function GenerationDialog({
   const [frozen] = useState(() => structuredClone({ production, item }));
   const { selected, characters, instruction } = value;
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   const p = frozen.production,
     target = frozen.item;
   const names = {
@@ -1751,6 +1753,10 @@ function GenerationDialog({
       <form
         onSubmit={async (e) => {
           e.preventDefault();
+          if (busy) return;
+          const form = e.currentTarget;
+          setBusy(true);
+          setError("");
           try {
             const generation = prepareScriptGeneration(
               { head: p, items: p.items },
@@ -1790,6 +1796,8 @@ function GenerationDialog({
             if (!result.ok) setError(result.error);
           } catch (e) {
             setError((e as Error).message);
+          } finally {
+            if (form.isConnected) setBusy(false);
           }
         }}
       >
@@ -1797,75 +1805,82 @@ function GenerationDialog({
           将基于已保存的「{target.title}」（v{target.revision}）与剧本设定（v
           {p.revision}）进行{names[purpose]}，相关前文与设定会自动带上。
         </p>
-        <label>
+        <Field>
           本次要求
           <Textarea
-            unstyled
             aria-label="本次要求"
             rows={3}
             maxLength={5000}
+            disabled={busy}
             value={instruction}
             onChange={(e) =>
               onChange({ ...value, instruction: e.target.value })
             }
           />
-        </label>
+        </Field>
         {quote && <blockquote>{quote}</blockquote>}
         <details>
           <summary>补充材料（可选）</summary>
-          {p.items
-            .filter((i) => i.id !== target.id)
-            .map((i) => (
-              <label key={i.id} className="script-checkbox">
-                <Checkbox
-                  unstyled
-                  checked={selected.includes(i.id)}
-                  onChange={(e) =>
-                    onChange({
-                      ...value,
-                      selected: e.target.checked
-                        ? [...selected, i.id]
-                        : selected.filter((id) => id !== i.id),
-                    })
-                  }
-                />
-                {i.title} · v{i.revision}
-              </label>
-            ))}
+          <div className="max-h-48 overflow-y-auto flex flex-col gap-1 mt-1">
+            {p.items
+              .filter((i) => i.id !== target.id)
+              .map((i) => (
+                <label key={i.id} className="script-checkbox">
+                  <Checkbox
+                    disabled={busy}
+                    checked={selected.includes(i.id)}
+                    onChange={(e) =>
+                      onChange({
+                        ...value,
+                        selected: e.target.checked
+                          ? [...selected, i.id]
+                          : selected.filter((id) => id !== i.id),
+                      })
+                    }
+                  />
+                  {i.title} · v{i.revision}
+                </label>
+              ))}
+          </div>
         </details>
         <div className="script-form-grid">
-          <label>
+          <Field>
             可提交字符上限
             <Input
-              unstyled
               type="number"
               min={100}
               max={50000}
+              disabled={busy}
               value={characters}
               onChange={(e) =>
                 onChange({ ...value, characters: Number(e.target.value) })
               }
             />
-          </label>
+          </Field>
         </div>
         <p className="script-hint">
           单次参考材料上限 200 项（120000
           字符）；生成结果会直接保存为新版本（最多执行一轮语义自审），不满意可继续修改或回退历史版本。提示：暂不支持单次费用硬限额。
         </p>
-        {error && <p role="alert">{error}</p>}
-        <footer>
-          <Button unstyled className="primary" type="submit">
-            准备到输入框
-          </Button>
+        {error && <FieldError>{error}</FieldError>}
+        <DialogFooter>
           <Button
-            unstyled
+            variant="secondary"
             className="secondary-action"
-            type="button"
+            disabled={busy}
             onClick={onClose}
           >
             取消
           </Button>
-        </footer>
+          <Button
+            variant="primary"
+            className="primary"
+            type="submit"
+            disabled={busy}
+          >
+            准备到输入框
+          </Button>
+        </DialogFooter>
       </form>
     </StudioDialog>
   );
@@ -1952,17 +1967,15 @@ function SourceDialog({
         }}
       >
         <Input
-          unstyled
           type="search"
           aria-label="查找项目原文"
           placeholder="按标题查找项目原文"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <label>
+        <Field>
           原作对象
           <Select
-            unstyled
             value={artifactId}
             required
             onChange={(e) => {
@@ -1994,19 +2007,20 @@ function SourceDialog({
               </option>
             ))}
           </Select>
-        </label>
+        </Field>
         {directory.error && (
-          <p role="alert">
-            {directory.error}{" "}
-            <Button unstyled type="button" onClick={directory.retry}>
+          <FieldError className="flex flex-wrap items-center gap-2">
+            <span>{directory.error}</span>
+            <Button variant="link" size="xs" onClick={directory.retry}>
               重试
             </Button>
-          </p>
+          </FieldError>
         )}
         {directory.nextCursor && (
           <Button
-            unstyled
-            type="button"
+            variant="secondary"
+            size="sm"
+            className="self-start"
             disabled={directory.busy}
             onClick={() => void directory.loadMore()}
           >
@@ -2014,10 +2028,9 @@ function SourceDialog({
           </Button>
         )}
         {selected && (
-          <label>
+          <Field>
             原作版本
             <Select
-              unstyled
               value={revision}
               onChange={(e) => {
                 setRevision(Number(e.target.value));
@@ -2047,37 +2060,40 @@ function SourceDialog({
                 </option>
               ))}
             </Select>
-          </label>
+          </Field>
         )}
         {version && (
           <pre className="script-source-preview">
             {quotedText(version.content)}
           </pre>
         )}
-        <label>
+        <Field>
           准确引文（留空引用整份版本）
           <Textarea
-            unstyled
             rows={3}
             maxLength={10000}
             value={quote}
             onChange={(e) => setQuote(e.target.value)}
           />
-        </label>
-        {error && <p role="alert">{error}</p>}
-        <footer>
-          <Button unstyled className="primary" type="submit" disabled={!version}>
-            添加引用
-          </Button>
+        </Field>
+        {error && <FieldError>{error}</FieldError>}
+        <DialogFooter>
           <Button
-            unstyled
+            variant="secondary"
             className="secondary-action"
-            type="button"
             onClick={onClose}
           >
             取消
           </Button>
-        </footer>
+          <Button
+            variant="primary"
+            className="primary"
+            type="submit"
+            disabled={!version}
+          >
+            添加引用
+          </Button>
+        </DialogFooter>
       </form>
     </StudioDialog>
   );

@@ -156,7 +156,6 @@ export function CreateDialog({
             <label className="field draft-project-field">
               归属项目
               <Select
-                unstyled
                 aria-label="文档归属项目"
                 value={resolvedProjectId}
                 disabled={busy}

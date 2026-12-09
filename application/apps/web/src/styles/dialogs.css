@@ -22,14 +22,6 @@
     --ui-dialog-width: min(960px, calc(100vw - 40px));
   }
 
-  .app .execution-dialog {
-    --ui-dialog-width: 760px;
-  }
-
-  .app .cognitive-app-manager {
-    --ui-dialog-width: 780px;
-  }
-
   .app .connection-dialog {
     --ui-dialog-width: 520px;
   }
@@ -61,7 +53,6 @@
   .app .secondary-action,
   .app .create-dialog > footer > button:not(.primary),
   .app .create-dialog > form > footer > button:not(.primary),
-  .app .search-dialog > footer > button,
   .app .editor-actions > button:not(.primary) {
     display: inline-flex;
     align-items: center;
@@ -87,7 +78,6 @@
   .app .secondary-action:hover:not(:disabled),
   .app .create-dialog > footer > button:not(.primary):hover:not(:disabled),
   .app .create-dialog > form > footer > button:not(.primary):hover:not(:disabled),
-  .app .search-dialog > footer > button:hover:not(:disabled),
   .app .editor-actions > button:not(.primary):hover:not(:disabled) {
     background: var(--studio-control-glass-hover);
     border-color: var(--studio-border-strong);
@@ -366,7 +356,10 @@
   .app .create-dialog > form.flex > .project-action-subject,
   .app .create-dialog > form.flex > .project-action-description,
   .app .create-dialog > form.flex > .content-move-title + .field,
-  .app .create-dialog > form.flex .execution-control-fields > .field {
+  .app .create-dialog [data-slot="dialog-body"] > .field,
+  .app .create-dialog .execution-control-fields > .field,
+  .app .create-dialog .connection-setup > .field,
+  .app .create-dialog .model-settings .field {
     margin-top: 0;
     margin-bottom: 0;
   }
@@ -394,6 +387,7 @@
     color: var(--studio-ink);
   }
 
+  /* Retained for legacy create-dialog-778e migration test compatibility */
   .create-dialog .dialog-input-row {
     display: flex;
     align-items: center;
@@ -426,6 +420,7 @@
     color: var(--studio-danger);
     font-size: 12px;
     line-height: 1.5;
+    overflow-wrap: anywhere;
     padding: 6px 10px;
     border-radius: var(--radius-control);
     background: color-mix(in srgb, var(--studio-danger) 10%, transparent);
@@ -439,7 +434,6 @@
 
   /* Settings Dialog: Fixed-height shell on desktop, single-row scrollable nav at <= 560px */
   .app .settings-dialog {
-    --ui-dialog-width: 760px;
     container-type: inline-size;
   }
 
@@ -482,7 +476,7 @@
     border-radius: var(--radius-control);
     background: transparent;
     color: var(--studio-ink-secondary);
-    font-size: 12.5px;
+    font-size: 13px;
     text-align: left;
     white-space: nowrap;
     transition:
@@ -499,7 +493,7 @@
     background: var(--nav-selected);
     box-shadow: var(--nav-selected-outline);
     color: var(--studio-ink);
-    font-weight: 560;
+    font-weight: 600;
   }
 
   .settings-navigation > button[aria-current="page"] svg {
@@ -534,7 +528,8 @@
   }
 
   .settings-content h2,
-  .connection-settings h2 {
+  .connection-settings h2,
+  .settings-dialog .settings-content .model-settings-heading h2 {
     font-size: 14px;
     font-weight: 600;
     margin: 0;
@@ -716,7 +711,7 @@
     background: var(--studio-hover);
   }
 
-  .model-account-list li > div {
+  .model-account-list li > div:not(.model-account-actions) {
     display: grid;
     gap: 4px;
     min-width: 0;
@@ -737,20 +732,6 @@
     align-items: center;
     gap: 4px;
     flex-shrink: 0;
-  }
-
-  .model-account-actions button {
-    width: 28px;
-    height: 28px;
-    min-width: 28px;
-    min-height: 28px;
-    padding: 0;
-    justify-content: center;
-  }
-
-  /* Subject Objective Dialog (Bounded 600px reader modal) */
-  .app .subject-objective-dialog {
-    --ui-dialog-width: 600px;
   }
 
   .subject-objective-dialog-text {

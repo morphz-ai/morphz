@@ -38,6 +38,7 @@ import { useTextQuotes } from "./TextQuotes.js";
 import {
   Button,
   Dialog,
+  DialogBody,
   DialogClose,
   DialogFooter,
   DialogHeader,
@@ -651,37 +652,44 @@ function InstallApplication({
       aria-label="确认安装应用"
       size="md"
     >
-      <DialogHeader className="items-center">
+      <DialogHeader>
         <DialogTitle>安装 {app.title}</DialogTitle>
         <DialogClose aria-label="取消安装" disabled={busy} onClick={onClose} />
       </DialogHeader>
-      <p className="text-[13px] text-foreground">{applicationDescription(app)}</p>
-      <p className="muted text-xs text-muted-foreground font-mono">
-        {app.id} · {app.version}
-      </p>
-      <p className="text-xs font-medium text-foreground">包含可执行界面代码</p>
-      <ul className="list-disc pl-5 text-xs text-ink-secondary space-y-1">
-        {app.permissions.map((p) => (
-          <li key={p}>
-            {
+      <DialogBody className="gap-2.5">
+        <p className="text-[13px] text-foreground">{applicationDescription(app)}</p>
+        <p className="text-xs text-muted-foreground font-mono">
+          {app.id} · {app.version}
+        </p>
+        <p className="text-xs font-medium text-foreground">包含可执行界面代码</p>
+        <ul className="list-disc pl-5 text-xs text-ink-secondary space-y-1">
+          {app.permissions.map((p) => (
+            <li key={p}>
               {
-                "artifacts.read": "读取所在工作空间的对象",
-                "artifacts.write": "创建、修订和关联所在工作空间的对象",
-                "input.compose": "填入输入草稿",
-              }[p]
-            }
-          </li>
-        ))}
-      </ul>
-      <p className="text-xs text-muted-foreground">不能直接访问文件系统、账号、网络、相机或麦克风。</p>
-      {error && <p role="alert" className="form-error">{error}</p>}
+                {
+                  "artifacts.read": "读取所在工作空间的对象",
+                  "artifacts.write": "创建、修订和关联所在工作空间的对象",
+                  "input.compose": "填入输入草稿",
+                }[p]
+              }
+            </li>
+          ))}
+        </ul>
+        <p className="text-xs text-muted-foreground">
+          不能直接访问文件系统、账号、网络、相机或麦克风。
+        </p>
+        {error && (
+          <p role="alert" className="form-error">
+            {error}
+          </p>
+        )}
+      </DialogBody>
       <DialogFooter>
         <Button variant="secondary" disabled={busy} onClick={onClose}>
           取消
         </Button>
         <Button
           variant="primary"
-          className="primary"
           disabled={busy}
           onClick={async () => {
             setBusy(true);

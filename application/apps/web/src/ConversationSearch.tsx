@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Search, MessageSquare, CornerDownRight } from "lucide-react";
+import { Search, MessageSquare, CornerDownRight, X } from "lucide-react";
 import type { WorkspaceClient } from "./client.js";
 import type {
   ConversationSearchPage,
   ConversationSearchHit,
 } from "../../../packages/core/src/conversation-search.js";
 import { searchPreview } from "./document-presentation.js";
-import { Button, Dialog, Input } from "./components/ui/index.js";
+import { Button, Dialog, FieldError, Input } from "./components/ui/index.js";
 
 function renderHighlightedPreview(text: string, term: string) {
   const needle = term.trim();
@@ -42,17 +42,6 @@ export function ConversationSearch({
 }) {
   const dialog = useRef<HTMLDialogElement>(null),
     input = useRef<HTMLInputElement>(null);
-  const backdropPointer = useRef(false);
-  const outsidePanel = (x: number, y: number) => {
-    const bounds = dialog.current?.getBoundingClientRect();
-    return (
-      !!bounds &&
-      (x < bounds.left ||
-        x > bounds.right ||
-        y < bounds.top ||
-        y > bounds.bottom)
-    );
-  };
   const [query, setQuery] = useState(""),
     [result, setResult] = useState<ConversationSearchPage | null>(null);
   const [error, setError] = useState(""),
@@ -151,30 +140,10 @@ export function ConversationSearch({
       ref={dialog}
       className="conversation-search-dialog"
       aria-label="查找当前对话"
+      lightDismiss
       initialFocus={input}
       size="lg"
       onClose={onClose}
-      onPointerDown={(e) => {
-        backdropPointer.current =
-          e.button === 0 &&
-          e.target === e.currentTarget &&
-          outsidePanel(e.clientX, e.clientY);
-      }}
-      onPointerCancel={() => {
-        backdropPointer.current = false;
-      }}
-      onClick={(e) => {
-        const dismiss =
-          backdropPointer.current &&
-          e.target === e.currentTarget &&
-          outsidePanel(e.clientX, e.clientY);
-        backdropPointer.current = false;
-        if (dismiss) {
-          e.preventDefault();
-          e.stopPropagation();
-          onClose();
-        }
-      }}
       onKeyDown={(e) => {
         if (
           e.nativeEvent.isComposing ||
@@ -223,6 +192,26 @@ export function ConversationSearch({
               setSelected(0);
             }}
           />
+          {query && (
+            <Button
+              type="button"
+              tabIndex={-1}
+              variant="ghost"
+              size="icon-sm"
+              aria-label="清空查找词"
+              title="清空查找词"
+              onClick={() => {
+                setQuery("");
+                setResult(null);
+                cursor.current = null;
+                setPage(0);
+                setSelected(0);
+                input.current?.focus({ preventScroll: true });
+              }}
+            >
+              <X size={14} aria-hidden="true" />
+            </Button>
+          )}
         </label>
       </div>
       <div className="conversation-search-results">
@@ -231,7 +220,21 @@ export function ConversationSearch({
             查找已保存的消息、批注评论和回复。
           </p>
         )}
-        {error && <p role="alert">{error}</p>}
+        {error && (
+          <FieldError className="flex items-center justify-between gap-2">
+            <span>{error}</span>
+            {term.length <= 200 && (
+              <Button
+                variant="link"
+                size="xs"
+                disabled={loading}
+                onClick={() => setPage((value) => value + 1)}
+              >
+                重试查找
+              </Button>
+            )}
+          </FieldError>
+        )}
         {!!result?.hits.length && (
           <ul aria-label="对话查找结果">
             {result.hits.map((hit, index) => (
@@ -287,22 +290,13 @@ export function ConversationSearch({
         )}
         {result?.nextCursor && !error && (
           <Button
-            unstyled
+            variant="secondary"
+            size="sm"
             className="conversation-search-more"
             disabled={loading}
             onClick={() => setPage((value) => value + 1)}
           >
             继续查找更早消息
-          </Button>
-        )}
-        {error && term.length <= 200 && (
-          <Button
-            variant="link"
-            className="text-button"
-            disabled={loading}
-            onClick={() => setPage((value) => value + 1)}
-          >
-            重试查找
           </Button>
         )}
       </div>

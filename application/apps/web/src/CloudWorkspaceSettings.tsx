@@ -17,6 +17,7 @@ import type {
 import {
   Badge,
   Button,
+  FieldError,
   Input,
   Separator,
   Switch,
@@ -158,12 +159,7 @@ export function CloudWorkspaceSettings({
       </p>
 
       {displayError && (
-        <p
-          className="mt-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-          role="alert"
-        >
-          {displayError}
-        </p>
+        <FieldError className="mt-2">{displayError}</FieldError>
       )}
 
       <Separator className="my-3" />
@@ -264,6 +260,7 @@ export function CloudWorkspaceSettings({
             />
             <Button
               type="submit"
+              variant="primary"
               size="sm"
               disabled={busy || !inviteCode.trim()}
             >
@@ -414,9 +411,7 @@ export function CloudWorkspaceSettings({
           )}
 
           {edge.error && (
-            <p className="mt-2 text-xs text-destructive" role="alert">
-              {edge.error}
-            </p>
+            <FieldError className="mt-2">{edge.error}</FieldError>
           )}
 
           <div className="settings-row">
@@ -480,6 +475,14 @@ export function CloudWorkspaceSettings({
                 <div className="flex items-center gap-2">
                   <Button
                     size="sm"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => setConfirmRevoke(false)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    size="sm"
                     variant="destructive"
                     disabled={busy}
                     onClick={() =>
@@ -493,14 +496,6 @@ export function CloudWorkspaceSettings({
                   >
                     确认解绑
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => setConfirmRevoke(false)}
-                  >
-                    取消
-                  </Button>
                 </div>
               )}
             </div>
@@ -508,7 +503,7 @@ export function CloudWorkspaceSettings({
 
           <Separator className="my-3" />
           <div className="flex items-center justify-between gap-2">
-            <h3 className="settings-subheading">本机临时能力授权</h3>
+            <h3 className="settings-subheading m-0">本机临时能力授权</h3>
             <Button
               size="sm"
               variant="ghost"

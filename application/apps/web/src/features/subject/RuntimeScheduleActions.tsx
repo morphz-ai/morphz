@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import {
   CalendarClock,
   ChevronDown,
@@ -18,6 +18,9 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Field,
+  FieldError,
+  FieldGroup,
   Input,
   Select,
 } from "../../components/ui/index.js";
@@ -204,18 +207,29 @@ function ScheduleEditor({
   const initialInterval = splitScheduleInterval(row.intervalSeconds);
   const [intervalCount, setIntervalCount] = useState(initialInterval.count);
   const [intervalUnit, setIntervalUnit] = useState(initialInterval.unit);
+  const formId = useId();
+  const intervalLabelId = useId();
   const resolvedInterval = combineScheduleInterval(intervalCount, intervalUnit);
   const valid =
     Number.isFinite(Date.parse(time)) && resolvedInterval !== "invalid";
+  const submitSchedule = () =>
+    void onSave(
+      cancel || resolvedInterval === "invalid"
+        ? undefined
+        : {
+            notBefore: new Date(time).toISOString(),
+            intervalSeconds: resolvedInterval,
+          },
+    );
   return (
     <Dialog
       className="execution-control-dialog"
       aria-label={cancel ? "取消安排" : "调整定时任务"}
       busy={busy}
       onClose={onClose}
-      size="sm"
+      size={cancel ? "sm" : "md"}
     >
-      <DialogHeader className="items-center">
+      <DialogHeader>
         <DialogTitle>{cancel ? "取消安排" : "调整时间"}</DialogTitle>
         <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
       </DialogHeader>
@@ -227,10 +241,19 @@ function ScheduleEditor({
         <p>{row.intent}</p>
       </details>
       {cancel ? (
-        <p className="muted text-xs text-muted-foreground">取消这条安排。已执行的操作会保留。</p>
+        <p className="text-xs text-muted-foreground">
+          取消这条安排。已执行的操作会保留。
+        </p>
       ) : (
-        <div className="execution-control-fields flex flex-col gap-2.5">
-          <label className="field">
+        <form
+          id={formId}
+          className="execution-control-fields"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!disabled && valid) submitSchedule();
+          }}
+        >
+          <Field>
             执行时间
             <Input
               type="datetime-local"
@@ -240,9 +263,9 @@ function ScheduleEditor({
               onChange={(event) => setTime(event.target.value)}
               disabled={busy}
             />
-          </label>
-          <label className="field">
-            重复间隔（留空为单次）
+          </Field>
+          <FieldGroup aria-labelledby={intervalLabelId}>
+            <span id={intervalLabelId}>重复间隔（留空为单次）</span>
             <div className="schedule-interval-row flex items-center gap-2">
               <Input
                 type="number"
@@ -267,32 +290,20 @@ function ScheduleEditor({
                 ))}
               </Select>
             </div>
-          </label>
-        </div>
+          </FieldGroup>
+        </form>
       )}
-      {error && (
-        <p role="alert" className="form-error delivery-error">
-          {error}
-        </p>
-      )}
+      {error && <FieldError>{error}</FieldError>}
       <DialogFooter>
         <Button variant="secondary" disabled={busy} onClick={onClose}>
           返回
         </Button>
         <Button
+          type={cancel ? "button" : "submit"}
+          form={cancel ? undefined : formId}
           variant={cancel ? "destructive" : "primary"}
-          className={cancel ? "danger" : "primary"}
           disabled={disabled || (!cancel && !valid)}
-          onClick={() =>
-            void onSave(
-              cancel || resolvedInterval === "invalid"
-                ? undefined
-                : {
-                    notBefore: new Date(time).toISOString(),
-                    intervalSeconds: resolvedInterval,
-                  },
-            )
-          }
+          onClick={cancel ? submitSchedule : undefined}
         >
           {busy ? "正在提交…" : cancel ? "取消安排" : "保存"}
         </Button>

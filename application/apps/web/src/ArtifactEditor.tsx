@@ -1143,6 +1143,7 @@ export function ArtifactEditor({
               <Button
                 variant="primary"
                 size="sm"
+                disabled={saving}
                 onClick={() => {
                   if (draft)
                     update({ ...draft, baseRevision: artifact.revision });

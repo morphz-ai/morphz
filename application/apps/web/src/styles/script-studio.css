@@ -14,8 +14,7 @@
 .script-dialog :is(button, input, select, textarea) {
   font: inherit;
 }
-.script-studio :is(button, select),
-.script-dialog :is(button, select) {
+.script-studio :is(button, select) {
   min-height: 30px;
 }
 .script-studio button svg {
@@ -741,8 +740,8 @@
 }
 .script-studio fieldset,
 .script-dialog fieldset {
-  border: 1px solid var(--hairline);
-  border-radius: 5px;
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-control);
   margin: 10px 0;
   padding: 10px;
   min-width: 0;
@@ -765,6 +764,14 @@
   align-items: center;
   gap: 7px;
   margin: 7px 0;
+}
+.script-dialog .script-checkbox {
+  color: var(--studio-ink);
+  font-size: 13px;
+  margin: 0;
+}
+.script-dialog .script-checkbox:has(> input:disabled) {
+  color: var(--studio-muted);
 }
 .script-checkbox input {
   margin: 0;
@@ -1066,6 +1073,9 @@
   margin: calc(-1 * var(--ui-space-1));
   scroll-padding-block: 8px 64px;
 }
+.script-dialog > form > .field {
+  margin: 0;
+}
 .script-dialog > form > * {
   flex-shrink: 0;
 }
@@ -1078,8 +1088,15 @@
   position: sticky;
   bottom: 0;
   z-index: 1;
-  padding-block: 0;
-  background: var(--surface-dialog);
+  background: var(--studio-surface-dialog);
+}
+.script-dialog:not(.script-dialog-compact) > form > footer {
+  padding-top: 10px;
+  padding-bottom: 2px;
+  border-top: 1px solid var(--studio-border);
+}
+.script-dialog-compact > form > footer {
+  padding-top: 2px;
   border-top: 0;
 }
 .script-dialog [role="alert"] {
@@ -1094,10 +1111,9 @@
   max-height: 200px;
   overflow: auto;
   background: var(--soft);
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-control);
   padding: 10px;
-}
-.script-dialog .script-settings > details > label {
-  margin: 10px 0;
 }
 @container (max-width: 680px) {
   .script-main {

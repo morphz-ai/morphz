@@ -15,7 +15,7 @@ import { selectScriptOption } from "../script-studio-ui-helpers.js";
 import {
   assertCompactDialogHeader,
   assertDialogControlMetrics,
-  assertSingleFieldDialog,
+  assertVerticalFieldDialog,
 } from "../dialog-control-helpers.js";
 import { agentDomainFixture } from "../agent-domain-fixture.js";
 import {
@@ -1778,8 +1778,8 @@ test("分场目录及父集依赖持久化、窄窗模态键盘与焦点", async
   const bounds = await dialog.boundingBox();
   expect(bounds!.x).toBeGreaterThanOrEqual(0);
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(780);
-  const cancel = dialog.getByRole("button", { name: "取消", exact: true });
-  await cancel.focus();
+  const save = dialog.getByRole("button", { name: "保存规范", exact: true });
+  await save.focus();
   await page.keyboard.press("Tab");
   await expect(
     dialog.getByRole("button", { name: "关闭", exact: true }),
@@ -1961,7 +1961,7 @@ test("剧本共用弹窗：紧凑几何、长错误保留、窄窗与键盘操�
   const name = dialog.getByLabel("剧本名称", { exact: true });
   await expect(name).toBeFocused();
   const geometry = await assertStudioDialog(dialog);
-  await assertSingleFieldDialog(dialog);
+  await assertVerticalFieldDialog(dialog);
   await expect(name).toHaveAttribute("placeholder", "剧本名称");
   await dialog.screenshot({
     path: testInfo.outputPath("script-create-compact.png"),
@@ -1995,7 +1995,7 @@ test("剧本共用弹窗：紧凑几何、长错误保留、窄窗与键盘操�
   for (const width of [760, 320]) {
     await page.setViewportSize({ width, height: 540 });
     await assertStudioDialog(dialog);
-    await assertSingleFieldDialog(dialog);
+    await assertVerticalFieldDialog(dialog);
     await name.focus();
     await assertDialogFocusRing(name);
     await expect(submit).toBeInViewport();
@@ -2004,14 +2004,14 @@ test("剧本共用弹窗：紧凑几何、长错误保留、窄窗与键盘操�
   await page.screenshot({
     path: testInfo.outputPath("script-dialog-narrow-error.png"),
   });
-  await cancel.focus();
-  await assertDialogFocusRing(cancel);
+  await submit.focus();
+  await assertDialogFocusRing(submit);
   await page.keyboard.press("Tab");
   await expect(
     dialog.getByRole("button", { name: "关闭", exact: true }),
   ).toBeFocused();
   await page.keyboard.press("Shift+Tab");
-  await expect(cancel).toBeFocused();
+  await expect(submit).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(trigger).toBeFocused();
@@ -2185,7 +2185,7 @@ test("隔离内嵌 Electron：四主题明暗、真实 200% 缩放与编辑恢�
           exact: true,
         });
         const dialogGeometry = await assertStudioDialog(compact);
-        await assertSingleFieldDialog(compact);
+        await assertVerticalFieldDialog(compact);
         expect(dialogGeometry.width).toBe(420);
         await expect(
           compact.getByLabel("剧本名称", { exact: true }),
@@ -2283,7 +2283,7 @@ test("隔离内嵌 Electron：四主题明暗、真实 200% 缩放与编辑恢�
     expect(bounds.y).toBeGreaterThanOrEqual(0);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width + 1);
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(viewport.height + 1);
-    await settings.getByRole("button", { name: "取消", exact: true }).focus();
+    await settings.getByRole("button", { name: "保存规范", exact: true }).focus();
     await page.keyboard.press("Tab");
     await expect(
       settings.getByRole("button", { name: "关闭", exact: true }),
@@ -2299,7 +2299,7 @@ test("隔离内嵌 Electron：四主题明暗、真实 200% 缩放与编辑恢�
       exact: true,
     });
     await assertStudioDialog(zoomDialog);
-    await assertSingleFieldDialog(zoomDialog);
+    await assertVerticalFieldDialog(zoomDialog);
     await assertDialogFocusRing(
       zoomDialog.getByLabel("剧本名称", { exact: true }),
     );

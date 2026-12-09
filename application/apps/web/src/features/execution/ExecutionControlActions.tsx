@@ -8,10 +8,13 @@ import { Tooltip } from "../../ui/Tooltip.js";
 import {
   Button,
   Dialog,
+  DialogBody,
   DialogClose,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  FieldError,
 } from "../../components/ui/index.js";
 
 type Thread = {
@@ -41,7 +44,8 @@ export function ExecutionControlActions({
 }) {
   const [confirmation, setConfirmation] = useState(false);
   const [busy, setBusy] = useState(false),
-    [notice, setNotice] = useState("");
+    [notice, setNotice] = useState(""),
+    [dialogError, setDialogError] = useState("");
   const [stopRequested, setStopRequested] = useState(false),
     [stopping, setStopping] = useState(false);
   const pending = useRef(false),
@@ -64,6 +68,7 @@ export function ExecutionControlActions({
     setBusy(true);
     setStopping(action.type.startsWith("cancel-"));
     setNotice("");
+    setDialogError("");
     onNotice?.("");
     try {
       await onControl(action);
@@ -77,6 +82,7 @@ export function ExecutionControlActions({
           cause instanceof Error
             ? cause.message
             : "操作未确认，请核对最新状态。";
+        setDialogError(message);
         if (onNotice) onNotice(message);
         else setNotice(message);
       }
@@ -133,15 +139,18 @@ export function ExecutionControlActions({
           aria-label={delegated ? "停止子智能体" : stopLabel}
           disabled={unavailable}
           aria-busy={busy}
-          onClick={() =>
-            delegated
-              ? setConfirmation(true)
-              : void submit({
-                  type: "cancel-thread",
-                  threadId: thread.id,
-                  revision: thread.revision,
-                })
-          }
+          onClick={() => {
+            if (delegated) {
+              setDialogError("");
+              setConfirmation(true);
+            } else {
+              void submit({
+                type: "cancel-thread",
+                threadId: thread.id,
+                revision: thread.revision,
+              });
+            }
+          }}
         >
           <Square aria-hidden="true" />
           {!compact && <span>{stopLabel}</span>}
@@ -161,8 +170,12 @@ export function ExecutionControlActions({
         <DelegationCancellationConfirmation
           busy={busy}
           disabled={unavailable}
+          error={dialogError}
           onClose={() => {
-            if (!busy) setConfirmation(false);
+            if (!busy) {
+              setDialogError("");
+              setConfirmation(false);
+            }
           }}
           onSubmit={() => submit({ type: "cancel-delegation" })}
         />
@@ -174,11 +187,13 @@ export function ExecutionControlActions({
 function DelegationCancellationConfirmation({
   busy,
   disabled,
+  error,
   onClose,
   onSubmit,
 }: {
   busy: boolean;
   disabled: boolean;
+  error?: string;
   onClose(): void;
   onSubmit(): Promise<unknown>;
 }) {
@@ -190,20 +205,22 @@ function DelegationCancellationConfirmation({
       onClose={onClose}
       size="sm"
     >
-      <DialogHeader className="items-center">
+      <DialogHeader>
         <DialogTitle>停止子智能体</DialogTitle>
         <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
       </DialogHeader>
-      <p className="muted text-[12px] text-muted-foreground">
-        停止这次委派及其下属子智能体。已完成的操作会保留。
-      </p>
+      <DialogBody>
+        <DialogDescription>
+          停止这次委派及其下属子智能体。已完成的操作会保留。
+        </DialogDescription>
+        {error && <FieldError>{error}</FieldError>}
+      </DialogBody>
       <DialogFooter>
         <Button variant="secondary" disabled={busy} onClick={onClose}>
           取消
         </Button>
         <Button
           variant="destructive"
-          className="danger"
           disabled={disabled}
           onClick={() => void onSubmit()}
         >

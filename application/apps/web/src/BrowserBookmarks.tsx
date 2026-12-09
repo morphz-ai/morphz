@@ -19,8 +19,11 @@ import {
   Button,
   Dialog,
   DialogClose,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
+  Field,
+  FieldError,
   Input,
 } from "./components/ui/index.js";
 
@@ -351,11 +354,12 @@ function BookmarkDialog({
     <Dialog
       className="browser-bookmarks-dialog"
       aria-label="浏览器收藏"
+      lightDismiss={!editing && !busy}
       busy={busy}
       onClose={onClose}
       size="md"
     >
-      <DialogHeader className="dialog-heading items-center">
+      <DialogHeader>
         {editing && (
           <Button
             variant="ghost"
@@ -368,7 +372,7 @@ function BookmarkDialog({
               setListRevision((value) => value + 1);
             }}
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
           </Button>
         )}
         <DialogTitle className="mr-auto">
@@ -405,7 +409,7 @@ function BookmarkDialog({
             );
           }}
         >
-          <label className="field">
+          <Field>
             名称
             <Input
               aria-label="收藏名称"
@@ -414,8 +418,8 @@ function BookmarkDialog({
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
-          </label>
-          <label className="field">
+          </Field>
+          <Field>
             网址
             <Input
               aria-label="收藏网址"
@@ -424,17 +428,30 @@ function BookmarkDialog({
               value={url}
               onChange={(e) => setURL(e.target.value)}
             />
-          </label>
-          <div className="bookmark-edit-actions flex items-center justify-end gap-2">
+          </Field>
+          {actionError && <FieldError>{actionError}</FieldError>}
+          <DialogFooter className="bookmark-edit-actions">
             {editing !== "new" && (
               <Button
-                variant="secondary"
+                variant="destructive-ghost"
+                className="mr-auto"
                 disabled={busy}
                 onClick={() => remove(editing)}
               >
                 移除收藏
               </Button>
             )}
+            <Button
+              variant="secondary"
+              disabled={busy}
+              onClick={() => {
+                setEditing(undefined);
+                setActionError("");
+                setListRevision((value) => value + 1);
+              }}
+            >
+              取消
+            </Button>
             <Button
               type="submit"
               variant="primary"
@@ -443,10 +460,13 @@ function BookmarkDialog({
             >
               {busy ? "保存中…" : editing === "new" ? "添加" : "保存"}
             </Button>
-          </div>
+          </DialogFooter>
         </form>
       ) : (
         <>
+          {(actionError || listError) && (
+            <FieldError>{actionError || listError}</FieldError>
+          )}
           <div className="bookmark-toolbar-row flex items-center gap-2">
             <Input
               type="search"
@@ -458,7 +478,7 @@ function BookmarkDialog({
             <Button
               variant="secondary"
               size="sm"
-              className="secondary-action shrink-0"
+              className="shrink-0"
               disabled={busy}
               onClick={() => {
                 setEditing("new");
@@ -467,7 +487,7 @@ function BookmarkDialog({
                 setActionError("");
               }}
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               添加收藏
             </Button>
           </div>
@@ -486,20 +506,22 @@ function BookmarkDialog({
                     <small>{b.url}</small>
                   </Button>
                   <Button
-                    unstyled
+                    variant="ghost"
+                    size="icon"
                     aria-label={`编辑收藏：${b.title}`}
                     disabled={busy}
                     onClick={() => edit(b)}
                   >
-                    <Pencil />
+                    <Pencil aria-hidden="true" />
                   </Button>
                   <Button
-                    unstyled
+                    variant="destructive-ghost"
+                    size="icon"
                     aria-label={`移除收藏：${b.title}`}
                     disabled={busy}
                     onClick={() => remove(b)}
                   >
-                    <Trash2 />
+                    <Trash2 aria-hidden="true" />
                   </Button>
                 </div>
               ))
@@ -508,7 +530,7 @@ function BookmarkDialog({
             ) : listError ? (
               <div className="bookmark-error-recovery">
                 <Button
-                  variant="outline"
+                  variant="secondary"
                   size="sm"
                   disabled={loading || busy}
                   onClick={() => {
@@ -556,11 +578,6 @@ function BookmarkDialog({
             </div>
           )}
         </>
-      )}
-      {(editing ? actionError : actionError || listError) && (
-        <p className="form-error" role="alert">
-          {editing ? actionError : actionError || listError}
-        </p>
       )}
     </Dialog>,
     document.querySelector(".workspace") ?? document.body,

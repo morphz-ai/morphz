@@ -1085,6 +1085,10 @@
   }
 
   @media (min-width: 561px) {
+    .app:not([data-desktop="mac"]):not(.sidebar-compact):not(.sidebar-hidden)
+      .sidebar-header {
+      padding-right: 44px;
+    }
     .app.sidebar-compact .sidebar-toggle {
       position: static;
       transform: none;
