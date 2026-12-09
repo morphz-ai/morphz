@@ -1108,6 +1108,7 @@ struct UiState {
     live_attempts: BTreeMap<String, LiveAttempt>,
     settled_attempt_ids: RecentTuiEventIds,
     settled_activation_ids: RecentTuiEventIds,
+    retryable_attempt_ids: HashSet<String>,
     status: String,
     context_status: String,
     objectives: Vec<ObjectiveRecord>,
@@ -1188,6 +1189,7 @@ impl UiState {
             live_attempts: BTreeMap::new(),
             settled_attempt_ids: RecentTuiEventIds::default(),
             settled_activation_ids: RecentTuiEventIds::default(),
+            retryable_attempt_ids: HashSet::new(),
             status: locale.text("ready", "就绪").to_string(),
             context_status: locale.text("Context loading", "上下文正在加载").to_string(),
             objectives: Vec::new(),
@@ -1935,6 +1937,13 @@ impl UiState {
         }
     }
 
+    fn record_retryable_settled_attempt_id(&mut self, event: &RuntimeEvent) {
+        if let Some(attempt_id) = exact_attempt_id(&event.payload) {
+            self.settled_attempt_ids.insert(attempt_id.to_string());
+            self.retryable_attempt_ids.insert(attempt_id.to_string());
+        }
+    }
+
     fn record_settled_activation_id(&mut self, event: &RuntimeEvent) {
         self.record_settled_attempt_id(event);
         if let Some(activation_id) = event
@@ -1955,7 +1964,7 @@ impl UiState {
     }
 
     fn clear_causal_live_attempt_for_retry(&mut self, event: &RuntimeEvent) -> bool {
-        self.record_settled_attempt_id(event);
+        self.record_retryable_settled_attempt_id(event);
         let Some(causal_id) = event_causal_id(&event.payload) else {
             return false;
         };
@@ -1969,9 +1978,16 @@ impl UiState {
             .collect::<Vec<_>>();
         for attempt_id in &matching {
             self.settled_attempt_ids.insert(attempt_id.clone());
+            self.retryable_attempt_ids.insert(attempt_id.clone());
             self.live_attempts.remove(attempt_id);
         }
         !matching.is_empty()
+    }
+
+    fn clear_retryable_exact_live_attempt(&mut self, event: &RuntimeEvent) -> bool {
+        self.record_retryable_settled_attempt_id(event);
+        exact_attempt_id(&event.payload)
+            .is_some_and(|attempt_id| self.live_attempts.remove(attempt_id).is_some())
     }
 
     fn resolve_completed_attempts_for(
@@ -2225,6 +2241,12 @@ impl UiState {
         if event.payload.get("session_id").and_then(Value::as_str) != Some(&self.session_id) {
             return;
         }
+        if is_internal_model_output(&event.payload)
+            && !event.topic.starts_with("runtime/approval_")
+            && event.topic != "runtime/session_permission_policy_changed"
+        {
+            return;
+        }
         let text = event
             .payload
             .get("text")
@@ -2273,9 +2295,7 @@ impl UiState {
                 }
             }
             "runtime/provider_wait" => {
-                if !is_internal_model_output(&event.payload) {
-                    self.record_settled_attempt_id(event);
-                }
+                self.record_retryable_settled_attempt_id(event);
             }
             "runtime/user_input_requested" => {
                 self.record_settled_activation_id(event);
@@ -2290,10 +2310,21 @@ impl UiState {
                 }
             }
             "runtime/model_attempt_state"
-                if event.payload.get("terminal").and_then(Value::as_bool) == Some(true)
-                    && !is_internal_model_output(&event.payload) =>
+                if event.payload.get("terminal").and_then(Value::as_bool) == Some(true) =>
             {
-                self.record_settled_attempt_id(event);
+                let attempt_state = event
+                    .payload
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if matches!(
+                    attempt_state,
+                    "context_limit" | "runtime_persistence" | "runtime_internal"
+                ) {
+                    self.record_retryable_settled_attempt_id(event);
+                } else {
+                    self.record_settled_attempt_id(event);
+                }
             }
             "runtime/tool_calls_selected" => {
                 if event_thread_kind(&event.payload) != "execution" {
@@ -2313,6 +2344,12 @@ impl UiState {
 
     fn on_runtime_event(&mut self, event: RuntimeEvent) {
         if event.payload.get("session_id").and_then(Value::as_str) != Some(&self.session_id) {
+            return;
+        }
+        if is_internal_model_output(&event.payload)
+            && !event.topic.starts_with("runtime/approval_")
+            && event.topic != "runtime/session_permission_policy_changed"
+        {
             return;
         }
         match event.topic.as_str() {
@@ -2407,6 +2444,11 @@ impl UiState {
                     // later protocol-retry Attempt may already share that route.
                     self.resolve_exact_live_attempt(&event);
                     self.push(EntryKind::Progress, text);
+                    if event.payload.get("disposition").and_then(Value::as_str)
+                        == Some("steering_draft")
+                    {
+                        self.refresh_busy_from_live_attempts();
+                    }
                 }
             }
             "runtime/response_protocol_error" => {
@@ -2570,7 +2612,10 @@ impl UiState {
                             .payload
                             .get("detail")
                             .and_then(Value::as_str)
-                            .is_some_and(|detail| detail.contains("yielded to directed input"));
+                            .is_some_and(|detail| {
+                                detail.contains("yielded to directed input")
+                                    || detail.contains("before directed input continuation")
+                            });
                         if yielded_to_input {
                             self.resolve_exact_live_attempt(&event);
                             self.refresh_busy_from_live_attempts();
@@ -2587,8 +2632,15 @@ impl UiState {
                             .tr("continuing response", "正在续接响应")
                             .to_string();
                     }
-                    "protocol_invalid" | "safety_refusal" | "context_limit" => {
+                    "protocol_invalid" | "safety_refusal" => {
                         self.clear_exact_live_attempt(&event);
+                        self.busy = true;
+                        self.status = self
+                            .tr("retrying model response", "正在重试模型响应")
+                            .to_string();
+                    }
+                    "context_limit" => {
+                        self.clear_retryable_exact_live_attempt(&event);
                         self.busy = true;
                         self.status = self
                             .tr("retrying model response", "正在重试模型响应")
@@ -2606,7 +2658,14 @@ impl UiState {
                             .to_string();
                         }
                     }
-                    "runtime_persistence" | "runtime_internal" | "input_rejected" => {
+                    "runtime_persistence" | "runtime_internal" => {
+                        self.clear_retryable_exact_live_attempt(&event);
+                        self.refresh_busy_from_live_attempts();
+                        if !self.busy {
+                            self.status = self.tr("runtime error", "运行时错误").to_string();
+                        }
+                    }
+                    "input_rejected" => {
                         self.clear_exact_live_attempt(&event);
                         self.refresh_busy_from_live_attempts();
                         if !self.busy {
@@ -2690,7 +2749,9 @@ impl UiState {
                 }
                 self.clear_causal_live_attempt_for_retry(&event);
                 self.refresh_busy_from_live_attempts();
-                self.status = self.format_provider_wait_status(&event.payload);
+                if !self.busy {
+                    self.status = self.format_provider_wait_status(&event.payload);
+                }
             }
             "session/io_state" => {
                 self.clear_causal_live_attempt(&event);
@@ -2915,9 +2976,13 @@ impl UiState {
         thread_kind: &str,
         event: ModelStreamEvent,
     ) {
-        if self.settled_attempt_ids.contains(attempt_id)
-            || self.settled_activation_ids.contains(activation_id)
+        if self.settled_activation_ids.contains(activation_id) {
+            return;
+        }
+        if matches!(event, ModelStreamEvent::Started) && self.retryable_attempt_ids.remove(attempt_id)
         {
+            self.settled_attempt_ids.remove(attempt_id);
+        } else if self.settled_attempt_ids.contains(attempt_id) {
             return;
         }
         match event {
@@ -6050,6 +6115,9 @@ impl UiState {
                 .collect::<Vec<_>>()
         };
         frame.render_widget(composer_block, box_area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
         frame.render_widget(Paragraph::new(content), inner);
         if show_cursor
             && self.focus == UiFocus::Composer
@@ -7581,6 +7649,7 @@ pub async fn run(
     let mut durable_event_cursor = 0_u64;
     let mut recent_event_ids = RecentTuiEventIds::default();
     let mut durable_delta_pending = false;
+    let mut durable_retry_backoff: Option<std::time::Duration> = None;
     let mut pending_harness = initial_harness;
     {
         let startup = async {
@@ -7868,14 +7937,26 @@ pub async fn run(
                                         // Drop stale buffered events queued before history snapshot;
                                         // durable delta catch-up replays any committed gap from cursor.
                                         while runtime_events.try_recv().is_ok() {}
-                                        durable_delta_pending = drain_durable_event_page(
+                                        match drain_durable_event_page(
                                             &runtime,
                                             &session,
                                             &mut state,
                                             &mut durable_event_cursor,
                                             &mut recent_event_ids,
                                         )
-                                        .await;
+                                        .await
+                                        {
+                                            Ok(has_more) => {
+                                                durable_retry_backoff = None;
+                                                durable_delta_pending = has_more;
+                                            }
+                                            Err(()) => {
+                                                durable_delta_pending = false;
+                                                durable_retry_backoff = Some(
+                                                    std::time::Duration::from_millis(100),
+                                                );
+                                            }
+                                        }
                                     }
                                     Ok(None) => {}
                                     Err(error) => {
@@ -7951,8 +8032,11 @@ pub async fn run(
                 }
             }
             changed = async {
-                if durable_notifications_live {durable_event_changes.changed().await}
-                else {std::future::pending().await}
+                if durable_notifications_live && durable_retry_backoff.is_none() {
+                    durable_event_changes.changed().await
+                } else {
+                    std::future::pending().await
+                }
             } => {
                 if changed.is_err() {
                     durable_notifications_live=false;
@@ -7962,24 +8046,74 @@ pub async fn run(
                 }
                 // A native committed-change hint owns this bounded delta.
                 // Local animation ticks perform no data reads.
-                durable_delta_pending = drain_durable_event_page(
+                match drain_durable_event_page(
                     &runtime,
                     &session,
                     &mut state,
                     &mut durable_event_cursor,
                     &mut recent_event_ids,
                 )
-                .await;
+                .await
+                {
+                    Ok(has_more) => {
+                        durable_retry_backoff = None;
+                        durable_delta_pending = has_more;
+                    }
+                    Err(()) => {
+                        durable_delta_pending = false;
+                        durable_retry_backoff = Some(std::time::Duration::from_millis(100));
+                    }
+                }
+            }
+            _ = async {
+                match durable_retry_backoff {
+                    Some(delay) => tokio::time::sleep(delay).await,
+                    None => std::future::pending::<()>().await,
+                }
+            }, if durable_retry_backoff.is_some() => {
+                match drain_durable_event_page(
+                    &runtime,
+                    &session,
+                    &mut state,
+                    &mut durable_event_cursor,
+                    &mut recent_event_ids,
+                )
+                .await
+                {
+                    Ok(has_more) => {
+                        durable_retry_backoff = None;
+                        durable_delta_pending = has_more;
+                    }
+                    Err(()) => {
+                        durable_delta_pending = false;
+                        durable_retry_backoff = Some(match durable_retry_backoff {
+                            Some(previous) => previous
+                                .saturating_mul(2)
+                                .min(std::time::Duration::from_secs(5)),
+                            None => std::time::Duration::from_millis(100),
+                        });
+                    }
+                }
             }
             _ = tokio::task::yield_now(), if durable_delta_pending => {
-                durable_delta_pending = drain_durable_event_page(
+                match drain_durable_event_page(
                     &runtime,
                     &session,
                     &mut state,
                     &mut durable_event_cursor,
                     &mut recent_event_ids,
                 )
-                .await;
+                .await
+                {
+                    Ok(has_more) => {
+                        durable_retry_backoff = None;
+                        durable_delta_pending = has_more;
+                    }
+                    Err(()) => {
+                        durable_delta_pending = false;
+                        durable_retry_backoff = Some(std::time::Duration::from_millis(100));
+                    }
+                }
             }
             _ = tick.tick() => {
                 state.spinner = state.spinner.wrapping_add(1);
@@ -8003,6 +8137,14 @@ impl RecentTuiEventIds {
     fn clear(&mut self) {
         self.ids.clear();
         self.order.clear();
+    }
+
+    fn remove(&mut self, event_id: &str) -> bool {
+        if !self.ids.remove(event_id) {
+            return false;
+        }
+        self.order.retain(|existing| existing != event_id);
+        true
     }
 
     fn insert(&mut self, event_id: String) -> bool {
@@ -8053,9 +8195,9 @@ async fn drain_durable_event_page(
     state: &mut UiState,
     durable_event_cursor: &mut u64,
     recent_event_ids: &mut RecentTuiEventIds,
-) -> bool {
+) -> Result<bool, ()> {
     let Ok(events) = session.events(Some(*durable_event_cursor)).await else {
-        return false;
+        return Err(());
     };
     let fetched = events.len();
     let previous_cursor = *durable_event_cursor;
@@ -8069,12 +8211,12 @@ async fn drain_durable_event_page(
         }
     }
     reconcile_tui_refresh(runtime, session, state, refresh).await;
-    durable_delta_has_more(
+    Ok(durable_delta_has_more(
         fetched,
         previous_cursor,
         *durable_event_cursor,
         TUI_DURABLE_EVENT_PAGE_LIMIT,
-    )
+    ))
 }
 
 async fn query_tui_context_delegations(
@@ -8163,17 +8305,8 @@ impl TuiRefreshFlags {
 
 fn apply_tui_runtime_event(state: &mut UiState, event: RuntimeEvent) -> TuiRefreshFlags {
     if is_internal_model_output(&event.payload)
-        && matches!(
-            event.topic.as_str(),
-            "runtime/model_stream"
-                | "runtime/model_reasoning_summary"
-                | "chat/progress"
-                | "runtime/model_attempt_state"
-                | "runtime/response_protocol_error"
-                | "runtime/response_protocol_fused"
-                | "runtime/provider_wait"
-                | "plan/infer_result"
-        )
+        && !event.topic.starts_with("runtime/approval_")
+        && event.topic != "runtime/session_permission_policy_changed"
     {
         return TuiRefreshFlags::default();
     }
@@ -8746,6 +8879,7 @@ async fn switch_tui_session(
     state.live_attempts.clear();
     state.settled_attempt_ids.clear();
     state.settled_activation_ids.clear();
+    state.retryable_attempt_ids.clear();
     state.objectives.clear();
     state.context_view = None;
     state.delegations.clear();
@@ -10845,6 +10979,7 @@ mod tests {
             live_attempts: BTreeMap::new(),
             settled_attempt_ids: RecentTuiEventIds::default(),
             settled_activation_ids: RecentTuiEventIds::default(),
+            retryable_attempt_ids: HashSet::new(),
             status: "ready".to_string(),
             context_status: "normal".to_string(),
             objectives: Vec::new(),
@@ -15414,5 +15549,116 @@ mod tests {
         // Cursor should NOT be placed inside the Control search bar row when approval modal is active.
         let pos = term.backend().cursor_position();
         assert_eq!((pos.x, pos.y), (0, 0));
+    }
+
+    #[test]
+    fn round6_internal_plan_infer_retry_zero_index_and_narrow_composer_regressions() {
+        // 1) `model_output_visibility == "internal"` blocks ALL `plan_infer` topics globally.
+        let mut state = test_state(Composer::new());
+        state.busy = true;
+        state.status = "running".into();
+        let before_entries = state.entries.len();
+        for (topic, extra) in [
+            ("chat/assistant_call", serde_json::json!({"thread_kind": "execution", "tool_calls": []})),
+            ("chat/no_reply", serde_json::json!({"active_background_tasks": 0})),
+            ("chat/runtime_error", serde_json::json!({"error": "internal fail"})),
+            ("chat/reply", serde_json::json!({"text": "internal reply"})),
+            ("runtime/thread_waiting", serde_json::json!({})),
+        ] {
+            let mut payload = extra.as_object().unwrap().clone();
+            payload.insert("session_id".into(), serde_json::json!("s"));
+            payload.insert("model_output_visibility".into(), serde_json::json!("internal"));
+            let flags = apply_tui_runtime_event(
+                &mut state,
+                RuntimeEvent::new(
+                    format!("evt-r6-{topic}"),
+                    "Runtime".into(),
+                    "runtime_control".into(),
+                    topic.into(),
+                    payload,
+                ),
+            );
+            assert!(!flags.refresh_context);
+            assert!(state.busy, "internal {topic} must not clear parent busy");
+            assert_eq!(state.status, "running");
+            assert_eq!(state.entries.len(), before_entries);
+        }
+
+        // 2) Re-entry at request_index == 0 (`attempt_id == activation_id`) accepts new Started
+        // after `context_limit` / `runtime_persistence` while still dropping stale pre-Started deltas.
+        for retry_state in ["context_limit", "runtime_persistence"] {
+            let aid = format!("act-r6-{retry_state}");
+            state.on_model_stream_with_thread(&aid, &aid, None, "dialogue_turn", ModelStreamEvent::Started);
+            state.on_runtime_event(RuntimeEvent::new(
+                format!("evt-{retry_state}"),
+                "Runtime".into(),
+                "runtime_control".into(),
+                "runtime/model_attempt_state".into(),
+                serde_json::json!({
+                    "session_id": "s",
+                    "attempt_id": aid,
+                    "activation_id": aid,
+                    "terminal": true,
+                    "state": retry_state,
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ));
+            // Stale delta before new Started must still be dropped.
+            state.on_model_stream_with_thread(
+                &aid,
+                &aid,
+                None,
+                "dialogue_turn",
+                ModelStreamEvent::TextDelta { text: "stale".into() },
+            );
+            assert!(!state.live_attempts.contains_key(&aid));
+            // New Started unlocks streaming for the retried request_index == 0 Attempt.
+            state.on_model_stream_with_thread(&aid, &aid, None, "dialogue_turn", ModelStreamEvent::Started);
+            state.on_model_stream_with_thread(
+                &aid,
+                &aid,
+                None,
+                "dialogue_turn",
+                ModelStreamEvent::TextDelta { text: "recovered".into() },
+            );
+            assert_eq!(
+                state.live_attempts.get(&aid).map(|a| a.text.as_str()),
+                Some("recovered")
+            );
+            state.live_attempts.clear();
+        }
+
+        // 3) `provider_wait` must not clobber foreground status while `busy` is true.
+        state.busy = true;
+        state.live_attempts.insert("fg".into(), LiveAttempt::new("fg".into(), "dialogue_turn".into()));
+        state.status = "approval required".into();
+        state.on_runtime_event(RuntimeEvent::new(
+            "evt-wait-busy".into(),
+            "Runtime".into(),
+            "agent_call".into(),
+            "runtime/provider_wait".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "activation_id": "other-act",
+                "retry_after_secs": 15,
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert_eq!(state.status, "approval required");
+        state.live_attempts.clear();
+
+        // 4) Zero-inner composer frames (`4x5` / `0x0`) must never place hardware cursor on border.
+        let mut narrow = test_state(Composer::new());
+        for (w, h) in [(4, 5), (0, 0)] {
+            let backend = ratatui::backend::TestBackend::new(w, h);
+            let mut term = ratatui::Terminal::new(backend).unwrap();
+            term.draw(|f| narrow.render_with_composer_cursor(f, true)).unwrap();
+            let pos = term.backend().cursor_position();
+            assert_eq!((pos.x, pos.y), (0, 0), "unexpected cursor on {w}x{h}");
+        }
     }
 }

@@ -1070,6 +1070,32 @@ async fn automatic_approval_failure_is_durably_escalated_once_for_human_review()
         .await
         .unwrap();
     assert_eq!(events.len(), 1);
+
+    // Replaying PendingAuto against already-escalated PendingHuman must return Existing(PendingHuman), not Conflict.
+    let replay_auto = new_approval_request(&job, ApprovalStatus::PendingAuto);
+    assert!(matches!(
+        store.ensure_approval_request(replay_auto).await.unwrap(),
+        ApprovalMutation::Existing(existing) if existing.status == ApprovalStatus::PendingHuman
+    ));
+
+    // The reverse direction (PendingHuman replay against un-escalated PendingAuto) must still Conflict.
+    let auto_job = seed_execution_job(
+        &store,
+        "approval-auto-only",
+        true,
+        ExecutionRetrySafety::AtMostOnce,
+    )
+    .await;
+    let auto_req = new_approval_request(&auto_job, ApprovalStatus::PendingAuto);
+    assert!(matches!(
+        store.ensure_approval_request(auto_req).await.unwrap(),
+        ApprovalMutation::Created(_)
+    ));
+    let mismatched_human = new_approval_request(&auto_job, ApprovalStatus::PendingHuman);
+    assert!(matches!(
+        store.ensure_approval_request(mismatched_human).await.unwrap(),
+        ApprovalMutation::Conflict { .. }
+    ));
 }
 
 #[tokio::test]

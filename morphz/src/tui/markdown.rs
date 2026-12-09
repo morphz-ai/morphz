@@ -38,6 +38,8 @@ struct TableState {
     rows: Vec<Vec<String>>,
     current_row: Vec<String>,
     current_cell: String,
+    link_stack: Vec<(String, String)>,
+    image_stack: Vec<String>,
     in_head: bool,
     in_cell: bool,
 }
@@ -50,8 +52,17 @@ impl TableState {
             rows: Vec::new(),
             current_row: Vec::new(),
             current_cell: String::new(),
+            link_stack: Vec::new(),
+            image_stack: Vec::new(),
             in_head: false,
             in_cell: false,
+        }
+    }
+
+    fn push_cell_fragment(&mut self, fragment: &str) {
+        self.current_cell.push_str(fragment);
+        if let Some((_, label)) = self.link_stack.last_mut() {
+            label.push_str(fragment);
         }
     }
 }
@@ -141,6 +152,24 @@ impl Renderer {
                     Tag::TableCell => {
                         table.in_cell = true;
                         table.current_cell.clear();
+                        table.link_stack.clear();
+                        table.image_stack.clear();
+                    }
+                    Tag::Link {
+                        link_type,
+                        dest_url,
+                        ..
+                    } if table.in_cell => {
+                        let shown = if matches!(link_type, LinkType::Autolink | LinkType::Email) {
+                            String::new()
+                        } else {
+                            dest_url.into_string()
+                        };
+                        table.link_stack.push((shown, String::new()));
+                    }
+                    Tag::Image { dest_url, .. } if table.in_cell => {
+                        table.image_stack.push(dest_url.into_string());
+                        table.push_cell_fragment("image: ");
                     }
                     _ => {}
                 },
@@ -161,6 +190,8 @@ impl Renderer {
                     }
                     TagEnd::TableCell => {
                         table.in_cell = false;
+                        table.link_stack.clear();
+                        table.image_stack.clear();
                         table
                             .current_row
                             .push(std::mem::take(&mut table.current_cell).trim().to_string());
@@ -170,29 +201,43 @@ impl Renderer {
                             self.render_table(finished);
                         }
                     }
+                    TagEnd::Link if table.in_cell => {
+                        if let Some((destination, label)) = table.link_stack.pop() {
+                            if !destination.is_empty() && label.trim() != destination.trim() {
+                                if label.trim().is_empty() {
+                                    table.push_cell_fragment(&destination);
+                                } else {
+                                    table.push_cell_fragment(&format!(" ({destination})"));
+                                }
+                            }
+                        }
+                    }
+                    TagEnd::Image if table.in_cell => {
+                        if let Some(destination) = table.image_stack.pop() {
+                            if !destination.is_empty() {
+                                table.push_cell_fragment(&format!(" ({destination})"));
+                            }
+                        }
+                    }
                     _ => {}
                 },
                 Event::Text(text) | Event::Code(text) if table.in_cell => {
-                    table.current_cell.push_str(&text.replace(['\r', '\n', '\t'], " "));
+                    table.push_cell_fragment(&text.replace(['\r', '\n', '\t'], " "));
                 }
                 Event::InlineMath(math) if table.in_cell => {
-                    table.current_cell.push('$');
-                    table.current_cell.push_str(&math.replace(['\r', '\n', '\t'], " "));
-                    table.current_cell.push('$');
+                    table.push_cell_fragment(&format!("${}$", math.replace(['\r', '\n', '\t'], " ")));
                 }
                 Event::Html(html) | Event::InlineHtml(html) if table.in_cell => {
-                    table.current_cell.push_str(&html.replace(['\r', '\n', '\t'], " "));
+                    table.push_cell_fragment(&html.replace(['\r', '\n', '\t'], " "));
                 }
                 Event::FootnoteReference(label) if table.in_cell => {
-                    table.current_cell.push_str(&format!("[^{label}]"));
+                    table.push_cell_fragment(&format!("[^{label}]"));
                 }
                 Event::TaskListMarker(checked) if table.in_cell => {
-                    table
-                        .current_cell
-                        .push_str(if checked { "[✓] " } else { "[ ] " });
+                    table.push_cell_fragment(if checked { "[✓] " } else { "[ ] " });
                 }
                 Event::SoftBreak | Event::HardBreak if table.in_cell => {
-                    table.current_cell.push(' ');
+                    table.push_cell_fragment(" ");
                 }
                 _ => {}
             }
@@ -234,8 +279,12 @@ impl Renderer {
             // intent (poetry is the most obvious example). CommonMark treats a
             // single newline as a soft break and normally folds it into a space,
             // but doing that here destroys the original response layout.
-            Event::SoftBreak => self.finish_line(true),
-            Event::HardBreak => self.finish_line(true),
+            Event::SoftBreak | Event::HardBreak => {
+                if let Some((_, label)) = self.link_destinations.last_mut() {
+                    label.push('\n');
+                }
+                self.finish_line(true);
+            }
             Event::Rule => {
                 self.finish_line(false);
                 let avail = usize::from(self.width)
@@ -1748,5 +1797,24 @@ mod tests {
 
         let titled = text(&render("[Docs](https://example.com)", theme, 80));
         assert!(titled.contains("Docs (https://example.com)"));
+    }
+
+    #[test]
+    fn round6_table_links_images_and_multiline_link_labels_preserve_urls() {
+        let theme = Theme::for_appearance(TuiTheme::Cyan, TerminalAppearance::Dark);
+        let table = text(&render(
+            "| Name | Target |\n| --- | --- |\n| Docs | [Guide](https://morphz.dev/docs) |\n| Bare | [](https://morphz.dev) |\n| Pic | ![](https://morphz.dev/img.png) |\n",
+            theme,
+            120,
+        ));
+        assert!(table.contains("Guide (https://morphz.dev/docs)"), "{table}");
+        assert!(table.contains("https://morphz.dev"), "{table}");
+        assert!(
+            table.contains("image:  (https://morphz.dev/img.png)"),
+            "{table}"
+        );
+
+        let multiline = text(&render("[foo\nbar](foobar)", theme, 80));
+        assert!(multiline.contains("(foobar)"), "{multiline}");
     }
 }

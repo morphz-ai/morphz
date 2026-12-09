@@ -45,6 +45,7 @@ pub(super) struct EmbeddedShell {
     size: (u16, u16),
     exit_status: Option<String>,
     io_error: Option<String>,
+    write_error: Option<String>,
     resize_error: Option<String>,
     resize_backoff: Option<((u16, u16), Instant)>,
     writer_closed: bool,
@@ -266,6 +267,7 @@ impl EmbeddedShell {
             size: (INITIAL_ROWS, INITIAL_COLS),
             exit_status: None,
             io_error: None,
+            write_error: None,
             resize_error: None,
             resize_backoff: None,
             writer_closed: false,
@@ -380,7 +382,7 @@ impl EmbeddedShell {
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
-        if inner.width == 0 || inner.height < 3 {
+        if inner.width < 2 || inner.height < 3 {
             return;
         }
         let rows = Layout::default()
@@ -392,7 +394,7 @@ impl EmbeddedShell {
             ])
             .split(inner);
         let terminal_area = rows[0];
-        self.resize(terminal_area.height.max(1), terminal_area.width.max(1));
+        self.resize(terminal_area.height.max(1), terminal_area.width.max(2));
         self.render_screen(frame, terminal_area, theme);
 
         frame.render_widget(
@@ -402,7 +404,11 @@ impl EmbeddedShell {
         );
 
         let exit_text = self.exit_status.as_ref().map(ToString::to_string);
-        let status_error = self.io_error.as_deref().or(self.resize_error.as_deref());
+        let status_error = self
+            .io_error
+            .as_deref()
+            .or(self.write_error.as_deref())
+            .or(self.resize_error.as_deref());
         let status_widget = shell_footer_widget(
             exit_text.as_deref(),
             status_error,
@@ -414,6 +420,8 @@ impl EmbeddedShell {
     }
 
     fn resize(&mut self, rows: u16, cols: u16) {
+        let rows = rows.max(1);
+        let cols = cols.max(2);
         if self.exit_status.is_some() {
             return;
         }
@@ -491,14 +499,14 @@ impl EmbeddedShell {
         };
         match input_tx.try_send(bytes.to_vec()) {
             Ok(()) => {
-                self.io_error = None;
+                self.write_error = None;
             }
             Err(TrySendError::Full(_)) => {
-                self.io_error = Some("PTY input buffer is full".to_string());
+                self.write_error = Some("PTY input buffer is full".to_string());
             }
             Err(TrySendError::Disconnected(_)) => {
                 self.writer_closed = true;
-                self.io_error = Some("PTY writer closed".to_string());
+                self.write_error = Some("PTY writer closed".to_string());
             }
         }
     }
@@ -516,10 +524,12 @@ impl Drop for EmbeddedShell {
         if let Some(handle) = self.reader_handle.take() {
             let _ = handle.join();
         }
-        self.input_tx = None;
         let already_exited =
             self.exit_status.is_some() || matches!(self.child.try_wait(), Ok(Some(_)));
         terminate_shell_child(&mut *self.child, Some(&*self.master), already_exited);
+        // Drop `input_tx` only after terminating the child so `UnixMasterWriter::drop`
+        // cannot inject `\n` + VEOF into a live shell or interactive confirmation prompt.
+        self.input_tx = None;
     }
 }
 
@@ -1157,5 +1167,23 @@ mod tests {
             done_rx.recv_timeout(Duration::from_secs(3)).is_ok(),
             "EmbeddedShell::drop deadlocked instead of waking/disconnecting the PTY reader"
         );
+    }
+
+    #[test]
+    fn round6_shell_min_cols_clamp_and_fatal_io_error_preserved_on_write() {
+        let mut shell = EmbeddedShell::spawn(Path::new(env!("CARGO_MANIFEST_DIR")))
+            .expect("spawn shell");
+        // Resizing to 1 column must clamp to at least 2 so 2-cell wide chars cannot panic vt100.
+        shell.resize(4, 1);
+        assert!(shell.size.1 >= 2);
+        shell.parser.process("中文⚠️".as_bytes());
+        assert_eq!(shell.parser.screen().size().1, shell.size.1);
+
+        // Successful write_input must only clear transient write_error, never fatal reader io_error.
+        shell.io_error = Some("fatal reader error".to_string());
+        shell.write_error = Some("PTY input buffer is full".to_string());
+        shell.write_input(b" ");
+        assert_eq!(shell.io_error.as_deref(), Some("fatal reader error"));
+        assert!(shell.write_error.is_none());
     }
 }

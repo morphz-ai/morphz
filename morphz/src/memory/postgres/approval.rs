@@ -251,7 +251,10 @@ async fn ensure_approval_in_tx(
             && current.action == request.action
             && current.requested == request.requested
             && current.justification == request.justification
-            && (!current.status.is_pending() || current.status == request.pending_status);
+            && (!current.status.is_pending()
+                || current.status == request.pending_status
+                || (current.status == ApprovalStatus::PendingHuman
+                    && request.pending_status == ApprovalStatus::PendingAuto));
         return Ok(if immutable_match {
             ApprovalMutation::Existing(current)
         } else {

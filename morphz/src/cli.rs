@@ -62,7 +62,10 @@ const VALUE_OPTIONS: &[&str] = &[
     "output",
     "max-events",
     "max-bytes",
-    "cursor",
+    "account",
+    "route",
+    "code",
+    "state",
     "objective-id",
     "trajectory-profile",
     "enable-experimental",
@@ -89,6 +92,7 @@ const SWITCH_OPTIONS: &[&str] = &[
     "acknowledge-write-block",
     "write",
     "check",
+    "poll",
 ];
 
 const TOP_LEVEL_COMMANDS: &[&str] = &[

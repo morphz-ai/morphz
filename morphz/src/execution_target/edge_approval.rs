@@ -415,6 +415,23 @@ impl EdgeApprovalCoordinator {
             )?;
         if created || approval.status.is_pending() {
             self.bus.dispatch_persisted(request_event).await?;
+            if !created && approval.status == ApprovalStatus::PendingHuman {
+                if let Some(escalation_event) = self
+                    .store
+                    .query(crate::memory::QueryFilter {
+                        event_id: Some(format!(
+                            "approval_escalated_{}_pending_human",
+                            approval.id
+                        )),
+                        ..crate::memory::QueryFilter::default()
+                    })
+                    .await?
+                    .into_iter()
+                    .next()
+                {
+                    self.bus.dispatch_persisted(escalation_event).await?;
+                }
+            }
         }
 
         if approval.status.is_pending() {
