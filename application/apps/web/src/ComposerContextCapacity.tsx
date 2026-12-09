@@ -406,7 +406,8 @@ export function ComposerContextCapacity({
               <div className="composer-capacity-setting-title">
                 <label htmlFor={valueId}>最大上下文</label>
                 <Button
-                  unstyled
+                  variant="ghost"
+                  size="xs"
                   className="composer-capacity-auto"
                   aria-pressed={draft.automatic}
                   disabled={!editable}
@@ -493,7 +494,8 @@ export function ComposerContextCapacity({
                   </Button>
                 ) : actual.canUpdate ? (
                   <Button
-                    unstyled
+                    variant="primary"
+                    size="sm"
                     className="composer-capacity-apply"
                     disabled={!editable || !valid || !dirty}
                     onClick={() => void apply()}

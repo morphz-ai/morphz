@@ -69,6 +69,7 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  PopoverSurface,
   Select,
   Slider,
   Textarea,
@@ -252,7 +253,7 @@ export function Reader(props: ReaderProps) {
       {directory.error && (
         <p className="reader-empty" role="alert">
           {directory.error}{" "}
-          <Button unstyled onClick={directory.retry}>
+          <Button variant="secondary" size="sm" onClick={directory.retry}>
             重试
           </Button>
         </p>
@@ -1801,7 +1802,18 @@ function ReadingBook({
         </Button>
       </header>
       {findOpen && (
-        <div className="reader-find-bar" role="search" aria-label="章内查找">
+        <div
+          className="reader-find-bar"
+          role="search"
+          aria-label="章内查找"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              setFindOpen(false);
+            }
+          }}
+        >
           <Input
             unstyled
             ref={findInputRef}
@@ -1865,6 +1877,13 @@ function ReadingBook({
           <aside
             ref={marksPanel}
             className="reader-panel"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setPanel(null);
+              }
+            }}
             aria-label={
               panel === "contents"
                 ? "阅读目录"
@@ -1911,7 +1930,8 @@ function ReadingBook({
             {panel === "marks" && (
               <div className="reader-mark-list">
                 <Button
-                  unstyled
+                  variant="secondary"
+                  size="sm"
                   className="reader-secondary"
                   disabled={!section || busy}
                   onClick={() => {
@@ -1949,7 +1969,7 @@ function ReadingBook({
                 {marksError && (
                   <p role="alert">
                     {marksError}{" "}
-                    <Button unstyled onClick={refreshMarks}>
+                    <Button variant="secondary" size="xs" onClick={refreshMarks}>
                       重试读取
                     </Button>
                   </p>
@@ -2043,7 +2063,6 @@ function ReadingBook({
                     <label>
                       字体
                       <Select
-                        unstyled
                         aria-label="阅读字体"
                         value={preferences.font}
                         onChange={(e) =>
@@ -2062,7 +2081,6 @@ function ReadingBook({
                 <label>
                   {isPdf && !section?.ocr ? "背景" : "主题"}
                   <Select
-                    unstyled
                     aria-label="阅读主题"
                     value={preferences.theme}
                     onChange={(e) =>
@@ -2082,7 +2100,8 @@ function ReadingBook({
                     <span>页面缩放</span>
                     <div className="reader-pdf-zoom-actions">
                       <Button
-                        unstyled
+                        variant="secondary"
+                        size="icon-sm"
                         aria-label="缩小页面"
                         disabled={
                           READER_PDF_ZOOM_LEVELS.indexOf(
@@ -2100,14 +2119,16 @@ function ReadingBook({
                         <ZoomOut />
                       </Button>
                       <Button
-                        unstyled
+                        variant="secondary"
+                        size="xs"
                         aria-label="重置页面缩放"
                         onClick={() => updatePdfZoom(1)}
                       >
                         {Math.round(pdfZoom * 100)}%
                       </Button>
                       <Button
-                        unstyled
+                        variant="secondary"
+                        size="icon-sm"
                         aria-label="放大页面"
                         disabled={
                           READER_PDF_ZOOM_LEVELS.indexOf(
@@ -2373,7 +2394,8 @@ function ReadingBook({
                 {!paginated && (
                   <footer className="reader-navigation">
                     <Button
-                      unstyled
+                      variant="secondary"
+                      size="sm"
                       disabled={index <= 0}
                       onClick={() => changeSection(sections[index - 1]!.id)}
                     >
@@ -2382,7 +2404,8 @@ function ReadingBook({
                     </Button>
                     <span>{section.title}</span>
                     <Button
-                      unstyled
+                      variant="secondary"
+                      size="sm"
                       disabled={index < 0 || index >= sections.length - 1}
                       onClick={() => changeSection(sections[index + 1]!.id)}
                     >
@@ -2704,18 +2727,19 @@ function ReadingSelection({
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         close.current();
       }
     };
-    document.addEventListener("pointerdown", outside);
+    document.addEventListener("pointerdown", outside, true);
     document.addEventListener("keydown", escape);
     return () => {
-      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", escape);
     };
   }, []);
   return (
-    <div
+    <PopoverSurface
       ref={ref}
       className="reader-selection"
       role="toolbar"
@@ -2723,7 +2747,7 @@ function ReadingSelection({
       onMouseDown={(event) => event.preventDefault()}
     >
       {children}
-    </div>
+    </PopoverSurface>
   );
 }
 

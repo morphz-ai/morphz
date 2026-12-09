@@ -56,16 +56,20 @@ export function SelectionActions({
       });
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setSelection(null);
+      if (event.key === "Escape" && panel.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        setSelection(null);
+      }
     };
     document.addEventListener("selectionchange", refresh);
     document.addEventListener("scroll", refresh, true);
-    document.addEventListener("keydown", escape);
+    document.addEventListener("keydown", escape, true);
     window.addEventListener("resize", refresh);
     return () => {
       document.removeEventListener("selectionchange", refresh);
       document.removeEventListener("scroll", refresh, true);
-      document.removeEventListener("keydown", escape);
+      document.removeEventListener("keydown", escape, true);
       window.removeEventListener("resize", refresh);
     };
   }, [root]);
@@ -100,7 +104,7 @@ export function SelectionActions({
               setSelection(null);
             }}
           >
-            <MessageCircle aria-hidden="true" />
+            <MessageCircle size={14} aria-hidden="true" />
             讨论
           </Button>
         )}
@@ -123,7 +127,7 @@ export function SelectionActions({
               setSelection(null);
             }}
           >
-            <Icon aria-hidden="true" />
+            <Icon size={14} aria-hidden="true" />
             {label}
           </Button>
         ))}

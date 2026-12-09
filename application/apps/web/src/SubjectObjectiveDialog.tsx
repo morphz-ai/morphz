@@ -515,6 +515,7 @@ export function SubjectObjectiveDialog({
                   {
                     label: "删除目标",
                     icon: <Trash2 />,
+                    destructive: true,
                     disabled: disabled || goal.status === "cancelled",
                     onSelect: () => changeView("delete"),
                   },

@@ -212,7 +212,7 @@
     padding: 3px 4px 0;
     resize: none;
     line-height: 1.55;
-    font-size: 14.5px;
+    font-size: 14px;
     field-sizing: content;
     outline: none;
   }
@@ -275,7 +275,7 @@
     background-color: var(--studio-surface-popover);
     background-image: var(--studio-popover-sheen);
     color: var(--studio-ink);
-    font-size: 12.5px;
+    font-size: 13px;
     box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
     -webkit-backdrop-filter: var(--studio-popup-blur);
     backdrop-filter: var(--studio-popup-blur);

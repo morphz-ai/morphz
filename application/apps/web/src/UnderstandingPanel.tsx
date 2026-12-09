@@ -81,7 +81,8 @@ export function UnderstandingPanel({
         <footer>
           {understanding && (
             <Button
-              unstyled
+              variant="secondary"
+              size="sm"
               onClick={() =>
                 onCompose(
                   "请更新当前工作空间的公开理解。需要纠正或补充的内容：",
@@ -93,7 +94,8 @@ export function UnderstandingPanel({
             </Button>
           )}
           <Button
-            unstyled
+            variant="secondary"
+            size="sm"
             onClick={() =>
               onCompose(
                 understanding
@@ -164,7 +166,7 @@ export function UnderstandingPanel({
         ) : status === "error" ? (
           <p className="understanding-empty" role="status">
             暂时无法读取当前理解。{" "}
-            <Button unstyled onClick={() => setRetry((value) => value + 1)}>
+            <Button variant="secondary" size="xs" onClick={() => setRetry((value) => value + 1)}>
               重试
             </Button>
           </p>

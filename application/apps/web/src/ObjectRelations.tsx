@@ -188,7 +188,8 @@ export function ObjectRelations({
         </span>
         {canAdd && (
           <Button
-            unstyled
+            variant="secondary"
+            size="sm"
             aria-label={editing ? "收起关联工具" : "关联其他对象"}
             aria-expanded={editing}
             onClick={() => {
@@ -224,7 +225,6 @@ export function ObjectRelations({
           }}
         >
           <Input
-            unstyled
             autoFocus
             type="search"
             aria-label="查找关联对象"
@@ -267,7 +267,6 @@ export function ObjectRelations({
             </div>
           )}
           <Select
-            unstyled
             aria-label="要关联的对象"
             value={target}
             disabled={saving}
@@ -280,12 +279,13 @@ export function ObjectRelations({
               </option>
             ))}
           </Select>
-          <Button unstyled type="submit" disabled={!target || saving}>
+          <Button variant="primary" size="sm" type="submit" disabled={!target || saving}>
             {saving ? "正在关联…" : "添加关联"}
           </Button>
           {directory.nextCursor && (
             <Button
-              unstyled
+              variant="secondary"
+              size="sm"
               disabled={directory.busy}
               onClick={() => void directory.loadMore()}
             >
@@ -298,7 +298,7 @@ export function ObjectRelations({
           {directory.error && (
             <small role="alert">
               {directory.error}{" "}
-              <Button unstyled onClick={directory.retry}>
+              <Button variant="secondary" size="xs" onClick={directory.retry}>
                 重试
               </Button>
             </small>
@@ -309,7 +309,7 @@ export function ObjectRelations({
       {visibleError && (
         <p role="alert">
           {visibleError}{" "}
-          <Button unstyled onClick={() => setRelationRetry((n) => n + 1)}>
+          <Button variant="secondary" size="xs" onClick={() => setRelationRetry((n) => n + 1)}>
             重试
           </Button>
         </p>
@@ -317,7 +317,7 @@ export function ObjectRelations({
       {resolved.scope === lookupScope && resolved.error && (
         <p role="alert">
           {resolved.error}{" "}
-          <Button unstyled onClick={() => setLookupRetry((n) => n + 1)}>
+          <Button variant="secondary" size="xs" onClick={() => setLookupRetry((n) => n + 1)}>
             重试
           </Button>
         </p>

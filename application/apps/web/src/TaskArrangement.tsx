@@ -256,12 +256,13 @@ export function TaskProperties({
               </span>
             </>
           }
-          modelControl={
+          content={() => (
             <div className="task-date-panel">
               <div className="task-date-shortcuts" aria-label="快捷日期">
                 {[0, 1].map((offset) => (
                   <Button
-                    unstyled
+                    variant="secondary"
+                    size="sm"
                     key={offset}
                     disabled={locked}
                     onClick={() => {
@@ -278,7 +279,6 @@ export function TaskProperties({
               <label>
                 截止日期
                 <Input
-                  unstyled
                   aria-label="截止日期"
                   type="date"
                   value={task.dueDate ?? ""}
@@ -291,14 +291,15 @@ export function TaskProperties({
                 />
               </label>
               <Button
-                unstyled
+                variant="ghost"
+                size="sm"
                 disabled={locked || !task.dueDate}
                 onClick={() => change({ dueDate: null })}
               >
                 清除日期
               </Button>
             </div>
-          }
+          )}
         />
       </div>
       {showStatus && (

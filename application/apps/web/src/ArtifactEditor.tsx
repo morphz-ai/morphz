@@ -400,7 +400,8 @@ export function ArtifactEditor({
   const editActions = draft && (
     <div className="editor-actions">
       <Button
-        unstyled
+        variant="secondary"
+        size="sm"
         disabled={saving}
         aria-label="取消编辑"
         title="取消编辑 · Esc"
@@ -417,8 +418,8 @@ export function ArtifactEditor({
         <span className="toolbar-action-label">取消编辑</span>
       </Button>
       <Button
-        unstyled
-        className="primary"
+        variant="primary"
+        size="sm"
         aria-label={saving ? "保存中…" : "保存版本"}
         aria-busy={saving}
         disabled={saving || !dirty || !draft.title.trim() || conflict}
@@ -455,7 +456,8 @@ export function ArtifactEditor({
           shown.content.kind !== "website" &&
           shown.content.kind !== "image" && (
             <Button
-              unstyled
+              variant="secondary"
+              size="sm"
               className="secondary-action"
               aria-label="朗读对象"
               title="朗读"
@@ -475,7 +477,8 @@ export function ArtifactEditor({
           )}
         {!draft && history === null && (
           <Button
-            unstyled
+            variant="secondary"
+            size="sm"
             className="secondary-action"
             onClick={() => setHistory(artifact.revision)}
             aria-label="版本历史"
@@ -504,7 +507,8 @@ export function ArtifactEditor({
             {objectHistory &&
               (historyLoading || historyError || versionPage.nextCursor) && (
                 <Button
-                  unstyled
+                  variant="secondary"
+                  size="sm"
                   className="secondary-action"
                   disabled={historyLoading}
                   title={historyError || undefined}
@@ -544,7 +548,8 @@ export function ArtifactEditor({
             artifact.content.understanding
           ) && (
             <Button
-              unstyled
+              variant="secondary"
+              size="sm"
               className="secondary-action"
               onClick={start}
               aria-label={
@@ -574,7 +579,8 @@ export function ArtifactEditor({
           )}
         {artifact.source?.mode === "linked" && (
           <Button
-            unstyled
+            variant="secondary"
+            size="sm"
             className="secondary-action"
             aria-label="创建可编辑副本"
             title="创建可编辑副本"
@@ -681,12 +687,17 @@ export function ArtifactEditor({
           </details>
           <div className="conflict-banner-actions">
             <Button
-              unstyled
+              variant="secondary"
+              size="sm"
               onClick={() => setConfirmAction("conflict-apply")}
             >
               已对照，继续使用这份草稿
             </Button>
-            <Button unstyled onClick={() => setConfirmAction("discard")}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setConfirmAction("discard")}
+            >
               放弃草稿并加载最新版
             </Button>
           </div>
@@ -741,7 +752,6 @@ export function ArtifactEditor({
           <label className="field">
             标题
             <Input
-              unstyled
               aria-label="对象标题"
               value={draft.title}
               maxLength={180}
@@ -877,7 +887,6 @@ export function ArtifactEditor({
               <label className="field">
                 图片描述
                 <Textarea
-                  unstyled
                   aria-label="图片描述"
                   value={draft.content.alt}
                   onChange={(e) =>
@@ -919,7 +928,6 @@ export function ArtifactEditor({
               <label className="field">
                 网站地址
                 <Input
-                  unstyled
                   aria-label="编辑网站地址"
                   value={draft.content.url}
                   onChange={(e) =>
@@ -936,7 +944,6 @@ export function ArtifactEditor({
               <label className="field">
                 说明
                 <Textarea
-                  unstyled
                   value={draft.content.description}
                   onChange={(e) =>
                     content({
@@ -1182,7 +1189,6 @@ export function TaskFields({
       <label className="field wide">
         工作要求
         <Textarea
-          unstyled
           aria-label="工作要求"
           value={value.description}
           readOnly={!editable}
@@ -1192,7 +1198,6 @@ export function TaskFields({
       <label className="field">
         负责人
         <Select
-          unstyled
           aria-label="事项负责人"
           disabled={!editable}
           value={value.assigneeId}
@@ -1235,7 +1240,6 @@ export function TaskFields({
       <label className="field">
         截止日期
         <Input
-          unstyled
           type="date"
           aria-label="截止日期"
           disabled={!editable}
@@ -1248,7 +1252,6 @@ export function TaskFields({
       <label className="field">
         分派状态
         <Select
-          unstyled
           aria-label="分派状态"
           disabled={!editable}
           value={value.assignment}
@@ -1267,7 +1270,6 @@ export function TaskFields({
       <label className="field">
         执行进度
         <Select
-          unstyled
           aria-label="执行进度"
           disabled={
             !editable ||
@@ -1294,7 +1296,6 @@ export function TaskFields({
           <label className="field">
             开始时间
             <Input
-              unstyled
               type="datetime-local"
               aria-label="开始时间"
               disabled={!editable}
@@ -1321,7 +1322,6 @@ export function TaskFields({
           <label className="field">
             持续关注间隔（分钟）
             <Input
-              unstyled
               type="number"
               min="1"
               max="525600"
@@ -1342,7 +1342,6 @@ export function TaskFields({
           <label className="field">
             依赖事项
             <Select
-              unstyled
               multiple
               aria-label="依赖事项"
               disabled={!editable}
@@ -1371,7 +1370,6 @@ export function TaskFields({
           <label className="field">
             关注来源变化
             <Select
-              unstyled
               multiple
               aria-label="关注来源变化"
               disabled={!editable}

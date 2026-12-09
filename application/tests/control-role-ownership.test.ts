@@ -16,6 +16,7 @@ test("shadcn/ui primitives barrel exports all required desktop UI components", (
     "checkbox",
     "dialog",
     "empty-state",
+    "field",
     "input",
     "popover",
     "radio",
@@ -33,6 +34,12 @@ test("shadcn/ui primitives barrel exports all required desktop UI components", (
     assert.ok(
       indexSource.includes(`./${mod}.js`),
       `components/ui/index.ts must re-export ./${mod}.js`,
+    );
+  }
+  for (const sym of ["Field", "FieldGroup", "FieldError"]) {
+    assert.ok(
+      indexSource.includes(sym),
+      `components/ui/index.ts must re-export ${sym}`,
     );
   }
 });
@@ -130,9 +137,14 @@ function stripCommentsPreservingStrings(source: string): string {
   return out;
 }
 
-function scanRawInputs(cleanSource: string): { total: number; file: number } {
+function scanRawInputs(cleanSource: string): {
+  total: number;
+  file: number;
+  unhiddenFile: number;
+} {
   let total = 0;
   let file = 0;
+  let unhiddenFile = 0;
   let idx = 0;
   const re = /<input\b/g;
   let match: RegExpExecArray | null;
@@ -162,9 +174,17 @@ function scanRawInputs(cleanSource: string): { total: number; file: number } {
       idx++;
     }
     const tag = cleanSource.slice(endStart, idx);
-    if (/\btype\s*=\s*["']file["']/.test(tag)) file++;
+    if (/\btype\s*=\s*["']file["']/.test(tag)) {
+      file++;
+      const hasHiddenProp = /\bhidden\b/.test(tag);
+      const hasHiddenClass =
+        /\bclassName\s*=\s*["'][^"']*\b(?:hidden-file|visually-hidden|sr-only)\b[^"']*["']/.test(
+          tag,
+        );
+      if (!hasHiddenProp && !hasHiddenClass) unhiddenFile++;
+    }
   }
-  return { total, file };
+  return { total, file, unhiddenFile };
 }
 
 test("only components/ui/ and IconButton may render visual raw button, input, select or textarea controls", () => {
@@ -174,13 +194,13 @@ test("only components/ui/ and IconButton may render visual raw button, input, se
     if (rel.startsWith("components/ui/") || rel === "ui/IconButton.tsx") continue;
     const source = stripCommentsPreservingStrings(readFileSync(file, "utf8"));
     const buttons = (source.match(/<button\b/g) || []).length;
-    const { total: totalInputs, file: fileInputs } = scanRawInputs(source);
-    const visualInputs = totalInputs - fileInputs;
+    const { total: totalInputs, file: fileInputs, unhiddenFile } = scanRawInputs(source);
+    const visualInputs = totalInputs - fileInputs + unhiddenFile;
     const selects = (source.match(/<select\b/g) || []).length;
     const textareas = (source.match(/<textarea\b/g) || []).length;
     if (buttons + visualInputs + selects + textareas > 0) {
       offenders.push(
-        `${rel} (button=${buttons}, input=${visualInputs}, select=${selects}, textarea=${textareas})`,
+        `${rel} (button=${buttons}, input=${visualInputs}, unhiddenFile=${unhiddenFile}, select=${selects}, textarea=${textareas})`,
       );
     }
   }
@@ -202,6 +222,9 @@ test("every desktop UI primitive module in components/ui/ is actively used by pr
     "Checkbox",
     "Dialog",
     "EmptyState",
+    "Field",
+    "FieldGroup",
+    "FieldError",
     "Input",
     "PopoverSurface",
     "Radio",

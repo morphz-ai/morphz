@@ -149,7 +149,7 @@ export function Tooltip({
           role="tooltip"
           popover="manual"
           className={[
-            "ui-tooltip fixed inset-auto m-0 rounded-[9px] border border-[var(--studio-border-strong)] bg-[var(--studio-surface-popover)] [background-image:var(--studio-popover-sheen)] [-webkit-backdrop-filter:var(--studio-popup-blur)] [backdrop-filter:var(--studio-popup-blur)] px-2 py-1 text-[12px] leading-[1.5] text-foreground [box-shadow:var(--studio-elevation-popover),var(--studio-glass-rim)] pointer-events-auto [-webkit-app-region:no-drag] [overflow-wrap:anywhere] backdrop:hidden",
+            "ui-tooltip fixed inset-auto m-0 rounded-control border border-[var(--studio-border-strong)] bg-[var(--studio-surface-popover)] [background-image:var(--studio-popover-sheen)] [-webkit-backdrop-filter:var(--studio-popup-blur)] [backdrop-filter:var(--studio-popup-blur)] px-2 py-1 text-[12px] leading-[1.5] text-foreground [box-shadow:var(--studio-elevation-popover),var(--studio-glass-rim)] pointer-events-auto [-webkit-app-region:no-drag] [overflow-wrap:anywhere] backdrop:hidden",
             className,
           ]
             .filter(Boolean)

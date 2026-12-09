@@ -185,8 +185,8 @@ export function ReaderOcrControls({
         <label>
           版式{" "}
           <Select
-            unstyled
             aria-label="OCR 阅读顺序"
+            className="w-auto"
             value={layout}
             disabled={running || busy}
             onChange={(e) => setLayout(e.target.value as OcrLayout)}
@@ -204,7 +204,8 @@ export function ReaderOcrControls({
                 : "正在识别这一页…"}
             </span>
             <Button
-              unstyled
+              variant="secondary"
+              size="sm"
               onClick={() => {
                 const targetJobId = job.current?.id ?? status?.jobId;
                 if (!targetJobId) return;
@@ -226,7 +227,6 @@ export function ReaderOcrControls({
           <Button
             variant="primary"
             size="sm"
-            className="primary"
             disabled={busy || !status?.available}
             onClick={() => void start()}
           >
@@ -238,12 +238,20 @@ export function ReaderOcrControls({
           </Button>
         )}
         {status?.sectionId && status.sectionId !== section.id && (
-          <Button unstyled onClick={() => onOpen(status.sectionId!)}>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => onOpen(status.sectionId!)}
+          >
             查看已保存的识别文本
           </Button>
         )}
         {section.ocr && (
-          <Button unstyled onClick={() => onOpen(`page-${binding.page}`)}>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => onOpen(`page-${binding.page}`)}
+          >
             只看原页
           </Button>
         )}
@@ -268,7 +276,6 @@ export function ReaderOcrControls({
           <label>
             校对行{" "}
             <Select
-              unstyled
               aria-label="选择校对行"
               value={line}
               onChange={(e) => {
@@ -285,14 +292,18 @@ export function ReaderOcrControls({
             </Select>
           </label>
           <Textarea
-            unstyled
             aria-label="校对后的文字"
             value={correction}
             rows={2}
             maxLength={4000}
             onChange={(e) => setCorrection(e.target.value)}
           />
-          <Button unstyled disabled={busy} onClick={() => void saveCorrection()}>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={busy}
+            onClick={() => void saveCorrection()}
+          >
             保存校对版本
           </Button>
           <small>保留原识别结果；已有批注和聊天引用仍指向原版本。</small>

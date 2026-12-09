@@ -339,7 +339,7 @@
   .sidebar-project-heading,
   .project-conversation-row {
     padding: 4px 8px;
-    font-size: 12.5px;
+    font-size: 13px;
     color: var(--studio-ink-secondary);
     transition: background-color var(--motion-feedback) ease;
   }
@@ -1374,7 +1374,7 @@
     align-items: center;
     gap: 10px;
     color: var(--studio-muted);
-    font-size: var(--text-sm, 13px);
+    font-size: var(--text-base);
   }
 
   .startup-composer-placeholder {

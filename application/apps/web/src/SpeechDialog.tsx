@@ -485,13 +485,14 @@ export function SpeechDialog({
             />
           )}
           {phase === "recording" ? (
-            <Button unstyled onClick={() => void finish()}>
+            <Button variant="secondary" size="xs" onClick={() => void finish()}>
               <Square />
               停止听写
             </Button>
           ) : (
             <Button
-              unstyled
+              variant="primary"
+              size="xs"
               disabled={busy || configured !== true}
               onClick={requestStart}
             >
@@ -499,7 +500,8 @@ export function SpeechDialog({
             </Button>
           )}
           <Button
-            unstyled
+            variant="ghost"
+            size="icon-xs"
             aria-label="语音服务与授权"
             title={`语音服务：${service?.label ?? "未配置"} · 管理授权`}
             disabled={busy || !service}
@@ -513,7 +515,8 @@ export function SpeechDialog({
           </Button>
           {error && pending > 0 && !active && (
             <Button
-              unstyled
+              variant="secondary"
+              size="xs"
               onClick={() => {
                 setError("");
                 queue.current!.retry();
@@ -523,7 +526,8 @@ export function SpeechDialog({
             </Button>
           )}
           <Button
-            unstyled
+            variant="ghost"
+            size="icon-xs"
             aria-label="关闭听写"
             title="停止采集；已识别文字保留，未识别语音丢弃"
             onClick={() => {
@@ -1011,8 +1015,7 @@ export function ReadAloudDialog({
           />
         </div>
         <Select
-          unstyled
-          className="reading-rate"
+          className="reading-rate w-auto"
           aria-label="朗读语速"
           title="朗读语速"
           value={state.rate}
@@ -1026,7 +1029,8 @@ export function ReadAloudDialog({
           ))}
         </Select>
         <Button
-          unstyled
+          variant="ghost"
+          size="icon-sm"
           className="reading-details-toggle"
           aria-label="朗读内容与章节"
           aria-expanded={detailsOpen}
@@ -1036,7 +1040,8 @@ export function ReadAloudDialog({
           <ListMusic />
         </Button>
         <Button
-          unstyled
+          variant="ghost"
+          size="icon-sm"
           aria-label="关闭朗读"
           title="停止朗读并关闭，保留位置"
           onClick={onClose}
@@ -1060,7 +1065,6 @@ export function ReadAloudDialog({
             <div className="reading-navigation">
               {chapters.length > 0 && (
                 <Select
-                  unstyled
                   aria-label="朗读章节"
                   value=""
                   disabled={!ready}
@@ -1079,7 +1083,8 @@ export function ReadAloudDialog({
               {!single && (
                 <>
                   <Button
-                    unstyled
+                    variant="secondary"
+                    size="icon-sm"
                     aria-label="上一段"
                     disabled={!ready || state.index === 0}
                     onClick={() => seek(state.index - 1)}
@@ -1087,7 +1092,8 @@ export function ReadAloudDialog({
                     <ChevronLeft />
                   </Button>
                   <Button
-                    unstyled
+                    variant="secondary"
+                    size="icon-sm"
                     aria-label="下一段"
                     disabled={!ready || state.index + 1 >= chunks.length}
                     onClick={() => seek(state.index + 1)}
@@ -1098,7 +1104,8 @@ export function ReadAloudDialog({
               )}
               {(active || state.phase === "paused") && (
                 <Button
-                  unstyled
+                  variant="secondary"
+                  size="sm"
                   disabled={!ready}
                   onClick={() => player.current?.stop()}
                 >

@@ -256,7 +256,7 @@ export function ApprovalCard({
             </small>
           )}
           {onInspect && (
-            <Button unstyled data-size="sm" onClick={onInspect}>
+            <Button variant="secondary" size="sm" onClick={onInspect}>
               查看执行
             </Button>
           )}
@@ -284,8 +284,8 @@ export function ApprovalCard({
           />
           {(locked || previouslySubmitted) && (
             <Button
-              unstyled
-              data-size="sm"
+              variant="secondary"
+              size="sm"
               disabled={checking}
               onClick={() => void recheck()}
             >
@@ -324,8 +324,8 @@ export function ApprovalActions({
   return (
     <>
       <Button
-        unstyled
-        data-size="sm"
+        variant="secondary"
+        size="sm"
         disabled={disabled}
         onClick={() => void onDecide(action("deny"))}
       >
@@ -333,8 +333,8 @@ export function ApprovalActions({
       </Button>
       <div className="approval-allow" role="group" aria-label="允许操作">
         <Button
-          unstyled
-          data-size="sm"
+          variant="primary"
+          size="sm"
           aria-label="仅允许这一次"
           disabled={disabled}
           onClick={() => void onDecide(action("allow-once"))}

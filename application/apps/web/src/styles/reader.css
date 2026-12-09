@@ -218,7 +218,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 15px;
+  font-size: 14px;
 }
 .reader-book-info small {
   color: var(--muted);
@@ -875,7 +875,7 @@
     inset: 0 auto 0 0;
     width: min(270px, 85%);
     z-index: 3;
-    box-shadow: 8px 0 25px var(--studio-border);
+    box-shadow: var(--studio-elevation-floating);
   }
   .reader-library {
     padding: 12px;
@@ -1105,11 +1105,11 @@
   width: 180px;
   max-width: 45vw;
   min-width: 0;
-  height: 28px;
-  padding: 2px 8px;
+  height: 30px;
+  padding: 4px 8px;
   font-size: 13px;
   border: 1px solid var(--studio-control-border);
-  border-radius: var(--radius-xs, 5px);
+  border-radius: var(--radius-control);
   background: var(--studio-control-glass);
   color: var(--studio-ink);
 }

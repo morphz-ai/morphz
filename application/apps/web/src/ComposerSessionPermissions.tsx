@@ -721,7 +721,8 @@ export function ComposerSessionPermissions({
         <div className="composer-permission-error" role="alert">
           <span>{current.error}</span>
           <Button
-            unstyled
+            variant="secondary"
+            size="sm"
             disabled={!scope || disabled || current.saving}
             onClick={() => setRefresh((value) => value + 1)}
           >
@@ -745,7 +746,8 @@ export function ComposerSessionPermissions({
           </p>
           <div className="composer-permission-actions">
             <Button
-              unstyled
+              variant="secondary"
+              size="sm"
               ref={cancel}
               disabled={current?.saving}
               onClick={cancelFullAccess}
@@ -753,7 +755,8 @@ export function ComposerSessionPermissions({
               取消
             </Button>
             <Button
-              unstyled
+              variant="destructive"
+              size="sm"
               disabled={unavailable}
               onClick={() => void update("full_access", true)}
             >

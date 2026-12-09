@@ -229,6 +229,7 @@ export function ProjectConversations({
                     label: `丢弃草稿：${draft.title}`,
                     text: "丢弃草稿",
                     icon: <Trash2 />,
+                    destructive: true,
                     disabled: busy,
                     onSelect: () => onDiscardDraft(draft.id),
                   },

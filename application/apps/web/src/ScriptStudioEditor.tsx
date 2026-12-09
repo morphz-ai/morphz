@@ -552,7 +552,8 @@ function ScriptItemEditorView({
         ))}
       </TabsList>
       <Button
-        unstyled
+        variant="ghost"
+        size="sm"
         type="button"
         className="script-guide"
         aria-label={item.hasText ? "指导修改" : "生成正文"}
@@ -577,9 +578,10 @@ function ScriptItemEditorView({
       </Button>
       {pane === "edit" && (
         <Button
-          unstyled
+          variant={dirty ? "primary" : "ghost"}
+          size="icon"
           type="button"
-          className={`icon-button script-save${dirty ? " primary" : ""}`}
+          className="icon-button script-save"
           aria-label="保存文稿"
           title={
             savePending
@@ -675,7 +677,8 @@ function ScriptItemEditorView({
         <div className="script-error script-editor-error" role="alert">
           <span>{error}</span>
           <Button
-            unstyled
+            variant="ghost"
+            size="xs"
             type="button"
             aria-label="关闭错误提示"
             onClick={(event) => {
@@ -724,7 +727,8 @@ function ScriptItemEditorView({
           中心已有 v{item.revision}；此草稿仍基于 v{local.baseRevision}
           。保存将进行版本核对，不会覆盖新稿。请在历史中对照，复制需要的改动后再载入最新稿。
           <Button
-            unstyled
+            variant="secondary"
+            size="sm"
             type="button"
             onClick={() => {
               editEpoch.current += 1;
@@ -799,7 +803,6 @@ function ScriptItemEditorView({
               <label>
                 目录次序
                 <Input
-                  unstyled
                   type="number"
                   min={0}
                   max={10000}
@@ -811,7 +814,6 @@ function ScriptItemEditorView({
               <label>
                 依据
                 <Select
-                  unstyled
                   value={draft.basis}
                   disabled={!editable}
                   onChange={(e) =>
@@ -827,7 +829,6 @@ function ScriptItemEditorView({
                 <label>
                   所属分集
                   <Select
-                    unstyled
                     aria-label="所属分集"
                     value={draft.parentId ?? ""}
                     disabled={!editable}
@@ -866,7 +867,6 @@ function ScriptItemEditorView({
               <label key={key}>
                 {label}
                 <Textarea
-                  unstyled
                   rows={2}
                   value={draft[key]}
                   disabled={!editable}
@@ -882,7 +882,6 @@ function ScriptItemEditorView({
                 .map((i) => (
                   <label key={i.id} className="script-checkbox">
                     <Checkbox
-                      unstyled
                       checked={draft.characters.includes(i.id)}
                       disabled={!editable}
                       onChange={(e) =>
@@ -913,7 +912,6 @@ function ScriptItemEditorView({
                     <div key={i.id} className="script-dependency">
                       <label className="script-checkbox">
                         <Checkbox
-                          unstyled
                           checked={!!ref}
                           disabled={!editable || required}
                           onChange={(e) =>
@@ -930,7 +928,6 @@ function ScriptItemEditorView({
                       </label>
                       {ref && (
                         <Select
-                          unstyled
                           data-dependency-id={i.id}
                           aria-label={`${i.title}依赖版本`}
                           disabled={!editable}
@@ -976,7 +973,8 @@ function ScriptItemEditorView({
                   </small>
                   <blockquote>{s.quote || "整份版本引用"}</blockquote>
                   <Button
-                    unstyled
+                    variant="secondary"
+                    size="sm"
                     type="button"
                     disabled={!editable}
                     onClick={() =>
@@ -990,7 +988,8 @@ function ScriptItemEditorView({
                 </div>
               ))}
               <Button
-                unstyled
+                variant="secondary"
+                size="sm"
                 type="button"
                 disabled={!editable || draft.sources.length >= 100}
                 onClick={() => setSourceOpen(true)}
@@ -1055,7 +1054,8 @@ function ScriptItemEditorView({
             </div>
             {item.status === "draft" && (
               <Button
-                unstyled
+                variant="primary"
+                size="sm"
                 type="button"
                 disabled={
                   !editable || dirty || stale || item.status !== "draft"
@@ -1072,7 +1072,8 @@ function ScriptItemEditorView({
             {reviewer && item.status === "in-review" && (
               <>
                 <Button
-                  unstyled
+                  variant="primary"
+                  size="sm"
                   type="button"
                   disabled={!canWrite || dirty || item.status !== "in-review"}
                   onClick={() =>
@@ -1086,7 +1087,8 @@ function ScriptItemEditorView({
                   批准此版本
                 </Button>
                 <Button
-                  unstyled
+                  variant="secondary"
+                  size="sm"
                   type="button"
                   disabled={!canWrite || dirty || item.status !== "in-review"}
                   onClick={() =>
@@ -1103,7 +1105,8 @@ function ScriptItemEditorView({
             )}
             {reviewer && item.status === "approved" && (
               <Button
-                unstyled
+                variant="primary"
+                size="sm"
                 type="button"
                 disabled={!canWrite || dirty || item.status !== "approved"}
                 onClick={() =>
@@ -1115,7 +1118,8 @@ function ScriptItemEditorView({
             )}
             {reviewer && item.status === "locked" && (
               <Button
-                unstyled
+                variant="secondary"
+                size="sm"
                 type="button"
                 disabled={!canWrite}
                 onClick={() =>
@@ -1169,7 +1173,6 @@ function ScriptItemEditorView({
           <label>
             查看版本
             <Select
-              unstyled
               value={historyRevision}
               onChange={(e) => setHistoryRevision(Number(e.target.value))}
             >
@@ -1183,7 +1186,8 @@ function ScriptItemEditorView({
           </label>
           <pre>{previewRead.value?.draft.text}</pre>
           <Button
-            unstyled
+            variant="secondary"
+            size="sm"
             type="button"
             className="secondary-action"
             disabled={
@@ -1209,7 +1213,8 @@ function ScriptItemEditorView({
               .map((v) => (
                 <p key={v.revision}>
                   <Button
-                    unstyled
+                    variant="secondary"
+                    size="sm"
                     type="button"
                     className="secondary-action"
                     disabled={dirty || restoring}
@@ -1276,7 +1281,8 @@ function ScriptItemEditorView({
               <div key={n} className="script-issue">
                 <p>{issue.message}</p>
                 <Button
-                  unstyled
+                  variant="secondary"
+                  size="sm"
                   type="button"
                   className="secondary-action"
                   onClick={() => {
@@ -1593,7 +1599,6 @@ function ReviewForm({
       <label>
         引用原文（v{item.revision}）
         <Textarea
-          unstyled
           aria-label="审阅引用"
           rows={2}
           value={quote}
@@ -1605,7 +1610,6 @@ function ReviewForm({
       <label>
         审阅意见
         <Textarea
-          unstyled
           aria-label="审阅意见"
           rows={2}
           value={body}
@@ -1617,7 +1621,6 @@ function ReviewForm({
       </label>
       <div className="script-edit-actions">
         <Select
-          unstyled
           aria-label="意见级别"
           value={severity}
           disabled={disabled}
@@ -1629,7 +1632,7 @@ function ReviewForm({
           <option value="warning">警告</option>
           <option value="blocking">阻断</option>
         </Select>
-        <Button unstyled type="submit" disabled={disabled || !body.trim()}>
+        <Button variant="primary" size="sm" type="submit" disabled={disabled || !body.trim()}>
           添加意见
         </Button>
       </div>
@@ -1685,7 +1688,8 @@ function ReviewRow({
         <p>处理：{review.resolution}</p>
       ) : (
         <Button
-          unstyled
+          variant="secondary"
+          size="sm"
           type="button"
           className="secondary-action"
           disabled={disabled}

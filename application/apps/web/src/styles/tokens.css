@@ -126,6 +126,9 @@
     rgba(255, 255, 255, 0.82),
     rgba(22, 22, 27, 0.82)
   );
+  --studio-segment-track: light-dark(#e2e2e8, #1b1b1f);
+  --studio-segment-active: light-dark(#ffffff, #2e2e35);
+  --studio-needs-input-surface: light-dark(var(--studio-canvas), #101010);
   --studio-surface-popover: light-dark(
     rgba(255, 255, 255, 0.76),
     rgba(22, 22, 27, 0.74)

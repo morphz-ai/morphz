@@ -52,6 +52,7 @@ export function ProjectMenu({
       options={actions.map((action) => ({
         label: `${projectActionLabel[action]}：${project.title}`,
         text: projectMenuActionLabel[action],
+        destructive: action === "delete",
         icon:
           action === "rename" ? (
             <Pencil />

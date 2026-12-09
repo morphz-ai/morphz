@@ -292,18 +292,19 @@ export function ScriptStudio({
         {library ? (
           <>
             <Button
-              unstyled
+              variant="primary"
+              size="sm"
               type="button"
-              className={library ? "primary" : undefined}
               onClick={onConceive}
               disabled={!canWrite}
             >
               构思新剧
             </Button>
             <Button
-              unstyled
+              variant="secondary"
+              size="sm"
               type="button"
-              className={library ? "secondary-action" : "icon-button"}
+              className="secondary-action"
               title="手动新建剧本"
               aria-label="手动新建剧本"
               onClick={openProductionDialog}
@@ -344,7 +345,8 @@ export function ScriptStudio({
           <div className="script-export-status" role="status">
             <span>{exportStatus.message}</span>
             <Button
-              unstyled
+              variant="link"
+              size="sm"
               type="button"
               className="text-button"
               onClick={showExportHistory}
@@ -449,7 +451,8 @@ export function ScriptStudio({
                         : "开始创作"}
                     </h2>
                     <Button
-                      unstyled
+                      variant="secondary"
+                      size="sm"
                       type="button"
                       className="secondary-action"
                       disabled={!canWrite}
@@ -491,9 +494,10 @@ export function ScriptStudio({
                     <p className="script-hint">
                       从任意一集开始，也可以先
                       <Button
-                        unstyled
+                        variant="link"
+                        size="sm"
                         type="button"
-                        className="text-button"
+                        className="text-button h-auto p-0"
                         disabled={!canWrite}
                         onClick={() => openCreate("outline")}
                       >
@@ -507,7 +511,8 @@ export function ScriptStudio({
                   <header>
                     <h2>创作简报</h2>
                     <Button
-                      unstyled
+                      variant="secondary"
+                      size="sm"
                       type="button"
                       className="secondary-action"
                       disabled={!canWrite}
@@ -547,9 +552,10 @@ export function ScriptStudio({
                       </p>
                     )}
                   <Button
-                    unstyled
+                    variant="link"
+                    size="sm"
                     type="button"
-                    className="text-button script-permission"
+                    className="text-button script-permission h-auto p-0"
                     disabled={!canWrite}
                     onClick={openSettingsDialog}
                   >
@@ -629,7 +635,8 @@ export function ScriptStudio({
                       </small>
                       <p>{record.titles.join("；")}</p>
                       <Button
-                        unstyled
+                        variant="secondary"
+                        size="sm"
                         type="button"
                         className="secondary-action"
                         disabled={!canWrite}

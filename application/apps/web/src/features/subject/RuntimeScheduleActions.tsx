@@ -146,6 +146,7 @@ export function RuntimeScheduleActions({
           {
             label: "取消安排…",
             icon: <Square />,
+            destructive: true,
             onSelect: () => setEditing({ row: { ...row }, cancel: true }),
           },
         ]}

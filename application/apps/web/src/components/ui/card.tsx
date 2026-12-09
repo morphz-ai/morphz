@@ -46,7 +46,7 @@ export function CardTitle({
     <h3
       data-slot="card-title"
       className={cn(
-        "text-[13.5px] font-semibold leading-snug text-foreground m-0",
+        "text-[14px] font-semibold leading-snug text-foreground m-0",
         className,
       )}
       {...props}

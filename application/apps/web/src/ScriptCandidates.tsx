@@ -243,7 +243,8 @@ export function ScriptCandidates({
             {c.status === "pending" ? (
               <>
                 <Button
-                  unstyled
+                  variant="secondary"
+                  size="sm"
                   className="secondary-action"
                   type="button"
                   disabled={!canWrite || busy || !detail.fresh || !page.fresh}
@@ -253,8 +254,8 @@ export function ScriptCandidates({
                   {decision === "reject" ? "拒绝中…" : "拒绝候选"}
                 </Button>
                 <Button
-                  unstyled
-                  className="primary"
+                  variant="primary"
+                  size="sm"
                   type="button"
                   disabled={!!blocked || busy}
                   title={blocked || undefined}
@@ -266,7 +267,8 @@ export function ScriptCandidates({
               </>
             ) : (
               <Button
-                unstyled
+                variant="secondary"
+                size="sm"
                 className="secondary-action"
                 type="button"
                 onClick={onShowBody}

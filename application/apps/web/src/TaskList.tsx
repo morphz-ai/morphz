@@ -478,7 +478,7 @@ export function TaskList({
   }
   const ownerSelect = (
     <Select
-      unstyled
+      className="w-auto max-w-[130px]"
       aria-label="事项负责人筛选"
       value={options.owner}
       onChange={(e) =>
@@ -497,7 +497,7 @@ export function TaskList({
   );
   const statusSelect = (
     <Select
-      unstyled
+      className="w-auto max-w-[130px]"
       aria-label="事项状态筛选"
       value={options.status}
       onChange={(e) =>
@@ -516,7 +516,7 @@ export function TaskList({
   );
   const projectSelect = (
     <Select
-      unstyled
+      className="w-auto max-w-[130px]"
       aria-label="事项项目筛选"
       value={options.projectId ?? ""}
       onChange={(e) => onOptions({ ...options, projectId: e.target.value })}
@@ -620,19 +620,20 @@ export function TaskList({
                   </>
                 }
                 options={[]}
-                modelControl={
+                content={() => (
                   <div className="task-filter-panel">
                     <label>负责人{ownerSelect}</label>
                     <label>状态{statusSelect}</label>
                     <label>项目{projectSelect}</label>
                     {search}
                   </div>
-                }
+                )}
               />
             </div>
             <small className="task-list-count">{count} 项</small>
             <Button
-              unstyled
+              variant="secondary"
+              size="sm"
               className="secondary-action"
               aria-label="新建事项"
               title="新建事项"
@@ -662,7 +663,8 @@ export function TaskList({
         <div className="task-completion-feedback" role="status">
           <span>已调整顺序</span>
           <Button
-            unstyled
+            variant="secondary"
+            size="xs"
             disabled={busy || !client.online}
             onClick={() => void undoOrder()}
           >
@@ -684,7 +686,8 @@ export function TaskList({
             {undo.completed ? "已完成" : "已重新打开"}：{undo.title}
           </span>
           <Button
-            unstyled
+            variant="secondary"
+            size="xs"
             ref={undoButton}
             disabled={busy || !client.online}
             title="撤销事项状态，不会撤回已产生的后续执行或结果"
@@ -826,7 +829,7 @@ export function TaskList({
                     menuLabel="安排事项"
                     triggerIcon={<SlidersHorizontal />}
                     options={[]}
-                    modelControl={
+                    content={() => (
                       <div className="task-arrange-popover">
                         <TaskProperties
                           artifact={a}
@@ -837,7 +840,7 @@ export function TaskList({
                           showStatus={false}
                         />
                       </div>
-                    }
+                    )}
                   />
                 );
                 const executionActions = (!own || !board) && (

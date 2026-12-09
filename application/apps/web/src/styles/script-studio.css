@@ -337,9 +337,9 @@
 }
 .script-outline .script-tree-row[aria-current="true"],
 .script-nav-entry:has(> .script-tree-row[aria-current="true"]) {
-  background: var(--selection);
-  color: var(--ink);
-  box-shadow: inset 2px 0 var(--accent, var(--ink));
+  background: var(--nav-selected);
+  color: var(--studio-ink);
+  box-shadow: var(--nav-selected-outline);
   font-weight: 600;
 }
 .script-outline :is(.script-tree-row, .script-nav-disclosure) > span {
@@ -648,9 +648,9 @@
   margin: 4px 0;
 }
 .script-tabs button[aria-selected="true"] {
-  color: var(--ink);
-  background: var(--studio-canvas);
-  box-shadow: var(--studio-elevation-small);
+  color: var(--studio-ink);
+  background: var(--studio-control-glass);
+  box-shadow: var(--studio-elevation-small), var(--studio-glass-specular-edge);
   font-weight: 560;
 }
 .script-review-form,
@@ -682,7 +682,7 @@
   max-width: 100%;
   padding: 6px 8px;
   border: 1px solid var(--control-border);
-  border-radius: 5px;
+  border-radius: var(--radius-control);
   color: var(--ink);
   background: var(--surface-control);
 }

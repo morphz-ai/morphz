@@ -244,7 +244,6 @@ export function InteractiveArtifact({
           <summary>说明{value.description ? " · 已填写" : " · 可选"}</summary>
           <label className="field">
             <Textarea
-              unstyled
               aria-label="说明"
               rows={2}
               value={value.description}
@@ -263,7 +262,6 @@ export function InteractiveArtifact({
           {value.columns.map((column) => (
             <div className="interactive-field" key={column.id}>
               <Input
-                unstyled
                 className={
                   showValidation && !column.title.trim()
                     ? "interactive-cell-invalid"
@@ -288,7 +286,6 @@ export function InteractiveArtifact({
               </span>
               <label>
                 <Checkbox
-                  unstyled
                   checked={column.required}
                   onChange={(e) =>
                     onChange({
@@ -304,7 +301,8 @@ export function InteractiveArtifact({
                 必填
               </label>
               <Button
-                unstyled
+                variant="ghost"
+                size="icon-sm"
                 aria-label={`删除字段 ${column.title}`}
                 disabled={value.columns.length === 1}
                 onClick={() => setPendingDeleteColumn(column)}
@@ -316,7 +314,8 @@ export function InteractiveArtifact({
           <div className="inline">
             {(["text", "number", "boolean"] as const).map((type) => (
               <Button
-                unstyled
+                variant="secondary"
+                size="sm"
                 key={type}
                 disabled={value.columns.length >= 24}
                 onClick={() =>
@@ -346,7 +345,6 @@ export function InteractiveArtifact({
           <label className="field interactive-default-layout">
             默认打开视图
             <Select
-              unstyled
               aria-label="默认打开视图"
               value={value.layout}
               onChange={(e) => {
@@ -423,7 +421,8 @@ export function InteractiveArtifact({
                     {onChange && (
                       <td>
                         <Button
-                          unstyled
+                          variant="ghost"
+                          size="icon-sm"
                           aria-label={`删除记录 ${row.id}`}
                           onClick={() =>
                             onChange({
@@ -448,7 +447,11 @@ export function InteractiveArtifact({
                     ? "暂无记录"
                     : "暂无记录。"}
                 {query.trim() && (
-                  <Button unstyled onClick={() => setQuery("")}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setQuery("")}
+                  >
                     清除筛选
                   </Button>
                 )}
@@ -463,7 +466,6 @@ export function InteractiveArtifact({
             <label className="field">
               记录
               <Select
-                unstyled
                 aria-label="选择记录"
                 value={selected?.id ?? ""}
                 onChange={(e) => setRowId(e.target.value)}

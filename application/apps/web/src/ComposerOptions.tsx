@@ -15,6 +15,7 @@ export type ComposerOption = {
   icon: ReactNode;
   onSelect: () => void;
   disabled?: boolean;
+  destructive?: boolean;
   title?: string;
   pressed?: boolean;
   shortcut?: string;
@@ -329,6 +330,7 @@ export function ComposerOptions({
             aria-pressed={singleChoice ? undefined : option.pressed}
             aria-checked={singleChoice ? !!option.pressed : undefined}
             aria-keyshortcuts={option.keyShortcut}
+            data-destructive={option.destructive ? "true" : undefined}
             disabled={option.disabled}
             onClick={() => {
               closeToTrigger();
