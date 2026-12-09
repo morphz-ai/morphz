@@ -67,6 +67,36 @@ let nextPresenceId = 1;
 const splashPresenceMap = new Map<number, SplashPresenceEntry>();
 const splashListeners = new Set<() => void>();
 let cachedLatestPresence: SplashPresenceEntry | null = null;
+let splashOverlayActiveState = false;
+const splashOverlayActiveListeners = new Set<() => void>();
+
+function publishSplashOverlayActive(next: boolean) {
+  if (splashOverlayActiveState === next) return;
+  splashOverlayActiveState = next;
+  for (const listener of splashOverlayActiveListeners) {
+    listener();
+  }
+}
+
+function subscribeSplashOverlayActive(listener: () => void) {
+  splashOverlayActiveListeners.add(listener);
+  return () => {
+    splashOverlayActiveListeners.delete(listener);
+  };
+}
+
+function getSplashOverlayActiveSnapshot() {
+  return splashOverlayActiveState;
+}
+
+/** Reports whether the fullscreen startup splash overlay is currently mounted/exiting. */
+export function useStartupSplashActive(): boolean {
+  return useSyncExternalStore(
+    subscribeSplashOverlayActive,
+    getSplashOverlayActiveSnapshot,
+    () => false,
+  );
+}
 
 function recomputeSplashPresence() {
   let latest: SplashPresenceEntry | null = null;
@@ -228,6 +258,13 @@ export function StartupSplashOverlay({
     }, effectiveExitMs);
     return () => window.clearTimeout(exitTimer);
   }, [active, ready, phase, effectiveDelayMs, minVisibleMs, exitMs]);
+
+  useLayoutEffect(() => {
+    publishSplashOverlayActive(phase !== "idle");
+    return () => {
+      publishSplashOverlayActive(false);
+    };
+  }, [phase]);
 
   if (phase === "idle") {
     return null;

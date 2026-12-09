@@ -2853,16 +2853,20 @@ export function createAppServer(
           url.pathname.startsWith("/assets/") ||
           url.pathname.startsWith("/pdfjs/") ||
           url.pathname.startsWith("/ocr-runtime/");
+        const fileExt = extname(target).toLowerCase();
+        const cacheControl = immutableAsset
+          ? "public, max-age=31536000, immutable"
+          : fileExt === ".html"
+            ? "no-cache, no-store, must-revalidate"
+            : "no-cache";
         sendBody(
           req,
           res,
           200,
           {
             "Content-Type":
-              resourceMime[extname(target)] ?? "application/octet-stream",
-            ...(immutableAsset
-              ? { "Cache-Control": "public, max-age=31536000, immutable" }
-              : {}),
+              resourceMime[fileExt] ?? "application/octet-stream",
+            "Cache-Control": cacheControl,
           },
           file,
         );

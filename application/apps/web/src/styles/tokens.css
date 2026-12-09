@@ -60,6 +60,23 @@
   --ui-detail-body-font-size: 14px;
   --ui-detail-body-line-height: 1.6;
   --ui-detail-paragraph-gap: 0.65em;
+
+  --studio-cosmos-void: #000000;
+  --studio-cosmos-ink: #f4f6f9;
+  --studio-cosmos-wordmark: #ffffff;
+  --studio-cosmos-glow: #56d0de;
+  --studio-cosmos-sidebar-glass: rgba(10, 14, 22, 0.44);
+  --studio-cosmos-canvas-glass: linear-gradient(
+    180deg,
+    rgba(13, 18, 28, 0.46) 0%,
+    rgba(9, 13, 21, 0.54) 100%
+  );
+  --studio-cosmos-glass-edge: rgba(196, 224, 255, 0.11);
+  --studio-cosmos-canvas-rim:
+    inset 0 1px 0 rgba(214, 236, 255, 0.14),
+    0 0 0 1px rgba(196, 224, 255, 0.1);
+  --studio-cosmos-shell-blur: blur(18px) saturate(1.45);
+  --studio-cosmos-canvas-blur: blur(14px) saturate(1.38);
 }
 
 :root[data-appearance="light"],
@@ -417,6 +434,47 @@
     color-mix(in oklab, var(--studio-accent) 20%, var(--studio-canvas))
   );
   --brand-mark-fill: var(--studio-accent);
+}
+
+.app[data-ambient-backdrop="cosmos"] {
+  --studio-shell: rgba(9, 12, 19, 0.54);
+  --studio-canvas: rgba(14, 18, 28, 0.58);
+  --studio-surface: rgba(20, 26, 38, 0.54);
+  --studio-surface-subtle: rgba(26, 33, 48, 0.52);
+  --studio-surface-raised: rgba(28, 36, 52, 0.72);
+  --studio-hover: rgba(196, 226, 255, 0.085);
+  --studio-selection: rgba(196, 226, 255, 0.14);
+  --studio-border: rgba(204, 228, 255, 0.10);
+  --studio-hairline: rgba(204, 228, 255, 0.07);
+  --studio-border-strong: rgba(204, 228, 255, 0.16);
+  --studio-surface-glass: rgba(14, 19, 30, 0.46);
+  --studio-glass-composer: rgba(12, 17, 27, 0.62);
+  --studio-surface-dialog: rgba(13, 18, 28, 0.76);
+  --studio-surface-popover: rgba(14, 19, 30, 0.76);
+  --studio-control-fill: rgba(22, 28, 42, 0.72);
+  --studio-segment-track: rgba(10, 14, 22, 0.62);
+  --studio-segment-active: rgba(34, 44, 62, 0.82);
+  --studio-card-glass:
+    linear-gradient(
+      180deg,
+      rgba(214, 236, 255, 0.065) 0%,
+      rgba(214, 236, 255, 0.02) 100%
+    )
+    var(--studio-surface);
+  --studio-card-glass-hover:
+    linear-gradient(
+      180deg,
+      rgba(214, 236, 255, 0.105) 0%,
+      rgba(214, 236, 255, 0.04) 100%
+    )
+    var(--studio-surface-raised);
+  --studio-code-surface:
+    linear-gradient(
+      180deg,
+      rgba(214, 236, 255, 0.045) 0%,
+      rgba(8, 11, 18, 0.82) 100%
+    )
+    rgba(10, 14, 22, 0.76);
 }
 
 /* =========================================================================

@@ -74,6 +74,7 @@ import { useShowDesktopCloudEntry } from "./desktop-cloud-entry.js";
 import { useProfile } from "./useProfile.js";
 import { useSessionEvaluation } from "./useSessionEvaluation.js";
 import { AppearanceMenu } from "./AppearanceControls.js";
+import { CosmicButterflyBackdrop } from "./CosmicButterflyBackdrop.js";
 import { inputDispatchMode } from "./interface-preferences.js";
 import {
   draftOwner,
@@ -149,6 +150,7 @@ import {
   shouldShowImmediateSplash,
   StartupSplashOverlay,
   StartupSplashPresence,
+  useStartupSplashActive,
   writeDesktopCloudModeHint,
 } from "./StartupButterflyStage.js";
 import { isColdStartErrorCode } from "./startup-preload.js";
@@ -2717,6 +2719,86 @@ function WorkspaceApp({
     client.boot?.capabilities.modelSettings,
   ]);
   useDesktopAppearance(prefs.appearance);
+  const [ambientEnv, setAmbientEnv] = useState(() => {
+    const darkMq =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-color-scheme: dark)")?.matches;
+    const motionMq =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    const transparencyMq =
+      typeof window !== "undefined" &&
+      (window.matchMedia?.("(prefers-reduced-transparency: reduce)")
+        ?.matches ||
+        window.matchMedia?.("(prefers-contrast: more)")?.matches ||
+        window.matchMedia?.("(forced-colors: active)")?.matches);
+    const ds =
+      typeof document !== "undefined" ? document.documentElement.dataset : {};
+    return {
+      systemDark: Boolean(darkMq),
+      systemReducedMotion: Boolean(motionMq),
+      transparencyBlocked: Boolean(
+        transparencyMq ||
+          ds.reducedTransparency === "true" ||
+          ds.nativeContrast === "more",
+      ),
+    };
+  });
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const darkMq = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const motionMq = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const redTransMq = window.matchMedia?.(
+      "(prefers-reduced-transparency: reduce)",
+    );
+    const contrastMq = window.matchMedia?.("(prefers-contrast: more)");
+    const forcedMq = window.matchMedia?.("(forced-colors: active)");
+    const sync = () => {
+      const ds = document.documentElement.dataset;
+      setAmbientEnv({
+        systemDark: Boolean(darkMq?.matches),
+        systemReducedMotion: Boolean(motionMq?.matches),
+        transparencyBlocked: Boolean(
+          redTransMq?.matches ||
+            contrastMq?.matches ||
+            forcedMq?.matches ||
+            ds.reducedTransparency === "true" ||
+            ds.nativeContrast === "more",
+        ),
+      });
+    };
+    sync();
+    darkMq?.addEventListener("change", sync);
+    motionMq?.addEventListener("change", sync);
+    redTransMq?.addEventListener("change", sync);
+    contrastMq?.addEventListener("change", sync);
+    forcedMq?.addEventListener("change", sync);
+    const mo = new MutationObserver(sync);
+    mo.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-reduced-transparency", "data-native-contrast"],
+    });
+    return () => {
+      darkMq?.removeEventListener("change", sync);
+      motionMq?.removeEventListener("change", sync);
+      redTransMq?.removeEventListener("change", sync);
+      contrastMq?.removeEventListener("change", sync);
+      forcedMq?.removeEventListener("change", sync);
+      mo.disconnect();
+    };
+  }, []);
+  const splashActive = useStartupSplashActive();
+  const effectiveDark =
+    prefs.appearance === "dark" ||
+    (prefs.appearance === "system" && ambientEnv.systemDark);
+  const isBrowserWorkspace =
+    applicationWorkspaceOpen &&
+    activeInstance?.applicationId === browserApplication.id;
+  const cosmicBackdropActive =
+    prefs.ambientBackdrop === "cosmos" &&
+    effectiveDark &&
+    !ambientEnv.transparencyBlocked &&
+    !isBrowserWorkspace;
   useLayoutEffect(() => {
     document.documentElement.dataset.appMotion = prefs.motion;
     window.dispatchEvent(new Event("morphz:motion-preference-changed"));
@@ -3399,6 +3481,7 @@ function WorkspaceApp({
       data-accent={prefs.accent}
       style={{ "--sidebar-width": `${leftSidebar.width}px` } as CSSProperties}
       data-appearance={prefs.appearance}
+      data-ambient-backdrop={cosmicBackdropActive ? "cosmos" : undefined}
       data-text-size={prefs.textSize}
       data-desktop={
         /Electron\//.test(navigator.userAgent) && mac ? "mac" : undefined
@@ -5393,6 +5476,15 @@ function WorkspaceApp({
           onClose={() => setSearchOpen(false)}
           onOpen={openUser}
           onQuote={prepareSearchQuote}
+        />
+      )}
+      {cosmicBackdropActive && (
+        <CosmicButterflyBackdrop
+          enabled={cosmicBackdropActive}
+          reducedMotion={
+            prefs.motion === "reduce" || ambientEnv.systemReducedMotion
+          }
+          suspended={splashActive}
         />
       )}
     </div>,

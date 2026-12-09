@@ -28,6 +28,8 @@ import {
   FieldError,
   Input,
   Separator,
+  TabsList,
+  TabsTrigger,
 } from "./components/ui/index.js";
 
 export type { CloudSandboxQuota, CloudSandboxStatus } from "./desktop.js";
@@ -489,15 +491,13 @@ export function AddExecutionNodeDialog({
       </DialogHeader>
 
       <DialogBody className="space-y-4">
-        <div
+        <TabsList
           className="inline-flex w-fit rounded-lg border border-border bg-muted/40 p-1"
-          role="tablist"
           aria-label="执行节点类型"
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "device"}
+          <TabsTrigger
+            unstyled
+            active={tab === "device"}
             className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
               tab === "device"
                 ? "bg-background text-foreground shadow-sm"
@@ -516,11 +516,10 @@ export function AddExecutionNodeDialog({
           >
             <Laptop size={14} aria-hidden="true" />
             我的电脑
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "sandbox"}
+          </TabsTrigger>
+          <TabsTrigger
+            unstyled
+            active={tab === "sandbox"}
             className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
               tab === "sandbox"
                 ? "bg-background text-foreground shadow-sm"
@@ -530,8 +529,8 @@ export function AddExecutionNodeDialog({
           >
             <Cloud size={14} aria-hidden="true" />
             云端沙盒
-          </button>
-        </div>
+          </TabsTrigger>
+        </TabsList>
 
         {tab === "device" ? (
           <div className="space-y-3">

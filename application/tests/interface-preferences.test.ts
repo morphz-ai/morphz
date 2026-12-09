@@ -12,6 +12,7 @@ test("interface settings normalize absent and invalid stored values without chan
     accent: "cyan",
     textSize: "standard",
     motion: "system",
+    ambientBackdrop: "off",
     sendShortcut: "enter",
   };
   for (const stored of [
@@ -19,7 +20,15 @@ test("interface settings normalize absent and invalid stored values without chan
     null,
     false,
     [],
-    { appearance: "invalid", textSize: 99, motion: true, sendShortcut: "auto" },
+    {
+      appearance: "invalid",
+      textSize: 99,
+      motion: true,
+      ambientBackdrop: "stars",
+      sendShortcut: "auto",
+    },
+    { ambientBackdrop: true },
+    { ambientBackdrop: 123 },
   ])
     assert.deepEqual(interfacePreferences(stored), defaults);
   assert.deepEqual(
@@ -28,6 +37,7 @@ test("interface settings normalize absent and invalid stored values without chan
       accent: "iris",
       textSize: "larger",
       motion: "reduce",
+      ambientBackdrop: "cosmos",
       sendShortcut: "mod-enter",
       view: "projects",
     }),
@@ -36,6 +46,7 @@ test("interface settings normalize absent and invalid stored values without chan
       accent: "iris",
       textSize: "larger",
       motion: "reduce",
+      ambientBackdrop: "cosmos",
       sendShortcut: "mod-enter",
     },
   );

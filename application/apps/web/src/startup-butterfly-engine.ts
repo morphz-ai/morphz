@@ -4,11 +4,13 @@ import wingHindUrl from "./assets/wing-hind.webp";
 
 export interface StartupButterflyHandle {
   dispose: () => void;
+  setPaused: (paused: boolean) => void;
 }
 
 export interface MountStartupButterflyOptions {
   canvas: HTMLCanvasElement;
   container: HTMLElement;
+  mode?: "splash" | "ambient";
   onFirstFrame?: () => void;
   onWebGLError?: () => void;
 }
@@ -204,7 +206,8 @@ function evalCompFlap(clock: number): number {
 export async function mountStartupButterflyEngine(
   options: MountStartupButterflyOptions,
 ): Promise<StartupButterflyHandle | null> {
-  const { canvas, container, onFirstFrame, onWebGLError } = options;
+  const { canvas, container, mode = "splash", onFirstFrame, onWebGLError } = options;
+  const isAmbient = mode === "ambient";
 
   let disposed = false;
 
@@ -243,17 +246,27 @@ export async function mountStartupButterflyEngine(
       canvas,
       antialias: true,
       alpha: false,
-      powerPreference: "high-performance",
+      powerPreference: isAmbient ? "low-power" : "high-performance",
     });
   } catch {
     onWebGLError?.();
     return null;
   }
 
-  const pr = Math.min(window.devicePixelRatio || 1, 2);
+  const pr = Math.min(window.devicePixelRatio || 1, isAmbient ? 1.25 : 2);
   renderer.setPixelRatio(pr);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
+
+  const onContextLost = (event: Event) => {
+    event.preventDefault();
+    if (rafId) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    if (!disposed) onWebGLError?.();
+  };
+  canvas.addEventListener("webglcontextlost", onContextLost);
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x000000);
@@ -998,15 +1011,26 @@ export async function mountStartupButterflyEngine(
 
   let rafId = 0;
   let firstFrameNotified = false;
+  let externalPaused = false;
+  let windowBlurred = false;
+  const minFrameMs = isAmbient ? 33 : 0;
   let lastNow = performance.now();
-  let t = T_START;
-  let worldTime = 0.4;
+  let lastRenderNow = 0;
+  let fadeElapsed = 0;
+  let t = isAmbient ? T_SETTLE : T_START;
+  let worldTime = isAmbient ? 4.2 : 0.4;
   let energy = 0;
   let flapClock = 0;
   let wasFlying = false;
   let relandTimer = 0;
   let perchCycleT = 0;
   let shyCooldown = 0;
+
+  const isPaused = () =>
+    disposed ||
+    document.hidden ||
+    externalPaused ||
+    (isAmbient && windowBlurred);
 
   const compPos = new THREE.Vector3().copy(originPerch);
   const compVel = new THREE.Vector3();
@@ -1050,10 +1074,18 @@ export async function mountStartupButterflyEngine(
 
   const step = (now: number) => {
     rafId = 0;
-    if (disposed) return;
+    if (isPaused()) return;
 
-    const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+    if (isAmbient && firstFrameNotified && now - lastRenderNow < minFrameMs) {
+      rafId = window.requestAnimationFrame(step);
+      return;
+    }
+    lastRenderNow = now;
+
+    const rawDt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
     lastNow = now;
+    fadeElapsed += rawDt;
+    const dt = rawDt * (isAmbient ? 0.56 : 1);
     worldTime += dt;
     shyCooldown = Math.max(0, shyCooldown - dt);
 
@@ -1172,12 +1204,16 @@ export async function mountStartupButterflyEngine(
       camera.lookAt(finalLook);
       camera.updateMatrixWorld();
 
-      // Gentle alive fullscreen figure-8 orbit drifting behind centered hero wordmark
+      // Gentle alive fullscreen figure-8 orbit drifting behind centered hero wordmark / frosted UI
       const orbitTime = Math.max(0, worldTime - 4.0);
+      const orbitRate = isAmbient ? 0.24 : 0.42;
+      const orbitAmpX = isAmbient ? 1.18 : 0.72;
+      const orbitAmpY = isAmbient ? 0.42 : 0.26;
+      const orbitAmpZ = isAmbient ? 0.26 : 0.18;
       goalWorld.set(
-        originPerch.x + Math.sin(orbitTime * 0.42) * 0.72,
-        originPerch.y + Math.sin(orbitTime * 0.84) * 0.26,
-        originPerch.z + Math.cos(orbitTime * 0.42) * 0.18,
+        originPerch.x + Math.sin(orbitTime * orbitRate) * orbitAmpX,
+        originPerch.y + Math.sin(orbitTime * orbitRate * 2) * orbitAmpY,
+        originPerch.z + Math.cos(orbitTime * orbitRate) * orbitAmpZ,
       );
 
       const wanderX =
@@ -1238,7 +1274,7 @@ export async function mountStartupButterflyEngine(
       const byPx = (0.5 - projVec.y * 0.5) * vh;
       const localPointerX = pointer.clientX - stageLeft;
       const localPointerY = pointer.clientY - stageTop;
-      if (speed < 0.25 && shyCooldown <= 0 && pointer.clientX > -900) {
+      if (!isAmbient && speed < 0.25 && shyCooldown <= 0 && pointer.clientX > -900) {
         const dMouse = Math.hypot(localPointerX - bxPx, localPointerY - byPx);
         if (dMouse < 105) {
           const awaySign = localPointerX >= bxPx ? -1 : 1;
@@ -1367,8 +1403,9 @@ export async function mountStartupButterflyEngine(
             .applyQuaternion(camera.quaternion),
         );
       w.uniforms.uShift!.value = worldTime * 0.05;
-      w.uniforms.uGain!.value =
-        t < T_SETTLE
+      w.uniforms.uGain!.value = isAmbient
+        ? 0.74
+        : t < T_SETTLE
           ? 0.92 + 0.22 * sstep(1.9, 2.5, t) * (1 - sstep(2.6, 3.3, t))
           : 0.92;
       w.uniforms.uOpacity!.value = 1;
@@ -1385,20 +1422,24 @@ export async function mountStartupButterflyEngine(
 
     syncShaftUniforms();
     shaftMat.uniforms.uTime!.value = worldTime;
-    shaftMat.uniforms.uA!.value = 0.045 * sstep(0.05, 1.0, worldTime);
+    shaftMat.uniforms.uA!.value =
+      (isAmbient ? 0.028 : 0.045) * sstep(0.05, 1.0, worldTime);
 
     dustMat.uniforms.uTime!.value = worldTime;
     dustMat.uniforms.uFocus!.value = camera.position.distanceTo(bfly.position);
-    dustMat.uniforms.uBright!.value = 0.9 * sstep(0, 0.8, worldTime);
+    dustMat.uniforms.uBright!.value =
+      (isAmbient ? 0.58 : 0.9) * sstep(0, 0.8, worldTime);
 
     starMat.uniforms.uTime!.value = worldTime;
-    starMat.uniforms.uBright!.value = 1.0 * sstep(0.05, 0.8, worldTime);
+    starMat.uniforms.uBright!.value =
+      (isAmbient ? 0.78 : 1.0) * sstep(0.05, 0.8, worldTime);
 
     arrPollenMat.uniforms.uTime!.value = Math.min(t, T_SETTLE + 1.5);
-    arrPollenPts.visible = t < T_SETTLE + 1.5;
+    arrPollenPts.visible = !isAmbient && t < T_SETTLE + 1.5;
 
-    if (emitRate > 0) {
-      spAcc += dt * emitRate;
+    const effectiveEmitRate = isAmbient ? emitRate * 0.42 : emitRate;
+    if (effectiveEmitRate > 0) {
+      spAcc += dt * effectiveEmitRate;
       while (spAcc >= 1) {
         spAcc -= 1;
         emitScrollPollen(Math.random() < 0.5 ? wingTipL : wingTipR, 1);
@@ -1423,9 +1464,10 @@ export async function mountStartupButterflyEngine(
     spAlphaBuf.needsUpdate = true;
     spSizeBuf.needsUpdate = true;
 
-    bloom.strength = 0.55;
-    renderer.toneMappingExposure =
-      0.18 + 0.82 * seg(worldTime, 0.0, 0.7, p3io);
+    bloom.strength = isAmbient ? 0.36 : 0.55;
+    renderer.toneMappingExposure = isAmbient
+      ? 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io)
+      : 0.18 + 0.82 * seg(worldTime, 0.0, 0.7, p3io);
     composer.render();
 
     if (!firstFrameNotified) {
@@ -1435,32 +1477,37 @@ export async function mountStartupButterflyEngine(
       } catch {}
     }
 
-    if (!document.hidden && !disposed) {
+    if (!isPaused()) {
       rafId = window.requestAnimationFrame(step);
     }
   };
 
   const kick = () => {
-    if (disposed || document.hidden || rafId) return;
+    if (isPaused() || rafId) return;
     lastNow = performance.now();
     rafId = window.requestAnimationFrame(step);
   };
 
   const onResize = () => {
     measureAndResize();
-    if (!rafId) kick();
+    if (!rafId && !isPaused()) kick();
   };
 
   const onPointerMove = (e: PointerEvent) => {
     if (e.pointerType !== "mouse") return;
     pointer.clientX = e.clientX;
     pointer.clientY = e.clientY;
-    pointer.tx = clamp(((e.clientX - stageLeft) / Math.max(1, vw) - 0.5) * 2, -1, 1);
-    pointer.ty = clamp(((e.clientY - stageTop) / Math.max(1, vh) - 0.5) * 2, -1, 1);
+    const parallaxScale = isAmbient ? 0.55 : 1;
+    pointer.tx =
+      clamp(((e.clientX - stageLeft) / Math.max(1, vw) - 0.5) * 2, -1, 1) *
+      parallaxScale;
+    pointer.ty =
+      clamp(((e.clientY - stageTop) / Math.max(1, vh) - 0.5) * 2, -1, 1) *
+      parallaxScale;
   };
 
-  const onVisibility = () => {
-    if (document.hidden) {
+  const syncPlayback = () => {
+    if (isPaused()) {
       if (rafId) {
         window.cancelAnimationFrame(rafId);
         rafId = 0;
@@ -1470,22 +1517,51 @@ export async function mountStartupButterflyEngine(
     }
   };
 
+  const onVisibility = () => {
+    syncPlayback();
+  };
+
+  const onWindowBlur = () => {
+    if (!isAmbient) return;
+    windowBlurred = true;
+    syncPlayback();
+  };
+
+  const onWindowFocus = () => {
+    if (!isAmbient) return;
+    windowBlurred = false;
+    syncPlayback();
+  };
+
   const ro = new ResizeObserver(onResize);
   ro.observe(container);
   window.addEventListener("resize", onResize, { passive: true });
   window.addEventListener("pointermove", onPointerMove, { passive: true });
   document.addEventListener("visibilitychange", onVisibility);
+  if (isAmbient) {
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("focus", onWindowFocus);
+  }
 
   kick();
 
   return {
+    setPaused(paused: boolean) {
+      externalPaused = paused;
+      syncPlayback();
+    },
     dispose() {
       disposed = true;
       if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
+      canvas.removeEventListener("webglcontextlost", onContextLost);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("pointermove", onPointerMove);
       document.removeEventListener("visibilitychange", onVisibility);
+      if (isAmbient) {
+        window.removeEventListener("blur", onWindowBlur);
+        window.removeEventListener("focus", onWindowFocus);
+      }
       foreTex.dispose();
       hindTex.dispose();
       foreGeo.dispose();

@@ -26,6 +26,7 @@ import {
   DialogTitle,
   Select,
   Separator,
+  Switch,
 } from "./components/ui/index.js";
 
 export type SettingsSection =
@@ -213,6 +214,28 @@ export function SettingsDialog({
               </header>
               <AppearanceChoices prefs={prefs} onPreference={onPreference} />
               <Separator className="my-3" />
+              <div className="settings-row">
+                <span>
+                  星空蝴蝶背景
+                  <small>
+                    {prefs.appearance === "light"
+                      ? "仅在暗色模式下生效，切换至暗色后自动呈现。"
+                      : prefs.ambientBackdrop === "cosmos" &&
+                          prefs.motion === "reduce"
+                        ? "已开启减少动画，当前保留静态深空磨砂质感。"
+                        : "在界面底层呈现动态星空与蓝闪蝶，并启用半透明毛玻璃质感。"}
+                  </small>
+                </span>
+                <Switch
+                  aria-label="星空蝴蝶背景"
+                  checked={prefs.ambientBackdrop === "cosmos"}
+                  onChange={(event) =>
+                    onPreference({
+                      ambientBackdrop: event.target.checked ? "cosmos" : "off",
+                    })
+                  }
+                />
+              </div>
               <label className="settings-row">
                 <span>
                   阅读字号<small>消息与文档正文，不改变 PDF 或网页。</small>

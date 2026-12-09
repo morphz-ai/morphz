@@ -63,8 +63,10 @@ test("HTTP transport negotiates br/gzip for >=1024B static/JSON responses and sk
   );
   const { mkdirSync } = await import("node:fs");
   mkdirSync(webRoot, { recursive: true });
+  mkdirSync(join(webRoot, "assets"), { recursive: true });
   writeFileSync(join(webRoot, "index.html"), largeHtml);
   writeFileSync(join(webRoot, "tiny.txt"), smallText);
+  writeFileSync(join(webRoot, "assets", "app-test.js"), "console.log('ok');\n");
   const server = createAppServer(store, {
     port: 0,
     webRoot,
@@ -83,19 +85,29 @@ test("HTTP transport negotiates br/gzip for >=1024B static/JSON responses and sk
 
   const brRes = await rawHttpGet(origin, "/", { "Accept-Encoding": "br, gzip" });
   assert.equal(brRes.status, 200);
+  assert.equal(brRes.headers["cache-control"], "no-cache, no-store, must-revalidate");
   assert.equal(brRes.headers["content-encoding"], "br");
   assert.match(String(brRes.headers.vary), /Accept-Encoding/i);
   assert.equal(brotliDecompressSync(brRes.body).toString("utf8"), largeHtml);
 
   const gzipRes = await rawHttpGet(origin, "/", { "Accept-Encoding": "gzip" });
   assert.equal(gzipRes.status, 200);
+  assert.equal(gzipRes.headers["cache-control"], "no-cache, no-store, must-revalidate");
   assert.equal(gzipRes.headers["content-encoding"], "gzip");
   assert.equal(gunzipSync(gzipRes.body).toString("utf8"), largeHtml);
+
+  const assetRes = await rawHttpGet(origin, "/assets/app-test.js");
+  assert.equal(assetRes.status, 200);
+  assert.equal(
+    assetRes.headers["cache-control"],
+    "public, max-age=31536000, immutable",
+  );
 
   const tinyRes = await rawHttpGet(origin, "/tiny.txt", {
     "Accept-Encoding": "br, gzip",
   });
   assert.equal(tinyRes.status, 200);
+  assert.equal(tinyRes.headers["cache-control"], "no-cache");
   assert.equal(tinyRes.headers["content-encoding"], undefined);
   assert.equal(tinyRes.body.toString("utf8"), smallText);
 });

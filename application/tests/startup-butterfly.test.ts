@@ -103,7 +103,11 @@ import {
   StartupSplashOverlay,
   StartupSplashPresence,
   STARTUP_SPLASH_DELAY_MS,
+  useStartupSplashActive,
 } from "/src/StartupButterflyStage.tsx";
+import { CosmicButterflyBackdrop } from "/src/CosmicButterflyBackdrop.tsx";
+import { SettingsDialog } from "/src/SettingsDialog.tsx";
+import { interfacePreferences } from "/src/interface-preferences.ts";
 import { DesktopCloudMenu } from "/src/DesktopCloudMenu.tsx";
 import { AppearanceMenu } from "/src/AppearanceControls.tsx";
 import { Notifications } from "/src/Notifications.tsx";
@@ -150,6 +154,21 @@ const mockNotificationsClient = {
   workspaceChangeRevision: 0,
 };
 
+const mockSettingsClient = {
+  online: true,
+  workspaceConnection: "connected",
+  boot: {
+    capabilities: {
+      teamAuthentication: false,
+      modelSettings: false,
+      cloudWorkspaceProjection: false,
+    },
+  },
+  domainChangeRevisions: { notifications: 0 },
+  workspaceChangeRevision: 0,
+  refresh: async () => {},
+};
+
 function Fixture() {
   const [loading, setLoading] = useState(true);
   const [ready, setReady] = useState(false);
@@ -157,9 +176,31 @@ function Fixture() {
   const [mode, setMode] = useState("cloud");
   const [enable3D, setEnable3D] = useState(true);
   const [immediate, setImmediate] = useState(false);
+  const [prefs, setPrefs] = useState(() =>
+    interfacePreferences({ appearance: "dark" }),
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [systemReducedMotion, setSystemReducedMotion] = useState(false);
+  React.useEffect(() => {
+    const mq = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (!mq) return;
+    const sync = () => setSystemReducedMotion(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+  const splashActive = useStartupSplashActive();
+  const cosmicBackdropActive =
+    prefs.ambientBackdrop === "cosmos" && prefs.appearance === "dark";
   return (
     <>
-      <div className="app" data-color-mode="dark" data-appearance="dark" style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
+      <div
+        className="app"
+        data-color-mode={prefs.appearance === "light" ? "light" : "dark"}
+        data-appearance={prefs.appearance}
+        data-ambient-backdrop={cosmicBackdropActive ? "cosmos" : undefined}
+        style={{ height: "100vh", display: "flex", flexDirection: "column" }}
+      >
         <aside className="sidebar" style={{ width: 280 }}>
           <div className="sidebar-header">
             <div className="sidebar-tools">
@@ -190,9 +231,11 @@ function Fixture() {
                 onHide={() => {}}
               />
               <AppearanceMenu
-                prefs={{ appearance: "dark", accent: "cyan" }}
-                onPreference={() => {}}
-                onSettings={() => {}}
+                prefs={prefs}
+                onPreference={(update) =>
+                  setPrefs((prev) => interfacePreferences({ ...prev, ...update }))
+                }
+                onSettings={() => setSettingsOpen(true)}
               />
               <Notifications
                 client={mockNotificationsClient}
@@ -252,6 +295,9 @@ function Fixture() {
             >
               模拟网页云端纯净开屏
             </button>
+            <button type="button" onClick={() => setSettingsOpen(true)}>
+              打开外观设置
+            </button>
           </div>
         </aside>
         {loading && (
@@ -263,6 +309,24 @@ function Fixture() {
               immediate={immediate}
             />
           </div>
+        )}
+        {settingsOpen && (
+          <SettingsDialog
+            client={mockSettingsClient}
+            initialSection="appearance"
+            prefs={prefs}
+            onPreference={(update) =>
+              setPrefs((prev) => interfacePreferences({ ...prev, ...update }))
+            }
+            onClose={() => setSettingsOpen(false)}
+          />
+        )}
+        {cosmicBackdropActive && (
+          <CosmicButterflyBackdrop
+            enabled={cosmicBackdropActive}
+            reducedMotion={prefs.motion === "reduce" || systemReducedMotion}
+            suspended={splashActive}
+          />
         )}
       </div>
       <div style={{ position: "fixed", top: 12, right: 12, zIndex: 999, display: "flex", gap: 8 }}>
@@ -501,6 +565,61 @@ test(
       const monitorBox = await monitorSvg.boundingBox();
       assert.equal(Math.round(monitorBox?.width ?? 0), 18);
       assert.equal(Math.round(monitorBox?.height ?? 0), 18);
+
+      // 8. Optional Cosmos Butterfly Backdrop: default OFF, dark-only, reduced-motion safe, splash suspension & blur/focus
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
+
+      // Open Appearance Settings and toggle "星空蝴蝶背景" ON while splash is suspended=false
+      await page.getByRole("button", { name: "打开外观设置" }).click();
+      const backdropSwitch = page.getByRole("switch", { name: "星空蝴蝶背景" });
+      await expect(backdropSwitch).not.toBeChecked();
+      await backdropSwitch.click();
+      await expect(backdropSwitch).toBeChecked();
+
+      const backdrop = page.locator(".cosmic-backdrop");
+      await expect(backdrop).toHaveCount(1);
+      await expect(backdrop).toHaveAttribute("data-motion", "active");
+      await expect(backdrop).toHaveAttribute("data-suspended", "false");
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "cosmos");
+
+      // Test window blur / focus pause lifecycle without errors
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event("blur"));
+        window.dispatchEvent(new Event("focus"));
+      });
+
+      // Reduced motion keeps static nebula frosted look without mounting WebGL canvas
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await expect(backdrop).toHaveAttribute("data-motion", "reduced");
+      await expect(backdrop.locator(".cosmic-backdrop-nebula")).toHaveCount(1);
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(0);
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
+
+      // Switching to light mode inside SettingsDialog cleanly hides .cosmic-backdrop, then switch back to dark
+      await page.locator('[role="group"][aria-label="外观模式"]').getByRole("button", { name: "亮色" }).click();
+      await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
+      await expect(page.locator(".app")).not.toHaveAttribute("data-ambient-backdrop", "cosmos");
+      await page.locator('[role="group"][aria-label="外观模式"]').getByRole("button", { name: "暗色" }).click();
+      await expect(page.locator(".cosmic-backdrop")).toHaveCount(1);
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "cosmos");
+
+      // Close SettingsDialog before clicking sidebar trigger buttons
+      await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+
+      // Suspended while splash overlay is active (prevents concurrent WebGL context)
+      await page.getByRole("button", { name: "模拟桌面云端即刻开屏" }).click();
+      await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 250 });
+      await expect(backdrop).toHaveAttribute("data-suspended", "true");
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(0);
+      await page.getByRole("button", { name: "切到阻塞错误" }).click();
+      await expect(overlay).toHaveCount(0, { timeout: 400 });
+      await expect(backdrop).toHaveAttribute("data-suspended", "false");
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
+
       assert.deepEqual(pageErrors, []);
     } finally {
       await browser?.close().catch(() => {});
