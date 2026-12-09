@@ -4495,3 +4495,74 @@ async fn target_preflight_retry_atomically_adopts_selected_online_target() {
     assert_eq!(recovered.target_id.as_deref(), Some("target-retry-edge"));
     assert!(recovered.result_event_id.is_none());
 }
+
+#[tokio::test]
+async fn round7_park_running_job_for_edge_approval_checks_immutable_match_on_replay() {
+    let tmp_file = TempSqliteDb::new().unwrap();
+    let store = SqliteStore::new(tmp_file.path().to_str().unwrap())
+        .await
+        .unwrap();
+    let job_input =
+        seed_execution_job_input(&store, "edge-immutable-replay", false, ExecutionRetrySafety::Idempotent)
+            .await;
+    let job = store.create_execution_job(job_input.clone()).await.unwrap();
+    let claimed = match store
+        .claim_execution_job(
+            &job.id,
+            job.revision,
+            "edge-worker-1",
+            "claim-edge-1",
+            Utc::now() + chrono::Duration::seconds(60),
+            None,
+        )
+        .await
+        .unwrap()
+    {
+        ExecutionJobMutation::Updated(claimed) => claimed,
+        other => panic!("unexpected claim result: {other:?}"),
+    };
+    let approval = new_approval_request(&claimed, ApprovalStatus::PendingHuman);
+    let request_event = approval_request_event(&job_input, &approval);
+
+    let first = store
+        .park_running_job_for_edge_approval(
+            &claimed.id,
+            "claim-edge-1",
+            approval.clone(),
+            &request_event,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(first, ExecutionApprovalMutation::Created { .. }));
+
+    // Replay while already WaitingApproval (`claim_token` cleared in DB) with identical metadata succeeds idempotently.
+    let replayed = store
+        .park_running_job_for_edge_approval(
+            &claimed.id,
+            "claim-edge-1",
+            approval.clone(),
+            &request_event,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(replayed, ExecutionApprovalMutation::Existing { .. }));
+
+    // Replay with mutated justification must return Conflict rather than reusing the WaitingApproval fast path.
+    let mut conflicting_approval = approval;
+    conflicting_approval.justification = "篡改后的审批理由".to_string();
+    let mut conflict_event = approval_request_event(&job_input, &conflicting_approval);
+    conflict_event.id = format!("{}-conflict", request_event.id);
+    let conflict = store
+        .park_running_job_for_edge_approval(
+            &claimed.id,
+            "claim-edge-1",
+            conflicting_approval,
+            &conflict_event,
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(conflict, ExecutionApprovalMutation::Conflict { .. }),
+        "expected Conflict on immutable field mismatch while WaitingApproval, got: {conflict:?}"
+    );
+}

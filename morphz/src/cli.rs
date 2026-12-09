@@ -75,6 +75,11 @@ const VALUE_OPTIONS: &[&str] = &[
     "sqlite",
     "postgres-url-env",
     "tool-schema",
+    "since",
+    "until",
+    "depth",
+    "direction",
+    "max-nodes",
 ];
 
 const SWITCH_OPTIONS: &[&str] = &[
@@ -93,6 +98,8 @@ const SWITCH_OPTIONS: &[&str] = &[
     "write",
     "check",
     "poll",
+    "include-events",
+    "no-bodies",
 ];
 
 const TOP_LEVEL_COMMANDS: &[&str] = &[

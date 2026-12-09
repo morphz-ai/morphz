@@ -441,7 +441,7 @@ impl EmbeddedShell {
                 self.size = (rows, cols);
                 self.resize_backoff = None;
                 self.resize_error = None;
-                self.parser.screen_mut().set_size(rows, cols);
+                resize_parser_safely(&mut self.parser, rows, cols);
             }
             Err(error) => {
                 self.resize_backoff = Some(((rows, cols), Instant::now()));
@@ -941,6 +941,68 @@ fn shell_footer_widget(
     }
 }
 
+fn collect_split_wide_rows(screen: &vt100::Screen, old_rows: u16, split_col: u16) -> Vec<u16> {
+    (0..old_rows)
+        .filter(|&row| screen.cell(row, split_col).is_some_and(vt100::Cell::is_wide))
+        .collect()
+}
+
+/// Clear 2-column wide characters that straddle the new right boundary (`cols - 1 .. cols`)
+/// before calling `vt100::Screen::set_size`. `vt100 0.16.2` truncates rows on shrink without
+/// clearing `is_wide()` at `cols - 1`, causing subsequent erase/write sequences to panic.
+fn resize_parser_safely(parser: &mut vt100::Parser, rows: u16, cols: u16) {
+    let (old_rows, old_cols) = parser.screen().size();
+    if cols > 0 && cols < old_cols {
+        let split_col = cols - 1;
+        let was_alternate = parser.screen().alternate_screen();
+        let saved_scrollback = parser.screen().scrollback();
+
+        parser.screen_mut().set_scrollback(0);
+        let active_rows = collect_split_wide_rows(parser.screen(), old_rows, split_col);
+        if !active_rows.is_empty() {
+            let mut seq = String::from("\x1b7\x1b[?6l\x1b[0m");
+            for row in active_rows {
+                use std::fmt::Write as _;
+                let _ = write!(seq, "\x1b[{};{}H ", row + 1, cols);
+            }
+            seq.push_str("\x1b8");
+            parser.process(seq.as_bytes());
+        }
+
+        // `vt100::Screen::set_size` shrinks both primary and alternate grids together.
+        parser.process(if was_alternate {
+            b"\x1b[?47l"
+        } else {
+            b"\x1b[?47h"
+        });
+        parser.screen_mut().set_scrollback(0);
+        let inactive_rows = collect_split_wide_rows(parser.screen(), old_rows, split_col);
+        if !inactive_rows.is_empty() {
+            let (orig_row, orig_col) = parser.screen().cursor_position();
+            let mut seq = String::new();
+            for row in inactive_rows {
+                use std::fmt::Write as _;
+                let _ = write!(seq, "\x1b[{};{}H ", row + 1, cols);
+            }
+            {
+                use std::fmt::Write as _;
+                let _ = write!(seq, "\x1b[{};{}H", orig_row + 1, orig_col + 1);
+            }
+            parser.process(seq.as_bytes());
+        }
+        parser.process(if was_alternate {
+            b"\x1b[?47h"
+        } else {
+            b"\x1b[?47l"
+        });
+
+        if !was_alternate && saved_scrollback > 0 {
+            parser.screen_mut().set_scrollback(saved_scrollback);
+        }
+    }
+    parser.screen_mut().set_size(rows, cols);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1185,5 +1247,33 @@ mod tests {
         shell.write_input(b" ");
         assert_eq!(shell.io_error.as_deref(), Some("fatal reader error"));
         assert!(shell.write_error.is_none());
+    }
+
+    #[test]
+    fn round7_vt100_narrow_resize_clears_split_wide_chars_without_panicking() {
+        // Primary grid: wide CJK glyphs straddling `cols - 1 .. cols`, plus scrollback preserved.
+        let mut parser = vt100::Parser::new(4, 10, 32);
+        parser.process("scrollback-1\r\nscrollback-2\r\n".as_bytes());
+        parser.process("01234567中文".as_bytes()); // row 2: '中' occupies cols 8..10
+        parser.process("\r\n你好世界AB".as_bytes()); // '世界' near boundary
+        parser.screen_mut().set_scrollback(1);
+        assert_eq!(parser.screen().scrollback(), 1);
+
+        // Shrink to 9 columns (cuts right across '中' at col 8): must not panic on subsequent ER/ED/writes.
+        resize_parser_safely(&mut parser, 4, 9);
+        assert_eq!(parser.screen().size(), (4, 9));
+        assert_eq!(parser.screen().scrollback(), 1);
+        parser.screen_mut().set_scrollback(0);
+        parser.process("\x1b[3;9H\x1b[K\x1b[J!".as_bytes());
+
+        // Shrink further onto alternating grid (`\x1b[?1049h`) with split wide char on both grids.
+        let mut both = vt100::Parser::new(4, 8, 0);
+        both.process("abcdef中文".as_bytes()); // primary col 6..8
+        both.process("\x1b[?1049h012345你好\x1b[2;3H".as_bytes()); // alternate col 6..8, cursor (1, 2)
+        resize_parser_safely(&mut both, 4, 7);
+        assert_eq!(both.screen().size(), (4, 7));
+        assert!(both.screen().alternate_screen());
+        assert_eq!(both.screen().cursor_position(), (1, 2));
+        both.process("\x1b[1;7H\x1b[K\x1b[?1049l\x1b[1;7H\x1b[J".as_bytes());
     }
 }

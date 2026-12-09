@@ -2785,3 +2785,62 @@ fn chat_posture_prompt_and_protocol_preserve_memory_contracts_and_morph_primitiv
     .unwrap();
     assert!(isolated_chat.contains("(isolated 1)"));
 }
+
+#[test]
+fn round7_stamp_response_annotation_route_sets_visibility_and_thread_kind() {
+    let mut public_route = crate::orchestrator::orchestrator::ActivationRoute {
+        return_binding: crate::session_io::response::ReturnBinding::new("thread-1", 2, "act-1", false),
+        native_calls_allowed: true,
+        thread_id: "thread-1".to_string(),
+        thread_generation: 2,
+        response_annotations: crate::response_annotations::Protocol::Off,
+        activation_id: "act-1".to_string(),
+        root_turn_id: "root-1".to_string(),
+        trigger_event_id: "trig-1".to_string(),
+        trigger_sequence: 10,
+        initiating_principal_id: None,
+        context_snapshot_version: None,
+        model_alias: "m".to_string(),
+        explicit_model_alias: None,
+        explicit_reasoning_effort: None,
+        reasoning_effort: "provider_default".to_string(),
+        context_token_budget: None,
+        thread_kind: "dialogue_turn",
+        internal_child_handoff: false,
+        inference_source: None,
+        delivery_thread_ids: Vec::new(),
+    };
+    let mut public_payload = serde_json::Map::new();
+    crate::orchestrator::orchestrator::prompts::stamp_response_annotation_route(
+        &mut public_payload,
+        &public_route,
+    );
+    assert_eq!(
+        public_payload.get("thread_kind").and_then(serde_json::Value::as_str),
+        Some("dialogue_turn")
+    );
+    assert_eq!(
+        public_payload
+            .get("model_output_visibility")
+            .and_then(serde_json::Value::as_str),
+        Some("public")
+    );
+
+    public_route.thread_kind = "execution";
+    public_route.internal_child_handoff = true;
+    let mut internal_payload = serde_json::Map::new();
+    crate::orchestrator::orchestrator::prompts::stamp_response_annotation_route(
+        &mut internal_payload,
+        &public_route,
+    );
+    assert_eq!(
+        internal_payload.get("thread_kind").and_then(serde_json::Value::as_str),
+        Some("execution")
+    );
+    assert_eq!(
+        internal_payload
+            .get("model_output_visibility")
+            .and_then(serde_json::Value::as_str),
+        Some("internal")
+    );
+}

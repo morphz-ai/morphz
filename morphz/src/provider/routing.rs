@@ -455,11 +455,30 @@ impl RoutedClient {
     pub fn validate_configured_primary(
         app: &AppConfig,
     ) -> Result<(super::SelectedProvider, String), ProviderError> {
+        Self::validate_configured_primary_with_runtime(app, None, None)
+    }
+
+    pub fn validate_configured_primary_with_runtime(
+        app: &AppConfig,
+        auth_manager: Option<&ProviderAuthManager>,
+        effective_enabled_overrides: Option<&BTreeMap<String, bool>>,
+    ) -> Result<(super::SelectedProvider, String), ProviderError> {
         let alias = app.llm.model.trim().to_string();
         if alias.is_empty() {
             return Err("model alias must not be empty".into());
         }
         let client = Self::new(app, alias)?;
+        if let Some(overrides) = effective_enabled_overrides {
+            let mut catalog = client
+                .catalog
+                .write()
+                .map_err(|_| "Provider routing table lock is poisoned".to_string())?;
+            for (account_id, enabled) in overrides {
+                if let Some(account) = catalog.auth_accounts.get_mut(account_id) {
+                    account.enabled = *enabled;
+                }
+            }
+        }
         let binding = client.primary_binding()?;
         let catalog = client.catalog()?;
         let provider = catalog
@@ -492,7 +511,21 @@ impl RoutedClient {
                             binding.auth_account_id, account.credential_ref
                         )
                     })?;
-                let resolved = resolve_credential(&account.credential_ref, cred_config)?;
+                let resolved = if cred_config.source == CredentialSource::Env {
+                    if let Some(manager) = auth_manager {
+                        let alias = cred_config.name.as_deref().ok_or_else(|| {
+                            format!(
+                                "Credential '{}' is missing an environment variable name",
+                                account.credential_ref
+                            )
+                        })?;
+                        manager.materialize_static_credential(alias)?
+                    } else {
+                        resolve_credential(&account.credential_ref, cred_config)?
+                    }
+                } else {
+                    resolve_credential(&account.credential_ref, cred_config)?
+                };
                 if cred_config.source != CredentialSource::None && resolved.is_none() {
                     return Err(format!(
                         "Credential '{}' resolved no value",
