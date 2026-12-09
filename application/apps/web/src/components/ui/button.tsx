@@ -26,7 +26,7 @@ export const buttonVariants = cva(
           "bg-destructive text-destructive-foreground shadow-small hover:opacity-90",
         "destructive-ghost":
           "bg-transparent text-destructive hover:bg-destructive/10",
-        link: "bg-transparent text-brand-strong underline-offset-4 hover:underline p-0 h-auto",
+        link: "bg-transparent text-brand-strong underline-offset-4 hover:underline p-0 h-auto [@media(pointer:coarse)]:min-h-0",
       },
       size: {
         default: "h-8 px-3 py-1.5 text-[13px] leading-5",

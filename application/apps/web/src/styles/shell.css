@@ -1085,6 +1085,7 @@
   /* Coarse pointer & Narrow Viewport Adaptations */
   @media (pointer: coarse) {
     .app .workspace {
+      --inspector-toolbar-height: 52px;
       --inspector-controls-height: 44px;
       --inspector-controls-space: 68px;
     }
@@ -1094,6 +1095,12 @@
     .app .icon-button {
       min-height: 44px;
       min-width: 44px;
+    }
+    .app .inspector-header > .icon-button {
+      width: 36px;
+      height: 36px;
+      min-width: 36px;
+      min-height: 36px;
     }
   }
 
@@ -1117,6 +1124,12 @@
     }
   }
 
+  @media (max-width: 560px), (max-height: 500px) {
+    .app {
+      min-height: 0;
+    }
+  }
+
   @media (max-width: 560px) {
     .app,
     .app.sidebar-hidden {
@@ -1127,7 +1140,7 @@
     .app .sidebar,
     .app.sidebar-hidden .sidebar {
       display: flex;
-      padding: 0 12px 8px;
+      padding: env(safe-area-inset-top, 0px) 12px 8px;
       border-bottom: 1px solid var(--studio-border);
       overflow: visible;
     }
@@ -1204,11 +1217,41 @@
     .space-label,
     .sidebar-section,
     .sidebar-bottom,
-    .app .sidebar-toggle {
+    .app .sidebar-toggle,
+    .app .browser-sidebar-toggle,
+    .app.startup-workspace-shell .startup-sidebar-skeleton {
       display: none;
     }
     .breadcrumb {
+      display: flex;
+      flex: 1 1 auto;
+      min-width: 0;
+      align-items: center;
+      gap: 4px;
+      overflow: hidden;
+    }
+    .breadcrumb > .toolbar-title,
+    .breadcrumb > strong,
+    .breadcrumb > button {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .breadcrumb > .composer-more {
+      flex-shrink: 0;
+    }
+    .topbar:has(.page-toolbar-slot:not([hidden]))
+      .breadcrumb:not(:has(> strong), :has(> .composer-more)) {
       display: none;
+    }
+    .page-toolbar-slot {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+    .app .project-directory-toolbar {
+      flex-wrap: wrap;
+      row-gap: 6px;
     }
     .top-actions {
       border-left: 0;
@@ -1220,6 +1263,14 @@
       min-width: 28px;
       padding: 5px;
     }
+    @media (pointer: coarse) {
+      .app .top-actions .icon-button {
+        width: 36px;
+        min-width: 36px;
+        height: 36px;
+        min-height: 36px;
+      }
+    }
   }
 
   @media (max-width: 480px) {
@@ -1230,11 +1281,16 @@
     .breadcrumb {
       gap: 3px;
     }
+    .breadcrumb:has(> strong) > .toolbar-title,
+    .breadcrumb:has(> strong) > svg:first-of-type {
+      display: none;
+    }
   }
 
   /* Startup & Connection Screens */
   .startup,
-  .connection-shell {
+  .connection-shell,
+  #root:has(> .connection-screen) {
     background:
       radial-gradient(
         75% 55% at 50% 0%,
@@ -1250,16 +1306,19 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
+    text-align: center;
     gap: 12px;
     padding: 24px;
     color: var(--studio-ink);
   }
 
-  .connection-shell {
+  .connection-shell,
+  #root:has(> .connection-screen) {
     min-height: 100dvh;
     display: grid;
     place-items: center;
-    padding: 24px;
+    padding: max(24px, env(safe-area-inset-top, 0px)) 24px
+      max(24px, env(safe-area-inset-bottom, 0px));
   }
 
   .connection-screen {
@@ -1278,7 +1337,8 @@
     box-shadow: var(--studio-elevation-modal), var(--studio-glass-rim);
   }
 
-  .connection-shell .connection-screen {
+  .connection-shell .connection-screen,
+  #root:has(> .connection-screen) > .connection-screen {
     width: min(440px, 100%);
     margin: 0;
   }
@@ -1288,6 +1348,8 @@
     align-items: center;
     gap: 10px;
     margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .connection-spinner {
@@ -1444,17 +1506,41 @@
 
   @media (prefers-reduced-motion: reduce) {
     .startup-skeleton-block,
-    .startup-skeleton-card {
+    .startup-skeleton-card,
+    .connection-spinner {
       animation: none;
     }
   }
 
+  :root[data-app-motion="reduce"] .connection-spinner {
+    animation: none;
+  }
+
   @media (max-width: 1120px) {
-    .startup-workspace-shell .workspace {
+    .app.startup-workspace-shell .workspace[data-inspector-mode="docked"] {
       grid-template-columns: minmax(0, 1fr);
     }
-    .startup-workspace-shell .startup-inspector {
+    .app.startup-workspace-shell .workspace > .startup-inspector {
       display: none;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .connection-shell,
+    #root:has(> .connection-screen) {
+      padding: max(16px, env(safe-area-inset-top, 0px)) 16px
+        max(16px, env(safe-area-inset-bottom, 0px));
+    }
+    .connection-screen {
+      padding: 24px 20px;
+      gap: 14px;
+    }
+    .startup-primary-panel {
+      padding: 16px;
+    }
+    .startup-conversation-status {
+      justify-content: center;
+      text-align: center;
     }
   }
 
@@ -1462,7 +1548,7 @@
   :root[data-native-material="sidebar"]:where(
       :not([data-reduced-transparency="true"]):not([data-native-contrast="more"])
     )
-    :is(.app, .startup, .connection-shell) {
+    :is(.app, .startup, .connection-shell, #root:has(> .connection-screen)) {
     background: var(--studio-shell-native);
   }
 
@@ -1475,14 +1561,14 @@
   }
 
   :root:is([data-reduced-transparency="true"], [data-native-contrast="more"])
-    :is(.startup, .connection-shell) {
+    :is(.startup, .connection-shell, #root:has(> .connection-screen)) {
     background: var(--studio-shell);
   }
 
   @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-    :is(.startup, .connection-shell),
+    :is(.startup, .connection-shell, #root:has(> .connection-screen)),
     :root[data-native-material="sidebar"]
-      :is(.app, .startup, .connection-shell),
+      :is(.app, .startup, .connection-shell, #root:has(> .connection-screen)),
     :root[data-native-material="sidebar"]
       .app
       :is(.sidebar, .workspace, .workspace > .workspace-inspector) {
@@ -1628,5 +1714,23 @@
     min-width: 0;
     max-width: 140px;
     padding: 5px 6px;
+  }
+}
+
+@media (pointer: coarse) {
+  .app .topbar .application-strip {
+    height: 44px;
+  }
+  .app .topbar .application-tab > button:last-child {
+    position: relative;
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+    min-height: 28px;
+  }
+  .app .topbar .application-tab > button:last-child::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
   }
 }

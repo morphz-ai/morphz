@@ -259,20 +259,36 @@ async function expectFloats(page: Page) {
       expect(button.right).toBeLessThanOrEqual(geometry.viewport.width + 1);
       expect(button.y).toBeGreaterThanOrEqual(-1);
       expect(button.bottom).toBeLessThanOrEqual(geometry.viewport.height + 1);
-      const desktopSize = button.group === "dock" ? 32 : 28;
-      const iconSize = button.group === "dock" ? 22 : 13;
+      const mobileDrawer =
+        button.group === "dock" && geometry.viewport.width <= 560 * geometry.zoom;
+      const isMobileToggle = button.label === "展开应用 Dock";
+      const desktopWidth = isMobileToggle
+        ? 56
+        : button.group === "dock"
+          ? 32
+          : 28;
+      const desktopHeight = button.group === "dock" ? 32 : 28;
       expect(button.width).toBeCloseTo(
-        (geometry.coarse ? 44 : desktopSize) * geometry.zoom,
+        (isMobileToggle ? 56 : geometry.coarse ? 44 : desktopWidth) *
+          geometry.zoom,
         0,
       );
       expect(button.height).toBeCloseTo(
-        (geometry.coarse ? 44 : desktopSize) * geometry.zoom,
+        (geometry.coarse ? 44 : desktopHeight) * geometry.zoom,
         0,
       );
-      expect(button.icon?.width).toBeCloseTo(iconSize * geometry.zoom, 0);
-      expect(button.icon?.height).toBeCloseTo(iconSize * geometry.zoom, 0);
+      if (isMobileToggle && mobileDrawer) {
+        expect(button.icon).toBeNull();
+      } else {
+        const iconSize = button.group === "dock" ? 22 : 13;
+        expect(button.icon?.width).toBeCloseTo(iconSize * geometry.zoom, 0);
+        expect(button.icon?.height).toBeCloseTo(iconSize * geometry.zoom, 0);
+      }
       expect(button.appearance.border).toEqual(["0px", "0px", "0px", "0px"]);
-      if (button.group === "dock") {
+      if (isMobileToggle) {
+        expect(button.appearance.radius).toBe("999px");
+        expect(button.appearance.shadow).toBe("none");
+      } else if (button.group === "dock") {
         expect(button.appearance.radius).toBe("9px");
         expect(button.appearance.shadow).toBe("none");
       } else {
@@ -288,10 +304,16 @@ async function expectFloats(page: Page) {
     expect(
       await exchangeControls(page).locator(".lucide-history").count(),
     ).toBe(0);
+    const mobileOrbGap =
+      geometry.viewport.width <= 560 * geometry.zoom
+        ? geometry.coarse
+          ? 0
+          : 6
+        : 8;
     for (const button of dockButtons) {
       expect(button.bottom).toBeCloseTo(dockButtons[0]!.bottom, 0);
       expect(geometry.composer.y - button.bottom).toBeCloseTo(
-        8 * geometry.zoom,
+        mobileOrbGap * geometry.zoom,
         0,
       );
     }
@@ -306,11 +328,7 @@ async function expectFloats(page: Page) {
         ).toBe(true);
       }
       if (!geometry.reading) {
-        expect(button.bottom).toBeCloseTo(dockButtons[0]!.bottom, 0);
-        expect(geometry.composer.y - button.bottom).toBeCloseTo(
-          8 * geometry.zoom,
-          0,
-        );
+        expect(geometry.composer.y - button.bottom).toBeCloseTo(8 * geometry.zoom, 0);
       }
     }
     if (geometry.reading) {
@@ -739,7 +757,17 @@ test("窄宽与 CSS 200% 下悬浮两组不碰撞，更多菜单和 Launcher 持
     });
     if (await collapse.isVisible()) await collapse.click();
     const geometry = await expectFloats(page);
-    if (geometry.panelClientWidth <= 440) {
+    if (geometry.viewport.width <= 560 * geometry.zoom) {
+      const dockButtons = geometry.buttons.filter(
+        (button) =>
+          button.label?.startsWith("打开") ||
+          button.label === "全部应用" ||
+          button.label === "展开应用 Dock",
+      );
+      expect(dockButtons.map((button) => button.label)).toEqual([
+        "展开应用 Dock",
+      ]);
+    } else if (geometry.panelClientWidth <= 440) {
       const dockButtons = geometry.buttons.filter(
         (button) =>
           button.label?.startsWith("打开") || button.label === "全部应用",
@@ -1008,7 +1036,7 @@ test("缩窄时固定应用与交流控件焦点转交稳定入口，不自动�
   await expect(pin).toBeFocused();
   await page.setViewportSize({ width: 390, height: 960 });
   await expect(
-    page.getByRole("button", { name: "全部应用", exact: true }),
+    page.getByRole("button", { name: "展开应用 Dock", exact: true }),
   ).toBeFocused();
   await expect(pin).toBeHidden();
   await expectFloats(page);
@@ -1084,6 +1112,25 @@ test.describe("粗指针悬浮操作层", () => {
         await more.tap();
         await expect(menu).toBeHidden();
       }
+      const isMobileDrawer = width <= 560;
+      if (isMobileDrawer) {
+        const expandToggle = page.getByRole("button", {
+          name: "展开应用 Dock",
+          exact: true,
+        });
+        await expect(expandToggle).toBeVisible();
+        await expandToggle.tap();
+        const pinnedCount = await page
+          .locator(".application-dock-pins button")
+          .count();
+        expect(pinnedCount).toBeGreaterThan(0);
+        for (const pinBtn of await page
+          .locator(".application-dock-pins button")
+          .all()) {
+          await expect(pinBtn).toBeVisible();
+          await expect(pinBtn).toBeInViewport();
+        }
+      }
       const trigger = page.getByRole("button", {
         name: "全部应用",
         exact: true,
@@ -1111,6 +1158,16 @@ test.describe("粗指针悬浮操作层", () => {
       }
       await trigger.tap();
       await expect(launcher).toBeHidden();
+      if (isMobileDrawer) {
+        const collapseBtn = page.getByRole("button", {
+          name: "收起应用 Dock",
+          exact: true,
+        });
+        await collapseBtn.tap();
+        await expect(
+          page.getByRole("button", { name: "展开应用 Dock", exact: true }),
+        ).toBeVisible();
+      }
       await exchangeControls(page)
         .getByRole("button", { name: "查看交流记录", exact: true })
         .tap();
@@ -1132,5 +1189,38 @@ test.describe("粗指针悬浮操作层", () => {
       expect(await savedInputDrafts(page)).toEqual(savedDrafts);
     }
     expect(writes).toEqual([]);
+  });
+
+  test("移动端毛玻璃胶囊展开全部固定应用、点外部或一键启动后自动收起", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const input = await workbench(page);
+    await expect(
+      page.getByRole("button", { name: "展开应用 Dock", exact: true }),
+    ).toBeVisible();
+    await expect(page.locator(".application-dock-pins")).toBeHidden();
+    await page.getByRole("button", { name: "展开应用 Dock", exact: true }).tap();
+    await expect(page.locator(".application-dock-pins button").first()).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "收起应用 Dock", exact: true }),
+    ).toBeVisible();
+    // Tap outside Dock collapses it without wiping input draft
+    const outside = await outsideCanvasPoint(page);
+    await page.mouse.click(outside.x, outside.y);
+    await expect(
+      page.getByRole("button", { name: "展开应用 Dock", exact: true }),
+    ).toBeVisible();
+    await openInput(page);
+    await expect(input).toHaveValue(draft);
+    // Re-expand and tap first pinned app to launch & auto-collapse
+    await page.getByRole("button", { name: "展开应用 Dock", exact: true }).tap();
+    const firstPin = page.locator(".application-dock-pins button").first();
+    await expect(firstPin).toBeVisible();
+    await firstPin.tap();
+    await expect(
+      page.getByRole("button", { name: "展开应用 Dock", exact: true }),
+    ).toBeVisible();
+    await expect(page.locator(".application-dock-pins")).toBeHidden();
   });
 });

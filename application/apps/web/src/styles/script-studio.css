@@ -1151,14 +1151,32 @@
   }
 }
 @media (pointer: coarse) {
-  .script-outline :is(.script-tree-row, .script-nav-disclosure),
-  .script-outline :is(.script-nav-add, .script-episode-toggle) {
+  .script-outline :is(.script-tree-row, .script-nav-disclosure) {
     min-height: 44px;
     height: auto;
   }
+  .script-outline :is(.script-nav-add, .script-episode-toggle) {
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .script-studio :is(input:not([type="checkbox"]), textarea, select) {
+    font-size: 16px;
+  }
+}
+@media (max-width: 560px) {
+  .script-toolbar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .script-dependency,
+  .script-export-toolbar {
+    flex-wrap: wrap;
+  }
 }
 .script-export-items {
-  max-height: min(50vh, 28rem);
+  max-height: min(50dvh, 28rem);
   overflow: auto;
   display: grid;
   gap: var(--ui-space-2, 8px);

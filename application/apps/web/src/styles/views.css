@@ -107,8 +107,14 @@ button:disabled {
   }
   .app textarea,
   .app input,
-  .app select {
+  .app select,
+  .connection-screen textarea,
+  .connection-screen input,
+  .connection-screen select {
     font-size: 16px;
+  }
+  .connection-screen input {
+    min-height: 44px;
   }
   .app .icon-button,
   .app .send {
@@ -1196,7 +1202,7 @@ h3 {
 .execution-list {
   display: grid;
   gap: 14px;
-  max-height: 62vh;
+  max-height: 62dvh;
   overflow: auto;
   padding-right: 4px;
 }
@@ -1471,7 +1477,7 @@ h3 {
 }
 .browser-slot {
   min-height: 440px;
-  height: 52vh;
+  height: 52dvh;
   border: 1px solid var(--line);
   border-radius: 0 0 10px 10px;
   background: var(--studio-canvas);
@@ -1678,7 +1684,7 @@ h3 {
   flex-shrink: 0;
 }
 .notification-list {
-  max-height: 50vh;
+  max-height: 50dvh;
   overflow: auto;
   display: grid;
   gap: 6px;
@@ -4390,7 +4396,7 @@ summary:focus-visible {
 .profile-menu {
   transform-origin: bottom left;
   padding: 6px;
-  min-width: 220px;
+  min-width: min(220px, calc(100vw - 16px));
   max-width: calc(100vw - 16px);
 }
 .profile-menu-summary {
@@ -7835,7 +7841,7 @@ summary:focus-visible {
 .subject-objective-dialog-text {
   flex: 0 1 auto;
   min-height: calc(1lh + 16px);
-  max-height: min(52vh, 420px);
+  max-height: min(52dvh, 420px);
   margin-inline: -8px;
   padding: 8px;
   overflow: auto;
@@ -7855,8 +7861,8 @@ summary:focus-visible {
 .app .subject-objective-dialog .subject-objective-editor {
   flex: 0 1 auto;
   field-sizing: content;
-  min-height: min(140px, 32vh);
-  max-height: min(44vh, 340px);
+  min-height: min(140px, 32dvh);
+  max-height: min(44dvh, 340px);
   resize: vertical;
   font-size: var(--ui-detail-body-font-size);
   line-height: var(--ui-detail-body-line-height);
@@ -7875,7 +7881,7 @@ summary:focus-visible {
 .subject-objective-records {
   overflow: auto;
   min-height: 0;
-  max-height: min(52vh, 420px);
+  max-height: min(52dvh, 420px);
   overscroll-behavior: contain;
 }
 .subject-objective-record {
@@ -9885,7 +9891,7 @@ button.needs-input::before,
   display: flex;
   flex-direction: column;
   width: min(360px, calc(100vw - 16px));
-  max-height: min(560px, 75vh);
+  max-height: min(560px, 75dvh);
   overflow: hidden;
   border: 1px solid var(--studio-border-strong);
   border-radius: var(--radius-card);
@@ -10335,7 +10341,7 @@ button.needs-input::before,
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  max-height: min(120px, 20vh);
+  max-height: min(120px, 20dvh);
   overflow: auto;
   padding: 4px;
   margin-bottom: 4px;
@@ -11702,6 +11708,7 @@ button.needs-input::before,
   top: 0;
   right: 0;
   width: 28px;
+  min-width: 28px;
   height: 28px;
   min-height: 28px;
   padding: 6px;
@@ -11758,13 +11765,30 @@ button.needs-input::before,
   }
 }
 @media (hover: none), (pointer: coarse) {
-.app .application-dock-pin {
-    width: 36px;
-    height: 36px;
-    min-height: 36px;
-    padding: 10px;
+.app .application-dock-entry > .icon-button.application-dock-pin {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 24px;
+    min-width: 24px;
+    height: 24px;
+    min-height: 24px;
+    padding: 4px;
+    border: 1px solid var(--studio-border);
+    border-radius: var(--radius-pill);
+    background: var(--studio-surface-raised);
+    box-shadow: var(--studio-elevation-small);
     opacity: 1;
     pointer-events: auto;
+  }
+.app .application-dock-entry > .icon-button.application-dock-pin svg {
+    width: 12px;
+    height: 12px;
+  }
+.app .application-dock-entry > .icon-button.application-dock-pin::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
   }
 }
 
@@ -11832,6 +11856,18 @@ button.needs-input::before,
 }
 .composer-action-leading {
   flex: 1 1 0;
+}
+.composer-action-leading:has(> button) {
+  min-width: var(--composer-control-size);
+}
+.composer-action-leading:has(> button):has(
+    > .composer-scope-trigger,
+    > .composer-scope-label
+  ) {
+  min-width: calc(var(--composer-control-size) * 2 + 4px);
+}
+.composer-action-leading:has(> button):has(> .composer-scope-association) {
+  min-width: calc(var(--composer-control-size) * 3 + 8px);
 }
 .composer-action-leading:has(.composer-status-slot) {
   /* A shrinking flex group must not spill its persistent hit targets into
@@ -12292,6 +12328,10 @@ button.needs-input::before,
   font-size: 12px;
   white-space: nowrap;
 }
+.app :is(.composer-settings-trigger, .composer-target-trigger) {
+  flex: 0 1 auto;
+  overflow: hidden;
+}
 .app :is(.composer-settings-trigger, .composer-target-trigger, .composer-scope-trigger):hover,
 .app
   :is(
@@ -12393,6 +12433,7 @@ button.needs-input::before,
 .app
   :is(
     .composer-settings-trigger,
+    .composer-target-trigger,
     .composer-scope-trigger,
     .composer-scope-label
   )
@@ -12750,9 +12791,46 @@ button.needs-input::before,
 .composer-settings-summary {
     max-width: 98px;
   }
+.composer-target-value {
+    max-width: 92px;
+  }
+.composer-action-trailing:has(.composer-target-trigger) .composer-target-value {
+    max-width: 72px;
+  }
+.composer-action-trailing:has(.composer-target-trigger) .composer-settings-summary {
+    max-width: 72px;
+  }
+.composer-action-trailing:has(.composer-target-trigger) .composer-settings-effort {
+    display: none;
+  }
 .composer-scope-trigger,
   .composer-scope-label {
     max-width: 120px;
+  }
+}
+@container exchange (max-width: 420px) {
+.app .composer-actions.composer-action-bar {
+    gap: 4px;
+  }
+.composer-action-trailing {
+    gap: 2px;
+  }
+.app
+    :is(
+      .composer-settings-trigger,
+      .composer-target-trigger,
+      .composer-scope-trigger,
+      .composer-scope-label
+    ) {
+    gap: 3px;
+    padding-inline: 4px;
+  }
+.composer-action-trailing:has(.composer-target-trigger) .composer-settings-chevron {
+    display: none;
+  }
+.composer-action-trailing:has(.composer-target-trigger)
+    :is(.composer-target-value, .composer-settings-summary) {
+    max-width: 64px;
   }
 }
 @container exchange (max-width: 360px) {
@@ -12762,6 +12840,12 @@ button.needs-input::before,
 .composer-settings-summary {
     max-width: 58px;
   }
+.composer-target-value {
+    max-width: 48px;
+  }
+.composer-action-bar:has(.composer-status-slot) .composer-target-value {
+    display: none;
+  }
 .composer-scope-trigger,
   .composer-scope-label {
     max-width: 65px;
@@ -12769,6 +12853,7 @@ button.needs-input::before,
 .app
     :is(
       .composer-settings-trigger,
+      .composer-target-trigger,
       .composer-scope-trigger,
       .composer-scope-label
     ) {
@@ -12806,7 +12891,12 @@ button.needs-input::before,
     ) {
     min-height: 44px;
   }
-.app :is(.composer-settings-trigger, .composer-scope-trigger) {
+.app
+    :is(
+      .composer-settings-trigger,
+      .composer-target-trigger,
+      .composer-scope-trigger
+    ) {
     min-height: 44px;
   }
 .app .composer-action-bar .icon-button:not([data-size="icon-xs"]),
@@ -13867,6 +13957,97 @@ button.needs-input::before,
 @media (prefers-reduced-motion: reduce) {
   .app .project-card:hover {
     transform: none;
+  }
+}
+
+/* Batch 1+2 Mobile & Coarse-Pointer Systematic Governance */
+@media (pointer: coarse) {
+  .app .composer-meta .composer-intent .icon-button {
+    position: relative;
+  }
+  .app .composer-meta .composer-intent .icon-button,
+  .app .message-attachment > .remove-attachment {
+    width: 24px;
+    min-width: 24px;
+    height: 24px;
+    min-height: 24px;
+  }
+  .app .message-attachment > .remove-attachment::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
+  .app .composer-continuation .icon-button {
+    position: relative;
+  }
+  .app .personality-camera,
+  .app .composer-continuation .icon-button {
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+    min-height: 28px;
+  }
+  .app .personality-camera::after,
+  .app .composer-continuation .icon-button::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
+  .app .library-collection .content-item-actions > .icon-button {
+    width: 34px;
+    min-width: 34px;
+    height: 34px;
+    min-height: 34px;
+  }
+  .app .library-collection .artifact-card-heading {
+    padding-right: 76px;
+  }
+  .app .task-view-tabs button {
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
+    min-height: 36px;
+  }
+  .app .composer-capacity-trigger {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+  .app .search-field input,
+  .app .browser-toolbar form input,
+  .app .comment-discussion textarea,
+  .app .text-quote-editor textarea,
+  .app .composer-creation-search > input,
+  .app .composer-capacity-menu input,
+  .app .personality-name .personality-inline-editor > input,
+  .app .personality-custom textarea,
+  .app .task-detail :is(input, textarea, select),
+  .app .task-date-panel input,
+  .app .task-list select,
+  .app .read-aloud-player select,
+  .app .model-picker select,
+  .app .interactive-field input {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 560px) {
+  .app.application-browser-workspace.sidebar-hidden:not([data-desktop="mac"])
+    .browser-toolbar {
+    margin-left: 0;
+  }
+  .app .browser-toolbar {
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    padding-block: 6px;
+  }
+  .interactive-field,
+  .voice-recorder,
+  .reading-navigation,
+  .app .message-share-dialog > header {
+    flex-wrap: wrap;
   }
 }
 }

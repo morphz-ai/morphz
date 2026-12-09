@@ -298,3 +298,110 @@ test.describe("触控错误详情", () => {
     expect(f.sent()).toBe(0);
   });
 });
+
+test.describe("触控执行节点与工具栏不重叠", () => {
+  test.use({ hasTouch: true });
+
+  for (const width of [390, 320]) {
+    test(`${width}px 触控下在线执行节点图标不与加号重叠且无巨型箭头`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.route("**/api/session-permissions*", (route) => {
+        const url = new URL(route.request().url());
+        return route.fulfill({
+          json: {
+            scope: {
+              projectId: url.searchParams.get("projectId") ?? "default",
+              conversationId:
+                url.searchParams.get("conversationId") ?? "global",
+              kind: "global",
+            },
+            runtimeSessionId: "sess-edge-1",
+            permissionMode: "request_approval",
+            sandboxMode: "workspace-write",
+            reviewer: "user",
+            source: "runtime",
+            canUpdate: true,
+            readOnlyReason: null,
+            fingerprint: "a".repeat(64),
+            workspace: {
+              targetId: "edge-mbp",
+              targetName: "mbp-m4pro",
+              workspaceRoot: "/Users/test/Codes/Morphz",
+              ready: true,
+              reason: null,
+            },
+            targets: [
+              {
+                id: "edge-mbp",
+                name: "mbp-m4pro",
+                kind: "edge_node",
+                providerNodeId: "node-mbp",
+                status: "online",
+                workspaceRoot: "/Users/test/Codes/Morphz",
+              },
+              {
+                id: "cloud-1",
+                name: "Cloud Sandbox",
+                kind: "cloud",
+                status: "online",
+                workspaceRoot: "/workspace",
+              },
+            ],
+          },
+        });
+      });
+      await prepare(page);
+      const targetBtn = page.getByRole("button", {
+        name: "默认执行节点",
+        exact: true,
+      });
+      await expect(targetBtn).toBeVisible();
+      const row = (await page.locator(".composer-action-bar").boundingBox())!;
+      const controls = [
+        page.getByRole("button", { name: "新建或添加", exact: true }),
+        targetBtn,
+        page.getByRole("button", { name: "执行设置", exact: true }),
+        page.getByRole("button", { name: "语音输入", exact: true }),
+        page.getByRole("button", { name: "发送消息", exact: true }),
+      ];
+      const rects: NonNullable<Awaited<ReturnType<typeof targetBtn.boundingBox>>>[] = [];
+      for (const control of controls) {
+        await expect(control).toBeVisible();
+        const rect = (await control.boundingBox())!;
+        rects.push(rect);
+        expect(rect.height).toBeGreaterThanOrEqual(44);
+        expect(rect.y).toBeGreaterThanOrEqual(row.y - 1);
+        expect(rect.y + rect.height).toBeLessThanOrEqual(row.y + row.height + 1);
+        expect(rect.x).toBeGreaterThanOrEqual(row.x - 1);
+        expect(rect.x + rect.width).toBeLessThanOrEqual(row.x + row.width + 1);
+      }
+      for (let i = 0; i < rects.length; i++) {
+        for (let j = i + 1; j < rects.length; j++) {
+          const a = rects[i]!;
+          const b = rects[j]!;
+          expect(a.x + a.width <= b.x + 1 || b.x + b.width <= a.x + 1).toBe(
+            true,
+          );
+        }
+      }
+      expect(
+        await page
+          .locator(".composer-action-bar")
+          .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      ).toBe(true);
+      const svgBoxes = await targetBtn.locator("svg").evaluateAll((svgs) =>
+        svgs.map((svg) => {
+          const r = svg.getBoundingClientRect();
+          return { w: r.width, h: r.height };
+        }),
+      );
+      expect(svgBoxes.length).toBe(2);
+      for (const box of svgBoxes) {
+        expect(box.w).toBeLessThanOrEqual(16);
+        expect(box.h).toBeLessThanOrEqual(16);
+      }
+    });
+  }
+});

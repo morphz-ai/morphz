@@ -103,6 +103,7 @@
   }
 
   .application-dock-slot[data-expanded],
+  .application-dock-slot:has(.application-dock[data-mobile-expanded]),
   .application-dock-slot:has(.application-dock-menu:popover-open),
   .exchange-surface:hover .application-dock-slot,
   .exchange-surface:focus-within .application-dock-slot {
@@ -225,6 +226,7 @@
   }
 
   @media (pointer: coarse) {
+    .composer textarea,
     .composer .composer-question textarea {
       font-size: 16px;
     }
@@ -507,5 +509,185 @@
 
   .app .exchange-panel[data-resized] > .composer-dock {
     flex: 0 0 auto;
+  }
+
+  /* Mobile Application Dock: iPhone-style translucent Liquid Glass pill toggle -> expanded quick-launch bar */
+  @media (max-width: 560px) {
+    .composer-dock {
+      padding: 6px 12px max(10px, env(safe-area-inset-bottom, 0px));
+    }
+
+    .application-dock-slot {
+      padding-bottom: 6px;
+    }
+
+    .app
+      .exchange-panel
+      > .composer-dock
+      > .application-dock-slot:has(.application-dock[data-mobile-expanded]) {
+      left: 50%;
+      transform: translateX(-50%);
+      max-width: calc(100% - 16px);
+      z-index: 6;
+      padding-bottom: 6px;
+    }
+
+    .app .application-dock[data-mobile-drawer]:not([data-mobile-expanded]) {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      background-image: none;
+      box-shadow: none;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    .app
+      .application-dock[data-mobile-drawer]:not([data-mobile-expanded])
+      .application-dock-shortcut {
+      display: none;
+    }
+
+    .app .application-dock-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 56px;
+      min-width: 56px;
+      height: 32px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--radius-pill);
+      background: transparent;
+      box-shadow: none;
+      cursor: pointer;
+    }
+
+    .application-dock-dots {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      width: 44px;
+      height: 22px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--studio-border-strong);
+      background-color: color-mix(
+        in oklab,
+        var(--studio-surface-popover) 78%,
+        transparent
+      );
+      background-image: var(--studio-popover-sheen);
+      box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
+      -webkit-backdrop-filter: var(--studio-popup-blur);
+      backdrop-filter: var(--studio-popup-blur);
+      pointer-events: none;
+      transition:
+        background-color var(--motion-feedback) ease,
+        transform var(--motion-feedback) ease;
+    }
+
+    .application-dock-dots > i {
+      display: block;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: var(--studio-ink-secondary);
+      opacity: 0.78;
+    }
+
+    .app .application-dock-toggle:active .application-dock-dots {
+      transform: scale(0.94);
+    }
+
+    .app .application-dock[data-mobile-expanded] {
+      padding: 4px 8px;
+      animation: mobile-dock-expand var(--motion-surface) var(--motion-ease);
+    }
+
+    .app .application-dock[data-mobile-expanded] .application-dock-pins {
+      display: flex;
+      gap: 4px;
+    }
+
+    .application-dock-divider {
+      flex: 0 0 1px;
+      width: 1px;
+      height: 18px;
+      background: var(--studio-border);
+      margin-inline: 1px;
+    }
+
+    .app .application-dock-collapse {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 32px;
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border: 0;
+      border-radius: 9px;
+      color: var(--text-secondary);
+      background: transparent;
+      box-shadow: none;
+    }
+
+    .app .application-dock-collapse > svg {
+      width: 16px;
+      height: 16px;
+      pointer-events: none;
+    }
+
+    .app .application-dock-collapse:hover {
+      background: var(--soft);
+      color: var(--ink);
+    }
+
+    @keyframes mobile-dock-expand {
+      from {
+        opacity: 0;
+        transform: translateY(4px) scale(0.96);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+
+    :root[data-app-motion="reduce"] .app .application-dock[data-mobile-expanded],
+    :root[data-app-motion="reduce"]
+      .app
+      .application-dock-toggle:active
+      .application-dock-dots {
+      animation: none;
+      transform: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .app .application-dock[data-mobile-expanded],
+      .app .application-dock-toggle:active .application-dock-dots {
+        animation: none;
+        transform: none;
+      }
+    }
+  }
+
+  @media (max-width: 560px) and (pointer: coarse) {
+    .application-dock-slot:has(
+        .application-dock[data-mobile-drawer]:not([data-mobile-expanded])
+      ) {
+      padding-bottom: 0;
+    }
+
+    .app .application-dock-toggle {
+      height: 44px;
+    }
+
+    .app .application-dock-collapse {
+      flex: 0 0 44px;
+      width: 44px;
+      height: 44px;
+    }
   }
 }

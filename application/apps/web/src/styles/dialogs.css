@@ -135,7 +135,10 @@
     backdrop-filter: var(--studio-popup-blur);
     color: var(--studio-ink);
     width: min(var(--ui-dialog-width, 460px), calc(100vw - 40px));
-    max-height: var(--modal-max-height, calc(100dvh - 32px));
+    max-height: min(
+      var(--modal-max-height, calc(100dvh - 32px)),
+      var(--modal-visual-height, calc(100dvh - 32px))
+    );
     padding: 14px 16px 14px;
     overflow: auto;
   }
@@ -334,7 +337,10 @@
     font-size: var(--ui-dialog-heading-size);
     line-height: 1.4;
     margin: 0;
-    flex-shrink: 0;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .create-dialog > footer,
@@ -698,9 +704,10 @@
 
   .model-account-list li {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 8px 12px;
     padding: 12px 8px;
     border-radius: var(--radius-control);
     border-bottom: 1px solid var(--studio-border);

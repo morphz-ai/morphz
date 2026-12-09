@@ -236,6 +236,7 @@
 
   .terminal-scrollback-banner {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
@@ -291,8 +292,10 @@
     .terminal-access {
       min-height: 44px;
     }
-    .app .terminal-toolbar .icon-button {
+    .app .terminal-toolbar .icon-button,
+    .terminal-access {
       width: 44px;
+      min-width: 44px;
     }
   }
 

@@ -545,7 +545,10 @@
   font: inherit;
 }
 .reader-text table {
+  display: block;
   width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   font-size: 0.85em;
 }
@@ -688,7 +691,7 @@
   gap: 4px;
   width: max-content;
   max-width: min(460px, calc(100vw - 24px));
-  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
   overflow-y: auto;
   padding: 6px;
   background-color: var(--studio-surface-popover);
@@ -1164,6 +1167,42 @@
   background: var(--studio-surface-subtle);
   color: var(--studio-muted);
   font-size: 13px;
+}
+
+@media (pointer: coarse) {
+  .app .pdf-toolbar-slot .pdf-controls button,
+  .app .reader-find-bar .icon-button,
+  .app .pdf-find-bar .icon-button {
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .reader-find-bar input,
+  .pdf-find-bar input {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 560px) {
+  .reader-toolbar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .reader-find-bar,
+  .pdf-find-bar {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .reader-find-bar input,
+  .pdf-find-bar input {
+    flex: 1 1 120px;
+    width: auto;
+    max-width: none;
+  }
+  .reader-status {
+    bottom: calc(max(64px, var(--exchange-overlay-height, 0px)) + 8px);
+  }
 }
 
 }
