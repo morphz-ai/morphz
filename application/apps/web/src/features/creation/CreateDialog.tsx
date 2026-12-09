@@ -131,7 +131,7 @@ export function CreateDialog({
   );
   const form = (
     <form
-      className={kind === "document" ? "flex flex-col gap-3" : undefined}
+      className="flex flex-col gap-3"
       onSubmit={(e) => void submit(e)}
     >
       {kind === "document"
@@ -171,19 +171,17 @@ export function CreateDialog({
           )}
         </div>
       ) : (
-        <div className="dialog-input-row">
+        <label className="field">
+          项目名称
           <Input
             aria-label="项目名称"
-            placeholder="项目名称"
+            placeholder="输入项目名称"
             maxLength={180}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             required
           />
-          <Button type="submit" variant="primary" className="primary" disabled={busy || !title.trim()}>
-            {busy ? "保存中…" : "创建"}
-          </Button>
-        </div>
+        </label>
       )}
       {kind === "document" && (
         <label className="field">
@@ -203,16 +201,14 @@ export function CreateDialog({
           {error}
         </div>
       )}
-      {kind === "document" && (
-        <DialogFooter>
-          <Button variant="secondary" onClick={onClose} disabled={busy}>
-            取消
-          </Button>
-          <Button type="submit" variant="primary" className="primary" disabled={busy || !title.trim()}>
-            {busy ? "保存中…" : "创建"}
-          </Button>
-        </DialogFooter>
-      )}
+      <DialogFooter>
+        <Button variant="secondary" onClick={onClose} disabled={busy}>
+          取消
+        </Button>
+        <Button type="submit" variant="primary" className="primary" disabled={busy || !title.trim()}>
+          {busy ? "保存中…" : "创建"}
+        </Button>
+      </DialogFooter>
     </form>
   );
   if (kind === "document")

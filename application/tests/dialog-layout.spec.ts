@@ -257,13 +257,12 @@ test("公共弹窗按用途定宽，短确认与连接不堆空白操作行，�
   const create = page.getByRole("dialog", { name: "新建项目", exact: true });
   await expect(create).toBeVisible();
   expect((await create.boundingBox())!.width).toBeLessThanOrEqual(480);
-  await expect(create.locator("footer")).toHaveCount(0);
-  const nameRow = create.locator(".dialog-input-row");
-  await expect(nameRow.getByLabel("项目名称", { exact: true })).toBeVisible();
-  await expect(
-    nameRow.getByRole("button", { name: "创建", exact: true }),
-  ).toBeVisible();
-  expect((await create.boundingBox())!.height).toBeLessThan(190);
+  await expect(create.locator("label.field")).toHaveCount(1);
+  await expect(create.getByLabel("项目名称", { exact: true })).toBeVisible();
+  const footer = create.locator("footer");
+  await expect(footer.getByRole("button", { name: "取消", exact: true })).toBeVisible();
+  await expect(footer.getByRole("button", { name: "创建", exact: true })).toBeVisible();
+  expect((await create.boundingBox())!.height).toBeLessThanOrEqual(220);
   await assertContained(create);
   await page.keyboard.press("Escape");
 

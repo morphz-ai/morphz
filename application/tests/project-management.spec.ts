@@ -240,7 +240,7 @@ test("短项目弹窗与错误保留：名称旁确认，键盘取消，窄窗�
     expect(bounds.width).toBeLessThanOrEqual(420);
     expect(bounds.x).toBeGreaterThanOrEqual(0);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
-    expect(bounds.height).toBeLessThan(190);
+    expect(bounds.height).toBeLessThanOrEqual(220);
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
   }

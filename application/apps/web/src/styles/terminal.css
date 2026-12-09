@@ -74,8 +74,8 @@
     font-size: 12px;
     white-space: nowrap;
     transition:
-      background var(--motion-duration-fast) var(--motion-ease-out),
-      color var(--motion-duration-fast) var(--motion-ease-out);
+      background var(--motion-feedback) var(--motion-ease),
+      color var(--motion-feedback) var(--motion-ease);
   }
 
   .terminal-tabs button > span:last-child {

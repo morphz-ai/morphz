@@ -200,10 +200,10 @@
   white-space: normal;
   box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
   transition:
-    transform var(--motion-duration-fast) var(--motion-ease-out),
-    box-shadow var(--motion-duration-fast) var(--motion-ease-out),
-    border-color var(--motion-duration-fast) var(--motion-ease-out),
-    background var(--motion-duration-fast) var(--motion-ease-out);
+    transform var(--motion-feedback) var(--motion-ease),
+    box-shadow var(--motion-feedback) var(--motion-ease),
+    border-color var(--motion-feedback) var(--motion-ease),
+    background var(--motion-feedback) var(--motion-ease);
 }
 .script-studio .script-library-card:hover {
   background: var(--studio-card-glass-hover);
@@ -275,7 +275,7 @@
   width: min(280px, 85%);
   z-index: 5;
   background: var(--paper);
-  box-shadow: var(--elevation-medium);
+  box-shadow: var(--studio-elevation-card-hover);
 }
 .script-directory {
   display: flex;
@@ -613,8 +613,8 @@
   background: transparent;
   color: var(--muted);
   transition:
-    background var(--motion-duration-fast) var(--motion-ease-out),
-    color var(--motion-duration-fast) var(--motion-ease-out);
+    background var(--motion-feedback) var(--motion-ease),
+    color var(--motion-feedback) var(--motion-ease);
 }
 .script-guide {
   display: inline-flex;
@@ -701,7 +701,7 @@
   border: 0;
   border-radius: 0;
   background: transparent;
-  font-size: var(--reading-font-size, 15px);
+  font-size: calc(15px + var(--reading-increment, 0px));
 }
 .script-studio .script-edit-fields > input[aria-label="文稿标题"] {
   padding: 0 0 8px;
@@ -713,7 +713,7 @@
 }
 .script-studio .script-history > pre {
   margin: 8px 0;
-  font-size: var(--reading-font-size, 15px);
+  font-size: calc(15px + var(--reading-increment, 0px));
   line-height: 1.9;
 }
 .script-history > label {
@@ -935,7 +935,7 @@
 }
 .script-studio .script-candidate-body pre {
   margin: 0;
-  font-size: var(--reading-font-size, 15px);
+  font-size: calc(15px + var(--reading-increment, 0px));
   line-height: 1.9;
 }
 .script-candidate-inspection > details {
@@ -1145,7 +1145,7 @@
   max-height: min(50vh, 28rem);
   overflow: auto;
   display: grid;
-  gap: var(--space-2, 8px);
+  gap: var(--ui-space-2, 8px);
 }
 .script-export-record {
   padding: 10px 0;

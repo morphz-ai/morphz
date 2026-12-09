@@ -53,7 +53,7 @@
   --ui-radius-control: var(--radius-control);
   --ui-radius-panel: var(--radius-card);
   --ui-reading-width: 760px;
-  --ui-dialog-heading-size: 14px;
+  --ui-dialog-heading-size: 15px;
   --ui-dialog-heading-height: 32px;
   --ui-dialog-control-height: 32px;
   --ui-dialog-control-font-size: 13px;
@@ -586,12 +586,15 @@
   .app *,
   .app *::before,
   .app *::after,
-  .app dialog::backdrop {
+  .app dialog::backdrop,
+  .reader-selection,
+  .reader-selection * {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
   }
-  .app [data-slot="button"]:active {
+  .app [data-slot="button"]:active,
+  .reader-selection button:active {
     scale: none;
   }
 }
@@ -599,13 +602,16 @@
 :root[data-app-motion="reduce"] .app *,
 :root[data-app-motion="reduce"] .app *::before,
 :root[data-app-motion="reduce"] .app *::after,
-:root[data-app-motion="reduce"] .app dialog::backdrop {
+:root[data-app-motion="reduce"] .app dialog::backdrop,
+:root[data-app-motion="reduce"] .reader-selection,
+:root[data-app-motion="reduce"] .reader-selection * {
   animation: none !important;
   transition: none !important;
   scroll-behavior: auto !important;
 }
 
-:root[data-app-motion="reduce"] .app [data-slot="button"]:active {
+:root[data-app-motion="reduce"] .app [data-slot="button"]:active,
+:root[data-app-motion="reduce"] .reader-selection button:active {
   scale: none;
 }
 

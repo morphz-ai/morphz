@@ -188,10 +188,10 @@
   border-radius: var(--radius-card);
   box-shadow: var(--studio-elevation-card), var(--studio-glass-specular-edge);
   transition:
-    transform var(--motion-duration-fast) var(--motion-ease-out),
-    box-shadow var(--motion-duration-fast) var(--motion-ease-out),
-    border-color var(--motion-duration-fast) var(--motion-ease-out),
-    background var(--motion-duration-fast) var(--motion-ease-out);
+    transform var(--motion-feedback) var(--motion-ease),
+    box-shadow var(--motion-feedback) var(--motion-ease),
+    border-color var(--motion-feedback) var(--motion-ease),
+    background var(--motion-feedback) var(--motion-ease);
 }
 .reader-books li > button:hover {
   border-color: var(--studio-border-strong);
@@ -685,17 +685,20 @@
   z-index: 160;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   width: max-content;
-  max-width: min(440px, calc(100vw - 24px));
+  max-width: min(460px, calc(100vw - 24px));
   max-height: calc(100vh - 24px);
   overflow-y: auto;
-  padding: 5px;
+  padding: 6px;
   background-color: var(--studio-surface-popover);
   background-image: var(--studio-popover-sheen);
   -webkit-backdrop-filter: var(--studio-popup-blur);
   backdrop-filter: var(--studio-popup-blur);
   color: var(--studio-ink);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.4;
   border: 1px solid var(--studio-border-strong);
   border-radius: var(--radius-card);
   box-shadow: var(--studio-elevation-popover), var(--studio-glass-rim);
@@ -706,39 +709,78 @@
   flex-wrap: wrap;
   gap: 2px;
 }
+.reader-selection-ai-row {
+  padding-top: 4px;
+  margin-top: 2px;
+  border-top: 1px solid var(--studio-hairline);
+}
+.reader-selection-ai-icon {
+  color: var(--studio-muted);
+  margin: 0 4px 0 6px;
+}
+.reader-selection-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--studio-border);
+  margin: 0 3px;
+  flex-shrink: 0;
+}
 .reader-selected-mark {
-  border-bottom: 1px solid var(--studio-border);
+  border-bottom: 1px solid var(--studio-hairline);
   padding-bottom: 5px;
-  margin-bottom: 3px;
+  margin-bottom: 2px;
 }
 .reader-selected-mark > p {
-  margin: 6px 9px 8px;
+  margin: 4px 8px 6px;
   max-height: 100px;
   overflow: auto;
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.55;
   white-space: pre-wrap;
 }
 .reader-mark-colors {
-  display: flex;
+  display: inline-flex;
+  align-items: center;
   gap: 2px;
-  padding-right: 7px;
 }
-.reader-selection .reader-mark-colors button {
-  width: 29px;
-  height: 29px;
-  padding: 6px;
+.reader-selection .reader-mark-colors button,
+.app .reader-note-dialog .reader-mark-colors button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--motion-feedback) ease;
+}
+.reader-selection .reader-mark-colors button:hover:not(:disabled),
+.app .reader-note-dialog .reader-mark-colors button:hover:not(:disabled) {
+  background: light-dark(rgba(24, 24, 27, 0.065), rgba(255, 255, 255, 0.085));
 }
 .reader-mark-colors button > span {
   flex: none;
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: var(--mark-color);
   border: 1px solid var(--studio-border);
+  transition:
+    transform var(--motion-feedback) ease,
+    box-shadow var(--motion-feedback) ease;
 }
-.reader-mark-colors button[aria-pressed="true"] {
-  box-shadow: inset 0 0 0 1.5px currentColor;
+.reader-mark-colors button:hover:not(:disabled) > span {
+  transform: scale(1.12);
+}
+.reader-mark-colors button[aria-pressed="true"] > span {
+  box-shadow:
+    0 0 0 2px var(--studio-surface-raised),
+    0 0 0 3.5px var(--mark-color);
 }
 .reader-mark-colors [data-color="yellow"] {
   --mark-color: #e3b72c;
@@ -752,64 +794,80 @@
 .reader-mark-colors [data-color="pink"] {
   --mark-color: #cd77a7;
 }
-.reader-selection button {
+.reader-selection button:not(.reader-mark-colors button) {
   appearance: none;
   border: 0;
   background: transparent;
   color: inherit;
   font-family: inherit;
   cursor: pointer;
-  padding: 7px 9px;
-  display: flex;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 9px;
+  display: inline-flex;
   align-items: center;
   gap: 5px;
   font-size: 13px;
-  border-radius: 6px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+  border-radius: 7px;
+  transition:
+    background-color var(--motion-feedback) ease,
+    color var(--motion-feedback) ease;
 }
-.reader-selection button:focus-visible {
+.reader-selection button:focus-visible,
+.app .reader-note-dialog .reader-mark-colors button:focus-visible {
   outline: 2px solid var(--studio-accent);
   outline-offset: -2px;
 }
-.reader-selection button:disabled {
+.reader-selection button:disabled,
+.app .reader-note-dialog .reader-mark-colors button:disabled {
   opacity: 0.45;
   cursor: default;
 }
-.reader-selection button:hover {
-  background: var(--studio-accent-soft);
+.reader-selection button:not(.reader-mark-colors button):hover:not(:disabled) {
+  background: light-dark(rgba(24, 24, 27, 0.065), rgba(255, 255, 255, 0.085));
+}
+.reader-selection button[data-destructive="true"] {
+  color: var(--studio-danger);
+}
+.reader-selection button[data-destructive="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--studio-danger) 12%, transparent);
 }
 .reader-selection svg {
-  width: 17px;
-  height: 17px;
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.75;
 }
-.reader-note-dialog {
-  --ui-dialog-width: 440px;
+@media (pointer: coarse) {
+  .reader-selection button:not(.reader-mark-colors button),
+  .reader-selection .reader-mark-colors button,
+  .app .reader-note-dialog .reader-mark-colors button {
+    min-height: 44px;
+  }
+  .reader-selection .reader-mark-colors button,
+  .app .reader-note-dialog .reader-mark-colors button {
+    min-width: 44px;
+  }
 }
-.reader-note-dialog header,
-.reader-note-dialog footer {
+.reader-note-dialog blockquote {
+  max-height: 110px;
+  overflow: auto;
+}
+.reader-note-color-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
-.reader-note-dialog header h2 {
-  margin: 0;
-  font-size: 16px;
-}
-.reader-note-dialog blockquote {
-  margin: 14px 0;
-  max-height: 110px;
-  overflow: auto;
-  color: var(--muted);
-  padding-left: 10px;
-  border-left: 2px solid var(--accent);
+.reader-note-color-label {
+  font-size: 12px;
+  color: var(--studio-muted);
 }
 .reader-note-dialog textarea {
   width: 100%;
-  min-height: 92px;
-}
-.reader-note-dialog footer {
-  justify-content: flex-end;
-  margin-top: 12px;
+  min-height: 96px;
 }
 @media (max-width: 800px) {
   .reader-panel {
@@ -1106,11 +1164,6 @@
   background: var(--studio-surface-subtle);
   color: var(--studio-muted);
   font-size: 13px;
-}
-.reader-quick-colors {
-  padding-right: 4px;
-  border-right: 1px solid var(--studio-border);
-  margin-right: 2px;
 }
 
 }

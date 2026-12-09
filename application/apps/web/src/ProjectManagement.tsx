@@ -131,7 +131,7 @@ export function ProjectActionDialog({
       size="sm"
     >
       <form
-        className={action === "rename" ? undefined : "flex flex-col gap-3"}
+        className="flex flex-col gap-3"
         onSubmit={(e) => {
           e.preventDefault();
           void save();
@@ -142,19 +142,17 @@ export function ProjectActionDialog({
           <DialogClose aria-label="关闭项目操作" disabled={busy} onClick={onClose} />
         </DialogHeader>
         {action === "rename" ? (
-          <div className="dialog-input-row">
+          <label className="field">
+            项目名称
             <Input
               aria-label="项目名称"
-              placeholder="项目名称"
+              placeholder="输入项目名称"
               value={name}
               maxLength={180}
               required
               onChange={(e) => setName(e.target.value)}
             />
-            <Button type="submit" variant="primary" className="primary" disabled={busy || !name.trim()}>
-              保存
-            </Button>
-          </div>
+          </label>
         ) : (
           <>
             <p className="project-action-subject text-[13px] font-medium text-foreground">{project.title}</p>
@@ -165,19 +163,6 @@ export function ProjectActionDialog({
                   ? "从日常列表收起，历史与内容保留；恢复后继续工作。"
                   : "恢复到项目列表，保留原会话、内容与草稿。"}
             </p>
-            <DialogFooter>
-              <Button variant="secondary" disabled={busy} onClick={onClose}>
-                取消
-              </Button>
-              <Button
-                type="submit"
-                variant={action === "delete" ? "destructive" : "primary"}
-                className={action === "delete" ? "danger" : "primary"}
-                disabled={busy}
-              >
-                {busy ? "保存中…" : projectActionLabel[action]}
-              </Button>
-            </DialogFooter>
           </>
         )}
         {error && (
@@ -185,6 +170,19 @@ export function ProjectActionDialog({
             {error}
           </p>
         )}
+        <DialogFooter>
+          <Button variant="secondary" disabled={busy} onClick={onClose}>
+            取消
+          </Button>
+          <Button
+            type="submit"
+            variant={action === "delete" ? "destructive" : "primary"}
+            className={action === "delete" ? "danger" : "primary"}
+            disabled={busy || (action === "rename" && !name.trim())}
+          >
+            {busy ? "保存中…" : action === "rename" ? "保存" : projectActionLabel[action]}
+          </Button>
+        </DialogFooter>
       </form>
     </Dialog>
   );

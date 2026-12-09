@@ -2,7 +2,7 @@ import { openSettings } from "./settings-helpers.js";
 import { test, expect, type Page } from "@playwright/test";
 import {
   assertDialogControlMetrics,
-  assertSingleFieldDialog,
+  assertVerticalFieldDialog,
 } from "./dialog-control-helpers.js";
 import { randomUUID } from "node:crypto";
 import { PlatformClient } from "../apps/web/src/platform-client.js";
@@ -257,7 +257,7 @@ test("重命名、移动、撤销保留同一内容与历史；并发冲突留�
   await page.getByRole("button", { name: "重命名", exact: true }).click();
   await expect(page.getByLabel("内容名称", { exact: true })).toBeFocused();
   await assertDialogControlMetrics(page.getByRole("dialog"));
-  await assertSingleFieldDialog(page.getByRole("dialog"));
+  await assertVerticalFieldDialog(page.getByRole("dialog"));
   await page.getByLabel("内容名称", { exact: true }).fill(title + "已改名");
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await expect(

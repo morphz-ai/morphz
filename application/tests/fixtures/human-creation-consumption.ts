@@ -580,7 +580,7 @@ export const approvedCreationSource = readFileSync(
 );
 assert.equal(
   hash(approvedCreationSource.slice(approvedCreationSource.indexOf("\n") + 1)),
-  "9dda86c6c17b5aa7fefc61f1b2b7bfc2434040b353376db9a7d9895c5c297ed5",
+  "2885dc2e3b088db6f5e634519c78ff9fc96856b7c78e5b5cedca3956de14c1a3",
   "independent 46feea72 creation source",
 );
 export const approvedDocumentConsumer = humanCreationFixed.consumers[0].raw

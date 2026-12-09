@@ -387,8 +387,17 @@ test(
       const parity = (values: Snapshot[]) => {
         const [fixed, actual] = values as [Snapshot, Snapshot];
         const normalized = structuredClone(actual);
-        // The shared controls ship explicit submit semantics; the frozen native
-        // button historically relied on the default type inside its form.
+        // The shared controls ship explicit submit semantics and standard
+        // vertical form Cancel action; the frozen 778e button had neither.
+        if (normalized.dialog?.open) {
+          const cancel = normalized.buttons.find((b) => b.text === "取消");
+          assert.ok(cancel, phase + ": footer Cancel action exists");
+          assert.equal(cancel.type, "button");
+          assert.equal(cancel.disabled, fixed.buttons[0]!.disabled);
+          normalized.buttons = normalized.buttons.filter(
+            (b) => b.text !== "取消",
+          );
+        }
         for (const button of normalized.buttons) {
           if (["创建", "保存中…"].includes(button.text ?? "")) {
             assert.equal(button.type, "submit");

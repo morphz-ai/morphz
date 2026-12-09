@@ -146,7 +146,7 @@
     color: var(--studio-ink);
     width: min(var(--ui-dialog-width, 460px), calc(100vw - 40px));
     max-height: var(--modal-max-height, calc(100dvh - 32px));
-    padding: 10px 16px 14px;
+    padding: 14px 16px 14px;
     overflow: auto;
   }
 
@@ -359,6 +359,26 @@
     border-top: 0;
   }
 
+  .app .create-dialog > form.flex > header,
+  .app .create-dialog > form.flex > footer,
+  .app .create-dialog > form.flex > .field,
+  .app .create-dialog > form.flex > blockquote,
+  .app .create-dialog > form.flex > .project-action-subject,
+  .app .create-dialog > form.flex > .project-action-description,
+  .app .create-dialog > form.flex > .content-move-title + .field,
+  .app .create-dialog > form.flex .execution-control-fields > .field {
+    margin-top: 0;
+    margin-bottom: 0;
+  }
+
+  .app .create-dialog > form.flex > footer {
+    padding-top: 2px;
+  }
+
+  .app .create-dialog > form:not(.flex) .form-error {
+    margin-top: 8px;
+  }
+
   /* Common form fields inside dialogs and document canvases */
   .app .field {
     display: flex;
@@ -466,8 +486,8 @@
     text-align: left;
     white-space: nowrap;
     transition:
-      background var(--motion-duration-fast) var(--motion-ease-out),
-      color var(--motion-duration-fast) var(--motion-ease-out);
+      background var(--motion-feedback) var(--motion-ease),
+      color var(--motion-feedback) var(--motion-ease);
   }
 
   .settings-navigation > button:hover {
@@ -689,7 +709,7 @@
     padding: 12px 8px;
     border-radius: var(--radius-control);
     border-bottom: 1px solid var(--studio-border);
-    transition: background var(--motion-duration-fast) var(--motion-ease-out);
+    transition: background var(--motion-feedback) var(--motion-ease);
   }
 
   .model-account-list li:hover {

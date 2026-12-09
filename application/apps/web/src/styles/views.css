@@ -4239,7 +4239,7 @@ body:has(dialog[open]) .cognitive-application-frame {
 }
 .connection-read-failure > summary {
   cursor: pointer;
-  color: var(--text);
+  color: var(--studio-ink);
   font-weight: 600;
 }
 .connection-read-failure .connection-facts {
@@ -4919,7 +4919,7 @@ summary:focus-visible {
   background: none;
 }
 .profile-warning {
-  color: var(--warning, var(--ink));
+  color: var(--studio-approval-ink);
   font-size: 13px;
 }
 .profile-menu {
@@ -6002,8 +6002,8 @@ summary:focus-visible {
   border: 1px solid var(--studio-border);
   border-radius: var(--radius-control);
   transition:
-    border-color var(--motion-duration-fast) var(--motion-ease-out),
-    background-color var(--motion-duration-fast) var(--motion-ease-out);
+    border-color var(--motion-feedback) var(--motion-ease),
+    background-color var(--motion-feedback) var(--motion-ease);
 }
 .browser-toolbar form:focus-within {
   border-color: var(--studio-border-strong);
@@ -8316,7 +8316,7 @@ summary:focus-visible {
   border-radius: var(--radius-control);
   padding: 10px 10px;
   box-shadow: none;
-  transition: background var(--motion-duration-fast) var(--motion-ease-out);
+  transition: background var(--motion-feedback) var(--motion-ease);
 }
 .subject-record:hover,
 .subject-objective-heading:hover,
@@ -10074,9 +10074,9 @@ summary:focus-visible {
   width: 100%;
 }
 .composer-question {
-  --question-text: var(--ink, var(--text));
+  --question-text: var(--studio-ink);
   --question-surface: var(--paper, var(--surface));
-  --question-soft: var(--soft, var(--surface-strong));
+  --question-soft: var(--studio-surface-subtle);
   color: var(--question-text);
   font: inherit;
   min-width: 0;
@@ -10298,7 +10298,7 @@ summary:focus-visible {
   display: none;
 }
 .composer-question [role="alert"] {
-  color: var(--danger, var(--red));
+  color: var(--studio-danger);
 }
 .composer-question footer > button {
   display: inline-flex;
@@ -10377,13 +10377,13 @@ summary:focus-visible {
   isolation: isolate;
   overflow: visible;
   border: 1px solid var(--line);
-  color: var(--ink, var(--text));
+  color: var(--studio-ink);
   background: light-dark(var(--studio-canvas), #101010);
 }
 :is(.app, .page-shell) button.needs-input > svg {
   position: relative;
   z-index: 1;
-  color: var(--ink, var(--text));
+  color: var(--studio-ink);
   opacity: 1;
 }
 :is(.app, .page-shell) button.needs-input::before,
@@ -10413,7 +10413,7 @@ summary:focus-visible {
   animation-play-state: running;
 }
 :is(.app, .page-shell) button.needs-input:hover:not(:disabled) {
-  color: var(--ink, var(--text));
+  color: var(--studio-ink);
   background: light-dark(var(--studio-canvas), #101010);
 }
 :is(.app, .page-shell) button.needs-input:focus-visible {
@@ -13945,7 +13945,7 @@ button.needs-input::before,
   flex: none;
   font-size: 10px;
   font-weight: 400;
-  color: var(--accent-ink, var(--ink));
+  color: var(--studio-on-accent);
 }
 .composer-entry-detail {
   font-size: 11px;

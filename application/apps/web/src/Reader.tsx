@@ -27,6 +27,7 @@ import {
   Plus,
   Search,
   Settings2,
+  Sparkles,
   StickyNote,
   Trash2,
   X,
@@ -2477,6 +2478,7 @@ function ReadingBook({
                       </Button>
                     ))}
                   </span>
+                  <span className="reader-selection-divider" aria-hidden="true" />
                   {(mark.kind === "note" || mark.note) && (
                     <Button unstyled disabled={busy} onClick={() => setEditing(mark)}>
                       <Pencil />
@@ -2486,6 +2488,7 @@ function ReadingBook({
                   {mark.kind === "highlight" && mark.note && (
                     <Button
                       unstyled
+                      data-destructive="true"
                       disabled={busy}
                       onClick={() => void changeMark(mark, "mark-update", "")}
                     >
@@ -2495,6 +2498,7 @@ function ReadingBook({
                   )}
                   <Button
                     unstyled
+                    data-destructive="true"
                     disabled={busy}
                     onClick={() => void changeMark(mark, "mark-remove")}
                   >
@@ -2568,6 +2572,7 @@ function ReadingBook({
                       ))}
                     </span>
                   )}
+                  <span className="reader-selection-divider" aria-hidden="true" />
                 </>
               )}
               {!selectedMarks.some((m) => m.kind === "note" || m.note) && (
@@ -2585,27 +2590,6 @@ function ReadingBook({
                   批注
                 </Button>
               )}
-              <Button
-                unstyled
-                title="解释选文"
-                onClick={() =>
-                  ask("简短解释这段原文，优先解答字词、主语和指代。")
-                }
-              >
-                解释这段
-              </Button>
-              <Button
-                unstyled
-                onClick={() => ask("解释选文中的关键字词和句法，简短说明。")}
-              >
-                字词
-              </Button>
-              <Button
-                unstyled
-                onClick={() => ask("这段涉及哪些人物和背景？区分原文与推测。")}
-              >
-                背景
-              </Button>
               <Button unstyled onClick={() => ask("")}>
                 <MessageCircle />
                 评论
@@ -2629,6 +2613,30 @@ function ReadingBook({
                   复制
                 </Button>
               )}
+            </div>
+            <div className="reader-selection-row reader-selection-ai-row">
+              <Sparkles className="reader-selection-ai-icon" aria-hidden="true" />
+              <Button
+                unstyled
+                title="解释选文"
+                onClick={() =>
+                  ask("简短解释这段原文，优先解答字词、主语和指代。")
+                }
+              >
+                解释这段
+              </Button>
+              <Button
+                unstyled
+                onClick={() => ask("解释选文中的关键字词和句法，简短说明。")}
+              >
+                字词
+              </Button>
+              <Button
+                unstyled
+                onClick={() => ask("这段涉及哪些人物和背景？区分原文与推测。")}
+              >
+                背景
+              </Button>
             </div>
           </ReadingSelection>,
           document.body,
@@ -2757,41 +2765,47 @@ function NoteDialog({
           <DialogTitle id="reader-note-title">{initial ? "编辑批注" : "添加批注"}</DialogTitle>
           <DialogClose aria-label="关闭" disabled={busy} onClick={onClose} />
         </DialogHeader>
-        <blockquote className="rounded-control border-l-2 border-brand bg-surface-subtle px-3 py-2 text-xs text-ink-secondary">{quote}</blockquote>
+        <blockquote className="rounded-control border border-border bg-surface-subtle px-3 py-2 text-[12px] leading-relaxed text-ink-secondary">{quote}</blockquote>
         {!initial && (
-          <div className="reader-mark-colors" role="group" aria-label="批注颜色">
-            {(
-              [
-                ["yellow", "黄色"],
-                ["green", "绿色"],
-                ["blue", "蓝色"],
-                ["pink", "粉色"],
-              ] as const
-            ).map(([c, label]) => (
-              <Button
-                unstyled
-                key={c}
-                type="button"
-                aria-label={`批注颜色：${label}`}
-                aria-pressed={color === c}
-                data-color={c}
-                disabled={busy}
-                onClick={() => setColor(c)}
-              >
-                <span />
-              </Button>
-            ))}
+          <div className="reader-note-color-row">
+            <span className="reader-note-color-label">高亮颜色</span>
+            <div className="reader-mark-colors" role="group" aria-label="批注颜色">
+              {(
+                [
+                  ["yellow", "黄色"],
+                  ["green", "绿色"],
+                  ["blue", "蓝色"],
+                  ["pink", "粉色"],
+                ] as const
+              ).map(([c, label]) => (
+                <Button
+                  unstyled
+                  key={c}
+                  type="button"
+                  aria-label={`批注颜色：${label}`}
+                  aria-pressed={color === c}
+                  data-color={c}
+                  disabled={busy}
+                  onClick={() => setColor(c)}
+                >
+                  <span />
+                </Button>
+              ))}
+            </div>
           </div>
         )}
-        <Textarea
-          ref={input}
-          aria-label="批注内容"
-          placeholder="记下你的理解或疑问…"
-          rows={4}
-          maxLength={8000}
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-        />
+        <label className="field">
+          批注内容
+          <Textarea
+            ref={input}
+            aria-label="批注内容"
+            placeholder="记下你的理解或疑问…"
+            rows={4}
+            maxLength={8000}
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+          />
+        </label>
         <DialogFooter>
           <Button variant="secondary" disabled={busy} onClick={onClose}>
             取消
