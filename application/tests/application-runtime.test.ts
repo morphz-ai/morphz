@@ -8,6 +8,7 @@ import {
   readerApplication,
   scriptStudioApplication,
 } from "../packages/core/src/applications.js";
+import { runtimeReconnectDelayMs } from "../packages/application/src/runtime.js";
 import { platformRuntimeHostFixture } from "./platform-runtime-host-fixture.js";
 
 type Ledger = {
@@ -177,4 +178,15 @@ test("默认对话跨项目／应用共享 Session，每个输入固定 Harness�
   } finally {
     await f.close();
   }
+});
+
+test("RuntimeBridge 初始重连采用快速阶梯退避并在上限处封顶", () => {
+  const schedule = Array.from({ length: 12 }, (_, attempt) =>
+    runtimeReconnectDelayMs(attempt),
+  );
+  assert.deepEqual(schedule, [
+    150, 300, 500, 1000, 2000, 3000, 6000, 12000, 24000, 30000, 30000, 30000,
+  ]);
+  assert.equal(runtimeReconnectDelayMs(-1), 150);
+  assert.equal(runtimeReconnectDelayMs(Number.NaN), 150);
 });

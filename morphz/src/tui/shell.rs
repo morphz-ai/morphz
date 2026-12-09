@@ -944,27 +944,97 @@ fn collect_split_wide_rows(screen: &vt100::Screen, old_rows: u16, split_col: u16
         .collect()
 }
 
+fn encode_sgr_from_screen(screen: &vt100::Screen) -> String {
+    use std::fmt::Write as _;
+
+    let mut params = vec!["0".to_string()];
+    if screen.bold() {
+        params.push("1".to_string());
+    }
+    if screen.dim() {
+        params.push("2".to_string());
+    }
+    if screen.italic() {
+        params.push("3".to_string());
+    }
+    if screen.underline() {
+        params.push("4".to_string());
+    }
+    if screen.inverse() {
+        params.push("7".to_string());
+    }
+    match screen.fgcolor() {
+        vt100::Color::Default => {}
+        vt100::Color::Idx(idx) => params.push(format!("38;5;{idx}")),
+        vt100::Color::Rgb(r, g, b) => params.push(format!("38;2;{r};{g};{b}")),
+    }
+    match screen.bgcolor() {
+        vt100::Color::Default => {}
+        vt100::Color::Idx(idx) => params.push(format!("48;5;{idx}")),
+        vt100::Color::Rgb(r, g, b) => params.push(format!("48;2;{r};{g};{b}")),
+    }
+    let mut seq = String::from("\x1b[");
+    let _ = write!(seq, "{}m", params.join(";"));
+    seq
+}
+
+/// Clears 2-column wide characters at `cols - 1` on the currently active grid without
+/// emitting DECSC/DECRC (`\x1b7`/`\x1b8`), preserving shared `saved_attrs`, per-grid
+/// `saved_pos`, active SGR attributes, and constrained DECOM (`\x1b[?6h`) cursor state.
+fn clear_active_grid_split_wide(
+    parser: &mut vt100::Parser,
+    old_rows: u16,
+    cols: u16,
+    saved_sgr: &str,
+) {
+    use std::fmt::Write as _;
+
+    parser.screen_mut().set_scrollback(0);
+    let split_rows = collect_split_wide_rows(parser.screen(), old_rows, cols - 1);
+    if split_rows.is_empty() {
+        return;
+    }
+    let (orig_row, orig_col) = parser.screen().cursor_position();
+
+    // Detect active DECOM + scroll region without modifying saved cursor/attrs.
+    parser.process(b"\x1b[1;1H");
+    let home_row = parser.screen().cursor_position().0;
+    let mut probe_end = String::new();
+    let _ = write!(probe_end, "\x1b[{old_rows};1H");
+    parser.process(probe_end.as_bytes());
+    let end_row = parser.screen().cursor_position().0;
+    let constrained_origin = home_row > 0 || end_row < old_rows.saturating_sub(1);
+
+    let mut seq = String::new();
+    if constrained_origin {
+        seq.push_str("\x1b[?6l");
+    }
+    seq.push_str("\x1b[0m");
+    for row in split_rows {
+        let _ = write!(seq, "\x1b[{};{}H ", row + 1, cols);
+    }
+    seq.push_str(saved_sgr);
+    if constrained_origin {
+        seq.push_str("\x1b[?6h");
+        let rel_row = orig_row.saturating_sub(home_row) + 1;
+        let _ = write!(seq, "\x1b[{rel_row};{}H", orig_col + 1);
+    } else {
+        let _ = write!(seq, "\x1b[{};{}H", orig_row + 1, orig_col + 1);
+    }
+    parser.process(seq.as_bytes());
+}
+
 /// Clear 2-column wide characters that straddle the new right boundary (`cols - 1 .. cols`)
 /// before calling `vt100::Screen::set_size`. `vt100 0.16.2` truncates rows on shrink without
 /// clearing `is_wide()` at `cols - 1`, causing subsequent erase/write sequences to panic.
 fn resize_parser_safely(parser: &mut vt100::Parser, rows: u16, cols: u16) {
     let (old_rows, old_cols) = parser.screen().size();
     if cols > 0 && cols < old_cols {
-        let split_col = cols - 1;
         let was_alternate = parser.screen().alternate_screen();
         let saved_scrollback = parser.screen().scrollback();
+        let saved_sgr = encode_sgr_from_screen(parser.screen());
 
-        parser.screen_mut().set_scrollback(0);
-        let active_rows = collect_split_wide_rows(parser.screen(), old_rows, split_col);
-        if !active_rows.is_empty() {
-            let mut seq = String::from("\x1b7\x1b[?6l\x1b[0m");
-            for row in active_rows {
-                use std::fmt::Write as _;
-                let _ = write!(seq, "\x1b[{};{}H ", row + 1, cols);
-            }
-            seq.push_str("\x1b8");
-            parser.process(seq.as_bytes());
-        }
+        clear_active_grid_split_wide(parser, old_rows, cols, &saved_sgr);
 
         // `vt100::Screen::set_size` shrinks both primary and alternate grids together.
         parser.process(if was_alternate {
@@ -972,21 +1042,7 @@ fn resize_parser_safely(parser: &mut vt100::Parser, rows: u16, cols: u16) {
         } else {
             b"\x1b[?47h"
         });
-        parser.screen_mut().set_scrollback(0);
-        let inactive_rows = collect_split_wide_rows(parser.screen(), old_rows, split_col);
-        if !inactive_rows.is_empty() {
-            let (orig_row, orig_col) = parser.screen().cursor_position();
-            let mut seq = String::new();
-            for row in inactive_rows {
-                use std::fmt::Write as _;
-                let _ = write!(seq, "\x1b[{};{}H ", row + 1, cols);
-            }
-            {
-                use std::fmt::Write as _;
-                let _ = write!(seq, "\x1b[{};{}H", orig_row + 1, orig_col + 1);
-            }
-            parser.process(seq.as_bytes());
-        }
+        clear_active_grid_split_wide(parser, old_rows, cols, &saved_sgr);
         parser.process(if was_alternate {
             b"\x1b[?47h"
         } else {
@@ -1293,5 +1349,41 @@ mod tests {
         assert!(both.screen().alternate_screen());
         assert_eq!(both.screen().cursor_position(), (1, 2));
         both.process("\x1b[1;7H\x1b[K\x1b[?1049l\x1b[1;7H\x1b[J".as_bytes());
+    }
+
+    #[test]
+    fn round8_vt100_resize_preserves_saved_attrs_decom_cursor_and_sgr_without_leak() {
+        let mut parser = vt100::Parser::new(5, 8, 0);
+        // Primary grid: red fg, bold, scroll region 2..5 + DECOM (\x1b[?6h), wide char on row 3 cols 6..8,
+        // cursor inside scroll region at physical row 2 col 1 (relative row 2, col 2 -> (2, 1)), plus DECSC.
+        parser.process("\x1b[38;5;196;1m\x1b[2;5r\x1b[?6h".as_bytes());
+        parser.process("\x1b[2;1Habcd你好\x1b[2;2H".as_bytes());
+        assert_eq!(parser.screen().cursor_position(), (2, 1));
+        assert_eq!(parser.screen().fgcolor(), vt100::Color::Idx(196));
+        assert!(parser.screen().bold());
+
+        // Enter alternate screen (`\x1b[?1049h` saves primary cursor/attrs); switch to green bg, DECOM + wide char.
+        parser.process("\x1b[?1049h\x1b[48;2;10;20;30;4m\x1b[2;4r\x1b[?6h".as_bytes());
+        parser.process("\x1b[2;1H012345世界\x1b[2;4H".as_bytes());
+        assert_eq!(parser.screen().cursor_position(), (2, 3));
+
+        // Shrink across both wide characters at cols 6..8: zero panic, SGR & cursors preserved.
+        resize_parser_safely(&mut parser, 5, 7);
+        assert_eq!(parser.screen().size(), (5, 7));
+        assert!(parser.screen().alternate_screen());
+        assert_eq!(parser.screen().cursor_position(), (2, 3));
+        assert_eq!(parser.screen().bgcolor(), vt100::Color::Rgb(10, 20, 30));
+        assert!(parser.screen().underline());
+
+        // Verify primary grid cleared split wide char with clean default bgcolor (no green bleed!)
+        // and DECRC (`\x1b[?1049l`) still restores primary red/bold & original saved cursor `(2, 1)`.
+        parser.process("\x1b[?1049l".as_bytes());
+        assert!(!parser.screen().alternate_screen());
+        assert_eq!(parser.screen().cursor_position(), (2, 1));
+        assert_eq!(parser.screen().fgcolor(), vt100::Color::Idx(196));
+        assert!(parser.screen().bold());
+        assert_eq!(parser.screen().cell(2, 6).unwrap().bgcolor(), vt100::Color::Default);
+        // Subsequent erase around old split boundary must not panic.
+        parser.process("\x1b[2;7H\x1b[K\x1b[J!".as_bytes());
     }
 }

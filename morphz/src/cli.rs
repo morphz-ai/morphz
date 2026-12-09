@@ -1638,6 +1638,8 @@ fn context_command(locale: Locale) -> Command {
                     ),
                 ]),
             Command::new("recall")
+                .subcommand_required(true)
+                .arg_required_else_help(true)
                 .about(locale.text(
                     "Search Context memory or traverse one Mind Frame lineage",
                     "搜索上下文记忆或遍历一个认知帧的血缘",
@@ -1842,6 +1844,8 @@ fn scheduler_thread_command(locale: Locale) -> Command {
         )
     };
     Command::new("thread")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
         .about(locale.text(
             "Inspect and control one durable Thread",
             "检查和控制一条持久线程",
@@ -2133,6 +2137,8 @@ fn objective_command(locale: Locale) -> Command {
 
 fn trajectory_command(locale: Locale) -> Command {
     Command::new("trajectory")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
         .about(locale.text(
             "Export and verify portable Agent Trajectory Bundles",
             "导出和校验可移植的智能体执行轨迹包",
@@ -2502,6 +2508,8 @@ fn config_command(locale: Locale) -> Command {
 
 fn storage_command(locale: Locale) -> Command {
     Command::new("storage")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
         .about(locale.text(
             "Inspect and migrate Runtime storage authority",
             "检查并迁移运行时存储权威",

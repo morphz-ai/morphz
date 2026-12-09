@@ -853,6 +853,8 @@ impl Composer {
 #[derive(Debug, Clone)]
 struct PendingApproval {
     id: String,
+    thread_id: Option<String>,
+    activation_id: Option<String>,
     text: String,
     requested_scope: String,
     available_scopes: Vec<ApprovalScope>,
@@ -872,6 +874,8 @@ impl PendingApproval {
     ) -> Self {
         Self {
             id: id.into(),
+            thread_id: None,
+            activation_id: None,
             text: text.into(),
             requested_scope: requested_scope.into(),
             available_scopes: vec![
@@ -963,8 +967,21 @@ impl PendingApproval {
             .and_then(|value| serde_json::from_value::<CapabilityDelta>(value.clone()).ok())
             .map(|delta| format_capability_delta_summary(&delta, locale))
             .unwrap_or_default();
+        let thread_id = payload
+            .get("thread_id")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(ToString::to_string);
+        let activation_id = payload
+            .get("activation_id")
+            .and_then(Value::as_str)
+            .or_else(|| payload.get("attempt_id").and_then(Value::as_str))
+            .filter(|value| !value.is_empty())
+            .map(ToString::to_string);
         Self {
             id,
+            thread_id,
+            activation_id,
             text,
             requested_scope,
             available_scopes,
@@ -1014,6 +1031,8 @@ impl PendingApproval {
         };
         Self {
             id: view.id.clone(),
+            thread_id: None,
+            activation_id: None,
             text,
             requested_scope: view.requested_scope.as_str().to_string(),
             available_scopes: view.available_scopes.clone(),
@@ -2276,6 +2295,11 @@ impl UiState {
             "chat/session_signal" => self.push_session_signal(event),
             "chat/progress" => {
                 if !is_internal_model_output(&event.payload) {
+                    if event.payload.get("disposition").and_then(Value::as_str)
+                        == Some("provider_wait")
+                    {
+                        self.record_retryable_settled_attempt_id(event);
+                    }
                     self.push(EntryKind::Progress, text);
                 }
             }
@@ -2574,15 +2598,20 @@ impl UiState {
                 }
             }
             "chat/cancelled" => {
-                if !self.clear_causal_live_attempt(&event)
-                    && event_causal_id(&event.payload).is_none()
-                {
+                let causal_id = event_causal_id(&event.payload).map(ToString::to_string);
+                if !self.clear_causal_live_attempt(&event) && causal_id.is_none() {
                     // The public Session cancellation endpoint deliberately
                     // cancels the whole Session and therefore has no single
                     // causal Activation. In that one case every local draft is
                     // stale; routed cancellation still removes only its own
                     // Attempt.
                     self.live_attempts.clear();
+                }
+                if let Some(causal_id) = causal_id.as_deref() {
+                    self.auto_reviewing_approvals
+                        .retain(|_, pending| pending.activation_id.as_deref() != Some(causal_id));
+                } else {
+                    self.auto_reviewing_approvals.clear();
                 }
                 self.refresh_busy_from_live_attempts();
                 self.status = if self.busy {
@@ -2593,17 +2622,32 @@ impl UiState {
                 .to_string();
             }
             "runtime/thread_cancelled" => {
-                if event_causal_id(&event.payload).is_some() {
-                    self.clear_causal_live_attempt(&event);
-                } else if let Some(thread_id) = event
+                let causal_id = event_causal_id(&event.payload).map(ToString::to_string);
+                let thread_id = event
                     .payload
                     .get("thread_id")
                     .and_then(Value::as_str)
                     .filter(|value| !value.is_empty())
-                {
+                    .map(ToString::to_string);
+                if causal_id.is_some() {
+                    self.clear_causal_live_attempt(&event);
+                } else if let Some(thread_id) = thread_id.as_deref() {
                     self.clear_thread_live_attempts(thread_id);
                 } else {
                     self.live_attempts.clear();
+                }
+                if causal_id.is_some() || thread_id.is_some() {
+                    self.auto_reviewing_approvals.retain(|_, pending| {
+                        let matches_causal = causal_id
+                            .as_deref()
+                            .is_some_and(|cid| pending.activation_id.as_deref() == Some(cid));
+                        let matches_thread = thread_id
+                            .as_deref()
+                            .is_some_and(|tid| pending.thread_id.as_deref() == Some(tid));
+                        !matches_causal && !matches_thread
+                    });
+                } else {
+                    self.auto_reviewing_approvals.clear();
                 }
                 self.refresh_busy_from_live_attempts();
                 self.status = if self.busy {
@@ -2877,7 +2921,8 @@ impl UiState {
                     .get("status")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let was_auto = self.auto_reviewing_approvals.remove(id).is_some();
+                let removed_auto = self.auto_reviewing_approvals.remove(id);
+                let was_auto = removed_auto.is_some();
                 let matches_pending = self.pending_approval.as_ref().is_some_and(|pending| {
                     pending.id == id || pending.id.is_empty() || id.is_empty()
                 });
@@ -2909,13 +2954,30 @@ impl UiState {
                 } else if was_auto {
                     match status {
                         "allowed" => {
-                            self.busy = true;
-                            self.status = self
-                                .tr(
-                                    "auto-review approved · continuing",
-                                    "自动审批已通过 · 继续执行",
-                                )
+                            let already_settled = removed_auto
+                                .as_ref()
+                                .and_then(|pending| pending.activation_id.as_deref())
+                                .is_some_and(|aid| {
+                                    self.settled_activation_ids.contains(aid)
+                                        || self.settled_attempt_ids.contains(aid)
+                                });
+                            if already_settled {
+                                self.refresh_busy_from_live_attempts();
+                                self.status = if self.busy {
+                                    self.tr("running", "执行中")
+                                } else {
+                                    self.tr("ready", "就绪")
+                                }
                                 .to_string();
+                            } else {
+                                self.busy = true;
+                                self.status = self
+                                    .tr(
+                                        "auto-review approved · continuing",
+                                        "自动审批已通过 · 继续执行",
+                                    )
+                                    .to_string();
+                            }
                         }
                         "denied" => {
                             self.push(
@@ -7987,13 +8049,31 @@ pub async fn run(
                                             .max()
                                             .unwrap_or_default();
                                         for event in history {
-                                            if event.sequence.is_some() {
+                                            if event.sequence.is_some()
+                                                && !is_ignored_internal_tui_event(&event)
+                                            {
                                                 recent_event_ids.insert(event.id);
                                             }
                                         }
-                                        // Drop stale buffered events queued before history snapshot;
-                                        // durable delta catch-up replays any committed gap from cursor.
-                                        while runtime_events.try_recv().is_ok() {}
+                                        // Preserve target-session streams and cross-session context
+                                        // refreshes that arrived during the async switch window.
+                                        let buffered = std::iter::from_fn(|| {
+                                            runtime_events.try_recv().ok()
+                                        })
+                                        .collect::<Vec<_>>();
+                                        let buffered_refresh =
+                                            replay_buffered_live_events_after_switch(
+                                                buffered,
+                                                &mut recent_event_ids,
+                                                &mut state,
+                                            );
+                                        reconcile_tui_refresh(
+                                            &runtime,
+                                            &session,
+                                            &mut state,
+                                            buffered_refresh,
+                                        )
+                                        .await;
                                         match drain_durable_event_page(
                                             &runtime,
                                             &session,
@@ -8471,6 +8551,20 @@ fn apply_tui_runtime_event(state: &mut UiState, event: RuntimeEvent) -> TuiRefre
     }
 }
 
+fn replay_buffered_live_events_after_switch(
+    events: impl IntoIterator<Item = RuntimeEvent>,
+    recent: &mut RecentTuiEventIds,
+    state: &mut UiState,
+) -> TuiRefreshFlags {
+    let mut refresh = TuiRefreshFlags::default();
+    for event in events {
+        if accept_live_runtime_event(recent, state, &event) {
+            refresh.merge(apply_tui_runtime_event(state, event));
+        }
+    }
+    refresh
+}
+
 async fn reconcile_tui_refresh(
     runtime: &MorphzRuntime,
     session: &SessionHandle,
@@ -8483,6 +8577,20 @@ async fn reconcile_tui_refresh(
     if flags.refresh_context {
         if let Ok(view) = session.inspect_context_view().await {
             state.update_context(&view);
+            let session_active = view
+                .active_activations
+                .iter()
+                .any(|activation| activation.session_id == state.session_id);
+            if !session_active
+                && state.pending_approval.is_none()
+                && !state.auto_reviewing_approvals.is_empty()
+            {
+                state.auto_reviewing_approvals.clear();
+                state.refresh_busy_from_live_attempts();
+                if !state.busy {
+                    state.status = state.tr("ready", "就绪").to_string();
+                }
+            }
         }
     }
     if state.active_view == UiView::Tasks && (flags.refresh_context || flags.refresh_delegations) {
@@ -16068,5 +16176,206 @@ mod tests {
             "plan_infer thread cancellation must not clear parent busy"
         );
         assert_eq!(state.status, "running");
+    }
+
+    #[test]
+    fn round8_history_provider_wait_progress_auto_review_cancel_and_switch_buffer_regressions() {
+        // 1) `ingest_history` records `chat/progress(disposition="provider_wait")` as retryable
+        // after `failed`, so subsequent durable `queued`/`streaming` unlocks live streaming.
+        let mut state = test_state(Composer::new());
+        state.ingest_history(&RuntimeEvent::new(
+            "evt-hist-fail".into(),
+            "Runtime".into(),
+            "runtime_control".into(),
+            "runtime/model_attempt_state".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "attempt_id": "act-pw",
+                "activation_id": "act-pw",
+                "state": "failed",
+                "terminal": true,
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        state.ingest_history(&RuntimeEvent::new(
+            "evt-hist-pw-progress".into(),
+            "Runtime".into(),
+            "agent_call".into(),
+            "chat/progress".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "attempt_id": "act-pw",
+                "activation_id": "act-pw",
+                "disposition": "provider_wait",
+                "text": "waiting to retry",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(state.retryable_attempt_ids.contains("act-pw"));
+        state.on_runtime_event(RuntimeEvent::new(
+            "evt-live-streaming".into(),
+            "Runtime".into(),
+            "runtime_control".into(),
+            "runtime/model_attempt_state".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "attempt_id": "act-pw",
+                "activation_id": "act-pw",
+                "state": "streaming",
+                "terminal": false,
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        state.on_model_stream_with_thread(
+            "act-pw",
+            "act-pw",
+            None,
+            "dialogue_turn",
+            ModelStreamEvent::TextDelta {
+                text: "resumed stream".into(),
+            },
+        );
+        assert_eq!(
+            state.live_attempts.get("act-pw").map(|a| a.text.as_str()),
+            Some("resumed stream")
+        );
+
+        // 2) `auto_reviewing_approvals` clears on cancellation and stale auto-allow never re-arms busy.
+        let mut cancel_state = test_state(Composer::new());
+        cancel_state.on_runtime_event(RuntimeEvent::new(
+            "evt-auto-req".into(),
+            "System".into(),
+            "approval_requested".into(),
+            "runtime/approval_requested".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "approval_id": "apr-1",
+                "thread_id": "th-1",
+                "activation_id": "act-1",
+                "status": "pending_auto",
+                "justification": "check",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(cancel_state.busy);
+        assert!(cancel_state.auto_reviewing_approvals.contains_key("apr-1"));
+        cancel_state.on_runtime_event(RuntimeEvent::new(
+            "evt-thread-cancel".into(),
+            "Runtime".into(),
+            "runtime_control".into(),
+            "runtime/thread_cancelled".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "thread_id": "th-1",
+                "activation_id": "act-1",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(!cancel_state.busy);
+        assert!(cancel_state.auto_reviewing_approvals.is_empty());
+
+        // Late auto-review allowed event for an already-settled activation must leave busy == false.
+        cancel_state.on_runtime_event(RuntimeEvent::new(
+            "evt-auto-req-2".into(),
+            "System".into(),
+            "approval_requested".into(),
+            "runtime/approval_requested".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "approval_id": "apr-2",
+                "activation_id": "act-1",
+                "status": "pending_auto",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        cancel_state.on_runtime_event(RuntimeEvent::new(
+            "evt-auto-allow-late".into(),
+            "System".into(),
+            "approval_decision".into(),
+            "runtime/approval_decision".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "approval_id": "apr-2",
+                "status": "allowed",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(!cancel_state.busy);
+
+        // 3) `replay_buffered_live_events_after_switch` preserves target stream & cross-session context refreshes.
+        let mut switched = test_state(Composer::new());
+        switched.session_id = "sess-b".to_string();
+        switched.context_id = "ctx-b".to_string();
+        let mut recent = RecentTuiEventIds::default();
+        let flags = replay_buffered_live_events_after_switch(
+            vec![
+                RuntimeEvent::new(
+                    "evt-old-session".into(),
+                    "Runtime".into(),
+                    "runtime_ephemeral".into(),
+                    "runtime/model_stream".into(),
+                    serde_json::json!({
+                        "session_id": "sess-a",
+                        "attempt_id": "a1",
+                        "activation_id": "a1",
+                        "stream": ModelStreamEvent::TextDelta { text: "old".into() },
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ),
+                RuntimeEvent::new(
+                    "evt-new-stream".into(),
+                    "Runtime".into(),
+                    "runtime_ephemeral".into(),
+                    "runtime/model_stream".into(),
+                    serde_json::json!({
+                        "session_id": "sess-b",
+                        "attempt_id": "b1",
+                        "activation_id": "b1",
+                        "stream": ModelStreamEvent::TextDelta { text: "window-stream".into() },
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ),
+                RuntimeEvent::new(
+                    "evt-cross-obj".into(),
+                    "Runtime".into(),
+                    "objective".into(),
+                    "objective/updated".into(),
+                    serde_json::json!({
+                        "context_id": "ctx-b",
+                        "session_id": "sess-other",
+                        "objective_id": "obj-1",
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ),
+            ],
+            &mut recent,
+            &mut switched,
+        );
+        assert!(flags.refresh_context);
+        assert_eq!(
+            switched.live_attempts.get("b1").map(|a| a.text.as_str()),
+            Some("window-stream")
+        );
+        assert!(!switched.live_attempts.contains_key("a1"));
     }
 }

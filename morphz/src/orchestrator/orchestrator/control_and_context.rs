@@ -1220,7 +1220,16 @@ impl Orchestrator {
                     {
                         self.cancel_pending_approval_for_job(&current, reason)
                             .await?;
-                        let output = unstarted_cancelled_tool_output(&current, reason);
+                        let thread = match self.context_engine.session_store() {
+                            Some(session_store) => session_store
+                                .get_thread(&current.thread_id)
+                                .await
+                                .ok()
+                                .flatten(),
+                            None => None,
+                        };
+                        let output =
+                            unstarted_cancelled_tool_output(&current, thread.as_ref(), reason);
                         match manager
                             .finish_with_event(
                                 &current.id,

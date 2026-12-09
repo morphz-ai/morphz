@@ -526,6 +526,8 @@ impl RoutedClient {
                 } else {
                     resolve_credential(&account.credential_ref, cred_config)?
                 };
+                let resolved =
+                    resolved.and_then(|value| (!value.trim().is_empty()).then_some(value));
                 if cred_config.source != CredentialSource::None && resolved.is_none() {
                     return Err(format!(
                         "Credential '{}' resolved no value",
@@ -1071,7 +1073,16 @@ impl RoutedClient {
         // prove the current credential is still invalid and must not form a
         // permanent restart-proof dead end. OAuth accounts remain fenced
         // until their explicit login/refresh authority marks them Ready.
+        let account_fenced_by_operator_or_refresh = account_state.as_ref().is_some_and(|state| {
+            matches!(
+                state.status,
+                ProviderAccountStatus::Disabled
+                    | ProviderAccountStatus::Revoked
+                    | ProviderAccountStatus::Refreshing
+            )
+        });
         let recoverable_static_failure = config.enabled
+            && !account_fenced_by_operator_or_refresh
             && !config.auth_adapter.ends_with("-oauth")
             && (account_state.as_ref().is_some_and(|state| {
                 state.status == ProviderAccountStatus::Invalid
@@ -4040,5 +4051,107 @@ mod tests {
             ..CredentialConfig::default()
         };
         assert_eq!(credential.source, CredentialSource::None);
+    }
+
+    #[tokio::test]
+    async fn round8_disabled_revoked_static_account_never_bypasses_via_recovery_and_blank_env_rejected()
+    {
+        use crate::provider::auth::ProviderAuthManager;
+        use crate::secret_store::{HostEnvFileSecretBackend, SecretScopeKind, SecretStore};
+
+        let mut app = routed_config();
+        app.credentials.insert(
+            "static_cred".to_string(),
+            CredentialConfig {
+                source: CredentialSource::Env,
+                name: Some("MORPHZ_ROUND8_BLANK_ENV_TEST".to_string()),
+                ..CredentialConfig::default()
+            },
+        );
+        app.auth_accounts.insert(
+            "acct-a".to_string(),
+            AuthAccountConfig {
+                auth_adapter: "credential".to_string(),
+                credential_ref: "static_cred".to_string(),
+                provider: Some("direct".to_string()),
+                ..AuthAccountConfig::default()
+            },
+        );
+        app.auth_accounts.remove("acct-b");
+        app.provider_instances.get_mut("direct").unwrap().accounts = vec!["acct-a".to_string()];
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            SqliteStore::new(tmp.path().join("routing-round8.db").to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        // Seed a route-level QuotaExhausted failure plus an operator Disabled/Revoked account state.
+        store
+            .compare_and_set_provider_route_account_state(
+                "coding-primary",
+                "acct-a",
+                ProviderAccountStateMutation {
+                    expected_revision: None,
+                    status: ProviderAccountStatus::QuotaExhausted,
+                    cooldown_until: None,
+                    last_error_kind: Some("quota".to_string()),
+                    mark_used: false,
+                },
+            )
+            .await
+            .unwrap();
+        for status in [
+            ProviderAccountStatus::Disabled,
+            ProviderAccountStatus::Revoked,
+            ProviderAccountStatus::Refreshing,
+        ] {
+            store
+                .put_provider_account_state("acct-a", None, status, None, None, false)
+                .await
+                .unwrap();
+            let catalog = EffectiveProviderCatalog::from_config(&app).unwrap();
+            let avail = RoutedClient::account_availability(
+                store.as_ref(),
+                "coding-primary",
+                "acct-a",
+                catalog.auth_accounts.get("acct-a").unwrap(),
+            )
+            .await
+            .unwrap();
+            assert!(!avail.healthy);
+            assert!(
+                !avail.recoverable_static_failure,
+                "{status:?} must block recoverable_static_failure"
+            );
+            assert!(!avail.selectable());
+        }
+
+        // Whitespace-only process env var must be rejected even with ProviderAuthManager attached.
+        let secrets = Arc::new(
+            SecretStore::new(
+                tmp.path().join("secrets.json"),
+                Arc::new(HostEnvFileSecretBackend::new(
+                    tmp.path().join("secrets.env"),
+                )),
+            )
+            .unwrap(),
+        );
+        let auth_manager =
+            ProviderAuthManager::new(app.auth_accounts.clone(), secrets, store);
+        std::env::set_var("MORPHZ_ROUND8_BLANK_ENV_TEST", "   \t\n ");
+        let err = RoutedClient::validate_configured_primary_with_runtime(
+            &app,
+            Some(&auth_manager),
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        std::env::remove_var("MORPHZ_ROUND8_BLANK_ENV_TEST");
+        assert!(
+            err.contains("resolved no value"),
+            "expected blank env credential rejection, got: {err}"
+        );
+        let _ = SecretScopeKind::Runtime;
     }
 }

@@ -1961,9 +1961,9 @@ async fn run_edge_node(
         "Edge Node {} is online; target={} workers={} (Ctrl+C to stop)",
         running.node_id, running.target_id, running.worker_count
     );
-    tokio::signal::ctrl_c().await?;
+    let signal = shutdown_signal().await;
     running.shutdown().await?;
-    Ok(())
+    exit_after_shutdown_signal(signal)
 }
 
 fn required_revision(invocation: &Invocation) -> Result<u64, AppError> {
@@ -2380,13 +2380,28 @@ fn account_probe_health_rank(
     snapshot: &morphz::provider::control::ProviderControlSnapshot,
     account_id: &str,
 ) -> u8 {
-    match snapshot.auth_accounts.get(account_id) {
-        Some(account) if account.effective_enabled && (!account.oauth || account.authenticated) => {
-            0
-        }
-        Some(account) if account.effective_enabled => 1,
-        _ => 2,
+    let Some(account) = snapshot.auth_accounts.get(account_id) else {
+        return 3;
+    };
+    let status = account.state.as_ref().map(|state| state.status);
+    if !account.effective_enabled
+        || status.is_some_and(|status| {
+            matches!(
+                status,
+                morphz::memory::ProviderAccountStatus::Disabled
+                    | morphz::memory::ProviderAccountStatus::Revoked
+                    | morphz::memory::ProviderAccountStatus::Refreshing
+            )
+        })
+    {
+        return 3;
     }
+    if status == Some(morphz::memory::ProviderAccountStatus::Invalid)
+        || (account.oauth && !account.authenticated)
+    {
+        return 2;
+    }
+    0
 }
 
 fn select_provider_test_account(
@@ -2401,7 +2416,7 @@ fn select_provider_test_account(
         );
     }
     let Some(provider) = snapshot.provider_instances.get(provider_id) else {
-        return (2, None);
+        return (3, None);
     };
     provider
         .accounts
@@ -2416,7 +2431,7 @@ fn select_provider_test_account(
         })
         .min_by_key(|(rank, index, _)| (*rank, *index))
         .map(|(rank, _, account_id)| (rank, Some(account_id.to_string())))
-        .unwrap_or((2, None))
+        .unwrap_or((3, None))
 }
 
 fn select_provider_test_target(
@@ -2457,10 +2472,15 @@ fn select_provider_test_target(
         })
         .flatten()
         .or_else(|| {
-            snapshot.model_routes.iter().find_map(|(id, route)| {
-                find_best_candidate(route, snapshot, provider_id)
-                    .map(|(_, _, account)| (id.clone(), account))
-            })
+            snapshot
+                .model_routes
+                .iter()
+                .filter_map(|(id, route)| {
+                    find_best_candidate(route, snapshot, provider_id)
+                        .map(|(rank, priority, account)| (rank, priority, id.as_str(), account))
+                })
+                .min_by(|(r1, p1, id1, _), (r2, p2, id2, _)| (*r1, *p1, *id1).cmp(&(*r2, *p2, *id2)))
+                .map(|(_, _, id, account)| (id.to_string(), account))
         });
     selected_route.ok_or_else(|| {
         format!(
@@ -2476,19 +2496,39 @@ async fn test_provider(
     invocation: &Invocation,
 ) -> Result<(), AppError> {
     let provider_id = selected_provider_id(app_config, invocation)?;
-    if app_config.provider_instances.contains_key(provider_id) {
-        let sdk = MorphzSdk::new(runtime.clone());
-        let snapshot = sdk.provider_control_snapshot().await?;
-        let (route_id, pinned_account) =
-            select_provider_test_target(&snapshot, provider_id, &app_config.llm.model)?;
-        let diagnostic = sdk
-            .diagnose_model_route(&route_id, pinned_account.as_deref())
-            .await?;
-        print_model_route_diagnostic(invocation, &diagnostic)?;
-        return Ok(());
+    let sdk = MorphzSdk::new(runtime.clone());
+    let snapshot = sdk.provider_control_snapshot().await?;
+    if snapshot.provider_instances.contains_key(provider_id) {
+        let model_hint = option_value(invocation, "model").unwrap_or(&app_config.llm.model);
+        match select_provider_test_target(&snapshot, provider_id, model_hint) {
+            Ok((route_id, pinned_account)) => {
+                let diagnostic = sdk
+                    .diagnose_model_route(&route_id, pinned_account.as_deref())
+                    .await?;
+                print_model_route_diagnostic(invocation, &diagnostic)?;
+                return Ok(());
+            }
+            Err(err) if !app_config.providers.contains_key(provider_id) => return Err(err),
+            Err(_) => {}
+        }
     }
-    if app_config.providers.contains_key(provider_id) {
-        let probe = probe_provider(app_config, provider_id, Some(&app_config.llm.model)).await?;
+    if let Some(legacy_provider) = app_config.providers.get(provider_id) {
+        let probe_model = option_value(invocation, "model")
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .or_else(|| {
+                let trimmed = app_config.llm.model.trim();
+                (!trimmed.is_empty()
+                    && (legacy_provider.models.is_empty()
+                        || legacy_provider.models.contains_key(trimmed)))
+                .then_some(trimmed)
+            })
+            .or_else(|| legacy_provider.models.keys().next().map(String::as_str))
+            .or_else(|| {
+                let trimmed = app_config.llm.model.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            });
+        let probe = probe_provider(app_config, provider_id, probe_model).await?;
         if json_output(invocation) {
             println!("{}", serde_json::to_string_pretty(&probe)?);
         } else {
@@ -2984,15 +3024,21 @@ async fn start_provider_account_login_for(
             poll_tick.tick().await;
             loop {
                 tokio::select! {
+                    biased;
                     signal = shutdown.recv() => {
                         let _ = sdk.cancel_provider_oauth_login(&challenge.login_id);
                         exit_aborted_by_shutdown_signal(signal);
                     }
                     _ = poll_tick.tick(), if challenge.callback_mode == OAuthCallbackMode::Loopback => {
-                        match sdk
-                            .continue_provider_oauth_login(&challenge.login_id, OAuthLoginCompletion::Poll)
-                            .await
-                        {
+                        let poll_outcome = tokio::select! {
+                            biased;
+                            signal = shutdown.recv() => {
+                                let _ = sdk.cancel_provider_oauth_login(&challenge.login_id);
+                                exit_aborted_by_shutdown_signal(signal);
+                            }
+                            result = sdk.continue_provider_oauth_login(&challenge.login_id, OAuthLoginCompletion::Poll) => result,
+                        };
+                        match poll_outcome {
                             Ok(OAuthLoginProgress::Complete { account }) => {
                                 print_oauth_login_success(&account, locale);
                                 return Ok(());
@@ -3008,15 +3054,20 @@ async fn start_provider_account_login_for(
                                 if trimmed.is_empty() {
                                     continue;
                                 }
-                                match sdk
-                                    .continue_provider_oauth_login(
+                                let callback_outcome = tokio::select! {
+                                    biased;
+                                    signal = shutdown.recv() => {
+                                        let _ = sdk.cancel_provider_oauth_login(&challenge.login_id);
+                                        exit_aborted_by_shutdown_signal(signal);
+                                    }
+                                    result = sdk.continue_provider_oauth_login(
                                         &challenge.login_id,
                                         OAuthLoginCompletion::AuthorizationResponse {
                                             response: trimmed.to_string(),
                                         },
-                                    )
-                                    .await
-                                {
+                                    ) => result,
+                                };
+                                match callback_outcome {
                                     Ok(OAuthLoginProgress::Complete { account }) => {
                                         print_oauth_login_success(&account, locale);
                                         return Ok(());
@@ -3089,15 +3140,21 @@ async fn start_provider_account_login_for(
             let mut next_delay = u64::from(challenge.poll_interval_secs.max(1));
             loop {
                 tokio::select! {
+                    biased;
                     signal = shutdown.recv() => {
                         let _ = sdk.cancel_provider_oauth_login(&challenge.login_id);
                         exit_aborted_by_shutdown_signal(signal);
                     }
                     _ = tokio::time::sleep(std::time::Duration::from_secs(next_delay)) => {
-                        match sdk
-                            .continue_provider_oauth_login(&challenge.login_id, OAuthLoginCompletion::Poll)
-                            .await
-                        {
+                        let poll_outcome = tokio::select! {
+                            biased;
+                            signal = shutdown.recv() => {
+                                let _ = sdk.cancel_provider_oauth_login(&challenge.login_id);
+                                exit_aborted_by_shutdown_signal(signal);
+                            }
+                            result = sdk.continue_provider_oauth_login(&challenge.login_id, OAuthLoginCompletion::Poll) => result,
+                        };
+                        match poll_outcome {
                             Ok(OAuthLoginProgress::Complete { account }) => {
                                 print_oauth_login_success(&account, locale);
                                 return Ok(());
@@ -3216,6 +3273,26 @@ async fn mutate_provider_account(
     Ok(())
 }
 
+fn select_provider_account_test_route(
+    snapshot: &morphz::provider::control::ProviderControlSnapshot,
+    account_id: &str,
+) -> Option<String> {
+    snapshot
+        .model_routes
+        .iter()
+        .find(|(_, route)| {
+            route.candidates.iter().any(|candidate| {
+                candidate.account.as_deref() == Some(account_id)
+                    || (candidate.account.is_none()
+                        && snapshot
+                            .provider_instances
+                            .get(&candidate.provider)
+                            .is_some_and(|provider| provider.accounts.iter().any(|id| id == account_id)))
+            })
+        })
+        .map(|(route_id, _)| route_id.clone())
+}
+
 async fn test_provider_account(
     runtime: &MorphzRuntime,
     invocation: &Invocation,
@@ -3232,19 +3309,7 @@ async fn test_provider_account(
     let route_id = if let Some(route) = option_value(invocation, "route") {
         route.to_string()
     } else {
-        snapshot
-            .model_routes
-            .iter()
-            .find(|(_, route)| {
-                route.candidates.iter().any(|candidate| {
-                    candidate.account.as_deref() == Some(account_id.as_str())
-                        || snapshot
-                            .provider_instances
-                            .get(&candidate.provider)
-                            .is_some_and(|provider| provider.accounts.contains(account_id))
-                })
-            })
-            .map(|(route_id, _)| route_id.clone())
+        select_provider_account_test_route(&snapshot, account_id)
             .ok_or_else(|| format!("Auth Account '{account_id}' 没有可用于诊断的 Model Route"))?
     };
     let diagnostic = sdk
@@ -4867,13 +4932,19 @@ fn print_objective_mutation(mutation: ObjectiveMutation) -> Result<(), AppError>
 
 #[derive(Debug, Default)]
 struct ObjectiveMonitorDeliveryState {
-    terminal_delivery: bool,
+    terminal_delivery_at: Option<std::time::Instant>,
     terminal_observed_at: Option<std::time::Instant>,
 }
 
 impl ObjectiveMonitorDeliveryState {
-    fn record_terminal_delivery(&mut self) {
-        self.terminal_delivery = true;
+    const COMMIT_RACE_WINDOW: std::time::Duration = std::time::Duration::from_millis(250);
+
+    fn record_terminal_delivery(&mut self, now: std::time::Instant) {
+        self.terminal_delivery_at = Some(now);
+    }
+
+    fn clear_pending_delivery(&mut self) {
+        self.terminal_delivery_at = None;
     }
 
     fn evaluate(
@@ -4884,9 +4955,15 @@ impl ObjectiveMonitorDeliveryState {
     ) -> bool {
         if stopped {
             let observed_at = *self.terminal_observed_at.get_or_insert(now);
-            self.terminal_delivery || now.saturating_duration_since(observed_at) >= grace
+            self.terminal_delivery_at.is_some()
+                || now.saturating_duration_since(observed_at) >= grace
         } else {
-            self.terminal_delivery = false;
+            if self
+                .terminal_delivery_at
+                .is_some_and(|delivered_at| now.saturating_duration_since(delivered_at) >= Self::COMMIT_RACE_WINDOW)
+            {
+                self.terminal_delivery_at = None;
+            }
             self.terminal_observed_at = None;
             false
         }
@@ -4997,8 +5074,10 @@ async fn monitor_objective(
                     }
                 }
                 if matches!(kind, ConsoleMessageKind::Final | ConsoleMessageKind::NoReply) {
-                    delivery_state.record_terminal_delivery();
+                    delivery_state.record_terminal_delivery(std::time::Instant::now());
                     needs_refresh = true;
+                } else {
+                    delivery_state.clear_pending_delivery();
                 }
             }
             changed = durable_changes.changed(), if durable_changes_open => {
@@ -7860,12 +7939,16 @@ mod tests {
         assert_eq!(disabled_status, "error");
 
         // 3) `select_provider_test_target` picks healthy enabled/authenticated account over `accounts.first()`.
+        runtime
+            .control_provider_account(
+                "acct-backup",
+                None,
+                morphz::provider::control::ProviderAccountControlAction::Enable,
+            )
+            .await
+            .unwrap();
         let mut snapshot = runtime.provider_control_snapshot().await.unwrap();
-        if let Some(first) = snapshot.auth_accounts.get_mut("acct-primary") {
-            first.effective_enabled = false;
-        }
         if let Some(second) = snapshot.auth_accounts.get_mut("acct-backup") {
-            second.effective_enabled = true;
             second.oauth = true;
             second.authenticated = true;
         }
@@ -7874,26 +7957,190 @@ mod tests {
         assert_eq!(selected_route, "gpt-5");
         assert_eq!(pinned_account.as_deref(), Some("acct-backup"));
 
-        // 4) `ObjectiveMonitorDeliveryState` resets intermediate multi-turn deliveries when `!stopped`
-        // and still exits immediately once stopped with an authoritative final delivery.
+        // 4) `ObjectiveMonitorDeliveryState` keeps short commit-race deliveries while resetting
+        // stale intermediate multi-turn deliveries once the race window expires.
         let grace = std::time::Duration::from_secs(2);
         let t0 = std::time::Instant::now();
         let mut monitor = super::ObjectiveMonitorDeliveryState::default();
-        monitor.record_terminal_delivery(); // intermediate turn Final/NoReply while Active
-        assert!(!monitor.evaluate(false, t0, grace));
-        // Final turn arrives and objective transitions to stopped without a new delivery yet -> wait grace.
-        assert!(!monitor.evaluate(true, t0 + std::time::Duration::from_millis(50), grace));
-        assert!(monitor.evaluate(
-            true,
-            t0 + grace + std::time::Duration::from_millis(50),
-            grace
-        ));
-        // Delivery right as objective reaches stopped exits immediately.
-        monitor.record_terminal_delivery();
-        assert!(monitor.evaluate(
-            true,
-            t0 + grace + std::time::Duration::from_millis(60),
-            grace
-        ));
+        monitor.record_terminal_delivery(t0); // intermediate turn Final/NoReply while Active
+        assert!(!monitor.evaluate(false, t0 + std::time::Duration::from_millis(300), grace));
+        // Final turn transitions to stopped without a new delivery yet -> wait grace.
+        assert!(!monitor.evaluate(true, t0 + std::time::Duration::from_millis(350), grace));
+        assert!(monitor.evaluate(true, t0 + grace + std::time::Duration::from_millis(350), grace));
+        // Final arriving milliseconds before DB commit survives the commit-race window and exits immediately.
+        let mut race_monitor = super::ObjectiveMonitorDeliveryState::default();
+        race_monitor.record_terminal_delivery(t0);
+        // Delivery right as objective reaches stopped survives short window.
+        assert!(!race_monitor.evaluate(false, t0 + std::time::Duration::from_millis(5), grace));
+        assert!(race_monitor.evaluate(true, t0 + std::time::Duration::from_millis(20), grace));
+    }
+
+    #[tokio::test]
+    async fn round8_parent_subcommand_guards_doctor_oauth_revoked_and_provider_account_routing() {
+        // 1) Pure group parent commands require a subcommand at parse time, while list-defaulting parents work.
+        let parser = morphz_command_line_parser();
+        for missing_subcmd in [
+            vec!["context", "recall"],
+            vec!["scheduler", "thread"],
+            vec!["trajectory"],
+            vec!["storage"],
+        ] {
+            assert!(
+                parser.parse(missing_subcmd.clone()).is_err(),
+                "expected subcommand_required error for {missing_subcmd:?}"
+            );
+        }
+        for defaulted_parent in [
+            vec!["model"],
+            vec!["profile"],
+            vec!["harness"],
+            vec!["objective"],
+        ] {
+            assert!(
+                parser.parse(defaulted_parent.clone()).is_ok(),
+                "expected default list subcommand parse ok for {defaulted_parent:?}"
+            );
+        }
+
+        // 2) `doctor_provider_summary_for_runtime` rejects Revoked/Invalid primary and falls back to healthy backup.
+        let workspace = tempfile::tempdir().unwrap();
+        let secret_alias = "MORPHZ_ROUND8_RUNTIME_KEY";
+        let secret_store = Arc::new(
+            morphz::secret_store::SecretStore::new(
+                workspace.path().join("secrets.json"),
+                Arc::new(morphz::secret_store::HostEnvFileSecretBackend::new(
+                    workspace.path().join("secrets.env"),
+                )),
+            )
+            .unwrap(),
+        );
+        secret_store
+            .put(
+                secret_alias,
+                "sk-round8-secret",
+                morphz::secret_store::SecretScopeKind::Runtime,
+                None,
+            )
+            .unwrap();
+
+        let mut config = AppConfig::default();
+        config.permissions.workspace_root = workspace.path().to_string_lossy().into_owned();
+        config.provider_instances.insert(
+            "openai".to_string(),
+            morphz::config::ProviderInstanceConfig {
+                protocol: morphz::config::ModelProtocol::OpenaiResponses,
+                base_url: "https://api.openai.com/v1".to_string(),
+                accounts: vec!["acct-oauth".to_string(), "acct-static".to_string()],
+                ..Default::default()
+            },
+        );
+        config.credentials.insert(
+            "static_cred".to_string(),
+            morphz::config::CredentialConfig {
+                source: morphz::config::CredentialSource::Env,
+                name: Some(secret_alias.to_string()),
+                ..Default::default()
+            },
+        );
+        config.auth_accounts.insert(
+            "acct-oauth".to_string(),
+            morphz::config::AuthAccountConfig {
+                auth_adapter: "openai-oauth".to_string(),
+                credential_ref: "acct-oauth-token".to_string(),
+                provider: Some("openai".to_string()),
+                ..Default::default()
+            },
+        );
+        config.auth_accounts.insert(
+            "acct-static".to_string(),
+            morphz::config::AuthAccountConfig {
+                auth_adapter: "credential".to_string(),
+                credential_ref: "static_cred".to_string(),
+                provider: Some("openai".to_string()),
+                ..Default::default()
+            },
+        );
+        config.model_routes.insert(
+            "gpt-5".to_string(),
+            morphz::config::ModelRouteConfig {
+                candidates: vec![morphz::config::ModelRouteCandidateConfig {
+                    provider: "openai".to_string(),
+                    model: "gpt-5".to_string(),
+                    priority: 0,
+                    account: None,
+                    capabilities: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        );
+        config.llm.model = "gpt-5".to_string();
+
+        let db_path = workspace.path().join("round8-doctor.sqlite");
+        let runtime = MorphzRuntime::builder(config.clone(), Arc::new(OfflineClient) as Arc<dyn Client>)
+            .database_path(db_path.to_string_lossy())
+            .secret_store(Arc::clone(&secret_store))
+            .build()
+            .await
+            .unwrap();
+        // `acct-oauth` has no token, so `validate_primary_provider` should fail over to `acct-static`.
+        let (ok_status, ok_summary) =
+            super::doctor_provider_summary_for_runtime(&runtime, &config).await;
+        assert_eq!(ok_status, "ok", "expected failover to acct-static, got {ok_summary}");
+
+        // Disable `acct-static`: now only unauthenticated `acct-oauth` remains -> error!
+        runtime
+            .control_provider_account(
+                "acct-static",
+                None,
+                morphz::provider::control::ProviderAccountControlAction::Disable,
+            )
+            .await
+            .unwrap();
+        let (err_status, _) = super::doctor_provider_summary_for_runtime(&runtime, &config).await;
+        assert_eq!(err_status, "error");
+
+        // 3) `select_provider_test_target` prefers healthier cross-route candidate & skips Invalid/Revoked;
+        // `select_provider_account_test_route` ignores candidates pinned to a different account.
+        let mut snapshot = runtime.provider_control_snapshot().await.unwrap();
+        snapshot.model_routes.clear();
+        snapshot.model_routes.insert(
+            "a-broken".to_string(),
+            morphz::config::ModelRouteConfig {
+                candidates: vec![morphz::config::ModelRouteCandidateConfig {
+                    provider: "openai".to_string(),
+                    model: "gpt-5".to_string(),
+                    priority: 0,
+                    account: Some("acct-oauth".to_string()),
+                    capabilities: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        );
+        snapshot.model_routes.insert(
+            "z-healthy".to_string(),
+            morphz::config::ModelRouteConfig {
+                candidates: vec![morphz::config::ModelRouteCandidateConfig {
+                    provider: "openai".to_string(),
+                    model: "gpt-5".to_string(),
+                    priority: 5,
+                    account: Some("acct-static".to_string()),
+                    capabilities: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        );
+        if let Some(acc) = snapshot.auth_accounts.get_mut("acct-static") {
+            acc.effective_enabled = true;
+            acc.state = None;
+        }
+        let (best_route, best_acc) =
+            super::select_provider_test_target(&snapshot, "openai", "").unwrap();
+        assert_eq!(best_route, "z-healthy");
+        assert_eq!(best_acc.as_deref(), Some("acct-static"));
+
+        assert_eq!(
+            super::select_provider_account_test_route(&snapshot, "acct-static").as_deref(),
+            Some("z-healthy")
+        );
     }
 }

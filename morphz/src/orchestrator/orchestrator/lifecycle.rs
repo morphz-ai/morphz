@@ -1047,6 +1047,7 @@ impl Orchestrator {
                 ),
             ]),
         );
+        crate::memory::stamp_thread_event_visibility(&mut event.payload, &thread);
         if !thread.response_annotations.is_off() {
             event.payload.insert(
                 "response_annotations".into(),
