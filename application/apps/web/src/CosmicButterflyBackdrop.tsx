@@ -6,9 +6,9 @@ export type CosmicBackdropVariant = "stars" | "cosmos";
 export interface CosmicButterflyBackdropProps {
   /** Active only when ambient frosted backdrop is enabled and safe. */
   enabled: boolean;
-  /** "stars" mounts the exact cosmos starfield without butterfly; "cosmos" renders the 3D butterfly. */
+  /** "stars" mounts the ambient lighting backdrop without butterfly; "cosmos" adds the 3D butterfly. */
   variant?: CosmicBackdropVariant;
-  /** Color theme for ambient backdrop ("stars" is dark-only; "cosmos" adapts to light/dark). */
+  /** Color theme for ambient backdrop; both "stars" and "cosmos" adapt cleanly to light/dark. */
   theme?: "dark" | "light";
   /** User scale multiplier for ambient butterfly (0.35–1.6). */
   butterflyScale?: number;
@@ -20,8 +20,8 @@ export interface CosmicButterflyBackdropProps {
 
 /**
  * Ambient cosmic backdrop layer positioned beneath `.workspace-canvas` and `.sidebar`.
- * Reuses the exact Three.js scene from `startup-butterfly-engine.ts` for both
- * `"stars"` (pure pitch-black starfield + volumetric beam) and `"cosmos"` (dark or daylight 3D butterfly).
+ * Reuses the exact Three.js GPU scene from `startup-butterfly-engine.ts` for both
+ * `"stars"` (ambient light & shadow / starfield) and `"cosmos"` (with 3D butterfly), in dark and light mode.
  */
 export function CosmicButterflyBackdrop({
   enabled,

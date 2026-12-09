@@ -38,17 +38,13 @@ export function AppearanceChoices({
     ? prefs.ambientBackdrop === "solid"
       ? "使用纯色背景，不启用半透明毛玻璃效果。"
       : prefs.ambientBackdrop === "stars"
-        ? prefs.appearance === "light"
-          ? "星空仅在暗色模式下生效，切换至暗色后自动呈现。"
-          : prefs.motion === "reduce"
-            ? "已开启减少动画，当前保留静态深空磨砂质感。"
-            : "在界面底层呈现深空星点与半透明毛玻璃质感。"
+        ? prefs.motion === "reduce"
+          ? "已开启减少动画，当前保留静态光影磨砂质感。"
+          : "在界面底层呈现柔和光影与半透明毛玻璃质感，亮色与暗色模式均支持。"
         : prefs.motion === "reduce"
           ? "已开启减少动画，当前保留静态磨砂质感。"
           : "在界面底层呈现 3D 动态蓝闪蝶与半透明毛玻璃质感，亮色与暗色模式均支持。"
-    : prefs.ambientBackdrop === "stars" && prefs.appearance === "light"
-      ? "星空仅在暗色模式下生效。"
-      : null;
+    : null;
 
   return (
     <>
@@ -94,7 +90,7 @@ export function AppearanceChoices({
         <div className="mode-options" role="group" aria-label="背景">
           {(
             [
-              ["stars", "星空"],
+              ["stars", "光影"],
               ["cosmos", "蝴蝶"],
               ["solid", "纯色"],
             ] as const

@@ -2797,8 +2797,7 @@ function WorkspaceApp({
   const ambientBackdropMode =
     !ambientEnv.transparencyBlocked &&
     !isBrowserWorkspace &&
-    (prefs.ambientBackdrop === "cosmos" ||
-      (prefs.ambientBackdrop === "stars" && effectiveDark))
+    prefs.ambientBackdrop !== "solid"
       ? prefs.ambientBackdrop
       : undefined;
   const ambientBackdropTheme = ambientBackdropMode

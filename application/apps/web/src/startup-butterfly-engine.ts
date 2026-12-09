@@ -342,7 +342,137 @@ function createCosmosStarfield(
     shaftBot.set(0, -13, 0).applyMatrix4(shaft.matrixWorld);
     dustMat.uniforms.uSO!.value.copy(shaftTop);
     dustMat.uniforms.uSD!.value.copy(shaftBot.sub(shaftTop).normalize());
+    daylightMotesMat.uniforms.uSO!.value.copy(dustMat.uniforms.uSO!.value);
+    daylightMotesMat.uniforms.uSD!.value.copy(dustMat.uniforms.uSD!.value);
   };
+
+  const daylightGeo = new THREE.PlaneGeometry(2, 2);
+  const daylightMat = new THREE.ShaderMaterial({
+    depthTest: false,
+    depthWrite: false,
+    transparent: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uAspect: { value: 16 / 9 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = vec4(position.xy, 0.9999, 1.0);
+      }`,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uAspect;
+      varying vec2 vUv;
+      void main() {
+        float diag = clamp(vUv.x * 0.44 + (1.0 - vUv.y) * 0.56, 0.0, 1.0);
+        vec3 baseTop = vec3(0.960, 0.978, 0.998);
+        vec3 baseMid = vec3(0.876, 0.918, 0.970);
+        vec3 baseBot = vec3(0.810, 0.866, 0.942);
+        vec3 col = mix(baseTop, baseMid, smoothstep(0.0, 0.55, diag));
+        col = mix(col, baseBot, smoothstep(0.45, 1.0, diag));
+
+        vec2 sc = vec2(max(uAspect, 0.5), 1.0);
+        vec2 origin = vec2(0.28 + 0.03 * sin(uTime * 0.22), 0.78 + 0.018 * cos(uTime * 0.19));
+        vec2 p = (vUv - origin) * sc;
+        vec2 dir = normalize(vec2(0.60, -0.80));
+        float along = dot(p, dir);
+        float dist = length(p - dir * along);
+
+        float beam = exp(-dist * dist * 3.4) * smoothstep(-0.38, 0.42, along) * (1.0 - smoothstep(1.02, 1.85, along));
+        float wideHalo = exp(-dist * dist * 0.92) * smoothstep(-0.55, 0.35, along);
+        float caustic = 0.5 + 0.5 * sin(dist * 10.5 - along * 2.2 + uTime * 0.38) * cos(dist * 6.0 + along * 1.4 - uTime * 0.25);
+
+        vec2 c1 = (vUv - vec2(0.14 + 0.03 * sin(uTime * 0.16), 0.84)) * sc;
+        float poolTopLeft = exp(-dot(c1, c1) * 1.55);
+        vec2 c2 = (vUv - vec2(0.84, 0.18 + 0.03 * cos(uTime * 0.18))) * sc;
+        float poolBotRight = exp(-dot(c2, c2) * 1.35);
+        vec2 c3 = (vUv - vec2(0.54 + 0.04 * cos(uTime * 0.14), 0.50 + 0.03 * sin(uTime * 0.17))) * sc;
+        float poolCenter = exp(-dot(c3, c3) * 1.15);
+
+        col = mix(col, vec3(0.735, 0.885, 0.992), poolTopLeft * 0.52);
+        col = mix(col, vec3(0.768, 0.832, 0.968), poolBotRight * 0.54);
+        col = mix(col, vec3(0.955, 0.980, 1.0), poolCenter * 0.34);
+        col = mix(col, vec3(0.665, 0.845, 0.988), wideHalo * (0.36 + 0.12 * caustic));
+        col = mix(col, vec3(1.0, 0.998, 0.992), clamp(beam * (0.68 + 0.16 * caustic), 0.0, 0.84));
+
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      }`,
+  });
+  const daylightBackdrop = new THREE.Mesh(daylightGeo, daylightMat);
+  daylightBackdrop.frustumCulled = false;
+  daylightBackdrop.renderOrder = -4;
+  daylightBackdrop.visible = false;
+  scene.add(daylightBackdrop);
+
+  const daylightMotesGeo = new THREE.BufferGeometry();
+  const daylightMoteCount = 320;
+  const dmP = new Float32Array(daylightMoteCount * 3);
+  const dmR = new Float32Array(daylightMoteCount * 4);
+  for (let i = 0; i < daylightMoteCount; i++) {
+    dmP[i * 3] = (rnd() - 0.5) * 18;
+    dmP[i * 3 + 1] = (rnd() - 0.5) * 11;
+    dmP[i * 3 + 2] = -14 + rnd() * 15.5;
+    dmR.set([rnd(), rnd(), rnd(), rnd()], i * 4);
+  }
+  daylightMotesGeo.setAttribute("position", new THREE.BufferAttribute(dmP, 3));
+  daylightMotesGeo.setAttribute("aR", new THREE.BufferAttribute(dmR, 4));
+  const daylightMotesMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uFocus: { value: 4 },
+      uPr: { value: pr },
+      uSO: { value: new THREE.Vector3() },
+      uSD: { value: new THREE.Vector3() },
+    },
+    vertexShader: `
+      attribute vec4 aR;
+      uniform float uTime, uFocus, uPr;
+      uniform vec3 uSO, uSD;
+      varying float vA;
+      varying float vLit;
+      void main() {
+        vec3 p = position;
+        p.y = mod(p.y + uTime * 0.032 * (0.45 + aR.z) + 5.5, 11.0) - 5.5;
+        p.x += sin(uTime * 0.28 + aR.y * 6.283) * 0.09;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        float depth = -mv.z;
+        float sz = aR.x * aR.x;
+        float base = (1.1 + sz * 3.4) * (5.0 / max(depth, 0.4));
+        float coc = clamp(abs(depth - uFocus) / max(depth, 0.7), 0.0, 1.5) * 9.0;
+        vec3 w = (modelMatrix * vec4(p, 1.0)).xyz;
+        vec3 rel = w - uSO;
+        float along = dot(rel, uSD);
+        float dist = length(rel - uSD * along);
+        float lit = exp(-dist * dist / (0.65 + 0.09 * max(along, 0.0)));
+        float size = base + coc;
+        gl_PointSize = size * uPr;
+        float sharp = base / size;
+        vLit = lit;
+        vA = (0.06 + 0.14 * aR.w + 0.16 * lit) * clamp(sharp * 1.4, 0.18, 1.0) * smoothstep(0.6, 1.8, depth);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying float vA;
+      varying float vLit;
+      void main() {
+        float r = length(gl_PointCoord - 0.5) * 2.0;
+        if (r > 1.0) discard;
+        float soft = smoothstep(1.0, 0.18, r);
+        vec3 tint = mix(vec3(0.56, 0.76, 0.95), vec3(1.0, 0.996, 0.985), clamp(vLit * 1.2, 0.0, 1.0));
+        gl_FragColor = vec4(tint, clamp(soft * vA, 0.0, 0.30));
+      }`,
+  });
+  const daylightMotes = new THREE.Points(daylightMotesGeo, daylightMotesMat);
+  daylightMotes.frustumCulled = false;
+  daylightMotes.renderOrder = -2;
+  daylightMotes.visible = false;
+  scene.add(daylightMotes);
+
   syncShaftUniforms();
 
   return {
@@ -355,6 +485,12 @@ function createCosmosStarfield(
     starMat,
     shaft,
     shaftMat,
+    daylightBackdrop,
+    daylightGeo,
+    daylightMat,
+    daylightMotes,
+    daylightMotesGeo,
+    daylightMotesMat,
     syncShaftUniforms,
   };
 }
@@ -452,14 +588,37 @@ export async function mountStartupButterflyEngine(
 
   if (isStarsOnly) {
     const {
+      dustPts,
       dustGeo,
       dustMat,
+      starPts,
       starGeo,
       starMat,
       shaft,
       shaftMat,
+      daylightBackdrop,
+      daylightGeo,
+      daylightMat,
+      daylightMotes,
+      daylightMotesGeo,
+      daylightMotesMat,
       syncShaftUniforms,
     } = createCosmosStarfield(THREE, scene, pr);
+
+    const darkBgColor = new THREE.Color(0x000000);
+    const lightBgColor = new THREE.Color(0xf3f6fa);
+    let activeTheme: "dark" | "light" =
+      options.theme === "light" ? "light" : "dark";
+    const applyTheme = () => {
+      const isLight = activeTheme === "light";
+      scene.background = isLight ? lightBgColor : darkBgColor;
+      dustPts.visible = !isLight;
+      starPts.visible = !isLight;
+      shaft.visible = !isLight;
+      daylightBackdrop.visible = isLight;
+      daylightMotes.visible = isLight;
+    };
+    applyTheme();
 
     const finalPosBase = new THREE.Vector3(0, 0.22, 3.25);
     const finalLook = new THREE.Vector3(0, 0.2, 0);
@@ -473,6 +632,7 @@ export async function mountStartupButterflyEngine(
       composer.setSize(vw, vh);
       bloom.setSize(vw, vh);
       const aspect = vw / Math.max(1, vh);
+      daylightMat.uniforms.uAspect!.value = aspect;
       camera.aspect = aspect;
       camera.fov = aspect >= 1.1 ? 34 : clamp(34 / Math.pow(aspect / 1.1, 0.48), 34, 54);
       camera.clearViewOffset();
@@ -513,17 +673,25 @@ export async function mountStartupButterflyEngine(
       camera.updateMatrixWorld();
 
       syncShaftUniforms();
-      shaftMat.uniforms.uTime!.value = worldTime;
-      shaftMat.uniforms.uA!.value = 0.028 * sstep(0.05, 1.0, worldTime);
-      dustMat.uniforms.uTime!.value = worldTime;
-      dustMat.uniforms.uFocus!.value = camera.position.distanceTo(finalLook);
-      dustMat.uniforms.uBright!.value = 0.58 * sstep(0, 0.8, worldTime);
-      starMat.uniforms.uTime!.value = worldTime;
-      starMat.uniforms.uBright!.value = 0.78 * sstep(0.05, 0.8, worldTime);
+      if (activeTheme === "light") {
+        daylightMat.uniforms.uTime!.value = worldTime;
+        daylightMotesMat.uniforms.uTime!.value = worldTime;
+        daylightMotesMat.uniforms.uFocus!.value = camera.position.distanceTo(finalLook);
+        renderer.toneMappingExposure = 0.25 + 0.72 * seg(fadeElapsed, 0.0, 0.9, p3io);
+        renderer.render(scene, camera);
+      } else {
+        shaftMat.uniforms.uTime!.value = worldTime;
+        shaftMat.uniforms.uA!.value = 0.028 * sstep(0.05, 1.0, worldTime);
+        dustMat.uniforms.uTime!.value = worldTime;
+        dustMat.uniforms.uFocus!.value = camera.position.distanceTo(finalLook);
+        dustMat.uniforms.uBright!.value = 0.58 * sstep(0, 0.8, worldTime);
+        starMat.uniforms.uTime!.value = worldTime;
+        starMat.uniforms.uBright!.value = 0.78 * sstep(0.05, 0.8, worldTime);
 
-      bloom.strength = 0.36;
-      renderer.toneMappingExposure = 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io);
-      composer.render();
+        bloom.strength = 0.36;
+        renderer.toneMappingExposure = 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io);
+        composer.render();
+      }
 
       if (!firstFrameNotified) {
         firstFrameNotified = true;
@@ -579,6 +747,11 @@ export async function mountStartupButterflyEngine(
         externalPaused = paused;
         syncPlayback();
       },
+      setTheme(theme: "dark" | "light") {
+        activeTheme = theme === "light" ? "light" : "dark";
+        applyTheme();
+        if (!isPaused() && !rafId) kick();
+      },
       dispose() {
         disposed = true;
         if (rafId) window.cancelAnimationFrame(rafId);
@@ -594,6 +767,10 @@ export async function mountStartupButterflyEngine(
         starMat.dispose();
         shaft.geometry.dispose();
         shaftMat.dispose();
+        daylightGeo.dispose();
+        daylightMat.dispose();
+        daylightMotesGeo.dispose();
+        daylightMotesMat.dispose();
         rt.dispose();
         composer.dispose();
         renderer.dispose();
@@ -917,6 +1094,12 @@ export async function mountStartupButterflyEngine(
     starMat,
     shaft,
     shaftMat,
+    daylightBackdrop,
+    daylightGeo,
+    daylightMat,
+    daylightMotes,
+    daylightMotesGeo,
+    daylightMotesMat,
     syncShaftUniforms,
   } = createCosmosStarfield(THREE, scene, pr);
 
@@ -1158,6 +1341,7 @@ export async function mountStartupButterflyEngine(
     bloom.setSize(vw, vh);
 
     const aspect = vw / Math.max(1, vh);
+    daylightMat.uniforms.uAspect!.value = aspect;
     fov = aspect >= 1.1 ? 34 : clamp(34 / Math.pow(aspect / 1.1, 0.48), 34, 54);
     camera.aspect = aspect;
     camera.fov = fov;
@@ -1250,6 +1434,8 @@ export async function mountStartupButterflyEngine(
     starPts.visible = !isLight;
     shaft.visible = !isLight;
     spPts.visible = !isLight;
+    daylightBackdrop.visible = isLight;
+    daylightMotes.visible = isLight;
   };
   applyTheme();
 
@@ -1688,6 +1874,9 @@ export async function mountStartupButterflyEngine(
     spSizeBuf.needsUpdate = true;
 
     if (isLightAmbient) {
+      daylightMat.uniforms.uTime!.value = worldTime;
+      daylightMotesMat.uniforms.uTime!.value = worldTime;
+      daylightMotesMat.uniforms.uFocus!.value = camera.position.distanceTo(bfly.position);
       renderer.toneMappingExposure = 0.25 + 0.72 * seg(fadeElapsed, 0.0, 0.9, p3io);
       renderer.render(scene, camera);
     } else {
@@ -1786,6 +1975,7 @@ export async function mountStartupButterflyEngine(
       if (!isAmbient) return;
       activeTheme = theme === "light" ? "light" : "dark";
       applyTheme();
+      if (!isPaused() && !rafId) kick();
     },
     dispose() {
       disposed = true;
@@ -1815,6 +2005,10 @@ export async function mountStartupButterflyEngine(
       starMat.dispose();
       shaft.geometry.dispose();
       shaftMat.dispose();
+      daylightGeo.dispose();
+      daylightMat.dispose();
+      daylightMotesGeo.dispose();
+      daylightMotesMat.dispose();
       arrPollenGeo.dispose();
       arrPollenMat.dispose();
       spGeo.dispose();

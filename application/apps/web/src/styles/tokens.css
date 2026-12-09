@@ -477,7 +477,7 @@
     rgba(10, 14, 22, 0.76);
 }
 
-.app[data-ambient-backdrop="cosmos"][data-ambient-theme="light"] {
+.app:is([data-ambient-backdrop="stars"], [data-ambient-backdrop="cosmos"])[data-ambient-theme="light"] {
   --studio-cosmos-void: #f3f6fa;
   --studio-cosmos-sidebar-glass: rgba(242, 245, 250, 0.62);
   --studio-cosmos-canvas-glass: linear-gradient(

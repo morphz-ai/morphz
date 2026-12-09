@@ -192,8 +192,7 @@ function Fixture() {
   const splashActive = useStartupSplashActive();
   const effectiveDark = prefs.appearance !== "light";
   const ambientBackdropMode =
-    prefs.ambientBackdrop === "cosmos" ||
-    (prefs.ambientBackdrop === "stars" && effectiveDark)
+    prefs.ambientBackdrop !== "solid"
       ? prefs.ambientBackdrop
       : undefined;
   const ambientBackdropTheme = ambientBackdropMode
@@ -595,7 +594,7 @@ test(
       const quickMenu = page.locator(".appearance-menu");
       await expect(quickMenu).toBeVisible();
       const quickBackdropGroup = quickMenu.locator('[role="group"][aria-label="背景"]');
-      await expect(quickBackdropGroup.getByRole("button", { name: "星空", exact: true })).toHaveAttribute("aria-pressed", "true");
+      await expect(quickBackdropGroup.getByRole("button", { name: "光影", exact: true })).toHaveAttribute("aria-pressed", "true");
       await expect(quickMenu.getByRole("slider", { name: "蝴蝶大小" })).toHaveCount(0);
 
       // Select "蝴蝶" inside quick menu: slider appears immediately at "默认" without reset button
@@ -624,11 +623,11 @@ test(
       });
       assert.equal(sameCanvasMounted, true, "butterfly size slider must update live without remounting WebGL canvas");
 
-      // Select "纯色" in quick menu -> hides slider & removes backdrop; restore "星空" -> close popover
+      // Select "纯色" in quick menu -> hides slider & removes backdrop; restore "光影" -> close popover
       await quickBackdropGroup.getByRole("button", { name: "纯色", exact: true }).click();
       await expect(quickMenu.getByRole("slider", { name: "蝴蝶大小" })).toHaveCount(0);
       await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
-      await quickBackdropGroup.getByRole("button", { name: "星空", exact: true }).click();
+      await quickBackdropGroup.getByRole("button", { name: "光影", exact: true }).click();
       await expect(backdrop).toHaveAttribute("data-variant", "stars");
       await page.keyboard.press("Escape");
       await expect(quickMenu).toBeHidden();
@@ -637,7 +636,7 @@ test(
       await page.getByRole("button", { name: "打开外观设置" }).click();
       const settingsDialog = page.getByRole("dialog");
       const backdropGroup = settingsDialog.locator('[role="group"][aria-label="背景"]');
-      await expect(backdropGroup.getByRole("button", { name: "星空", exact: true })).toHaveAttribute("aria-pressed", "true");
+      await expect(backdropGroup.getByRole("button", { name: "光影", exact: true })).toHaveAttribute("aria-pressed", "true");
 
       // Switch to "纯色": removes backdrop cleanly
       await backdropGroup.getByRole("button", { name: "纯色", exact: true }).click();
@@ -687,7 +686,8 @@ test(
       await expect(backdrop).toHaveAttribute("data-reduced-motion", "false");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
 
-      // Switching to light mode keeps "蝴蝶" active with daylight theme & zero WebGL remount, while "星空" hides in light mode
+      // Switching to light mode keeps "蝴蝶" active with daylight theme & zero WebGL remount,
+      // and "光影" also remains active in light mode with GPU daylight lighting & zero WebGL remount
       await page.evaluate(() => {
         (window as unknown as { __canvasLightRef: Element | null }).__canvasLightRef =
           document.querySelector(".cosmic-backdrop-canvas");
@@ -706,13 +706,37 @@ test(
       });
       assert.equal(sameCanvasLight, true, "switching to light mode under butterfly must preserve WebGL canvas");
 
-      // Switching to "星空" in light mode hides backdrop until returning to dark mode
-      await backdropGroup.getByRole("button", { name: "星空", exact: true }).click();
-      await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
-      await expect(page.locator(".app")).not.toHaveAttribute("data-ambient-backdrop", /.+/);
+      // Switching to "光影" in light mode renders GPU daylight backdrop with zero WebGL remount back to dark mode
+      await backdropGroup.getByRole("button", { name: "光影", exact: true }).click();
+      await expect(backdrop).toHaveCount(1);
+      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-theme", "light");
+      await expect(backdrop).toHaveAttribute("data-ready", "true");
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "stars");
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-theme", "light");
+      await page.evaluate(() => {
+        (window as unknown as { __canvasLightStarsRef: Element | null }).__canvasLightStarsRef =
+          document.querySelector(".cosmic-backdrop-canvas");
+      });
       await settingsDialog.locator('[role="group"][aria-label="外观模式"]').getByRole("button", { name: "暗色" }).click();
       await expect(backdrop).toHaveCount(1);
       await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-theme", "dark");
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-theme", "dark");
+      const sameCanvasStarsDark = await page.evaluate(() => {
+        return (
+          document.querySelector(".cosmic-backdrop-canvas") ===
+          (window as unknown as { __canvasLightStarsRef: Element | null }).__canvasLightStarsRef
+        );
+      });
+      assert.equal(sameCanvasStarsDark, true, "switching between light and dark under 光影 must preserve WebGL canvas");
+
+      // Selecting "纯色" in light mode removes backdrop cleanly, then restore dark + cosmos
+      await settingsDialog.locator('[role="group"][aria-label="外观模式"]').getByRole("button", { name: "亮色" }).click();
+      await backdropGroup.getByRole("button", { name: "纯色", exact: true }).click();
+      await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
+      await expect(page.locator(".app")).not.toHaveAttribute("data-ambient-backdrop", /.+/);
+      await settingsDialog.locator('[role="group"][aria-label="外观模式"]').getByRole("button", { name: "暗色" }).click();
       await backdropGroup.getByRole("button", { name: "蝴蝶", exact: true }).click();
       await expect(backdrop).toHaveAttribute("data-variant", "cosmos");
       await expect(backdrop).toHaveAttribute("data-theme", "dark");
@@ -733,7 +757,7 @@ test(
 
       // Switching live from "cosmos" back to "stars" swaps canvas cleanly without context error
       await page.getByRole("button", { name: "打开外观设置" }).click();
-      await backdropGroup.getByRole("button", { name: "星空", exact: true }).click();
+      await backdropGroup.getByRole("button", { name: "光影", exact: true }).click();
       await expect(backdrop).toHaveAttribute("data-variant", "stars");
       await expect(backdrop).toHaveAttribute("data-ready", "true");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
@@ -793,8 +817,14 @@ test(
                   import { CosmicButterflyBackdrop } from "/src/CosmicButterflyBackdrop.tsx";
                   ${currentAppCSSImports()}
                   createRoot(document.getElementById("root")).render(
-                    <div className="app" data-color-mode="dark" data-ambient-backdrop="stars" style={{ height: "100vh" }}>
-                      <CosmicButterflyBackdrop enabled variant="stars" reducedMotion={false} suspended={false} />
+                    <div
+                      className="app"
+                      data-color-mode="light"
+                      data-ambient-backdrop="stars"
+                      data-ambient-theme="light"
+                      style={{ height: "100vh" }}
+                    >
+                      <CosmicButterflyBackdrop enabled variant="stars" theme="light" reducedMotion={false} suspended={false} />
                     </div>
                   );
                   `,
@@ -835,6 +865,7 @@ test(
       await page.goto(`http://127.0.0.1:${address.port}/__stars-only`);
       const backdrop = page.locator(".cosmic-backdrop");
       await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-theme", "light");
       await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
 
