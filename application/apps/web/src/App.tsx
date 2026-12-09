@@ -69,6 +69,8 @@ import {
   logoutHostedWebWorkspace,
 } from "./hosted-website-navigation.js";
 import type { DesktopCloudState } from "./desktop.js";
+import { DesktopCloudMenu } from "./DesktopCloudMenu.js";
+import { useShowDesktopCloudEntry } from "./desktop-cloud-entry.js";
 import { useProfile } from "./useProfile.js";
 import { useSessionEvaluation } from "./useSessionEvaluation.js";
 import { AppearanceMenu } from "./AppearanceControls.js";
@@ -943,6 +945,8 @@ function WorkspaceApp({
     [addNodeDialogOpen, setAddNodeDialogOpen] = useState(false),
     [cloudState, setCloudState] = useState<DesktopCloudState | null>(null),
     [inputErrors, setInputErrors] = useState<Record<string, string>>({});
+  const [showDesktopCloudEntry, setShowDesktopCloudEntry] =
+    useShowDesktopCloudEntry();
   useEffect(() => {
     const cloudBridge =
       typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
@@ -3256,9 +3260,6 @@ function WorkspaceApp({
       setSettingsSection(
         client.boot!.capabilities.modelSettings ? "models" : "appearance",
       ),
-    onHome: websiteHomeHref
-      ? () => window.location.assign(websiteHomeHref)
-      : undefined,
     onCloudWorkspace:
       typeof window !== "undefined" &&
       (window.morphzDesktop?.cloud ||
@@ -3454,6 +3455,13 @@ function WorkspaceApp({
               >
                 <Home aria-hidden="true" />
               </a>
+            )}
+            {!websiteHomeHref && showDesktopCloudEntry && (
+              <DesktopCloudMenu
+                state={cloudState}
+                onOpenSettings={() => setSettingsSection("cloud")}
+                onHide={() => setShowDesktopCloudEntry(false)}
+              />
             )}
             <AppearanceMenu
               prefs={prefs}

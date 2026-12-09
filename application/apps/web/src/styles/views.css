@@ -4507,6 +4507,74 @@ summary:focus-visible {
   width: 100%;
   justify-content: center;
 }
+.app .desktop-cloud-trigger-active {
+  color: var(--studio-accent);
+  background: var(--studio-accent-soft, color-mix(in srgb, var(--studio-accent) 12%, transparent));
+}
+.app .desktop-cloud-menu {
+  width: min(264px, calc(100vw - 16px));
+  padding: 12px;
+}
+.desktop-cloud-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.app .desktop-cloud-mode-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--studio-border);
+  background: transparent;
+  color: var(--studio-ink);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-feedback) ease,
+    border-color var(--motion-feedback) ease;
+}
+.app .desktop-cloud-mode-option:hover:not(:disabled) {
+  background: var(--studio-hover);
+}
+.app .desktop-cloud-mode-option[aria-checked="true"] {
+  border-color: var(--studio-accent);
+  background: var(--studio-accent-soft, color-mix(in srgb, var(--studio-accent) 10%, transparent));
+}
+.app .desktop-cloud-mode-option:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.desktop-cloud-mode-copy {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 1px;
+}
+.desktop-cloud-mode-copy > strong {
+  font-size: 12px;
+  font-weight: 560;
+  line-height: 1.3;
+}
+.desktop-cloud-mode-copy > small {
+  font-size: 11px;
+  color: var(--studio-muted);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desktop-cloud-mode-check {
+  color: var(--studio-accent);
+}
+@media (pointer: coarse) {
+  .app .desktop-cloud-mode-option {
+    min-height: 44px;
+  }
+}
 .app .model-annotations-setting {
   display: flex;
   flex-wrap: nowrap;

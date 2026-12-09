@@ -1640,7 +1640,13 @@
   }
   .app.sidebar-compact
     .sidebar-tools
-    > :is(.sidebar-home-link, .appearance-trigger, .notification-trigger, .profile-controls) {
+    > :is(
+      .sidebar-home-link,
+      .desktop-cloud-trigger,
+      .appearance-trigger,
+      .notification-trigger,
+      .profile-controls
+    ) {
     display: none;
   }
 }

@@ -16,6 +16,7 @@ import {
 import type { WorkspaceClient } from "./client.js";
 import { CloudSandboxPanel } from "./AddExecutionNodeDialog.js";
 import { invalidateExecutionTargetsCache } from "./ComposerSessionPermissions.js";
+import { useShowDesktopCloudEntry } from "./desktop-cloud-entry.js";
 import type {
   CloudEdgeNodeSummary,
   DesktopCloudState,
@@ -102,6 +103,8 @@ export function CloudWorkspaceSettings({
     githubLogin: string;
     workspaceAgentId?: string;
   } | null>(null);
+  const [showSidebarCloudEntry, setShowSidebarCloudEntry] =
+    useShowDesktopCloudEntry();
 
   useEffect(() => {
     onBusy?.(busy || Boolean(removingNodeId) || Boolean(renamingNodeId));
@@ -817,6 +820,24 @@ export function CloudWorkspaceSettings({
               {isCloudMode ? "切换回本机工作空间" : "切换到云端工作空间"}
             </Button>
           </div>
+        </div>
+      )}
+
+      {!state?.lockedToArgs && (
+        <div className="settings-row mt-2">
+          <span>
+            在侧边栏顶部显示云端入口
+            <small>
+              关闭后隐藏左上角的云端登录与切换按钮，随时可在此重新开启。
+            </small>
+          </span>
+          <Switch
+            aria-label="在侧边栏顶部显示云端入口"
+            checked={showSidebarCloudEntry}
+            onChange={(event) =>
+              setShowSidebarCloudEntry(event.target.checked)
+            }
+          />
         </div>
       )}
 
