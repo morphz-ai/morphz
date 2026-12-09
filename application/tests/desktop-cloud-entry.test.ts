@@ -123,8 +123,8 @@ window.morphzDesktop = {
   cloud: {
     state: async () => currentState,
     refreshState: async () => currentState,
-    startLogin: async () => {
-      calls.push(["startLogin"]);
+    startLogin: async (options) => {
+      calls.push(["startLogin", options ?? null]);
       const next = {
         ...currentState,
         loginFlow: {
@@ -141,24 +141,122 @@ window.morphzDesktop = {
       pushState(next);
       return next;
     },
-    redeemInvite: async () => currentState,
-    logout: async () => currentState,
-    switchMode: async (mode) => {
-      calls.push(["switchMode", mode]);
-      const next = { ...currentState, mode };
+    redeemInvite: async (_code, accountId) => {
+      calls.push(["redeemInvite", accountId ?? null]);
+      return currentState;
+    },
+    logout: async (accountId) => {
+      calls.push(["logout", accountId ?? null]);
+      const list = Array.isArray(currentState.accounts) ? currentState.accounts : [];
+      const targetId = accountId ?? currentState.activeAccountId;
+      const remaining = list.filter((item) => item.id !== targetId);
+      const removingActive = targetId === currentState.activeAccountId;
+      const nextActive = removingActive ? (remaining[0] ?? null) : (remaining.find((i) => i.id === currentState.activeAccountId) ?? null);
+      pushState({
+        ...currentState,
+        mode: removingActive ? "local" : currentState.mode,
+        hasSession: Boolean(nextActive),
+        activeAccountId: nextActive?.id ?? null,
+        account: nextActive?.account ?? null,
+        accounts: remaining,
+      });
+      return currentState;
+    },
+    switchMode: async (mode, accountId) => {
+      calls.push(["switchMode", mode, accountId ?? null]);
+      const list = Array.isArray(currentState.accounts) ? currentState.accounts : [];
+      const nextActive = accountId ? (list.find((item) => item.id === accountId) ?? null) : null;
+      const next = {
+        ...currentState,
+        mode,
+        ...(nextActive
+          ? { activeAccountId: nextActive.id, account: nextActive.account }
+          : {}),
+      };
       pushState(next);
       return next;
     },
-    setEdgeEnabled: async () => currentState,
-    chooseEdgeWorkspace: async () => currentState,
-    setEdgeLockWorkspace: async () => currentState,
+    switchAccount: async (accountId) => {
+      calls.push(["switchAccount", accountId]);
+      const list = Array.isArray(currentState.accounts) ? currentState.accounts : [];
+      const fallbackSingle =
+        currentState.account &&
+        (currentState.account.workspaceAgentId === accountId ||
+          "u-" + currentState.account.githubId === accountId)
+          ? {
+              id: accountId,
+              account: currentState.account,
+              edge: currentState.edge,
+            }
+          : null;
+      const nextActive =
+        list.find((item) => item.id === accountId) ?? fallbackSingle;
+      if (!nextActive) return currentState;
+      const next = {
+        ...currentState,
+        mode: "cloud",
+        hasSession: true,
+        activeAccountId: nextActive.id,
+        account: nextActive.account,
+        edge: { ...currentState.edge, ...nextActive.edge },
+      };
+      pushState(next);
+      return next;
+    },
+    refreshState: async (accountId) => {
+      calls.push(["refreshState", accountId ?? null]);
+      return currentState;
+    },
+    setEdgeEnabled: async (enabled, accountId) => {
+      calls.push(["setEdgeEnabled", enabled, accountId ?? null]);
+      const list = Array.isArray(currentState.accounts) ? currentState.accounts : [];
+      const targetId = accountId ?? currentState.activeAccountId;
+      const nextAccounts = list.map((item) =>
+        item.id === targetId ? { ...item, edge: { ...item.edge, enabled } } : item,
+      );
+      const isActive = targetId === currentState.activeAccountId;
+      pushState({
+        ...currentState,
+        accounts: nextAccounts,
+        edge: isActive ? { ...currentState.edge, enabled } : currentState.edge,
+      });
+      return currentState;
+    },
+    chooseEdgeWorkspace: async (accountId) => {
+      calls.push(["chooseEdgeWorkspace", accountId ?? null]);
+      return currentState;
+    },
+    setEdgeLockWorkspace: async (locked, accountId) => {
+      calls.push(["setEdgeLockWorkspace", locked, accountId ?? null]);
+      return currentState;
+    },
     takeOverEdge: async () => currentState,
-    listEdgeNodes: async () => ({ nodes: [], nextCursor: null, sandboxNodeId: null }),
+    listEdgeNodes: async (_cursor, accountId) => {
+      calls.push(["listEdgeNodes", accountId ?? null]);
+      return {
+        nodes: [
+          {
+            id: accountId === "u-900" ? "node-work" : "node-shafreeck",
+            name: accountId === "u-900" ? "Work Mac" : "Personal Mac",
+            status: "online",
+            revision: 1,
+          },
+        ],
+        nextCursor: null,
+        sandboxNodeId: null,
+      };
+    },
     getSandboxStatus: async () => ({ available: true, enabled: false, running: false }),
     sandboxAction: async () => ({ available: true, enabled: false, running: false }),
     createEdgePairing: async () => ({}),
-    renameEdgeNode: async () => ({ nodeId: "n1", name: "n1" }),
-    revokeEdgeNode: async () => currentState,
+    renameEdgeNode: async (nodeId, name, accountId) => {
+      calls.push(["renameEdgeNode", nodeId, name, accountId ?? null]);
+      return { nodeId, name };
+    },
+    revokeEdgeNode: async (nodeId, _rev, accountId) => {
+      calls.push(["revokeEdgeNode", nodeId ?? null, accountId ?? null]);
+      return currentState;
+    },
     listEdgeLocalLeases: async () => [],
     revokeEdgeLocalLease: async () => [],
     onState: (fn) => {
@@ -396,17 +494,16 @@ test(
       });
 
       await page.mouse.move(0, 0);
-      await expect(trigger).toHaveAttribute("aria-label", "当前：云端");
+      await expect(trigger).toHaveAttribute("aria-label", "当前：@shafreeck");
       await expect(trigger).toHaveCSS(
         "background-color",
         /^(?:rgba\(\d+, \d+, \d+, 0\)|transparent)$/,
       );
       await trigger.click();
       await expect(menu).toBeVisible();
-      await expect(menu.getByText("@shafreeck")).toBeVisible();
-      await expect(menu.getByText("morphz.ai")).toBeVisible();
+      await expect(menu.getByText("morphz.ai")).toHaveCount(0);
 
-      const cloudRadio = menu.getByRole("radio", { name: /云端/ });
+      const cloudRadio = menu.getByRole("radio", { name: /@shafreeck/ });
       const localRadio = menu.getByRole("radio", { name: /本地/ });
       await expect(cloudRadio).toHaveAttribute("aria-checked", "true");
       await expect(localRadio).toHaveAttribute("aria-checked", "false");
@@ -440,8 +537,8 @@ test(
       await expect(
         menu.getByRole("radio", { name: /本地/ }),
       ).toHaveAttribute("aria-checked", "true");
-      await menu.getByRole("radio", { name: /云端/ }).click();
-      await expect(trigger).toHaveAttribute("aria-label", "当前：云端");
+      await menu.getByRole("radio", { name: /@shafreeck/ }).click();
+      await expect(trigger).toHaveAttribute("aria-label", "当前：@shafreeck");
 
       // Settings button delegates to onOpenSettings.
       await trigger.click();
@@ -457,11 +554,150 @@ test(
       assert.deepEqual(
         recordedCalls.filter(([name]) => name === "switchMode"),
         [
-          ["switchMode", "local"],
-          ["switchMode", "cloud"],
+          ["switchMode", "local", null],
+          ["switchMode", "cloud", "u-418483"],
         ],
       );
       assert.ok(recordedCalls.some(([name]) => name === "openSettings"));
+
+      // 4b. Single account "添加账号" triggers login flow with prompt=select_account, copy link & cancel.
+      await trigger.click();
+      await menu.getByRole("button", { name: "添加账号" }).click();
+      await expect(menu.getByText("正在添加账号")).toBeVisible();
+      await expect(menu.getByRole("button", { name: "复制" })).toBeVisible();
+      const loginCalls = await page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __desktopCloudTest: { calls: Array<[string, ...unknown[]]> };
+            }
+          ).__desktopCloudTest.calls.filter(([name]) => name === "startLogin"),
+      );
+      assert.deepEqual(loginCalls, [
+        ["startLogin", null],
+        ["startLogin", { prompt: "select_account" }],
+      ]);
+      await menu.getByRole("button", { name: "取消" }).click();
+      await expect(menu.getByRole("radio", { name: /@shafreeck/ })).toBeVisible();
+      await menu.getByRole("radio", { name: /@shafreeck/ }).click();
+
+      // 4c. Multi-account switcher + per-account CloudWorkspaceSettings management.
+      await page.evaluate(() => {
+        (
+          window as unknown as {
+            __desktopCloudTest: { setState(s: unknown): void };
+          }
+        ).__desktopCloudTest.setState({
+          mode: "cloud",
+          lockedToArgs: false,
+          hasSession: true,
+          activeAccountId: "u-418483",
+          cloudApiOrigin: "https://morphz.cloud",
+          workspaceOrigin: "https://morphz.ai",
+          account: {
+            githubLogin: "shafreeck",
+            githubId: 418483,
+            inviteRequired: false,
+            workspaceAgentId: "u-418483",
+          },
+          accounts: [
+            {
+              id: "u-418483",
+              account: {
+                githubLogin: "shafreeck",
+                githubId: 418483,
+                inviteRequired: false,
+                workspaceAgentId: "u-418483",
+              },
+              expiresAt: "2027-01-01T00:00:00.000Z",
+              edge: {
+                enabled: true,
+                workspaceDir: "/Users/test/.morphz/personal",
+                lockWorkspace: false,
+                credentialPath: "/tmp/cred-personal.json",
+              },
+            },
+            {
+              id: "u-900",
+              account: {
+                githubLogin: "work",
+                githubId: 900,
+                inviteRequired: false,
+                workspaceAgentId: "u-900",
+              },
+              expiresAt: "2027-01-01T00:00:00.000Z",
+              edge: {
+                enabled: true,
+                workspaceDir: "/Users/test/.morphz/work",
+                lockWorkspace: true,
+                credentialPath: "/tmp/cred-work.json",
+              },
+            },
+          ],
+          expiresAt: "2027-01-01T00:00:00.000Z",
+          loginFlow: null,
+          error: null,
+          edge: {
+            state: "managed_online",
+            enabled: true,
+            workspaceDir: "/Users/test/.morphz/personal",
+            lockWorkspace: false,
+            credentialPath: "/tmp/cred-personal.json",
+            nodeId: "node-shafreeck",
+            holderPid: null,
+            holderWorkspace: null,
+            error: null,
+          },
+        });
+      });
+
+      await expect(trigger).toHaveAttribute("aria-label", "当前：@shafreeck");
+      await trigger.click();
+      await expect(menu.getByText("morphz.ai")).toHaveCount(0);
+      await expect(menu.getByText("2 个账号")).toHaveCount(0);
+      await expect(menu.getByRole("radio", { name: /@shafreeck/ })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      );
+      await menu.getByRole("radio", { name: /@work/ }).click();
+      await expect(trigger).toHaveAttribute("aria-label", "当前：@work");
+
+      // In CloudWorkspaceSettings, inspect @shafreeck without switching workspace, toggle edge, then logout @shafreeck.
+      const settingsPanel = page.locator(".settings-content");
+      await expect(settingsPanel.getByText("账号配置 · @work")).toBeVisible();
+      await settingsPanel.getByRole("button", { name: /^@shafreeck/ }).click();
+      await expect(settingsPanel.getByText("账号配置 · @shafreeck")).toBeVisible();
+      await expect(settingsPanel.getByText("Personal Mac")).toBeVisible();
+
+      await settingsPanel.getByRole("switch", { name: "自动连接当前电脑" }).click();
+      await settingsPanel.getByRole("button", { name: "退出 @shafreeck" }).click();
+      await expect(settingsPanel.getByText("账号配置 · @work")).toBeVisible();
+      await expect(trigger).toHaveAttribute("aria-label", "当前：@work");
+
+      const postMultiCalls = await page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __desktopCloudTest: { calls: Array<[string, ...unknown[]]> };
+            }
+          ).__desktopCloudTest.calls,
+      );
+      assert.ok(
+        postMultiCalls.some(
+          ([name, arg]) => name === "switchAccount" && arg === "u-900",
+        ),
+      );
+      assert.ok(
+        postMultiCalls.some(
+          ([name, arg1, arg2]) =>
+            name === "setEdgeEnabled" && arg1 === false && arg2 === "u-418483",
+        ),
+      );
+      assert.ok(
+        postMultiCalls.some(
+          ([name, arg]) => name === "logout" && arg === "u-418483",
+        ),
+      );
 
       // 5. lockedToArgs hides both topbar trigger and settings visibility toggle.
       await page.evaluate(() => {

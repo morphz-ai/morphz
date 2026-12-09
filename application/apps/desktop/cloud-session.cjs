@@ -14,6 +14,8 @@ const DEFAULT_WORKSPACE_ORIGIN = "https://morphz.ai";
 const LEGACY_CLOUD_API_ORIGINS = new Set(["https://cloud.morphz.ai"]);
 const LEGACY_WORKSPACE_ORIGINS = new Set(["https://my.morphz.ai"]);
 const MAX_CONFIG_BYTES = 128 * 1024;
+const MAX_ACCOUNTS = 20;
+const LEGACY_ACCOUNT_ID = "__legacy__";
 
 function normalizeOrigin(raw, label = "服务端地址") {
   let url;
@@ -101,6 +103,17 @@ function defaultAccountSnapshot(raw) {
   };
 }
 
+function canonicalAccountId(account) {
+  if (!account) return null;
+  if (typeof account.workspaceAgentId === "string" && account.workspaceAgentId) {
+    return account.workspaceAgentId;
+  }
+  if (typeof account.githubId === "number" && Number.isFinite(account.githubId)) {
+    return `u-${account.githubId}`;
+  }
+  return null;
+}
+
 class CloudSessionManager {
   constructor(options) {
     this.userDataDir = options.userDataDir;
@@ -129,11 +142,11 @@ class CloudSessionManager {
     this.loginGeneration = 0;
     this.loginFlow = null;
     this.lastError = null;
-    this.token = null;
+    this.accounts = [];
     this._configMigrated = false;
     this._restoreCloudOnLogin = false;
-    this._refresh401Promise = null;
-    this._last401RefreshAt = 0;
+    this._refresh401Promises = new Map();
+    this._last401RefreshAtById = new Map();
     this.nowImpl = options.now ?? (() => Date.now());
     this.refreshCooldownMs =
       typeof options.refreshCooldownMs === "number" &&
@@ -160,26 +173,147 @@ class CloudSessionManager {
     }
   }
 
+  _defaultEdgeConfig() {
+    return {
+      enabled: true,
+      workspaceDir: defaultWorkspaceDirectory(this.homeDir),
+      lockWorkspace: false,
+      credentialPath: null,
+    };
+  }
+
+  _sanitizeEdgeConfig(raw) {
+    const fallback = this._defaultEdgeConfig();
+    const edgeRaw = raw && typeof raw === "object" ? raw : {};
+    const workspaceDir =
+      typeof edgeRaw.workspaceDir === "string" && isAbsolute(edgeRaw.workspaceDir)
+        ? edgeRaw.workspaceDir
+        : fallback.workspaceDir;
+    const credentialPath =
+      typeof edgeRaw.credentialPath === "string" &&
+      isAbsolute(edgeRaw.credentialPath)
+        ? edgeRaw.credentialPath
+        : null;
+    return {
+      enabled: edgeRaw.enabled !== false,
+      workspaceDir,
+      lockWorkspace: Boolean(edgeRaw.lockWorkspace),
+      credentialPath,
+    };
+  }
+
   _defaultConfig() {
     return {
-      schemaVersion: 1,
+      schemaVersion: 2,
       mode: "local",
       cloudApiOrigin: this.cloudApiOrigin,
       workspaceOrigin: this.workspaceOrigin,
+      activeAccountId: null,
+      edge: this._defaultEdgeConfig(),
+    };
+  }
+
+  _findEntry(accountId) {
+    if (typeof accountId !== "string" || !accountId) return null;
+    return this.accounts.find((item) => item.id === accountId) ?? null;
+  }
+
+  _getActiveEntry() {
+    const active = this._findEntry(this.persisted?.activeAccountId);
+    if (active) return active;
+    return null;
+  }
+
+  _resolveEntry(accountId = null) {
+    if (typeof accountId === "string" && accountId) {
+      return this._findEntry(accountId);
+    }
+    return this._getActiveEntry();
+  }
+
+  get token() {
+    return this._getActiveEntry()?.token ?? null;
+  }
+
+  set token(value) {
+    const nextToken = typeof value === "string" && value ? value : null;
+    const active = this._getActiveEntry();
+    if (!nextToken) {
+      if (active) {
+        active.token = null;
+        active.tokenStorage = null;
+        active.encryptedToken = null;
+      }
+      return;
+    }
+    if (active) {
+      if (active.token !== nextToken) {
+        active.token = nextToken;
+        active.tokenStorage = null;
+        active.encryptedToken = null;
+      }
+      this._refresh401Promises.delete(active.id);
+      this._last401RefreshAtById.delete(active.id);
+      return;
+    }
+    this.accounts.push({
+      id: LEGACY_ACCOUNT_ID,
+      account: null,
+      token: nextToken,
       tokenStorage: null,
       encryptedToken: null,
       expiresAt: null,
-      account: null,
-      edge: {
-        enabled: true,
-        workspaceDir: defaultWorkspaceDirectory(this.homeDir),
-        lockWorkspace: false,
-        credentialPath: null,
+      edge: this._defaultEdgeConfig(),
+    });
+    if (this.persisted) {
+      this.persisted.activeAccountId = LEGACY_ACCOUNT_ID;
+    }
+  }
+
+  _hydrateEntry(rawEntry) {
+    if (!rawEntry || typeof rawEntry !== "object") return null;
+    const account = defaultAccountSnapshot(rawEntry.account);
+    const id =
+      (typeof rawEntry.id === "string" && rawEntry.id.trim()) ||
+      canonicalAccountId(account) ||
+      LEGACY_ACCOUNT_ID;
+    const tokenStorage =
+      rawEntry.tokenStorage === "safeStorage" || rawEntry.tokenStorage === "plain"
+        ? rawEntry.tokenStorage
+        : null;
+    const encryptedToken =
+      typeof rawEntry.encryptedToken === "string" && rawEntry.encryptedToken
+        ? rawEntry.encryptedToken
+        : null;
+    const expiresAt =
+      typeof rawEntry.expiresAt === "string" && rawEntry.expiresAt
+        ? rawEntry.expiresAt
+        : null;
+    const edge = this._sanitizeEdgeConfig(rawEntry.edge);
+    const decrypted = this._decryptToken({ tokenStorage, encryptedToken });
+    if (!decrypted) {
+      return { expiredOrFailed: Boolean(encryptedToken), id };
+    }
+    if (this._isTokenExpired(expiresAt)) {
+      this.lastError = "云端登录状态已过期，请重新登录。";
+      return { expiredOrFailed: true, id };
+    }
+    return {
+      expiredOrFailed: false,
+      entry: {
+        id,
+        account,
+        token: decrypted,
+        tokenStorage,
+        encryptedToken,
+        expiresAt,
+        edge,
       },
     };
   }
 
   _loadConfig() {
+    this.accounts = [];
     const fallback = this._defaultConfig();
     let info;
     try {
@@ -218,57 +352,76 @@ class CloudSessionManager {
       ) {
         this._configMigrated = true;
       }
-      const edgeRaw = parsed.edge && typeof parsed.edge === "object" ? parsed.edge : {};
-      const workspaceDir =
-        typeof edgeRaw.workspaceDir === "string" && isAbsolute(edgeRaw.workspaceDir)
-          ? edgeRaw.workspaceDir
-          : fallback.edge.workspaceDir;
-      const credentialPath =
-        typeof edgeRaw.credentialPath === "string" &&
-        isAbsolute(edgeRaw.credentialPath)
-          ? edgeRaw.credentialPath
-          : null;
+
+      const fallbackEdge = this._sanitizeEdgeConfig(parsed.edge);
       const desiredCloud = parsed.mode === "cloud";
-      const config = {
-        schemaVersion: 1,
-        mode: desiredCloud ? "cloud" : "local",
-        cloudApiOrigin,
-        workspaceOrigin,
-        tokenStorage:
-          parsed.tokenStorage === "safeStorage" || parsed.tokenStorage === "plain"
-            ? parsed.tokenStorage
-            : null,
-        encryptedToken:
-          typeof parsed.encryptedToken === "string" && parsed.encryptedToken
-            ? parsed.encryptedToken
-            : null,
-        expiresAt:
-          typeof parsed.expiresAt === "string" && parsed.expiresAt
-            ? parsed.expiresAt
-            : null,
-        account: defaultAccountSnapshot(parsed.account),
-        edge: {
-          enabled: edgeRaw.enabled !== false,
-          workspaceDir,
-          lockWorkspace: Boolean(edgeRaw.lockWorkspace),
-          credentialPath,
-        },
-      };
-      this.token = this._decryptToken(config);
-      if (this.token && this._isTokenExpired(config.expiresAt)) {
-        this.token = null;
-        this.lastError = "云端登录状态已过期，请重新登录。";
-      }
-      if (!this.token) {
-        config.tokenStorage = null;
-        config.encryptedToken = null;
-        if (desiredCloud) {
-          config.mode = "local";
-          this._restoreCloudOnLogin = true;
+
+      let requestedActiveId = null;
+      const loaded = [];
+      const seenIds = new Set();
+      let activeFailed = false;
+
+      if (parsed.schemaVersion === 2 && Array.isArray(parsed.accounts)) {
+        requestedActiveId =
+          typeof parsed.activeAccountId === "string" && parsed.activeAccountId.trim()
+            ? parsed.activeAccountId.trim()
+            : null;
+        for (const rawItem of parsed.accounts) {
+          if (loaded.length >= MAX_ACCOUNTS) break;
+          const hydrated = this._hydrateEntry(rawItem);
+          if (!hydrated) continue;
+          if (hydrated.expiredOrFailed || !hydrated.entry) {
+            if (requestedActiveId && hydrated.id === requestedActiveId) {
+              activeFailed = true;
+            }
+            continue;
+          }
+          if (seenIds.has(hydrated.entry.id)) continue;
+          seenIds.add(hydrated.entry.id);
+          loaded.push(hydrated.entry);
+        }
+      } else {
+        const hydrated = this._hydrateEntry({
+          account: parsed.account,
+          tokenStorage: parsed.tokenStorage,
+          encryptedToken: parsed.encryptedToken,
+          expiresAt: parsed.expiresAt,
+          edge: parsed.edge,
+        });
+        if (hydrated?.entry) {
+          loaded.push(hydrated.entry);
+          requestedActiveId = hydrated.entry.id;
+        } else {
+          activeFailed = true;
         }
       }
-      return config;
+
+      this.accounts = loaded;
+      const activeEntry = requestedActiveId
+        ? loaded.find((item) => item.id === requestedActiveId) ?? null
+        : null;
+
+      let mode = desiredCloud ? "cloud" : "local";
+      let activeAccountId = activeEntry ? activeEntry.id : null;
+      if (!activeEntry && desiredCloud) {
+        mode = "local";
+        activeAccountId = null;
+        this._restoreCloudOnLogin = true;
+        if (activeFailed && !this.lastError) {
+          this.lastError = "云端登录状态已过期，请重新登录。";
+        }
+      }
+
+      return {
+        schemaVersion: 2,
+        mode,
+        cloudApiOrigin,
+        workspaceOrigin,
+        activeAccountId,
+        edge: activeEntry ? { ...activeEntry.edge } : fallbackEdge,
+      };
     } catch {
+      this.accounts = [];
       this.lastError = "无法读取云端配置，已回退到本机默认模式。";
       return fallback;
     }
@@ -313,23 +466,60 @@ class CloudSessionManager {
     };
   }
 
+  _encryptEntryToken(entry) {
+    if (!entry?.token) {
+      return { tokenStorage: null, encryptedToken: null };
+    }
+    if (entry.encryptedToken && entry.tokenStorage) {
+      return {
+        tokenStorage: entry.tokenStorage,
+        encryptedToken: entry.encryptedToken,
+      };
+    }
+    const enc = this._encryptToken(entry.token);
+    entry.tokenStorage = enc.tokenStorage;
+    entry.encryptedToken = enc.encryptedToken;
+    return enc;
+  }
+
   _saveConfig() {
     mkdirSync(dirname(this.configPath), { recursive: true, mode: 0o700 });
     const existing = lstatSync(this.configPath, { throwIfNoEntry: false });
     if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
       throw new Error("云端配置文件路径不安全，已取消保存。");
     }
-    const enc = this._encryptToken(this.token);
+
+    const serializedAccounts = [];
+    for (const entry of this.accounts) {
+      if (!entry.token) continue;
+      const enc = this._encryptEntryToken(entry);
+      serializedAccounts.push({
+        id: entry.id,
+        account: entry.account,
+        tokenStorage: enc.tokenStorage,
+        encryptedToken: enc.encryptedToken,
+        expiresAt: entry.expiresAt ?? null,
+        edge: this._sanitizeEdgeConfig(entry.edge),
+      });
+    }
+
+    const active = this._getActiveEntry();
+    const activeEnc = active
+      ? this._encryptEntryToken(active)
+      : { tokenStorage: null, encryptedToken: null };
+
     const payload = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       mode: this.persisted.mode,
       cloudApiOrigin: this.cloudApiOrigin,
       workspaceOrigin: this.workspaceOrigin,
-      tokenStorage: enc.tokenStorage,
-      encryptedToken: enc.encryptedToken,
-      expiresAt: this.persisted.expiresAt,
-      account: this.persisted.account,
-      edge: this.persisted.edge,
+      activeAccountId: active?.id ?? null,
+      accounts: serializedAccounts,
+      tokenStorage: activeEnc.tokenStorage,
+      encryptedToken: activeEnc.encryptedToken,
+      expiresAt: active?.expiresAt ?? null,
+      account: active?.account ?? null,
+      edge: active ? this._sanitizeEdgeConfig(active.edge) : this.persisted.edge,
     };
     const temp = `${this.configPath}.${randomUUID()}`;
     writeFileSync(temp, JSON.stringify(payload, null, 2), {
@@ -357,15 +547,28 @@ class CloudSessionManager {
     return () => this.listeners.delete(listener);
   }
 
-  getToken() {
-    return this.token;
+  getActiveAccountId() {
+    return this._getActiveEntry()?.id ?? null;
+  }
+
+  hasAccount(accountId) {
+    return Boolean(this._findEntry(accountId)?.token);
+  }
+
+  getToken(accountId = null) {
+    return this._resolveEntry(accountId)?.token ?? null;
+  }
+
+  getAccount(accountId = null) {
+    const account = this._resolveEntry(accountId)?.account;
+    return account ? { ...account } : null;
   }
 
   getMode() {
     return this.persisted.mode;
   }
 
-  _isTokenExpired(expiresAt = this.persisted?.expiresAt) {
+  _isTokenExpired(expiresAt = this._getActiveEntry()?.expiresAt) {
     if (typeof expiresAt !== "string" || !expiresAt.trim()) return false;
     const ms = Date.parse(expiresAt);
     if (!Number.isFinite(ms)) return false;
@@ -379,20 +582,31 @@ class CloudSessionManager {
   }
 
   shouldBootCloud() {
+    const active = this._getActiveEntry();
     return (
       !this.lockedToArgs &&
       this.persisted.mode === "cloud" &&
-      Boolean(this.token) &&
-      !this._isTokenExpired()
+      Boolean(active?.token) &&
+      !this._isTokenExpired(active?.expiresAt)
     );
   }
 
-  getEdgeConfig() {
+  getEdgeConfig(accountId = null) {
+    const entry = this._resolveEntry(accountId);
+    if (entry) {
+      return { ...entry.edge };
+    }
     return { ...this.persisted.edge };
   }
 
-  updateEdgeConfig(patch, edgeState = null) {
-    const next = { ...this.persisted.edge };
+  updateEdgeConfig(patch, edgeState = null, accountId = null) {
+    const explicitId = typeof accountId === "string" && accountId ? accountId : null;
+    const target = explicitId ? this._findEntry(explicitId) : this._getActiveEntry();
+    if (explicitId && !target) {
+      throw new Error("未找到对应的云端账号。");
+    }
+    const base = target ? target.edge : this.persisted.edge;
+    const next = { ...base };
     if (typeof patch.enabled === "boolean") {
       next.enabled = patch.enabled;
     }
@@ -415,19 +629,33 @@ class CloudSessionManager {
       }
       next.credentialPath = patch.credentialPath;
     }
-    this.persisted.edge = next;
+    if (target) {
+      target.edge = next;
+    }
+    if (!target || target.id === this.getActiveAccountId()) {
+      this.persisted.edge = next;
+    }
     this._saveConfig();
-    return this._emit(edgeState);
+    const isActive = !target || target.id === this.getActiveAccountId();
+    return this._emit(isActive ? edgeState : null);
   }
 
-  setMode(mode, edgeState = null) {
+  setMode(mode, edgeState = null, accountId = null) {
     if (mode !== "local" && mode !== "cloud") {
       throw new Error("无效的工作空间模式。");
     }
     if (this.lockedToArgs) {
       throw new Error("当前由启动参数指定连接目标，无法在界面切换模式。");
     }
-    if (mode === "cloud" && !this.token) {
+    if (typeof accountId === "string" && accountId) {
+      const target = this._findEntry(accountId);
+      if (!target || !target.token) {
+        throw new Error("未找到对应的云端账号，请重新登录。");
+      }
+      this.persisted.activeAccountId = target.id;
+      this.persisted.edge = { ...target.edge };
+    }
+    if (mode === "cloud" && !this.getToken()) {
       throw new Error("请先登录云端账号后再切换到云端工作空间。");
     }
     this.persisted.mode = mode;
@@ -443,35 +671,48 @@ class CloudSessionManager {
   }
 
   getState(edgeState = null) {
+    const active = this._getActiveEntry();
     const resolvedEdge = edgeState ?? this.getEdgeState?.() ?? null;
+    const edgeCfg = active ? active.edge : this.persisted.edge;
     const edge = resolvedEdge ?? {
-      enabled: this.persisted.edge.enabled,
+      enabled: edgeCfg.enabled,
       state: "off",
       nodeId: null,
       targetId: null,
-      workspaceDir: this.persisted.edge.workspaceDir,
-      lockWorkspace: this.persisted.edge.lockWorkspace,
-      credentialPath: this.persisted.edge.credentialPath,
+      workspaceDir: edgeCfg.workspaceDir,
+      lockWorkspace: edgeCfg.lockWorkspace,
+      credentialPath: edgeCfg.credentialPath,
       binaryPath: null,
       holderPid: null,
       holderOwner: null,
       holderWorkspace: null,
       error: null,
     };
+    const accounts = this.accounts
+      .filter((entry) => Boolean(entry.token) && Boolean(entry.account))
+      .map((entry) => ({
+        id: entry.id,
+        account: { ...entry.account },
+        expiresAt: entry.expiresAt ?? null,
+        edge: { ...entry.edge },
+      }));
     return {
       mode: this.persisted.mode,
       lockedToArgs: this.lockedToArgs,
-      hasSession: Boolean(this.token),
+      hasSession: Boolean(active?.token),
+      activeAccountId: active?.id ?? null,
       workspaceOrigin: this.workspaceOrigin,
       cloudApiOrigin: this.cloudApiOrigin,
-      account: this.persisted.account ? { ...this.persisted.account } : null,
+      account: active?.account ? { ...active.account } : null,
+      accounts,
       loginFlow: this.loginFlow ? { ...this.loginFlow } : null,
       edge,
       error: this.lastError,
     };
   }
 
-  createAuthedFetch(baseFetch = this.fetchImpl) {
+  createAuthedFetch(baseFetch = this.fetchImpl, accountId = null) {
+    const pinnedId = typeof accountId === "string" && accountId ? accountId : null;
     return async (input, init = {}) => {
       const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       let targetOrigin = "";
@@ -484,7 +725,8 @@ class CloudSessionManager {
         targetOrigin = "";
         pathname = "";
       }
-      const token = this.token;
+      const targetId = pinnedId ?? this.getActiveAccountId();
+      const token = targetId ? this.getToken(targetId) : null;
       const shouldAttach =
         Boolean(token) && targetOrigin === this.workspaceOrigin;
       if (!shouldAttach) {
@@ -501,86 +743,118 @@ class CloudSessionManager {
         headers,
       });
       if (res.status === 401 && pathname !== "/api/cloud/account") {
-        void this._trigger401Refresh();
+        void this._trigger401Refresh(targetId);
       }
       return res;
     };
   }
 
-  _trigger401Refresh() {
-    if (!this.token) return Promise.resolve(null);
-    if (this._refresh401Promise) return this._refresh401Promise;
+  _trigger401Refresh(accountId = null) {
+    const targetId = accountId ?? this.getActiveAccountId();
+    if (!targetId || !this.getToken(targetId)) return Promise.resolve(null);
+    const existing = this._refresh401Promises.get(targetId);
+    if (existing) return existing;
     const now = this.nowImpl();
-    if (
-      this._last401RefreshAt > 0 &&
-      now - this._last401RefreshAt < this.refreshCooldownMs
-    ) {
+    const lastAt = this._last401RefreshAtById.get(targetId) ?? 0;
+    if (lastAt > 0 && now - lastAt < this.refreshCooldownMs) {
       return Promise.resolve(null);
     }
-    this._last401RefreshAt = now;
-    this._refresh401Promise = this.refreshAccount(this.getEdgeState?.() ?? null)
+    this._last401RefreshAtById.set(targetId, now);
+    const edgeArg =
+      targetId === this.getActiveAccountId()
+        ? (this.getEdgeState?.() ?? null)
+        : null;
+    const pending = this.refreshAccount(edgeArg, targetId)
       .catch(() => null)
       .finally(() => {
-        this._refresh401Promise = null;
+        if (this._refresh401Promises.get(targetId) === pending) {
+          this._refresh401Promises.delete(targetId);
+        }
       });
-    return this._refresh401Promise;
+    this._refresh401Promises.set(targetId, pending);
+    return pending;
   }
 
   handleSystemResume() {
-    if (this.persisted.mode !== "cloud" || !this.token) {
+    const active = this._getActiveEntry();
+    if (this.persisted.mode !== "cloud" || !active?.token) {
       return Promise.resolve(null);
     }
-    if (this._isTokenExpired()) {
-      this.token = null;
-      this.persisted.account = null;
-      this.persisted.expiresAt = null;
+    const targetId = active.id;
+    if (this._isTokenExpired(active.expiresAt)) {
+      this._removeAccountEntry(targetId);
+      this.persisted.activeAccountId = null;
       this.lastError = "云端登录状态已过期，请重新登录。";
       this._saveConfig();
       return Promise.resolve(this._emit(this.getEdgeState?.() ?? null));
     }
-    if (this._refresh401Promise) return this._refresh401Promise;
-    this._refresh401Promise = this.refreshAccount(this.getEdgeState?.() ?? null)
+    const existing = this._refresh401Promises.get(targetId);
+    if (existing) return existing;
+    const pending = this.refreshAccount(this.getEdgeState?.() ?? null, targetId)
       .catch(() => null)
       .finally(() => {
-        this._refresh401Promise = null;
+        if (this._refresh401Promises.get(targetId) === pending) {
+          this._refresh401Promises.delete(targetId);
+        }
       });
-    return this._refresh401Promise;
+    this._refresh401Promises.set(targetId, pending);
+    return pending;
   }
 
-  async refreshAccount(edgeState = null) {
-    if (!this.token) {
-      this.persisted.account = null;
+  _removeAccountEntry(accountId) {
+    this.accounts = this.accounts.filter((item) => item.id !== accountId);
+    this._refresh401Promises.delete(accountId);
+    this._last401RefreshAtById.delete(accountId);
+  }
+
+  async refreshAccount(edgeState = null, accountId = null) {
+    const targetId =
+      typeof accountId === "string" && accountId
+        ? accountId
+        : this.getActiveAccountId();
+    const entry = targetId ? this._findEntry(targetId) : null;
+    if (!entry || !entry.token) {
       this._saveConfig();
       return this._emit(edgeState);
     }
-    const sentToken = this.token;
-    const authedFetch = this.createAuthedFetch();
-    const res = await authedFetch(`${this.workspaceOrigin}/api/cloud/account`, {
+    const sentToken = entry.token;
+    const res = await this.fetchImpl(`${this.workspaceOrigin}/api/cloud/account`, {
       method: "GET",
       credentials: "omit",
       redirect: "error",
+      headers: { authorization: `Bearer ${sentToken}` },
     });
-    if (this.token !== sentToken) {
+    const currentEntry = this._findEntry(targetId);
+    if (!currentEntry || currentEntry.token !== sentToken) {
       return this.getState(edgeState);
     }
+    const isActive = targetId === this.getActiveAccountId();
+    const emitEdge = isActive ? edgeState : null;
     if (res.status === 401) {
-      this.token = null;
-      this.persisted.account = null;
-      this.persisted.expiresAt = null;
-      this.lastError = "云端登录状态已过期，请重新登录。";
+      const expiredLogin = currentEntry.account?.githubLogin;
+      this._removeAccountEntry(targetId);
+      if (isActive) {
+        this.persisted.activeAccountId = null;
+        this.lastError = "云端登录状态已过期，请重新登录。";
+      } else {
+        this.lastError = expiredLogin
+          ? `@${expiredLogin} 的登录状态已过期，请重新登录。`
+          : "该云端账号的登录状态已过期，请重新登录。";
+      }
       this._saveConfig();
-      return this._emit(edgeState);
+      return this._emit(emitEdge);
     }
     if (!res.ok) {
       const payload = await res.json().catch(() => ({}));
       const msg =
         payload?.error?.message || `读取云端账号信息失败（HTTP ${res.status}）`;
       this.lastError = msg;
-      this._emit(edgeState);
+      this._emit(emitEdge);
       throw new Error(msg);
     }
     const data = await res.json();
-    if (this.token !== sentToken) {
+    const latestEntry = this._findEntry(targetId);
+    if (!latestEntry || latestEntry.token !== sentToken) {
       return this.getState(edgeState);
     }
     const user = data?.user ?? {};
@@ -590,30 +864,62 @@ class CloudSessionManager {
     if (!githubLogin || !Number.isFinite(githubId)) {
       throw new Error("云端账号响应格式无效。");
     }
-    this.persisted.account = {
+    const canonicalId =
+      typeof data.workspaceAgentId === "string" && data.workspaceAgentId
+        ? data.workspaceAgentId
+        : `u-${githubId}`;
+    const accountSnap = {
       githubLogin,
       githubId,
       inviteRequired: Boolean(data.inviteRequired),
-      workspaceAgentId:
-        typeof data.workspaceAgentId === "string" && data.workspaceAgentId
-          ? data.workspaceAgentId
-          : `u-${githubId}`,
+      workspaceAgentId: canonicalId,
     };
+
+    if (latestEntry.id === canonicalId) {
+      latestEntry.account = accountSnap;
+    } else {
+      const duplicate = this._findEntry(canonicalId);
+      if (duplicate) {
+        duplicate.account = accountSnap;
+        duplicate.token = latestEntry.token;
+        duplicate.tokenStorage = latestEntry.tokenStorage;
+        duplicate.encryptedToken = latestEntry.encryptedToken;
+        duplicate.expiresAt = latestEntry.expiresAt;
+        this._removeAccountEntry(latestEntry.id);
+      } else {
+        latestEntry.id = canonicalId;
+        latestEntry.account = accountSnap;
+      }
+      if (this.persisted.activeAccountId === targetId) {
+        this.persisted.activeAccountId = canonicalId;
+      }
+    }
     this.lastError = null;
     this._saveConfig();
-    return this._emit(edgeState);
+    return this._emit(emitEdge);
   }
 
-  async startLogin() {
+  async startLogin(options = {}) {
     this.cancelLogin({ silent: true });
     this.lastError = null;
     const generation = ++this.loginGeneration;
+    const prompt =
+      options?.prompt === "select_account"
+        ? "select_account"
+        : options?.prompt === null
+          ? undefined
+          : this.accounts.length > 0
+            ? "select_account"
+            : undefined;
     const res = await this.fetchImpl(`${this.workspaceOrigin}/auth/desktop/start`, {
       method: "POST",
       credentials: "omit",
       redirect: "error",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ label: "morphz-desktop" }),
+      body: JSON.stringify({
+        label: "morphz-desktop",
+        ...(prompt ? { prompt } : {}),
+      }),
     });
     if (!res.ok) {
       const payload = await res.json().catch(() => ({}));
@@ -667,6 +973,37 @@ class CloudSessionManager {
     return this.getState();
   }
 
+  _upsertLoggedInAccount({ token, expiresAt, account }) {
+    const canonicalId = canonicalAccountId(account) ?? LEGACY_ACCOUNT_ID;
+    const existing = this._findEntry(canonicalId);
+    if (existing) {
+      existing.token = token;
+      existing.tokenStorage = null;
+      existing.encryptedToken = null;
+      existing.expiresAt = expiresAt;
+      if (account) {
+        existing.account = account;
+      }
+      this._refresh401Promises.delete(existing.id);
+      this._last401RefreshAtById.delete(existing.id);
+      return { entry: existing, isNewAccount: false };
+    }
+    if (this.accounts.length >= MAX_ACCOUNTS) {
+      throw new Error(`最多支持同时登录 ${MAX_ACCOUNTS} 个云端账号。`);
+    }
+    const entry = {
+      id: canonicalId,
+      account,
+      token,
+      tokenStorage: null,
+      encryptedToken: null,
+      expiresAt,
+      edge: this._defaultEdgeConfig(),
+    };
+    this.accounts.push(entry);
+    return { entry, isNewAccount: true };
+  }
+
   async _pollLoginLoop({
     generation,
     state,
@@ -716,29 +1053,65 @@ class CloudSessionManager {
           continue;
         }
         if (polled?.status === "complete" && typeof polled.token === "string") {
-          this.token = polled.token;
-          this._refresh401Promise = null;
-          this._last401RefreshAt = 0;
-          this.persisted.expiresAt =
+          const expiresAt =
             typeof polled.expiresAt === "string" ? polled.expiresAt : null;
-          if (polled.user) {
-            this.persisted.account = {
-              githubLogin: String(polled.user.githubLogin ?? ""),
-              githubId: Number(polled.user.githubId ?? 0),
-              inviteRequired: Boolean(polled.inviteRequired),
-              workspaceAgentId: `u-${Number(polled.user.githubId ?? 0)}`,
-            };
+          const polledAccount = polled.user
+            ? {
+                githubLogin: String(polled.user.githubLogin ?? ""),
+                githubId: Number(polled.user.githubId ?? 0),
+                inviteRequired: Boolean(polled.inviteRequired),
+                workspaceAgentId: `u-${Number(polled.user.githubId ?? 0)}`,
+              }
+            : null;
+          const previousActiveId = this.getActiveAccountId();
+          const candidateId = canonicalAccountId(polledAccount) ?? LEGACY_ACCOUNT_ID;
+          const isActiveCloudDifferentAccount =
+            this.persisted.mode === "cloud" &&
+            Boolean(previousActiveId) &&
+            previousActiveId !== candidateId;
+
+          const { entry, isNewAccount } = this._upsertLoggedInAccount({
+            token: polled.token,
+            expiresAt,
+            account: polledAccount,
+          });
+
+          if (!isActiveCloudDifferentAccount) {
+            this.persisted.activeAccountId = entry.id;
+            this.persisted.edge = { ...entry.edge };
           }
+
           this.loginFlow = null;
           this.loginAbort = null;
           this.lastError = null;
           this._saveConfig();
+          const savedToken = entry.token;
           try {
-            await this.refreshAccount();
+            await this.refreshAccount(null, entry.id);
           } catch {}
+          const refreshedEntry =
+            this.accounts.find((item) => item.token === savedToken) ??
+            this._findEntry(entry.id) ??
+            entry;
+          const inviteRequired = Boolean(refreshedEntry.account?.inviteRequired);
+          if (
+            isActiveCloudDifferentAccount &&
+            !this.onLoginCompleted &&
+            !inviteRequired
+          ) {
+            this.persisted.activeAccountId = refreshedEntry.id;
+            this.persisted.edge = { ...refreshedEntry.edge };
+            this._saveConfig();
+          }
           const snapshot = this._emit();
           if (this.onLoginCompleted) {
-            await Promise.resolve(this.onLoginCompleted(snapshot)).catch(() => {});
+            await Promise.resolve(
+              this.onLoginCompleted(snapshot, {
+                accountId: refreshedEntry.id,
+                inviteRequired,
+                isNewAccount,
+              }),
+            ).catch(() => {});
           }
           return;
         }
@@ -768,15 +1141,19 @@ class CloudSessionManager {
     return this.getState();
   }
 
-  async redeemInvite(code) {
-    if (!this.token) {
+  async redeemInvite(code, accountId = null) {
+    const targetId =
+      typeof accountId === "string" && accountId
+        ? accountId
+        : this.getActiveAccountId();
+    if (!targetId || !this.getToken(targetId)) {
       throw new Error("请先登录云端账号。");
     }
     const trimmed = String(code ?? "").trim();
     if (!trimmed) {
       throw new Error("请输入内测邀请码。");
     }
-    const authedFetch = this.createAuthedFetch();
+    const authedFetch = this.createAuthedFetch(this.fetchImpl, targetId);
     const res = await authedFetch(
       `${this.workspaceOrigin}/v1/me/invites/redeem`,
       {
@@ -796,12 +1173,38 @@ class CloudSessionManager {
       throw new Error(msg);
     }
     this.lastError = null;
-    return this.refreshAccount();
+    const edgeArg =
+      targetId === this.getActiveAccountId()
+        ? (this.getEdgeState?.() ?? null)
+        : null;
+    return this.refreshAccount(edgeArg, targetId);
   }
 
-  async logout() {
-    this.cancelLogin({ silent: true });
-    const oldToken = this.token;
+  async logout(accountId = null) {
+    const explicitId = typeof accountId === "string" && accountId ? accountId : null;
+    const targetId = explicitId ?? this.getActiveAccountId();
+    const targetEntry = targetId ? this._findEntry(targetId) : null;
+    if (!targetEntry) {
+      if (!explicitId) {
+        this.cancelLogin({ silent: true });
+        this._restoreCloudOnLogin = false;
+        this.persisted.activeAccountId = null;
+        this.lastError = null;
+        if (!this.lockedToArgs) {
+          this.persisted.mode = "local";
+        }
+        this._saveConfig();
+        return this._emit();
+      }
+      return this.getState();
+    }
+
+    const isRemovingActive = targetId === this.getActiveAccountId();
+    if (isRemovingActive) {
+      this.cancelLogin({ silent: true });
+    }
+
+    const oldToken = targetEntry.token;
     if (oldToken) {
       try {
         const controller = new AbortController();
@@ -821,16 +1224,20 @@ class CloudSessionManager {
         // 忽略网络撤销失败，确保本地登录态一定可退出
       }
     }
-    this.token = null;
-    this._refresh401Promise = null;
-    this._last401RefreshAt = 0;
-    this._restoreCloudOnLogin = false;
-    this.persisted.account = null;
-    this.persisted.expiresAt = null;
-    this.lastError = null;
-    if (!this.lockedToArgs) {
-      this.persisted.mode = "local";
+
+    this._removeAccountEntry(targetId);
+    if (isRemovingActive) {
+      this._restoreCloudOnLogin = false;
+      const nextActive = this.accounts[0] ?? null;
+      this.persisted.activeAccountId = nextActive?.id ?? null;
+      this.persisted.edge = nextActive
+        ? { ...nextActive.edge }
+        : this._defaultEdgeConfig();
+      if (!this.lockedToArgs) {
+        this.persisted.mode = "local";
+      }
     }
+    this.lastError = null;
     this._saveConfig();
     return this._emit();
   }
@@ -840,6 +1247,7 @@ module.exports = {
   CloudSessionManager,
   DEFAULT_CLOUD_API_ORIGIN,
   DEFAULT_WORKSPACE_ORIGIN,
+  MAX_ACCOUNTS,
   normalizeOrigin,
   validateAuthorizeUrl,
 };

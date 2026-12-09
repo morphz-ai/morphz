@@ -115,30 +115,35 @@ contextBridge.exposeInMainWorld(
             ipcRenderer.on("cloud:changed", receive);
             return () => ipcRenderer.removeListener("cloud:changed", receive);
           },
-          refreshState: () => ipcRenderer.invoke("cloud:refresh-state"),
-          startLogin: () => ipcRenderer.invoke("cloud:start-login"),
+          refreshState: (accountId) =>
+            ipcRenderer.invoke("cloud:refresh-state", accountId),
+          startLogin: (options) => ipcRenderer.invoke("cloud:start-login", options),
           cancelLogin: () => ipcRenderer.invoke("cloud:cancel-login"),
-          redeemInvite: (code) => ipcRenderer.invoke("cloud:redeem-invite", code),
-          logout: () => ipcRenderer.invoke("cloud:logout"),
-          switchMode: (mode) => ipcRenderer.invoke("cloud:switch-mode", mode),
-          setEdgeEnabled: (enabled) =>
-            ipcRenderer.invoke("cloud:set-edge-enabled", enabled),
-          chooseEdgeWorkspace: () =>
-            ipcRenderer.invoke("cloud:choose-edge-workspace"),
-          setEdgeLockWorkspace: (locked) =>
-            ipcRenderer.invoke("cloud:set-edge-lock-workspace", locked),
+          redeemInvite: (code, accountId) =>
+            ipcRenderer.invoke("cloud:redeem-invite", code, accountId),
+          logout: (accountId) => ipcRenderer.invoke("cloud:logout", accountId),
+          switchMode: (mode, accountId) =>
+            ipcRenderer.invoke("cloud:switch-mode", mode, accountId),
+          switchAccount: (accountId) =>
+            ipcRenderer.invoke("cloud:switch-account", accountId),
+          setEdgeEnabled: (enabled, accountId) =>
+            ipcRenderer.invoke("cloud:set-edge-enabled", enabled, accountId),
+          chooseEdgeWorkspace: (accountId) =>
+            ipcRenderer.invoke("cloud:choose-edge-workspace", accountId),
+          setEdgeLockWorkspace: (locked, accountId) =>
+            ipcRenderer.invoke("cloud:set-edge-lock-workspace", locked, accountId),
           takeOverEdge: () => ipcRenderer.invoke("cloud:take-over-edge"),
-          listEdgeNodes: (cursor) =>
-            ipcRenderer.invoke("cloud:list-edge-nodes", cursor),
+          listEdgeNodes: (cursor, accountId) =>
+            ipcRenderer.invoke("cloud:list-edge-nodes", cursor, accountId),
           getSandboxStatus: () => ipcRenderer.invoke("cloud:sandbox-status"),
           sandboxAction: (action, body) =>
             ipcRenderer.invoke("cloud:sandbox-action", action, body),
           createEdgePairing: (options) =>
             ipcRenderer.invoke("cloud:create-edge-pairing", options),
-          renameEdgeNode: (nodeId, name) =>
-            ipcRenderer.invoke("cloud:rename-edge-node", nodeId, name),
-          revokeEdgeNode: (nodeId, expectedRevision) =>
-            ipcRenderer.invoke("cloud:revoke-edge-node", nodeId, expectedRevision),
+          renameEdgeNode: (nodeId, name, accountId) =>
+            ipcRenderer.invoke("cloud:rename-edge-node", nodeId, name, accountId),
+          revokeEdgeNode: (nodeId, expectedRevision, accountId) =>
+            ipcRenderer.invoke("cloud:revoke-edge-node", nodeId, expectedRevision, accountId),
           listEdgeLocalLeases: () =>
             ipcRenderer.invoke("cloud:list-edge-local-leases"),
           revokeEdgeLocalLease: (leaseId) =>

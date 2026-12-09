@@ -937,3 +937,125 @@ test("CloudEdgeManager 在 5 页查询截断后若仍有 nextCursor 拒绝静默
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("CloudEdgeManager 在多账号切换时通过 stopForAccountSwitch 清理运行态身份且非活跃账号配置修改不干扰活跃进程", async () => {
+  const root = mkdtempSync(join(tmpdir(), "morphz-cloud-edge-multi-"));
+  try {
+    const userDataDir = join(root, "userData");
+    const homeDir = join(root, "home");
+    mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+    mkdirSync(join(homeDir, ".morphz", "edge"), { recursive: true, mode: 0o700 });
+    const edgeBin = join(homeDir, ".local", "bin", process.platform === "win32" ? "morphz-edge.exe" : "morphz-edge");
+    mkdirSync(join(homeDir, ".local", "bin"), { recursive: true, mode: 0o755 });
+    writeFileSync(edgeBin, "#!/bin/sh\necho ok\n", { mode: 0o755 });
+
+    writeFileSync(
+      join(userDataDir, "desktop-cloud.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        mode: "cloud",
+        cloudApiOrigin: "https://morphz.cloud",
+        workspaceOrigin: "https://morphz.ai",
+        activeAccountId: "u-101",
+        accounts: [
+          {
+            id: "u-101",
+            tokenStorage: "plain",
+            encryptedToken: "tok-101",
+            account: { githubLogin: "alpha", githubId: 101, inviteRequired: false, workspaceAgentId: "u-101" },
+            edge: { enabled: true, workspaceDir: join(root, "ws-101"), lockWorkspace: false, credentialPath: join(homeDir, ".morphz", "edge", "cred-101.json") },
+          },
+          {
+            id: "u-202",
+            tokenStorage: "plain",
+            encryptedToken: "tok-202",
+            account: { githubLogin: "beta", githubId: 202, inviteRequired: false, workspaceAgentId: "u-202" },
+            edge: { enabled: true, workspaceDir: join(root, "ws-202"), lockWorkspace: false, credentialPath: join(homeDir, ".morphz", "edge", "cred-202.json") },
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+
+    writeFileSync(
+      join(homeDir, ".morphz", "edge", "cred-101.json"),
+      JSON.stringify({ node_id: "node-101", server_url: "https://morphz.cloud/edge", device_private_key_pkcs8: "k1" }),
+      { mode: 0o600 },
+    );
+
+    const session = new CloudSessionManager({
+      userDataDir,
+      homeDir,
+      safeStorage: createFakeSafeStorage(),
+    });
+
+    const seenNodeTokens: string[] = [];
+    const child = createFakeChild(5101);
+    let spawns = 0;
+
+    const manager = new CloudEdgeManager({
+      session,
+      homeDir,
+      binaryCandidates: [edgeBin],
+      fetch: async (url: string, init?: RequestInit) => {
+        const auth = new Headers(init?.headers).get("authorization") ?? "";
+        seenNodeTokens.push(auth);
+        if (url.split("?")[0] === "https://morphz.ai/api/cloud/edge/nodes") {
+          if (auth === "Bearer tok-202") {
+            return Response.json({
+              serverUrl: "https://morphz.cloud/edge",
+              nodes: [{ id: "node-202", name: "Beta Node", status: "online" }],
+            });
+          }
+          return Response.json({
+            serverUrl: "https://morphz.cloud/edge",
+            nodes: [{ id: "node-101", name: "Alpha Node", status: "online" }],
+          });
+        }
+        return Response.json({});
+      },
+      execFileAsync: async (_bin: string, args: string[]) => {
+        if (args.includes("lock-status")) {
+          return { stdout: JSON.stringify({ running: false }), stderr: "" };
+        }
+        return { stdout: "", stderr: "" };
+      },
+      spawn: () => {
+        spawns += 1;
+        queueMicrotask(() => {
+          child.stdout.emit("data", "Morphz Edge node-101 is online; target=target-node-101-workspace\n");
+        });
+        return child;
+      },
+    });
+
+    const online = await manager.reconcile();
+    assert.equal(online.state, "managed_online");
+    assert.equal(online.nodeId, "node-101");
+    assert.equal(spawns, 1);
+
+    // Modifying non-active account u-202 must persist u-202 config without stopping/restarting u-101
+    await manager.setEnabled(false, "u-202");
+    await manager.setLockWorkspace(true, "u-202");
+    assert.equal(session.getEdgeConfig("u-202").enabled, false);
+    assert.equal(session.getEdgeConfig("u-202").lockWorkspace, true);
+    assert.equal(manager.getEdgeState().state, "managed_online");
+    assert.equal(spawns, 1);
+
+    // Listing u-202 nodes uses u-202 Bearer token without affecting active account
+    const betaNodes = await manager.listCloudEdgeNodes({ accountId: "u-202" });
+    assert.equal(betaNodes.nodes[0]?.id, "node-202");
+    assert.equal(seenNodeTokens.at(-1), "Bearer tok-202");
+
+    // stopForAccountSwitch clears running identity cleanly before mode/account switch
+    const cleared = await manager.stopForAccountSwitch();
+    assert.equal(cleared.state, "off");
+    assert.equal(cleared.nodeId, null);
+    assert.equal(cleared.targetId, null);
+    assert.equal(cleared.holderPid, null);
+
+    await manager.shutdown();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

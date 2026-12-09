@@ -448,6 +448,23 @@ else {
       const sessionFetch = (input, init) =>
         appSession.fetch(input, { ...init, credentials: "include" });
 
+      const clearWorkspaceOriginCookies = async (origin) => {
+        if (!origin || !appSession?.cookies) return;
+        try {
+          const parsed = new URL(origin);
+          const cookies = await appSession.cookies.get({ url: origin });
+          await Promise.all(
+            cookies.map((cookie) => {
+              const domain = String(cookie.domain || "").replace(/^\./u, "");
+              const cookieUrl = `${parsed.protocol}//${domain || parsed.host}${cookie.path || "/"}`;
+              return appSession.cookies.remove(cookieUrl, cookie.name).catch(() => {});
+            }),
+          );
+          await appSession.cookies.flushStore?.();
+        } catch {}
+      };
+
+      let activeCloudAccountId = null;
       let initialTarget;
       if (lockedToRemoteCenter) {
         connection = argsConnection;
@@ -456,10 +473,11 @@ else {
           sessionFetch,
         );
       } else if (cloudSession.shouldBootCloud()) {
+        activeCloudAccountId = cloudSession.getActiveAccountId();
         connection = { mode: "cloud", url: cloudSession.workspaceOrigin };
         initialTarget = await createRemoteConnection(
           cloudSession.workspaceOrigin,
-          cloudSession.createAuthedFetch(sessionFetch),
+          cloudSession.createAuthedFetch(sessionFetch, activeCloudAccountId),
         );
       } else {
         connection = { mode: "local", directory: localDirectory };
@@ -476,7 +494,7 @@ else {
         return run;
       };
 
-      const activateMode = (targetMode, { reload = true } = {}) =>
+      const activateMode = (targetMode, { reload = true, accountId = null } = {}) =>
         runModeSwitch(async () => {
           if (lockedToRemoteCenter) {
             throw new Error("当前由启动参数指定远端服务，无法切换模式。");
@@ -484,8 +502,23 @@ else {
           if (targetMode !== "local" && targetMode !== "cloud") {
             throw new Error("无效的工作空间模式。");
           }
-          if (targetMode === "cloud" && !cloudSession.getToken()) {
+          const targetAccountId =
+            targetMode === "cloud"
+              ? (typeof accountId === "string" && accountId
+                  ? accountId
+                  : cloudSession.getActiveAccountId())
+              : null;
+          if (
+            targetMode === "cloud" &&
+            (!targetAccountId || !cloudSession.getToken(targetAccountId))
+          ) {
             throw new Error("请先登录云端账号后再切换到云端工作空间。");
+          }
+          if (
+            targetMode === "cloud" &&
+            cloudSession.getAccount(targetAccountId)?.inviteRequired
+          ) {
+            throw new Error("当前账号尚未完成内测激活，请先填写邀请码。");
           }
 
           browser?.close();
@@ -497,9 +530,17 @@ else {
           const previousTarget = application.current();
 
           if (targetMode === "cloud") {
+            await cloudEdgeManager.stopForAccountSwitch();
+            await clearWorkspaceOriginCookies(cloudSession.workspaceOrigin);
+            cloudSession.setMode(
+              "cloud",
+              cloudEdgeManager.getEdgeState(),
+              targetAccountId,
+            );
+            activeCloudAccountId = targetAccountId;
             const nextRemote = await createRemoteConnection(
               cloudSession.workspaceOrigin,
-              cloudSession.createAuthedFetch(sessionFetch),
+              cloudSession.createAuthedFetch(sessionFetch, targetAccountId),
             );
             application.replace(nextRemote);
             host = null;
@@ -509,17 +550,27 @@ else {
             } else if (previousTarget && previousTarget !== nextRemote) {
               await previousTarget.close();
             }
-            cloudSession.setMode("cloud", cloudEdgeManager.getEdgeState());
             if (reload && window && !window.isDestroyed()) {
               await window.loadURL(uiURL + "/");
               window.webContents.navigationHistory.clear();
             }
             void cloudSession
-              .refreshAccount(cloudEdgeManager.getEdgeState())
-              .then(() => cloudEdgeManager.reconcile())
+              .refreshAccount(cloudEdgeManager.getEdgeState(), targetAccountId)
+              .then((snapshot) => {
+                if (
+                  connection?.mode === "cloud" &&
+                  activeCloudAccountId === targetAccountId &&
+                  snapshot.activeAccountId === targetAccountId &&
+                  !snapshot.account?.inviteRequired
+                ) {
+                  return cloudEdgeManager.reconcile();
+                }
+              })
               .catch(() => {});
           } else {
-            await cloudEdgeManager.stopManaged();
+            await cloudEdgeManager.stopForAccountSwitch();
+            await clearWorkspaceOriginCookies(cloudSession.workspaceOrigin);
+            activeCloudAccountId = null;
             const nextHost =
               previousHost ?? (await openLocalHost(localDirectory));
             application.replace(nextHost.connection);
@@ -536,13 +587,25 @@ else {
           }
         });
 
-      cloudSession.onLoginCompleted = async (snapshot) => {
+      cloudSession.onLoginCompleted = async (snapshot, meta = {}) => {
+        const loggedInId =
+          typeof meta?.accountId === "string" && meta.accountId
+            ? meta.accountId
+            : snapshot.activeAccountId;
+        const inviteRequired =
+          typeof meta?.inviteRequired === "boolean"
+            ? meta.inviteRequired
+            : Boolean(
+                snapshot.accounts?.find((item) => item.id === loggedInId)?.account
+                  ?.inviteRequired ?? snapshot.account?.inviteRequired,
+              );
         if (
           !lockedToRemoteCenter &&
-          (connection?.mode === "cloud" || cloudSession.consumeRestoreCloudOnLogin()) &&
-          !snapshot.account?.inviteRequired
+          loggedInId &&
+          !inviteRequired &&
+          (connection?.mode === "cloud" || cloudSession.consumeRestoreCloudOnLogin())
         ) {
-          await activateMode("cloud", { reload: true });
+          await activateMode("cloud", { reload: true, accountId: loggedInId });
         }
       };
 
@@ -714,71 +777,120 @@ else {
         requireMain(event);
         return cloudSession.getState(cloudEdgeManager.getEdgeState());
       });
-      ipcMain.handle("cloud:refresh-state", async (event) => {
+      ipcMain.handle("cloud:refresh-state", async (event, accountId) => {
         requireMain(event);
-        await cloudSession.refreshAccount(cloudEdgeManager.getEdgeState());
-        if (connection?.mode === "cloud") {
+        const targetId =
+          typeof accountId === "string" && accountId ? accountId : null;
+        await cloudSession.refreshAccount(
+          targetId ? null : cloudEdgeManager.getEdgeState(),
+          targetId,
+        );
+        if (
+          connection?.mode === "cloud" &&
+          (!targetId || targetId === activeCloudAccountId)
+        ) {
           await cloudEdgeManager.reconcile();
         }
         return cloudSession.getState(cloudEdgeManager.getEdgeState());
       });
-      ipcMain.handle("cloud:start-login", async (event) => {
+      ipcMain.handle("cloud:start-login", async (event, options) => {
         requireMain(event);
-        return cloudSession.startLogin();
+        const prompt =
+          options && typeof options === "object" && options.prompt === "select_account"
+            ? "select_account"
+            : undefined;
+        return cloudSession.startLogin(prompt ? { prompt } : undefined);
       });
       ipcMain.handle("cloud:cancel-login", (event) => {
         requireMain(event);
         return cloudSession.cancelLogin();
       });
-      ipcMain.handle("cloud:redeem-invite", async (event, code) => {
+      ipcMain.handle("cloud:redeem-invite", async (event, code, accountId) => {
         requireMain(event);
-        const next = await cloudSession.redeemInvite(code);
+        const targetId =
+          typeof accountId === "string" && accountId ? accountId : null;
+        const next = await cloudSession.redeemInvite(code, targetId);
+        const resolvedId = targetId ?? next.activeAccountId;
+        const resolvedEntry = next.accounts?.find(
+          (item) => item.id === resolvedId,
+        );
         if (
           connection?.mode === "cloud" &&
-          !next.account?.inviteRequired
+          resolvedId &&
+          resolvedId === activeCloudAccountId &&
+          !resolvedEntry?.account?.inviteRequired
         ) {
-          await activateMode("cloud", { reload: true });
+          await activateMode("cloud", { reload: true, accountId: resolvedId });
         }
         return cloudSession.getState(cloudEdgeManager.getEdgeState());
       });
-      ipcMain.handle("cloud:logout", async (event) => {
+      ipcMain.handle("cloud:logout", async (event, accountId) => {
         requireMain(event);
-        await cloudEdgeManager.stopManaged();
+        const explicitId =
+          typeof accountId === "string" && accountId ? accountId : null;
+        const isActiveTarget =
+          !explicitId ||
+          explicitId === activeCloudAccountId ||
+          explicitId === cloudSession.getActiveAccountId();
         const wasCloud = connection?.mode === "cloud";
-        await cloudSession.logout();
-        if (wasCloud && !lockedToRemoteCenter) {
+        if (isActiveTarget) {
+          await cloudEdgeManager.stopForAccountSwitch();
+          await clearWorkspaceOriginCookies(cloudSession.workspaceOrigin);
+        }
+        await cloudSession.logout(explicitId);
+        if (isActiveTarget && wasCloud && !lockedToRemoteCenter) {
           await activateMode("local", { reload: true });
         }
         return cloudSession.getState(cloudEdgeManager.getEdgeState());
       });
-      ipcMain.handle("cloud:switch-mode", async (event, mode) => {
+      ipcMain.handle("cloud:switch-mode", async (event, mode, accountId) => {
         requireMain(event);
-        await activateMode(mode, { reload: true });
+        await activateMode(mode, { reload: true, accountId });
         return cloudSession.getState(cloudEdgeManager.getEdgeState());
       });
-      ipcMain.handle("cloud:set-edge-enabled", async (event, enabled) => {
+      ipcMain.handle("cloud:switch-account", async (event, accountId) => {
         requireMain(event);
-        const edge = await cloudEdgeManager.setEnabled(enabled);
+        if (typeof accountId !== "string" || !accountId.trim()) {
+          throw new Error("未指定要切换的云端账号。");
+        }
+        await activateMode("cloud", {
+          reload: true,
+          accountId: accountId.trim(),
+        });
+        return cloudSession.getState(cloudEdgeManager.getEdgeState());
+      });
+      ipcMain.handle(
+        "cloud:set-edge-enabled",
+        async (event, enabled, accountId) => {
+          requireMain(event);
+          const edge = await cloudEdgeManager.setEnabled(enabled, accountId);
+          return cloudSession.getState(edge);
+        },
+      );
+      ipcMain.handle("cloud:choose-edge-workspace", async (event, accountId) => {
+        requireMain(event);
+        const edge = await cloudEdgeManager.chooseWorkspace(window, accountId);
         return cloudSession.getState(edge);
       });
-      ipcMain.handle("cloud:choose-edge-workspace", async (event) => {
-        requireMain(event);
-        const edge = await cloudEdgeManager.chooseWorkspace(window);
-        return cloudSession.getState(edge);
-      });
-      ipcMain.handle("cloud:set-edge-lock-workspace", async (event, locked) => {
-        requireMain(event);
-        const edge = await cloudEdgeManager.setLockWorkspace(locked);
-        return cloudSession.getState(edge);
-      });
+      ipcMain.handle(
+        "cloud:set-edge-lock-workspace",
+        async (event, locked, accountId) => {
+          requireMain(event);
+          const edge = await cloudEdgeManager.setLockWorkspace(
+            locked,
+            accountId,
+          );
+          return cloudSession.getState(edge);
+        },
+      );
       ipcMain.handle("cloud:take-over-edge", async (event) => {
         requireMain(event);
         const edge = await cloudEdgeManager.takeOverFromExternal();
         return cloudSession.getState(edge);
       });
-      ipcMain.handle("cloud:list-edge-nodes", async (event, cursor) => {
+      ipcMain.handle("cloud:list-edge-nodes", async (event, cursor, accountId) => {
         requireMain(event);
-        return cloudEdgeManager.listCloudEdgeNodes({ cursor });
+        return cloudEdgeManager.listCloudEdgeNodes({ cursor, accountId });
       });
       ipcMain.handle("cloud:sandbox-status", async (event) => {
         requireMain(event);
@@ -792,17 +904,21 @@ else {
         requireMain(event);
         return cloudEdgeManager.createCloudEdgePairing(options);
       });
-      ipcMain.handle("cloud:rename-edge-node", async (event, nodeId, name) => {
-        requireMain(event);
-        return cloudEdgeManager.renameCloudEdgeNode(nodeId, name);
-      });
+      ipcMain.handle(
+        "cloud:rename-edge-node",
+        async (event, nodeId, name, accountId) => {
+          requireMain(event);
+          return cloudEdgeManager.renameCloudEdgeNode(nodeId, name, accountId);
+        },
+      );
       ipcMain.handle(
         "cloud:revoke-edge-node",
-        async (event, nodeId, expectedRevision) => {
+        async (event, nodeId, expectedRevision, accountId) => {
           requireMain(event);
           const edge = await cloudEdgeManager.revokeEdgeNode(
             nodeId,
             expectedRevision,
+            accountId,
           );
           return cloudSession.getState(edge);
         },

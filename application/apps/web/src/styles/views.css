@@ -4572,14 +4572,6 @@ summary:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.desktop-cloud-host {
-  font-size: 11px;
-  color: var(--studio-muted);
-  flex: 0 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .desktop-cloud-divider {
   height: 1px;
   background: var(--studio-hairline);
@@ -4589,6 +4581,9 @@ summary:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .app .desktop-cloud-mode-option {
   display: flex;
@@ -4777,8 +4772,96 @@ summary:focus-visible {
   }
 }
 @media (pointer: coarse) {
-  .app :is(.desktop-cloud-mode-option, .desktop-cloud-action) {
+  .app :is(.desktop-cloud-mode-option, .desktop-cloud-action, .cloud-account-select) {
     min-height: 44px;
+  }
+}
+.cloud-account-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cloud-account-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--studio-hairline);
+  background: transparent;
+  transition:
+    background-color var(--motion-feedback) ease,
+    border-color var(--motion-feedback) ease;
+}
+.cloud-account-item:hover {
+  background: var(--studio-hover);
+}
+.cloud-account-item[data-selected="true"] {
+  border-color: color-mix(in oklab, var(--studio-accent) 28%, transparent);
+  background: var(--tint);
+}
+.app .cloud-account-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 4px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--studio-ink);
+  text-align: left;
+  cursor: pointer;
+}
+.app .cloud-account-select:focus-visible {
+  outline: 2px solid var(--studio-accent);
+  outline-offset: 2px;
+}
+.cloud-account-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+  gap: 1px;
+}
+.cloud-account-meta > strong {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--studio-ink);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cloud-account-item[data-selected="true"] .cloud-account-meta > strong {
+  font-weight: 600;
+}
+.cloud-account-meta > small {
+  font-size: 11px;
+  color: var(--studio-muted);
+  font-family: var(--font-mono);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cloud-account-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+:root[data-app-motion="reduce"] .cloud-account-item {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cloud-account-item {
+    transition: none;
   }
 }
 .app .model-annotations-setting {

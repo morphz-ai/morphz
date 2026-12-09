@@ -52,8 +52,8 @@ class CloudEdgeManager {
     this.session = options.session;
     this.spawnImpl = options.spawn ?? spawn;
     this.execFileImpl = options.execFileAsync ?? execFileAsync;
-    this.fetchImpl = options.fetch ?? ((...args) => this.session.createAuthedFetch()(...args));
     this.rawFetchImpl = options.rawFetch ?? fetch;
+    this.fetchImpl = options.fetch ?? this.rawFetchImpl;
     this.homeDir = options.homeDir ?? homedir();
     this.resourcesPath = options.resourcesPath ?? process.resourcesPath ?? null;
     this.env = options.env ?? process.env;
@@ -110,8 +110,16 @@ class CloudEdgeManager {
       enabled: cfg.enabled,
       workspaceDir: cfg.workspaceDir,
       lockWorkspace: cfg.lockWorkspace,
-      credentialPath: this.edgeState.credentialPath ?? cfg.credentialPath,
+      credentialPath:
+        this.edgeState.state === "off"
+          ? cfg.credentialPath
+          : (this.edgeState.credentialPath ?? cfg.credentialPath),
     };
+  }
+
+  _isActiveAccount(accountId = null) {
+    if (typeof accountId !== "string" || !accountId) return true;
+    return accountId === this.session.getActiveAccountId();
   }
 
   isConnectedLocal() {
@@ -327,12 +335,17 @@ class CloudEdgeManager {
     return candidates;
   }
 
-  async resolveCredential(edgeBin) {
+  async resolveCredential(edgeBin, accountId = null) {
     const state = this.session.getState();
-    const edgeCfg = this.session.getEdgeConfig();
+    const targetId =
+      typeof accountId === "string" && accountId
+        ? accountId
+        : this.session.getActiveAccountId();
+    const edgeCfg = this.session.getEdgeConfig(targetId);
     const workspaceOrigin = state.workspaceOrigin;
-    const workspaceAgentId = state.account?.workspaceAgentId ?? "default";
-    const authedFetch = this.session.createAuthedFetch(this.fetchImpl);
+    const workspaceAgentId =
+      this.session.getAccount(targetId)?.workspaceAgentId ?? "default";
+    const authedFetch = this.session.createAuthedFetch(this.fetchImpl, targetId);
 
     const defaultCredPath = join(this._edgeDir(), "credentials.json");
     const scopedCredPath = this._scopedCredentialPath(workspaceOrigin, workspaceAgentId);
@@ -555,6 +568,29 @@ class CloudEdgeManager {
         });
       }
       return this.getEdgeState();
+    });
+  }
+
+  async stopForAccountSwitch() {
+    this._cancelPendingReadiness?.();
+    this._clearRestartTimer();
+    this._restartAttempts = 0;
+    return this._enqueue(async () => {
+      await this._stopManagedChild();
+      const cfg = this.session.getEdgeConfig();
+      return this._updateEdgeState({
+        enabled: cfg.enabled,
+        state: "off",
+        nodeId: null,
+        targetId: null,
+        workspaceDir: cfg.workspaceDir,
+        lockWorkspace: cfg.lockWorkspace,
+        credentialPath: null,
+        holderPid: null,
+        holderOwner: null,
+        holderWorkspace: null,
+        error: null,
+      });
     });
   }
 
@@ -984,7 +1020,10 @@ class CloudEdgeManager {
 
     try {
       const edgeBin = await this.resolveBinary();
-      const { credentialPath, nodeId } = await this.resolveCredential(edgeBin);
+      const { credentialPath, nodeId } = await this.resolveCredential(
+        edgeBin,
+        this.session.getActiveAccountId(),
+      );
       const lockStatus = await this.inspectLockStatus(edgeBin, credentialPath);
       if (lockStatus.running && lockStatus.holder) {
         if (
@@ -1049,22 +1088,36 @@ class CloudEdgeManager {
     }
   }
 
-  async setEnabled(enabled) {
+  async setEnabled(enabled, accountId = null) {
     return this._enqueue(async () => {
-      if (enabled) {
-        this._restartAttempts = 0;
+      const explicitId =
+        typeof accountId === "string" && accountId ? accountId : null;
+      const isActive = this._isActiveAccount(explicitId);
+      if (isActive) {
+        if (enabled) {
+          this._restartAttempts = 0;
+        }
+        this._clearRestartTimer();
       }
-      this._clearRestartTimer();
-      this.session.updateEdgeConfig({ enabled: Boolean(enabled) }, this.getEdgeState());
+      this.session.updateEdgeConfig(
+        { enabled: Boolean(enabled) },
+        isActive ? this.getEdgeState() : null,
+        explicitId,
+      );
+      if (!isActive) {
+        return this.getEdgeState();
+      }
       return this._reconcileInternal();
     });
   }
 
-  async chooseWorkspace(parentWindow) {
+  async chooseWorkspace(parentWindow, accountId = null) {
     if (!this.dialog) {
       throw new Error("当前环境不支持选择目录。");
     }
-    const current = this.session.getEdgeConfig();
+    const explicitId =
+      typeof accountId === "string" && accountId ? accountId : null;
+    const current = this.session.getEdgeConfig(explicitId);
     const res = await this.dialog.showOpenDialog(parentWindow, {
       title: "选择本机执行节点工作目录",
       defaultPath: current.workspaceDir,
@@ -1075,7 +1128,15 @@ class CloudEdgeManager {
     }
     const nextDir = res.filePaths[0];
     return this._enqueue(async () => {
-      this.session.updateEdgeConfig({ workspaceDir: nextDir }, this.getEdgeState());
+      const isActive = this._isActiveAccount(explicitId);
+      this.session.updateEdgeConfig(
+        { workspaceDir: nextDir },
+        isActive ? this.getEdgeState() : null,
+        explicitId,
+      );
+      if (!isActive) {
+        return this.getEdgeState();
+      }
       this._updateEdgeState({ workspaceDir: nextDir });
       if (this.managedChild) {
         await this._stopManagedChild();
@@ -1085,9 +1146,19 @@ class CloudEdgeManager {
     });
   }
 
-  async setLockWorkspace(locked) {
+  async setLockWorkspace(locked, accountId = null) {
     return this._enqueue(async () => {
-      this.session.updateEdgeConfig({ lockWorkspace: Boolean(locked) }, this.getEdgeState());
+      const explicitId =
+        typeof accountId === "string" && accountId ? accountId : null;
+      const isActive = this._isActiveAccount(explicitId);
+      this.session.updateEdgeConfig(
+        { lockWorkspace: Boolean(locked) },
+        isActive ? this.getEdgeState() : null,
+        explicitId,
+      );
+      if (!isActive) {
+        return this.getEdgeState();
+      }
       this._updateEdgeState({ lockWorkspace: Boolean(locked) });
       if (this.managedChild) {
         await this._stopManagedChild();
@@ -1185,9 +1256,18 @@ class CloudEdgeManager {
 
   async listCloudEdgeNodes(options = {}) {
     const state = this.session.getState();
-    if (state.mode !== "cloud" || !state.hasSession) {
+    const explicitId =
+      typeof options?.accountId === "string" && options.accountId
+        ? options.accountId
+        : null;
+    const targetId = explicitId ?? this.session.getActiveAccountId();
+    const targetAccount = this.session.getAccount(targetId);
+    const allowed = explicitId
+      ? this.session.hasAccount(explicitId)
+      : state.mode === "cloud" && state.hasSession;
+    if (!allowed) {
       return {
-        agentId: state.account?.workspaceAgentId ?? "",
+        agentId: targetAccount?.workspaceAgentId ?? "",
         serverUrl: "",
         sandboxNodeId: null,
         nextCursor: null,
@@ -1195,7 +1275,7 @@ class CloudEdgeManager {
       };
     }
     const workspaceOrigin = state.workspaceOrigin;
-    const authedFetch = this.session.createAuthedFetch(this.fetchImpl);
+    const authedFetch = this.session.createAuthedFetch(this.fetchImpl, targetId);
     const cursor = typeof options?.cursor === "string" && options.cursor.trim() ? options.cursor.trim() : "";
     const qs = cursor ? `?limit=50&cursor=${encodeURIComponent(cursor)}` : "";
     const res = await authedFetch(
@@ -1210,7 +1290,7 @@ class CloudEdgeManager {
     }
     const data = await res.json().catch(() => ({}));
     return {
-      agentId: typeof data.agentId === "string" ? data.agentId : (state.account?.workspaceAgentId ?? ""),
+      agentId: typeof data.agentId === "string" ? data.agentId : (targetAccount?.workspaceAgentId ?? ""),
       serverUrl: normalizeServerUrl(data.serverUrl),
       sandboxNodeId: typeof data.sandboxNodeId === "string" && data.sandboxNodeId ? data.sandboxNodeId : null,
       nextCursor: typeof data.nextCursor === "string" && data.nextCursor ? data.nextCursor : null,
@@ -1218,13 +1298,12 @@ class CloudEdgeManager {
     };
   }
 
-  async revokeEdgeNode(targetNodeId, expectedRevision) {
+  async revokeEdgeNode(targetNodeId, expectedRevision, accountId = null) {
     return this._enqueue(async () => {
-      const currentCredPath =
-        this.edgeState.credentialPath ??
-        this.session.getEdgeConfig().credentialPath;
-      const currentValidCred = currentCredPath ? this._readValidCredential(currentCredPath) : null;
-      const currentLocalNodeId = this.edgeState.nodeId ?? currentValidCred?.nodeId ?? null;
+      const explicitId =
+        typeof accountId === "string" && accountId ? accountId : null;
+      const targetId = explicitId ?? this.session.getActiveAccountId();
+      const isActive = this._isActiveAccount(explicitId);
       const requestedNodeId =
         typeof targetNodeId === "string" && targetNodeId.trim()
           ? targetNodeId.trim()
@@ -1232,9 +1311,6 @@ class CloudEdgeManager {
       if (requestedNodeId && !/^[a-zA-Z0-9._-]{1,200}$/u.test(requestedNodeId)) {
         throw new Error("执行节点标识无效。");
       }
-
-      const isRevokingCurrentLocal = !requestedNodeId || requestedNodeId === currentLocalNodeId;
-      const nodeIdToRevoke = requestedNodeId ?? currentLocalNodeId;
       const hasExpectedRevision =
         typeof expectedRevision === "number" &&
         Number.isInteger(expectedRevision) &&
@@ -1251,9 +1327,54 @@ class CloudEdgeManager {
           : {}),
       };
 
+      if (!isActive) {
+        if (!requestedNodeId || !this.session.hasAccount(targetId)) {
+          throw new Error("未找到要移除的执行节点或对应云端账号。");
+        }
+        const { workspaceOrigin } = this.session.getState();
+        const authedFetch = this.session.createAuthedFetch(this.fetchImpl, targetId);
+        const res = await authedFetch(
+          `${workspaceOrigin}/api/cloud/edge/nodes/${encodeURIComponent(requestedNodeId)}`,
+          deleteInit,
+        );
+        if (!res.ok && res.status !== 404) {
+          const payload = await res.json().catch(() => ({}));
+          throw new Error(
+            payload?.error?.message || `移除执行节点失败（HTTP ${res.status}）`,
+          );
+        }
+        try {
+          const accountEdgeCfg = this.session.getEdgeConfig(targetId);
+          const credPath = accountEdgeCfg.credentialPath;
+          const parsed = credPath ? this._readValidCredential(credPath) : null;
+          if (parsed && parsed.nodeId === requestedNodeId) {
+            const edgeBin = await this.resolveBinary().catch(() => null);
+            const lockStatus = edgeBin
+              ? await this.inspectLockStatus(edgeBin, credPath).catch(() => null)
+              : null;
+            if (!lockStatus?.running && existsSync(credPath)) {
+              try {
+                rmSync(credPath, { force: true });
+              } catch {}
+            }
+            this.session.updateEdgeConfig({ credentialPath: null }, null, targetId);
+          }
+        } catch {}
+        return this.getEdgeState();
+      }
+
+      const currentCredPath =
+        this.edgeState.credentialPath ??
+        this.session.getEdgeConfig(targetId).credentialPath;
+      const currentValidCred = currentCredPath ? this._readValidCredential(currentCredPath) : null;
+      const currentLocalNodeId = this.edgeState.nodeId ?? currentValidCred?.nodeId ?? null;
+
+      const isRevokingCurrentLocal = !requestedNodeId || requestedNodeId === currentLocalNodeId;
+      const nodeIdToRevoke = requestedNodeId ?? currentLocalNodeId;
+
       if (!isRevokingCurrentLocal) {
         const { workspaceOrigin } = this.session.getState();
-        const authedFetch = this.session.createAuthedFetch(this.fetchImpl);
+        const authedFetch = this.session.createAuthedFetch(this.fetchImpl, targetId);
         const res = await authedFetch(
           `${workspaceOrigin}/api/cloud/edge/nodes/${encodeURIComponent(nodeIdToRevoke)}`,
           deleteInit,
@@ -1269,7 +1390,7 @@ class CloudEdgeManager {
           const state = this.session.getState();
           const scopedCredPath = this._scopedCredentialPath(
             state.workspaceOrigin,
-            state.account?.workspaceAgentId ?? "default",
+            this.session.getAccount(targetId)?.workspaceAgentId ?? "default",
           );
           const candidates = this._listCandidateCredentialFiles(
             currentCredPath,
@@ -1297,7 +1418,7 @@ class CloudEdgeManager {
       await this._stopManagedChild();
       if (nodeIdToRevoke) {
         const { workspaceOrigin } = this.session.getState();
-        const authedFetch = this.session.createAuthedFetch(this.fetchImpl);
+        const authedFetch = this.session.createAuthedFetch(this.fetchImpl, targetId);
         const res = await authedFetch(
           `${workspaceOrigin}/api/cloud/edge/nodes/${encodeURIComponent(nodeIdToRevoke)}`,
           deleteInit,
@@ -1321,6 +1442,7 @@ class CloudEdgeManager {
       this.session.updateEdgeConfig(
         { enabled: false, credentialPath: null },
         this.getEdgeState(),
+        targetId,
       );
       return this._updateEdgeState({
         enabled: false,
@@ -1336,12 +1458,18 @@ class CloudEdgeManager {
     });
   }
 
-  async _cloudJsonRequest(path, init, fallbackError) {
+  async _cloudJsonRequest(path, init, fallbackError, accountId = null) {
     const state = this.session.getState();
-    if (state.mode !== "cloud" || !state.hasSession) {
+    const explicitId =
+      typeof accountId === "string" && accountId ? accountId : null;
+    const targetId = explicitId ?? this.session.getActiveAccountId();
+    const allowed = explicitId
+      ? this.session.hasAccount(explicitId)
+      : state.mode === "cloud" && state.hasSession;
+    if (!allowed) {
       throw new Error("请先登录并切换到云端工作空间。");
     }
-    const authedFetch = this.session.createAuthedFetch(this.fetchImpl);
+    const authedFetch = this.session.createAuthedFetch(this.fetchImpl, targetId);
     const res = await authedFetch(`${state.workspaceOrigin}${path}`, {
       credentials: "omit",
       redirect: "error",
@@ -1362,15 +1490,16 @@ class CloudEdgeManager {
     return payload;
   }
 
-  async getCloudSandboxStatus() {
+  async getCloudSandboxStatus(accountId = null) {
     return this._cloudJsonRequest(
       "/api/cloud/sandbox",
       { method: "GET" },
       "读取云端沙盒状态失败",
+      accountId,
     );
   }
 
-  async runCloudSandboxAction(action, body) {
+  async runCloudSandboxAction(action, body, accountId = null) {
     if (!["enable", "wake", "checkpoint", "disable"].includes(action)) {
       throw new Error("不支持的云端沙盒操作。");
     }
@@ -1381,10 +1510,11 @@ class CloudEdgeManager {
         body: JSON.stringify(body && typeof body === "object" ? body : {}),
       },
       "执行云端沙盒操作失败",
+      accountId,
     );
   }
 
-  async createCloudEdgePairing(options) {
+  async createCloudEdgePairing(options, accountId = null) {
     const payload = {};
     if (
       typeof options?.expires_in_seconds === "number" &&
@@ -1405,10 +1535,11 @@ class CloudEdgeManager {
         body: JSON.stringify(payload),
       },
       "生成节点配对命令失败",
+      accountId,
     );
   }
 
-  async renameCloudEdgeNode(nodeId, name) {
+  async renameCloudEdgeNode(nodeId, name, accountId = null) {
     const cleanId = typeof nodeId === "string" ? nodeId.trim() : "";
     if (!/^[a-zA-Z0-9._-]{1,200}$/u.test(cleanId)) {
       throw new Error("执行节点标识无效。");
@@ -1423,6 +1554,7 @@ class CloudEdgeManager {
         body: JSON.stringify({ name }),
       },
       "重命名执行节点失败",
+      accountId,
     );
   }
 

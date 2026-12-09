@@ -1,14 +1,20 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Check,
   ChevronRight,
+  Copy,
   ExternalLink,
   Monitor,
+  Plus,
   SlidersHorizontal,
 } from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
-import type { DesktopCloudState } from "./desktop.js";
+import type {
+  DesktopCloudAccountSummary,
+  DesktopCloudState,
+} from "./desktop.js";
 import { writeDesktopCloudModeHint } from "./StartupButterflyStage.js";
+import { clearStartupScopeHint } from "./startup-preload-hint.js";
 import { Badge, Button, FieldError } from "./components/ui/index.js";
 
 function CloudWorkspaceIcon({
@@ -41,15 +47,6 @@ function CloudWorkspaceIcon({
   );
 }
 
-function workspaceDisplayHost(origin?: string): string {
-  if (!origin) return "morphz.ai";
-  try {
-    return new URL(origin).host || "morphz.ai";
-  } catch {
-    return "morphz.ai";
-  }
-}
-
 function friendlyError(cause: unknown, fallback: string): string {
   if (cause instanceof Error && cause.message) {
     if (cause.message.includes("No handler registered for 'cloud:")) {
@@ -73,16 +70,45 @@ export function DesktopCloudMenu({
     typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const normalizedAccounts = useMemo<DesktopCloudAccountSummary[]>(() => {
+    if (Array.isArray(state?.accounts) && state.accounts.length > 0) {
+      return state.accounts;
+    }
+    if (state?.hasSession && state.account) {
+      return [
+        {
+          id:
+            state.activeAccountId ||
+            state.account.workspaceAgentId ||
+            `u-${state.account.githubId}`,
+          account: state.account,
+          expiresAt: null,
+          edge: {
+            enabled: state.edge.enabled,
+            workspaceDir: state.edge.workspaceDir,
+            lockWorkspace: state.edge.lockWorkspace,
+            credentialPath: state.edge.credentialPath,
+          },
+        },
+      ];
+    }
+    return [];
+  }, [state]);
 
   if (!cloudBridge || state?.lockedToArgs) {
     return null;
   }
 
   const hasSession = Boolean(state?.hasSession);
+  const hasAnyAccount = normalizedAccounts.length > 0;
+  const activeId =
+    state?.activeAccountId ??
+    (hasSession ? normalizedAccounts[0]?.id ?? null : null);
   const isCloudMode = hasSession && state?.mode === "cloud";
-  const isLoggingIn = !hasSession && Boolean(state?.loginFlow);
+  const isLoggingIn = Boolean(state?.loginFlow);
   const inviteRequired = hasSession && Boolean(state?.account?.inviteRequired);
-  const workspaceHost = workspaceDisplayHost(state?.workspaceOrigin);
   const displayError = actionError || state?.error || "";
 
   async function runAction(
@@ -102,22 +128,56 @@ export function DesktopCloudMenu({
     }
   }
 
+  async function copyAuthorizeUrl(url: string) {
+    setActionError("");
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("clipboard unavailable");
+      }
+      await navigator.clipboard.writeText(url);
+      setCopiedUrl(true);
+    } catch {
+      setActionError("无法复制授权链接，请使用「重新打开浏览器」。");
+    }
+  }
+
+  async function switchToAccount(accountId: string, close: () => void) {
+    if (!cloudBridge) return false;
+    clearStartupScopeHint();
+    writeDesktopCloudModeHint("cloud");
+    const ok = await runAction(async () => {
+      if (!isCloudMode && accountId === activeId) {
+        await cloudBridge.switchMode("cloud", accountId);
+      } else if (cloudBridge.switchAccount) {
+        await cloudBridge.switchAccount(accountId);
+      } else {
+        await cloudBridge.switchMode("cloud", accountId);
+      }
+      close();
+    }, "切换到云端失败。");
+    return ok;
+  }
+
   const triggerLabel = isLoggingIn
     ? "正在登录云端…"
     : inviteRequired
       ? "云端账号待激活"
       : isCloudMode
-        ? "当前：云端"
-        : hasSession
+        ? state?.account?.githubLogin
+          ? `当前：@${state.account.githubLogin}`
+          : "当前：云端"
+        : hasSession || hasAnyAccount
           ? "当前：本地"
           : "Morphz 云端";
 
   const triggerIcon =
-    hasSession && !isCloudMode && !inviteRequired ? (
+    (hasSession || hasAnyAccount) && !isCloudMode && !inviteRequired ? (
       <Monitor size={18} strokeWidth={1.85} aria-hidden="true" />
     ) : (
       <CloudWorkspaceIcon size={18} />
     );
+
+  const singleAccount = normalizedAccounts.length === 1 ? normalizedAccounts[0] : null;
 
   return (
     <ComposerOptions
@@ -130,11 +190,86 @@ export function DesktopCloudMenu({
       menuClassName="desktop-cloud-menu"
       options={[]}
       onOpenChange={(open) => {
-        if (!open) setActionError("");
+        if (!open) {
+          setActionError("");
+          setCopiedUrl(false);
+        }
       }}
       content={(close) => (
         <div className="desktop-cloud-panel">
-          {!hasSession && !state?.loginFlow ? (
+          {state?.loginFlow ? (
+            <>
+              <div className="desktop-cloud-intro">
+                <div className="desktop-cloud-title">
+                  {hasAnyAccount ? "正在添加账号" : "正在登录云端"}
+                </div>
+                <p className="desktop-cloud-desc">
+                  {hasAnyAccount
+                    ? "请在打开的浏览器窗口中选择或登录要添加的 GitHub 账号。"
+                    : "请在打开的浏览器窗口中完成 GitHub 授权。"}
+                </p>
+                {state.loginFlow.userCode && (
+                  <div className="desktop-cloud-code-row">
+                    确认码：
+                    <code className="desktop-cloud-code">
+                      {state.loginFlow.userCode}
+                    </code>
+                  </div>
+                )}
+              </div>
+              {displayError && <FieldError>{displayError}</FieldError>}
+              <div className="desktop-cloud-cta-wrap">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="flex-1 justify-center"
+                  disabled={busy}
+                  onClick={() =>
+                    void runAction(
+                      async () => {
+                        const openExternal = window.morphzDesktop?.openExternal;
+                        if (!openExternal) {
+                          throw new Error("当前环境不支持打开外部浏览器。");
+                        }
+                        await openExternal(state.loginFlow!.authorizeUrl);
+                      },
+                      "无法打开授权链接。",
+                    )
+                  }
+                >
+                  <ExternalLink size={13} aria-hidden="true" />
+                  重新打开浏览器
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void copyAuthorizeUrl(state.loginFlow!.authorizeUrl)}
+                >
+                  {copiedUrl ? (
+                    <Check size={13} aria-hidden="true" />
+                  ) : (
+                    <Copy size={13} aria-hidden="true" />
+                  )}
+                  {copiedUrl ? "已复制" : "复制"}
+                </Button>
+              </div>
+              <div className="desktop-cloud-divider" role="separator" />
+              <Button
+                unstyled
+                className="desktop-cloud-action desktop-cloud-action-subtle"
+                disabled={busy}
+                onClick={() =>
+                  void runAction(
+                    () => cloudBridge.cancelLogin(),
+                    "取消登录失败。",
+                  )
+                }
+              >
+                取消
+              </Button>
+            </>
+          ) : !hasAnyAccount ? (
             <>
               <div className="desktop-cloud-intro">
                 <div className="desktop-cloud-title">Morphz 云端</div>
@@ -173,61 +308,7 @@ export function DesktopCloudMenu({
                 在顶栏隐藏此入口
               </Button>
             </>
-          ) : !hasSession && state?.loginFlow ? (
-            <>
-              <div className="desktop-cloud-intro">
-                <div className="desktop-cloud-title">正在登录云端</div>
-                <p className="desktop-cloud-desc">
-                  请在打开的浏览器窗口中完成 GitHub 授权。
-                </p>
-                {state.loginFlow.userCode && (
-                  <div className="desktop-cloud-code-row">
-                    确认码：
-                    <code className="desktop-cloud-code">
-                      {state.loginFlow.userCode}
-                    </code>
-                  </div>
-                )}
-              </div>
-              {displayError && <FieldError>{displayError}</FieldError>}
-              <div className="desktop-cloud-cta-wrap">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="flex-1 justify-center"
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(
-                      async () => {
-                        const openExternal = window.morphzDesktop?.openExternal;
-                        if (!openExternal) {
-                          throw new Error("当前环境不支持打开外部浏览器。");
-                        }
-                        await openExternal(state.loginFlow!.authorizeUrl);
-                      },
-                      "无法打开授权链接。",
-                    )
-                  }
-                >
-                  <ExternalLink size={13} aria-hidden="true" />
-                  重新打开浏览器
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(
-                      () => cloudBridge.cancelLogin(),
-                      "取消登录失败。",
-                    )
-                  }
-                >
-                  取消
-                </Button>
-              </div>
-            </>
-          ) : inviteRequired ? (
+          ) : singleAccount && singleAccount.account.inviteRequired ? (
             <>
               <div className="desktop-cloud-header">
                 <span className="desktop-cloud-identity">
@@ -236,7 +317,7 @@ export function DesktopCloudMenu({
                     aria-hidden="true"
                   />
                   <span className="desktop-cloud-account">
-                    @{state?.account?.githubLogin}
+                    @{singleAccount.account.githubLogin}
                   </span>
                 </span>
                 <Badge variant="outline">待激活</Badge>
@@ -260,63 +341,82 @@ export function DesktopCloudMenu({
                   前往填写邀请码
                 </Button>
               </div>
+              <div className="desktop-cloud-divider" role="separator" />
+              <Button
+                unstyled
+                className="desktop-cloud-action"
+                disabled={busy}
+                onClick={() =>
+                  void runAction(
+                    () => cloudBridge.startLogin({ prompt: "select_account" }),
+                    "未能发起云端登录。",
+                  )
+                }
+              >
+                <Plus
+                  size={14}
+                  strokeWidth={1.85}
+                  className="desktop-cloud-action-icon"
+                  aria-hidden="true"
+                />
+                <span className="desktop-cloud-action-label">添加账号</span>
+              </Button>
             </>
           ) : (
             <>
-              <div className="desktop-cloud-header">
-                <span className="desktop-cloud-identity">
-                  <span
-                    className="desktop-cloud-status-dot"
-                    data-mode={isCloudMode ? "cloud" : "local"}
-                    aria-hidden="true"
-                  />
-                  <span className="desktop-cloud-account">
-                    @{state?.account?.githubLogin ?? "已登录"}
-                  </span>
-                </span>
-                <span className="desktop-cloud-host">{workspaceHost}</span>
-              </div>
-              <div className="desktop-cloud-divider" role="separator" />
               <div
                 className="desktop-cloud-modes"
                 role="radiogroup"
-                aria-label="工作空间模式"
+                aria-label="工作空间与账号"
               >
-                <Button
-                  unstyled
-                  role="radio"
-                  aria-checked={isCloudMode}
-                  className="desktop-cloud-mode-option"
-                  disabled={busy}
-                  onClick={() => {
-                    if (isCloudMode) {
-                      close();
-                      return;
-                    }
-                    void runAction(async () => {
-                      writeDesktopCloudModeHint("cloud");
-                      await cloudBridge.switchMode("cloud");
-                      close();
-                    }, "切换到云端失败。");
-                  }}
-                >
-                  <CloudWorkspaceIcon
-                    size={16}
-                    className="desktop-cloud-mode-icon shrink-0"
-                  />
-                  <span className="desktop-cloud-mode-copy">
-                    <strong>云端</strong>
-                    <small>多端同步</small>
-                  </span>
-                  {isCloudMode && (
-                    <Check
-                      size={14}
-                      strokeWidth={2.2}
-                      className="desktop-cloud-mode-check shrink-0"
-                      aria-hidden="true"
-                    />
-                  )}
-                </Button>
+                {normalizedAccounts.map((item) => {
+                  const checked = isCloudMode && activeId === item.id;
+                  const needsInvite = item.account.inviteRequired;
+                  return (
+                    <Button
+                      key={item.id}
+                      unstyled
+                      role="radio"
+                      aria-checked={checked}
+                      className="desktop-cloud-mode-option"
+                      disabled={busy}
+                      onClick={() => {
+                        if (needsInvite) {
+                          close();
+                          onOpenSettings();
+                          return;
+                        }
+                        if (checked) {
+                          close();
+                          return;
+                        }
+                        void switchToAccount(item.id, close);
+                      }}
+                    >
+                      <CloudWorkspaceIcon
+                        size={16}
+                        className="desktop-cloud-mode-icon shrink-0"
+                      />
+                      <span className="desktop-cloud-mode-copy">
+                        <strong>@{item.account.githubLogin}</strong>
+                        <small>
+                          {needsInvite
+                            ? "待激活 · 前往填写邀请码"
+                            : "云端 · 多端同步"}
+                        </small>
+                      </span>
+                      {checked && (
+                        <Check
+                          size={14}
+                          strokeWidth={2.2}
+                          className="desktop-cloud-mode-check shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </Button>
+                  );
+                })}
+
                 <Button
                   unstyled
                   role="radio"
@@ -328,8 +428,9 @@ export function DesktopCloudMenu({
                       close();
                       return;
                     }
+                    clearStartupScopeHint();
+                    writeDesktopCloudModeHint("local");
                     void runAction(async () => {
-                      writeDesktopCloudModeHint("local");
                       await cloudBridge.switchMode("local");
                       close();
                     }, "切换到本地失败。");
@@ -357,6 +458,25 @@ export function DesktopCloudMenu({
               </div>
               {displayError && <FieldError>{displayError}</FieldError>}
               <div className="desktop-cloud-divider" role="separator" />
+              <Button
+                unstyled
+                className="desktop-cloud-action"
+                disabled={busy}
+                onClick={() =>
+                  void runAction(
+                    () => cloudBridge.startLogin({ prompt: "select_account" }),
+                    "未能发起云端登录。",
+                  )
+                }
+              >
+                <Plus
+                  size={14}
+                  strokeWidth={1.85}
+                  className="desktop-cloud-action-icon"
+                  aria-hidden="true"
+                />
+                <span className="desktop-cloud-action-label">添加账号</span>
+              </Button>
               <Button
                 unstyled
                 className="desktop-cloud-action"
