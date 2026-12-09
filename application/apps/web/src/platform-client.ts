@@ -30,9 +30,24 @@ import {
   type ConversationSearchRequest,
 } from "../../../packages/core/src/conversation-search.js";
 import {
+  modelCatalogSchema,
   reasoningEffortSchema,
+  type ModelCatalog,
   type ReasoningEffort,
 } from "../../../packages/core/src/inference.js";
+import {
+  profileSnapshotSchema,
+  type ProfileSnapshot,
+} from "../../../packages/core/src/profile.js";
+import {
+  sessionPermissionsSnapshotSchema,
+  type SessionPermissionsSnapshot,
+} from "../../../packages/core/src/session-permissions.js";
+import {
+  sessionEvaluationSnapshotSchema,
+  type SessionEvaluationSnapshot,
+} from "../../../packages/core/src/session-evaluation.js";
+import { readStartupScopeHint } from "./startup-preload-hint.js";
 import type { LiveScriptDraft } from "../../../packages/script-studio/src/store.js";
 import { scriptOutputSchema } from "../../../packages/core/src/script-delivery.js";
 import {
@@ -381,18 +396,46 @@ const navigationRuntimeSchema = z.object({
     .regex(/^[a-f0-9]{64}$/)
     .optional(),
 });
+const startupNotificationSnapshotSchema = z.object({
+  mode: z.enum(["all", "off"]),
+  revision: z.number().int().nonnegative(),
+  unread: z.number(),
+  items: z.array(
+    z.object({
+      id: z.string(),
+      artifactId: z.string(),
+      title: z.string(),
+      reason: z.string(),
+      read: z.boolean(),
+    }),
+  ),
+});
+export type StartupNotificationSnapshot = z.infer<
+  typeof startupNotificationSnapshotSchema
+>;
+
 const platformStartupSchema = z.object({
   personal: personalSpacesSchema,
   appViews: z.array(applicationInstanceSchema).max(100),
   navigation: navigationRuntimeSchema,
   projects: z.array(platformProjectSchema).max(100),
   conversations: z.array(platformConversationSchema).max(100),
+  tasks: z.array(platformTaskSchema).max(100).optional(),
   taskCounts: z.array(taskCountSchema),
   headContents: z.array(platformContentSchema).max(50),
   contentCounts: z.array(platformContentCountSchema),
   taskOrder: taskOrderSchema,
   uiPackages: z.array(uiPackageSummarySchema).max(100),
   cognitiveApps: z.unknown().optional(),
+  historyScope: z.object({ projectId: id, conversationId: id }).optional(),
+  history: z.unknown().optional(),
+  historyVersion: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  verified: z.boolean().optional(),
+  models: z.unknown().optional(),
+  profile: z.unknown().optional(),
+  notifications: z.unknown().optional(),
+  sessionPermissions: z.unknown().optional(),
+  sessionEvaluation: z.unknown().optional(),
 });
 type PlatformStartupPrefill = {
   personal?: z.infer<typeof personalSpacesSchema>;
@@ -400,12 +443,22 @@ type PlatformStartupPrefill = {
   navigation?: z.infer<typeof navigationRuntimeSchema>;
   projects?: PlatformProject[];
   conversations?: PlatformConversation[];
+  tasks?: PlatformTask[];
   taskCounts?: PlatformTaskCount[];
   headContents?: PlatformContent[];
   contentCounts?: PlatformContentCount[];
   taskOrder?: z.infer<typeof taskOrderSchema>;
   uiPackages?: UiPackageSummary[];
   cognitiveApps?: unknown;
+  historyScope?: { projectId: string; conversationId: string };
+  history?: PlatformHistory;
+  historyVersion?: string;
+  verified?: boolean;
+  models?: ModelCatalog;
+  profile?: ProfileSnapshot;
+  notifications?: StartupNotificationSnapshot;
+  sessionPermissions?: SessionPermissionsSnapshot;
+  sessionEvaluation?: SessionEvaluationSnapshot;
 };
 
 /** A Client reads each owner through a bounded domain request. No central
@@ -439,23 +492,42 @@ export class PlatformClient {
     }
   >();
 
+  private networkCallsSinceBootstrap = 0;
+  private startupVerifiedScope: {
+    projectId: string;
+    conversationId: string;
+  } | null = null;
+
   private constructor(
     private readonly caller: ApplicationCaller,
     readonly boot: PlatformBoot,
     private startupPrefill?: PlatformStartupPrefill,
-  ) {}
+  ) {
+    if (
+      startupPrefill?.verified === true &&
+      startupPrefill.history &&
+      startupPrefill.historyScope
+    ) {
+      this.startupVerifiedScope = startupPrefill.historyScope;
+    }
+  }
 
   static async connect(
     caller: ApplicationCaller,
     signal?: AbortSignal,
     options?: { includeStartup?: boolean },
   ) {
+    const scopeHint =
+      options?.includeStartup && typeof window !== "undefined"
+        ? readStartupScopeHint()
+        : null;
+    const bootstrapParams = options?.includeStartup
+      ? scopeHint
+        ? { includeStartup: true, ...scopeHint }
+        : { includeStartup: true }
+      : undefined;
     const raw = await caller
-      .call(
-        "platform.bootstrap",
-        options?.includeStartup ? { includeStartup: true } : undefined,
-        { signal },
-      )
+      .call("platform.bootstrap", bootstrapParams, { signal })
       .catch((error: unknown) => {
         if (error instanceof RequestError) throw error;
         throw new Error(
@@ -474,20 +546,156 @@ export class PlatformClient {
     ) {
       const parsed = platformStartupSchema.safeParse(raw.startup);
       if (parsed.success) {
+        const data = parsed.data;
         let cognitiveValid = true;
-        if (parsed.data.cognitiveApps !== undefined) {
+        if (data.cognitiveApps !== undefined) {
           try {
-            parseCognitiveAppCatalog(parsed.data.cognitiveApps);
+            parseCognitiveAppCatalog(data.cognitiveApps);
           } catch {
             cognitiveValid = false;
           }
         }
         if (cognitiveValid) {
-          startupPrefill = parsed.data;
+          const parsedHistory =
+            data.history !== undefined
+              ? platformHistorySchema.safeParse(data.history)
+              : undefined;
+          const parsedModels =
+            data.models !== undefined
+              ? modelCatalogSchema.safeParse(data.models)
+              : undefined;
+          const parsedProfile =
+            data.profile !== undefined
+              ? profileSnapshotSchema.safeParse(data.profile)
+              : undefined;
+          const parsedNotifications =
+            data.notifications !== undefined
+              ? startupNotificationSnapshotSchema.safeParse(data.notifications)
+              : undefined;
+          const parsedPermissions =
+            data.sessionPermissions !== undefined
+              ? sessionPermissionsSnapshotSchema.safeParse(
+                  data.sessionPermissions,
+                )
+              : undefined;
+          const parsedEvaluation =
+            data.sessionEvaluation !== undefined
+              ? sessionEvaluationSnapshotSchema.safeParse(data.sessionEvaluation)
+              : undefined;
+          const history = parsedHistory?.success ? parsedHistory.data : undefined;
+          startupPrefill = {
+            personal: data.personal,
+            appViews: data.appViews,
+            navigation: data.navigation,
+            projects: data.projects,
+            conversations: data.conversations,
+            ...(data.tasks !== undefined ? { tasks: data.tasks } : {}),
+            taskCounts: data.taskCounts,
+            headContents: data.headContents,
+            contentCounts: data.contentCounts,
+            taskOrder: data.taskOrder,
+            uiPackages: data.uiPackages,
+            ...(data.cognitiveApps !== undefined
+              ? { cognitiveApps: data.cognitiveApps }
+              : {}),
+            ...(data.historyScope ? { historyScope: data.historyScope } : {}),
+            ...(history ? { history } : {}),
+            ...(history && data.historyVersion
+              ? { historyVersion: data.historyVersion }
+              : {}),
+            ...(history && data.historyScope && data.verified === true
+              ? { verified: true }
+              : {}),
+            ...(parsedModels?.success ? { models: parsedModels.data } : {}),
+            ...(parsedProfile?.success ? { profile: parsedProfile.data } : {}),
+            ...(parsedNotifications?.success
+              ? { notifications: parsedNotifications.data }
+              : {}),
+            ...(parsedPermissions?.success
+              ? { sessionPermissions: parsedPermissions.data }
+              : {}),
+            ...(parsedEvaluation?.success
+              ? { sessionEvaluation: parsedEvaluation.data }
+              : {}),
+          };
         }
       }
     }
     return new PlatformClient(caller, boot, startupPrefill);
+  }
+
+  consumePrefilledTasks(): PlatformTask[] | null {
+    const prefilled = this.startupPrefill?.tasks;
+    if (!prefilled) return null;
+    this.startupPrefill!.tasks = undefined;
+    return prefilled;
+  }
+
+  consumePrefilledHistory(scope: {
+    projectId: string;
+    conversationId: string;
+  }): { history: PlatformHistory; historyVersion?: string } | null {
+    const prefilled = this.startupPrefill?.history;
+    const prefilledScope = this.startupPrefill?.historyScope;
+    if (
+      !prefilled ||
+      !prefilledScope ||
+      prefilledScope.projectId !== scope.projectId ||
+      prefilledScope.conversationId !== scope.conversationId
+    ) {
+      return null;
+    }
+    const historyVersion = this.startupPrefill!.historyVersion;
+    this.startupPrefill!.history = undefined;
+    this.startupPrefill!.historyVersion = undefined;
+    return { history: prefilled, historyVersion };
+  }
+
+  consumeStartupCaches(): {
+    models?: ModelCatalog;
+    profile?: ProfileSnapshot;
+    notifications?: StartupNotificationSnapshot;
+    sessionPermissions?: SessionPermissionsSnapshot;
+    sessionEvaluation?: SessionEvaluationSnapshot;
+    historyScope?: { projectId: string; conversationId: string };
+  } | null {
+    const prefill = this.startupPrefill;
+    if (!prefill) return null;
+    const result = {
+      models: prefill.models,
+      profile: prefill.profile,
+      notifications: prefill.notifications,
+      sessionPermissions: prefill.sessionPermissions,
+      sessionEvaluation: prefill.sessionEvaluation,
+      historyScope: prefill.historyScope,
+    };
+    prefill.models = undefined;
+    prefill.profile = undefined;
+    prefill.notifications = undefined;
+    prefill.sessionPermissions = undefined;
+    prefill.sessionEvaluation = undefined;
+    if (
+      !result.models &&
+      !result.profile &&
+      !result.notifications &&
+      !result.sessionPermissions &&
+      !result.sessionEvaluation
+    ) {
+      return null;
+    }
+    return result;
+  }
+
+  canSkipFinalNavigation(
+    scope: { projectId: string; conversationId: string } | null,
+  ): boolean {
+    return (
+      this.networkCallsSinceBootstrap === 0 &&
+      this.startupVerifiedScope !== null &&
+      scope !== null &&
+      scope.projectId === this.startupVerifiedScope.projectId &&
+      scope.conversationId === this.startupVerifiedScope.conversationId
+    );
   }
 
   private call(
@@ -495,6 +703,7 @@ export class PlatformClient {
     params?: unknown,
     signal?: AbortSignal,
   ) {
+    this.networkCallsSinceBootstrap += 1;
     return this.caller
       .call(method, params, {
         identityGeneration: this.boot.csrfToken,

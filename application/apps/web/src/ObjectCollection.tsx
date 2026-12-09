@@ -703,6 +703,18 @@ export function ObjectCollection({
           })}
         </div>
         {!visible.length &&
+          directory.busy &&
+          !directory.error &&
+          !directory.searchError && (
+            <div
+              className="empty-state mt-4 flex items-center justify-center gap-2 py-8 text-sm opacity-75"
+              role="status"
+              aria-live="polite"
+            >
+              <span>正在加载内容…</span>
+            </div>
+          )}
+        {!visible.length &&
           !directory.busy &&
           !directory.error &&
           !directory.searchError && (

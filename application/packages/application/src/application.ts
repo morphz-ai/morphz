@@ -879,39 +879,154 @@ export class ApplicationSession {
       },
     };
   }
-  async platformBootstrapWithStartup(identityGeneration: string) {
+  async platformBootstrapWithStartup(
+    identityGeneration: string,
+    rawScopeHint?: unknown,
+  ) {
     const boot = this.platformBootstrap(identityGeneration);
-    if (!this.options.cloudWorkspaceProjection || !this.options.platformWork || !this.options.uiPackages)
+    if (
+      !this.options.cloudWorkspaceProjection ||
+      !this.options.platformWork ||
+      !this.options.uiPackages
+    )
       return boot;
-    const personal = await this.ensurePlatformSpaces();
+    const parsedHint =
+      rawScopeHint &&
+      typeof rawScopeHint === "object" &&
+      !Array.isArray(rawScopeHint)
+        ? conversationScope.safeParse({
+            projectId: (rawScopeHint as { projectId?: unknown }).projectId,
+            conversationId: (rawScopeHint as { conversationId?: unknown })
+              .conversationId,
+          })
+        : { success: false as const };
+    const scopeHint = parsedHint.success ? parsedHint.data : null;
+
+    const [
+      personal,
+      uiPackages,
+      cognitiveApps,
+      profile,
+      models,
+      notifications,
+    ] = await Promise.all([
+      this.ensurePlatformSpaces(),
+      this.listUiPackages(),
+      this.options.cognitiveApps
+        ? this.cognitiveApp("list", { limit: 100 })
+        : Promise.resolve(undefined),
+      this.options.profiles
+        ? this.readProfile().catch(() => undefined)
+        : Promise.resolve(undefined),
+      this.options.runtime
+        ? this.models().catch(() => undefined)
+        : Promise.resolve(undefined),
+      this.options.notifications
+        ? this.notifications().catch(() => undefined)
+        : Promise.resolve(undefined),
+    ]);
+
+    const defaultId = this.options.identity
+      ? personal.deskId
+      : personal.dialogueId;
+    const defaultScope = { projectId: defaultId, conversationId: defaultId };
+    const canReadDefaultConcurrently =
+      Boolean(this.options.runtime) &&
+      (!scopeHint ||
+        (scopeHint.projectId === defaultScope.projectId &&
+          scopeHint.conversationId === defaultScope.conversationId));
+
+    const readScopedStartup = async (scope: {
+      projectId: string;
+      conversationId: string;
+    }) => {
+      const runtime = this.options.runtime!;
+      const headBefore = await runtime
+        .platformConversationHead(scope, this.access)
+        .catch(() => undefined);
+      const [history, sessionPermissions, sessionEvaluation] =
+        await Promise.all([
+          this.platformConversationHistory({
+            projectId: scope.projectId,
+            conversationId: scope.conversationId,
+          }).catch(() => undefined),
+          this.readSessionPermissions(scope).catch(() => undefined),
+          this.canManageModelSettings()
+            ? this.readSessionEvaluation(scope).catch(() => undefined)
+            : Promise.resolve(undefined),
+        ]);
+      return {
+        scope,
+        headBefore,
+        history,
+        sessionPermissions,
+        sessionEvaluation,
+      };
+    };
+
     const navigation = await this.platformRuntimeNavigation({});
     const [
       appViews,
       projects,
       conversations,
+      tasks,
       taskCounts,
       headContents,
       contentCounts,
       taskOrder,
-      uiPackages,
-      cognitiveApps,
+      concurrentScoped,
     ] = await Promise.all([
       this.listPlatformAppViews(),
       this.listPlatformProjects({ status: "all", limit: 100 }),
       this.listAccessiblePlatformConversations({ limit: 100 }),
+      this.listPlatformTasks({ owner: "all", limit: 100 }),
       this.platformTaskCounts(),
       this.listPlatformContent({ limit: 50 }),
       this.listPlatformContentCounts({}),
       this.getPlatformTaskOrder({}),
-      this.listUiPackages(),
-      this.options.cognitiveApps
-        ? this.cognitiveApp("list", { limit: 100 })
+      canReadDefaultConcurrently
+        ? readScopedStartup(defaultScope)
         : Promise.resolve(undefined),
     ]);
+
+    const isAuthorizedScope = (scope: {
+      projectId: string;
+      conversationId: string;
+    }) =>
+      projects.some((project) => project.id === scope.projectId) &&
+      conversations.some(
+        (conversation) =>
+          conversation.id === scope.conversationId &&
+          conversation.projectId === scope.projectId,
+      );
+
+    let resolvedScope: { projectId: string; conversationId: string } | null =
+      null;
+    let scopedStartup = concurrentScoped;
+    if (canReadDefaultConcurrently) {
+      if (isAuthorizedScope(defaultScope)) {
+        resolvedScope = defaultScope;
+      } else {
+        scopedStartup = undefined;
+      }
+    } else if (scopeHint && isAuthorizedScope(scopeHint)) {
+      resolvedScope = scopeHint;
+      if (this.options.runtime) scopedStartup = await readScopedStartup(scopeHint);
+    } else if (isAuthorizedScope(defaultScope)) {
+      resolvedScope = defaultScope;
+      if (this.options.runtime)
+        scopedStartup = await readScopedStartup(defaultScope);
+    }
+
     this.active();
-    const after = await this.work((service, actor) =>
-      service.conversationNavigation(actor),
-    );
+    const [after, headAfter] = await Promise.all([
+      this.work((service, actor) => service.conversationNavigation(actor)),
+      resolvedScope && scopedStartup?.history && this.options.runtime
+        ? this.options.runtime
+            .platformConversationHead(resolvedScope, this.access)
+            .catch(() => undefined)
+        : Promise.resolve(undefined),
+    ]);
     if (
       after.catalogVersion !== navigation.catalogVersion ||
       after.revisions.projects !== navigation.revisions.projects ||
@@ -921,6 +1036,37 @@ export class ApplicationSession {
     ) {
       return boot;
     }
+    const historyConsistent = Boolean(
+      resolvedScope &&
+        after.projectIds.includes(resolvedScope.projectId) &&
+        scopedStartup?.history &&
+        scopedStartup.headBefore &&
+        headAfter &&
+        scopedStartup.headBefore.sessionId === headAfter.sessionId &&
+        scopedStartup.headBefore.latestSequence === headAfter.latestSequence,
+    );
+    const historyVersion =
+      historyConsistent && resolvedScope && headAfter && this.options.runtime
+        ? headAfter.latestSequence === null
+          ? undefined
+          : createHash("sha256")
+              .update(
+                JSON.stringify([
+                  this.options.runtime.platformNavigationSnapshot(
+                    this.access,
+                    after.projectIds,
+                    headAfter,
+                  ).historyVersion,
+                  headAfter,
+                ]),
+              )
+              .digest("hex")
+        : undefined;
+    const hasScopedControls = Boolean(
+      resolvedScope &&
+        after.projectIds.includes(resolvedScope.projectId) &&
+        (scopedStartup?.sessionPermissions || scopedStartup?.sessionEvaluation),
+    );
     return {
       ...boot,
       startup: {
@@ -929,12 +1075,36 @@ export class ApplicationSession {
         navigation,
         projects,
         conversations,
+        tasks,
         taskCounts,
         headContents,
         contentCounts,
         taskOrder,
         uiPackages,
         ...(cognitiveApps !== undefined ? { cognitiveApps } : {}),
+        ...(models !== undefined ? { models } : {}),
+        ...(profile !== undefined ? { profile } : {}),
+        ...(notifications !== undefined ? { notifications } : {}),
+        ...(historyConsistent && resolvedScope && scopedStartup?.history
+          ? {
+              historyScope: resolvedScope,
+              history: scopedStartup.history,
+              ...(historyVersion !== undefined ? { historyVersion } : {}),
+              verified: true,
+            }
+          : hasScopedControls && resolvedScope
+            ? { historyScope: resolvedScope }
+            : {}),
+        ...(resolvedScope &&
+        after.projectIds.includes(resolvedScope.projectId) &&
+        scopedStartup?.sessionPermissions
+          ? { sessionPermissions: scopedStartup.sessionPermissions }
+          : {}),
+        ...(resolvedScope &&
+        after.projectIds.includes(resolvedScope.projectId) &&
+        scopedStartup?.sessionEvaluation
+          ? { sessionEvaluation: scopedStartup.sessionEvaluation }
+          : {}),
       },
     };
   }
@@ -4824,7 +4994,7 @@ export function invokeApplication(
       return params &&
         typeof params === "object" &&
         (params as { includeStartup?: unknown }).includeStartup === true
-        ? session.platformBootstrapWithStartup(identityGeneration)
+        ? session.platformBootstrapWithStartup(identityGeneration, params)
         : session.platformBootstrap(identityGeneration);
     case "profile.read":
       return session.readProfile();

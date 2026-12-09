@@ -47,6 +47,7 @@ import { Button, EmptyState, Input, Select } from "./components/ui/index.js";
 export function TaskList({
   state: rawState,
   client,
+  loading = false,
   options,
   onOptions,
   onOpen,
@@ -55,6 +56,7 @@ export function TaskList({
 }: {
   state: Workspace;
   client: WorkspaceClient;
+  loading?: boolean;
   options: TaskListOptions;
   onOptions(options: TaskListOptions): void;
   onOpen(id: string): void;
@@ -1313,7 +1315,17 @@ export function TaskList({
               ))}
           </div>
         )}
-      {!count && (
+      {!count && loading && (
+        <div
+          className="empty-state mt-4 flex flex-col items-center justify-center gap-2 py-8 text-sm text-[var(--mz-ink-muted,currentColor)] opacity-75"
+          role="status"
+          aria-live="polite"
+        >
+          <Clock3 className="w-4 h-4 animate-spin" aria-hidden="true" />
+          <span>正在加载事项…</span>
+        </div>
+      )}
+      {!count && !loading && (
         <EmptyState
           className="empty-state mt-4"
           icon={<Inbox className="w-4 h-4" />}

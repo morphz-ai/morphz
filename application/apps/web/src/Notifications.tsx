@@ -112,7 +112,13 @@ function useNotificationRefresh(
   const notificationRevision =
     client.domainChangeRevisions?.notifications ?? client.workspaceChangeRevision;
   useEffect(() => {
-    if (client.online) request();
+    if (!client.online) return;
+    const fromStartup = notificationsCacheState.fromStartup;
+    notificationsCacheState.fromStartup = false;
+    if (fromStartup && notificationRevision === 0) {
+      return;
+    }
+    request();
   }, [client.online, notificationRevision]);
   return request;
 }
@@ -372,6 +378,7 @@ function ScopedNotifications({
         items: [],
       },
   ),
+    [loaded, setLoaded] = useState(() => Boolean(readSharedNotifications(client))),
     [localOpen, setLocalOpen] = useState(false),
     [error, setError] = useState(""),
     [loadError, setLoadError] = useState("");
@@ -480,10 +487,14 @@ function ScopedNotifications({
         };
         writeSharedNotifications(current.current, viewValue);
         setView(viewValue);
+        setLoaded(true);
         setLoadError(retryReceipt ? "通知已打开，已读状态尚未确认。" : "");
       }
     } catch {
-      if (scope.isCurrent()) setLoadError("暂时无法同步通知。");
+      if (scope.isCurrent()) {
+        setLoaded(true);
+        setLoadError("暂时无法同步通知。");
+      }
     }
     return retryReceipt;
   }
@@ -656,7 +667,12 @@ function ScopedNotifications({
                 <small>{i.reason}</small>
               </Button>
             ))}
-            {!view.items.length && !error && !loadError && (
+            {!view.items.length && !loaded && !error && !loadError && (
+              <p className="notification-empty" role="status" aria-live="polite">
+                正在加载通知…
+              </p>
+            )}
+            {!view.items.length && loaded && !error && !loadError && (
               <p className="notification-empty">暂无通知</p>
             )}
           </div>

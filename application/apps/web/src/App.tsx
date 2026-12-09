@@ -1325,6 +1325,7 @@ function WorkspaceApp({
     conversationId,
   });
   useEffect(() => {
+    if (client.tasksLoaded) return;
     // The shared default Session does not change when entering the task list.
     // Fetch that view now instead of waiting for the next background poll.
     if (prefs.view === "inbox") void client.refreshView();
@@ -3935,6 +3936,7 @@ function WorkspaceApp({
                     <TaskList
                       state={state}
                       client={client}
+                      loading={!client.tasksLoaded}
                       options={taskListOptions(prefs.taskList)}
                       onOptions={(taskList) => prefer({ taskList })}
                       onOpen={openUser}

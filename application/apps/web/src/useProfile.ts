@@ -13,6 +13,7 @@ import {
   type ProfileUpdate,
 } from "../../../packages/core/src/profile.js";
 import { applicationCall, RequestError } from "./application-transport.js";
+import { profileStartupCache } from "./cache/workspace-caches.js";
 import { createRefreshDrain } from "./refresh-drain.js";
 import type { WorkspaceClient } from "./client.js";
 import {
@@ -42,13 +43,22 @@ export function useProfile(client: WorkspaceClient) {
   }>({ key, agent: new Set(), human: new Set() });
   if (textActivation.current.key !== key)
     textActivation.current = { key, agent: new Set(), human: new Set() };
+  const profileRevision =
+    client.domainChangeRevisions?.profile ?? client.workspaceChangeRevision;
+  const profileRevisionRef = useRef(profileRevision);
+  profileRevisionRef.current = profileRevision;
   const [state, setState] = useState<{
     key: string;
     snapshot?: ProfileSnapshot;
     loading: boolean;
     error: string;
     accessDenied?: boolean;
-  }>({ key, loading: true, error: "" });
+  }>(() => {
+    const prefilled = profileStartupCache.get(key);
+    return prefilled
+      ? { key, snapshot: prefilled, loading: false, error: "" }
+      : { key, loading: true, error: "" };
+  });
   const [media, setMedia] = useState<{
     key: string;
     signature?: string;
@@ -118,6 +128,13 @@ export function useProfile(client: WorkspaceClient) {
     return pending;
   }, [key, identityGeneration, client.online]);
   useEffect(() => {
+    const prefilled = profileStartupCache.get(key);
+    if (prefilled && profileRevisionRef.current === 0) {
+      if (client.online) profileStartupCache.delete(key);
+      setState({ key, snapshot: prefilled, loading: false, error: "" });
+      return;
+    }
+    if (prefilled) profileStartupCache.delete(key);
     setState({ key, loading: true, error: "" });
     if (client.online) void refresh().catch(() => {});
     return () => {
@@ -258,8 +275,6 @@ export function useProfile(client: WorkspaceClient) {
   // queue per editor mount or render. Each RPC still checks the captured scope.
   const transport = useRef({ save, refresh });
   transport.current = { save, refresh };
-  const profileRevision =
-    client.domainChangeRevisions?.profile ?? client.workspaceChangeRevision;
   const invalidation = useRef<{
     key: string;
     revision: number;

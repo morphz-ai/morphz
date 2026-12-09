@@ -38,6 +38,7 @@ import {
 } from "./local-saved-inputs.js";
 import {
   applicationCall,
+  applicationIdentity,
   RequestError,
   subscribeRuntimeStatus,
   subscribeWorkspaceChanges,
@@ -98,7 +99,19 @@ import {
   type HistoryScope,
 } from "./data/conversation-history.js";
 import { contentVisits } from "./recent-content.js";
-import { syncWorkspaceCacheScope } from "./cache/workspace-caches.js";
+import {
+  composerPopoverCache,
+  contentDirectoryCache,
+  modelCatalogCache,
+  notificationsCacheState,
+  profileStartupCache,
+  sessionEvaluationStartupCache,
+  syncWorkspaceCacheScope,
+} from "./cache/workspace-caches.js";
+import {
+  clearStartupScopeHint,
+  writeStartupScopeHint,
+} from "./startup-preload-hint.js";
 import type { CognitiveAppCatalogSnapshot } from "./cognitive-app-client.js";
 import { runPendingFileImport } from "./pending-file-import.js";
 export { RequestError } from "./application-transport.js";
@@ -922,6 +935,7 @@ export function useWorkspace() {
     [taskCounts, setTaskCounts] = useState<
       import("./platform-client.js").PlatformTaskCount[]
     >([]),
+    [tasksLoaded, setTasksLoaded] = useState(false),
     [contentCatalogVersion, setContentCatalogVersion] = useState(0),
     [workspaceChangeRevision, setWorkspaceChangeRevision] = useState(0),
     [domainChangeRevisions, setDomainChangeRevisions] = useState({
@@ -1138,8 +1152,111 @@ export function useWorkspace() {
     setContentCounts([]);
     setCognitiveAppCatalog({ versions: [], connections: [] });
     setTaskCounts([]);
+    setTasksLoaded(false);
     setContentCatalogVersion(0);
     cognitiveManagement.invalidateAccess();
+  }
+  function hydrateStartupCaches(
+    source: PlatformClient,
+    nextBoot: { centerId: string; principalId: string; csrfToken: string },
+    catalog: import("./platform-workspace-view.js").PlatformWorkspaceCatalog,
+    catalogVersion: number,
+  ) {
+    // Establish the next cache scope before hydrating any entry, otherwise the
+    // post-render syncWorkspaceCacheScope effect sees null -> scope and clears it.
+    syncWorkspaceCacheScope(
+      `${nextBoot.centerId}:${nextBoot.principalId}:${nextBoot.csrfToken}:${protectedReadGeneration.current}`,
+    );
+    const transportId = `${nextBoot.centerId}:${nextBoot.principalId}:${nextBoot.csrfToken}`;
+    const currentIdentity = applicationIdentity();
+    const scopedTransportId =
+      currentIdentity === "disconnected" ? transportId : currentIdentity;
+    const caches = source.consumeStartupCaches();
+    if (caches) {
+      if (caches.models) {
+        modelCatalogCache.set(`${scopedTransportId}:models`, caches.models);
+      }
+      if (caches.profile) {
+        profileStartupCache.set(transportId, caches.profile);
+      }
+      if (caches.notifications) {
+        notificationsCacheState.snapshot = caches.notifications;
+        notificationsCacheState.lastFetchedAt = Date.now();
+        notificationsCacheState.fromStartup = true;
+      }
+      if (caches.historyScope && caches.sessionPermissions) {
+        composerPopoverCache.set(
+          `perms:${JSON.stringify([
+            scopedTransportId,
+            nextBoot.csrfToken,
+            caches.historyScope.projectId,
+            caches.historyScope.conversationId,
+          ])}`,
+          caches.sessionPermissions,
+        );
+      }
+      if (caches.historyScope && caches.sessionEvaluation) {
+        sessionEvaluationStartupCache.set(
+          JSON.stringify([
+            scopedTransportId,
+            nextBoot.csrfToken,
+            caches.historyScope.projectId,
+            caches.historyScope.conversationId,
+          ]),
+          caches.sessionEvaluation,
+        );
+      }
+    }
+    if (catalog.headContents.length < 50) {
+      const listedApps = [
+        "morphz.objects",
+        "morphz.reader",
+        "morphz.script-studio",
+      ];
+      const allListed = catalog.headContents.filter((entry) =>
+        listedApps.includes(entry.appId),
+      );
+      const putDirectoryPage = (
+        options:
+          | { appIds: string[]; sort: "updated" }
+          | { projectId: string; appIds: string[]; sort: "updated" },
+        items: typeof allListed,
+      ) => {
+        const scopeKey = JSON.stringify([
+          nextBoot.centerId,
+          nextBoot.principalId,
+          nextBoot.csrfToken,
+          protectedReadGeneration.current,
+          true,
+          false,
+          options,
+        ]);
+        const key = JSON.stringify([scopeKey, catalogVersion]);
+        contentDirectoryCache.set(key, {
+          items,
+          count: items.length,
+          nextCursor: null,
+          searchError: "",
+          matches: [],
+        });
+      };
+      putDirectoryPage({ appIds: listedApps, sort: "updated" }, allListed);
+      let projectPages = 0;
+      for (const project of catalog.projects) {
+        if (
+          project.deletedAt ||
+          project.archivedAt ||
+          (project.kind && !["project", "desk"].includes(project.kind))
+        )
+          continue;
+        if (projectPages >= 12) break;
+        projectPages++;
+        putDirectoryPage(
+          { projectId: project.id, appIds: listedApps, sort: "updated" },
+          allListed.filter((entry) => entry.projectId === project.id),
+        );
+      }
+    }
   }
   const applicationViewDelivery = createApplicationViewDelivery({
     current,
@@ -1326,6 +1443,7 @@ export function useWorkspace() {
           historyScope: resolvedScope,
           history,
           historyUnavailable,
+          historyVersion: resolvedHistoryVersion,
           catalog,
           contentDeliveries,
           scriptOutputs,
@@ -1433,10 +1551,17 @@ export function useWorkspace() {
                 });
                 current.current = shellSnapshot;
                 platform.current = source;
+                hydrateStartupCaches(
+                  source,
+                  shellSnapshot,
+                  shell.catalog,
+                  navigation.catalogVersion,
+                );
                 setContentCatalog(shell.catalog.contents);
                 setContentCounts(shell.catalog.contentCounts);
                 setCognitiveAppCatalog(shell.catalog.cognitiveApps);
                 setTaskCounts(shell.catalog.taskCounts);
+                setTasksLoaded(shell.catalog.tasksLoaded);
                 setContentCatalogVersion(navigation.catalogVersion);
                 setBoot(shellSnapshot);
                 setAuthenticationRequired(false);
@@ -1446,10 +1571,12 @@ export function useWorkspace() {
               }
             : undefined,
         );
-        const finalNavigation = await source.navigationRuntime(
-          signal,
-          requestedScope,
-        );
+        const finalNavigation =
+          !current.current &&
+          !historyUnavailable &&
+          source.canSkipFinalNavigation(resolvedScope)
+            ? navigation
+            : await source.navigationRuntime(signal, requestedScope);
         if (finalNavigation.revisions.access !== navigation.revisions.access)
           clearProtectedProjection();
         if (!navigationReadStillCurrent(navigation, finalNavigation))
@@ -1629,19 +1756,27 @@ export function useWorkspace() {
           conversationHistory.commitProjection(
             resolvedScope,
             history,
-            navigation.historyVersion,
+            resolvedHistoryVersion ?? navigation.historyVersion,
             navigation.catalogVersion,
           );
+        writeStartupScopeHint(resolvedScope);
         catalogCache.current = {
           version: navigation.catalogVersion,
           revisions: navigation.revisions,
           value: catalog,
         };
         pendingInitialHistoryScope.current = null;
+        hydrateStartupCaches(
+          source,
+          source.boot,
+          catalog,
+          navigation.catalogVersion,
+        );
         setContentCatalog(catalog.contents);
         setContentCounts(catalog.contentCounts);
         setCognitiveAppCatalog(catalog.cognitiveApps);
         setTaskCounts(catalog.taskCounts);
+        setTasksLoaded(catalog.tasksLoaded);
         setContentCatalogVersion(navigation.catalogVersion);
         if (readAppViewEpoch !== appViewReceiptEpoch.current) {
           void refresh();
@@ -1774,11 +1909,13 @@ export function useWorkspace() {
           e instanceof RequestError &&
           (e.status === 401 || e.status === 403)
         ) {
+          clearStartupScopeHint();
           clearProtectedProjection();
         }
         if (e instanceof RequestError && e.status === 401) {
           retireChangeOwner();
           cognitiveManagement.retireIdentity();
+          clearStartupScopeHint();
           storageScope("disconnected", "anonymous");
           setAuthenticationRequired(true);
         }
@@ -1961,6 +2098,7 @@ export function useWorkspace() {
       { signal: AbortSignal.timeout(8000) },
     );
     if (refreshing.current) await refreshing.current;
+    clearStartupScopeHint();
     protectedReadGeneration.current++;
     scriptEditorReads.clear();
     current.current = null;
@@ -2009,6 +2147,7 @@ export function useWorkspace() {
     snapshotText.current = "";
     setBoot(null);
     setAuthenticationRequired(true);
+    clearStartupScopeHint();
     storageScope("disconnected", "anonymous");
   }
   useEffect(() => {
@@ -2414,6 +2553,7 @@ export function useWorkspace() {
     cognitiveAppCatalog,
     cognitiveManagement: cognitiveManagement.operations,
     taskCounts,
+    tasksLoaded,
     contentCatalogVersion,
     contentAccessGeneration: protectedReadGeneration.current,
     contentVersionTitle: (contentId: string, revision?: number) =>
@@ -2448,6 +2588,7 @@ export function useWorkspace() {
       )
         return;
       pendingInitialHistoryScope.current = null;
+      writeStartupScopeHint(scope);
       return conversationHistory.selectScope(scope);
     },
     loadEarlierHistory: conversationHistory.loadEarlier,

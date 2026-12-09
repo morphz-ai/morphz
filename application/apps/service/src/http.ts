@@ -669,13 +669,24 @@ export function createAppServer(
           return;
         }
         if (url.pathname === "/api/platform/bootstrap") {
-          platformQuery(url, []);
           const includeStartup = req.headers["x-morphz-startup"] === "1";
+          const q = includeStartup
+            ? platformQuery(url, ["projectId", "conversationId"])
+            : platformQuery(url, []);
+          const projectId = q.value("projectId");
+          const conversationId = q.value("conversationId");
+          const scopeHint =
+            includeStartup && projectId && conversationId
+              ? { projectId, conversationId }
+              : undefined;
           json(
             res,
             200,
             includeStartup
-              ? await business.platformBootstrapWithStartup(requestToken)
+              ? await business.platformBootstrapWithStartup(
+                  requestToken,
+                  scopeHint,
+                )
               : business.platformBootstrap(requestToken),
           );
           return;

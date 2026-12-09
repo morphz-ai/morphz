@@ -23,6 +23,7 @@ import {
   ApplicationRequestError,
   type CallOptions,
 } from "../../../packages/core/src/http-application-client.js";
+import { startupScopeKey } from "./startup-preload-hint.js";
 import {
   conversationFrameSchema,
   conversationStreamSchema,
@@ -50,6 +51,14 @@ let identity = "disconnected",
   connectionEpoch = 0,
   identityTransition = false;
 export const applicationIdentity = () => identity;
+function clearStartupPreload(abort = true) {
+  if (typeof window === "undefined") return undefined;
+  const preload = window.__morphzStartupPreload;
+  if (!preload) return undefined;
+  delete window.__morphzStartupPreload;
+  if (abort) preload.controller.abort();
+  return preload;
+}
 function observeIdentity(value: unknown) {
   if (
     value &&
@@ -122,6 +131,7 @@ export async function applicationCall(
     );
   const changesIdentity = method === "login" || method === "logout";
   if (changesIdentity) {
+    clearStartupPreload(true);
     identityTransition = true;
     connectionEpoch++;
   }
@@ -137,8 +147,59 @@ export async function applicationCall(
     };
     assertNotAborted();
     let value: unknown;
-    if (!bridge) value = await http.call(method, params, requestOptions);
-    else {
+    if (!bridge) {
+      const preload =
+        method === "platform.bootstrap" ? clearStartupPreload(false) : undefined;
+      const bootstrapParams =
+        method === "platform.bootstrap" && params && typeof params === "object"
+          ? (params as {
+              includeStartup?: unknown;
+              projectId?: unknown;
+              conversationId?: unknown;
+            })
+          : undefined;
+      const expectedScopeKey =
+        bootstrapParams &&
+        typeof bootstrapParams.projectId === "string" &&
+        bootstrapParams.projectId &&
+        typeof bootstrapParams.conversationId === "string" &&
+        bootstrapParams.conversationId
+          ? startupScopeKey({
+              projectId: bootstrapParams.projectId,
+              conversationId: bootstrapParams.conversationId,
+            })
+          : "";
+      if (
+        preload &&
+        epoch === 0 &&
+        bootstrapParams?.includeStartup === true &&
+        preload.scopeKey === expectedScopeKey
+      ) {
+        const abortPreload = () => preload.controller.abort();
+        options.signal?.addEventListener("abort", abortPreload, { once: true });
+        let result;
+        try {
+          result = await preload.promise;
+        } finally {
+          options.signal?.removeEventListener("abort", abortPreload);
+        }
+        assertNotAborted();
+        if (result.ok) {
+          value = result.value;
+        } else if (!result.networkError) {
+          throw new ApplicationRequestError(
+            result.status,
+            result.message,
+            result.code,
+          );
+        } else {
+          value = await http.call(method, params, requestOptions);
+        }
+      } else {
+        if (preload) preload.controller.abort();
+        value = await http.call(method, params, requestOptions);
+      }
+    } else {
       const id = crypto.randomUUID();
       const reply = await new Promise<
         import("../../../packages/core/src/application-api.js").ApplicationReply

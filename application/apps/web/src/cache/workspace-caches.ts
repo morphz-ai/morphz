@@ -13,6 +13,8 @@ import type { SearchHit } from "../../../../packages/core/src/retrieval.js";
 import type { ScriptEditorProduction } from "../script-editor-reader.js";
 import type { ContentSearchPage } from "../content-search-page.js";
 import type { ArtifactVersionMetadata } from "../data/artifact-version-reads.js";
+import type { ProfileSnapshot } from "../../../../packages/core/src/profile.js";
+import type { SessionEvaluationSnapshot } from "../../../../packages/core/src/session-evaluation.js";
 import type {
   ContentCursor,
   PlatformContent,
@@ -173,10 +175,12 @@ export const notificationsCacheState: {
   snapshot: NotificationSnapshotCache | null;
   inFlight: Promise<NotificationSnapshotCache> | null;
   lastFetchedAt: number;
+  fromStartup?: boolean;
 } = {
   snapshot: null,
   inFlight: null,
   lastFetchedAt: 0,
+  fromStartup: false,
 };
 
 export const contentDirectoryCache = new LruCache<CachedContentDirectoryPage>(24);
@@ -208,10 +212,15 @@ export const composerPopoverCache = new LruCache<unknown>(16);
 
 export const scriptEditorCache = new LruCache<ScriptEditorProduction>(16);
 
+export const profileStartupCache = new LruCache<ProfileSnapshot>(4);
+
+export const sessionEvaluationStartupCache = new LruCache<SessionEvaluationSnapshot>(8);
+
 export function clearAllWorkspaceCaches(): void {
   notificationsCacheState.snapshot = null;
   notificationsCacheState.inFlight = null;
   notificationsCacheState.lastFetchedAt = 0;
+  notificationsCacheState.fromStartup = false;
   contentDirectoryCache.clear();
   readerBookCache.state.clear();
   readerBookCache.contents.clear();
@@ -227,6 +236,8 @@ export function clearAllWorkspaceCaches(): void {
   directoriesListCache.inFlight.clear();
   composerPopoverCache.clear();
   scriptEditorCache.clear();
+  profileStartupCache.clear();
+  sessionEvaluationStartupCache.clear();
 }
 
 /**

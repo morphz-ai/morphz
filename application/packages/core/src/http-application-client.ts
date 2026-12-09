@@ -255,16 +255,33 @@ export class HttpApplicationClient {
         path = cognitive!.path;
         post(params);
         break;
-      case "platform.bootstrap":
+      case "platform.bootstrap": {
         path = "/api/platform/bootstrap";
-        if (
-          params &&
-          typeof params === "object" &&
-          (params as { includeStartup?: unknown }).includeStartup === true
-        ) {
-          headers["X-Morphz-Startup"] = "1";
+        if (params && typeof params === "object") {
+          const p = params as {
+            includeStartup?: unknown;
+            projectId?: unknown;
+            conversationId?: unknown;
+          };
+          if (p.includeStartup === true) {
+            headers["X-Morphz-Startup"] = "1";
+            if (
+              typeof p.projectId === "string" &&
+              p.projectId &&
+              typeof p.conversationId === "string" &&
+              p.conversationId
+            ) {
+              path +=
+                "?" +
+                query({
+                  projectId: p.projectId,
+                  conversationId: p.conversationId,
+                });
+            }
+          }
         }
         break;
+      }
       case "profile.read":
         path = "/api/profile";
         break;

@@ -449,11 +449,20 @@ export async function readPlatformWorkspace(
   historyScope: HistoryScope | null;
   history: PlatformHistory | null;
   historyUnavailable: boolean;
+  historyVersion?: string;
   catalog: PlatformWorkspaceCatalog;
   contentDeliveries: PlatformContentDelivery[];
   scriptOutputs: PlatformHistory["scriptOutputs"];
 }> {
   const wantsTaskList = selection.preferences?.view === "inbox";
+  const prefilledTasks =
+    !cachedCatalog?.tasksLoaded && !cachedCatalog?.tasks?.length
+      ? client.consumePrefilledTasks()
+      : null;
+  const shouldFetchAllTasks =
+    wantsTaskList &&
+    !cachedCatalog?.tasksLoaded &&
+    (!prefilledTasks || prefilledTasks.length >= 100);
   const baseCatalog: PlatformWorkspaceCatalog = await (async () => {
     const personal =
       cachedCatalog?.personal ??
@@ -474,9 +483,9 @@ export async function readPlatformWorkspace(
       cachedCatalog?.conversations ?? client.allNavigationConversations(signal),
       cachedCatalog?.tasksLoaded
         ? cachedCatalog.tasks!
-        : wantsTaskList
+        : shouldFetchAllTasks
           ? client.allTasks({ owner: "all" }, signal)
-          : (cachedCatalog?.tasks ?? []),
+          : (prefilledTasks ?? cachedCatalog?.tasks ?? []),
       cachedCatalog?.taskCounts ?? client.taskCounts(signal),
       cachedCatalog?.headContents
         ? { items: cachedCatalog.headContents }
@@ -494,7 +503,10 @@ export async function readPlatformWorkspace(
       projects,
       conversations,
       tasks,
-      tasksLoaded: !!cachedCatalog?.tasksLoaded || wantsTaskList,
+      tasksLoaded:
+        !!cachedCatalog?.tasksLoaded ||
+        shouldFetchAllTasks ||
+        (prefilledTasks !== null && prefilledTasks.length < 100),
       taskCounts,
       headContents: contentPage.items,
       contents: cachedCatalog?.contents ?? contentPage.items,
@@ -558,8 +570,16 @@ export async function readPlatformWorkspace(
         .map((instance) => instance.state.productionId),
     ].filter((value): value is string => typeof value === "string" && !!value),
   );
-  const historyHead =
+  const prefilledHistory =
     runtimeSnapshot.configured && historyScope
+      ? client.consumePrefilledHistory(historyScope)
+      : null;
+  const historyHead:
+    | { kind: "cached" | "prefilled"; value: PlatformHistory }
+    | { kind: "read"; pending: Promise<PlatformHistory> }
+    | null = prefilledHistory
+    ? { kind: "prefilled", value: prefilledHistory.history }
+    : runtimeSnapshot.configured && historyScope
       ? readHistoryHead(
           (scope, before, signal) =>
             client.history(
@@ -616,9 +636,9 @@ export async function readPlatformWorkspace(
   if (historyHead) {
     try {
       historyValue =
-        historyHead.kind === "cached"
-          ? historyHead.value
-          : await historyHead.pending;
+        historyHead.kind === "read"
+          ? await historyHead.pending
+          : historyHead.value;
     } catch (error) {
       if (
         !(error instanceof RequestError) ||
@@ -655,7 +675,7 @@ export async function readPlatformWorkspace(
     : canReuseContentDeliveries
       ? cachedCatalog!.contentDeliveriesCache!.items
       : !historyUnavailable &&
-          historyHead?.kind === "read" &&
+          (historyHead?.kind === "read" || historyHead?.kind === "prefilled") &&
           historyValue?.contentDeliveries !== undefined
         ? historyValue.contentDeliveries
         : await client.contentDeliveries(visibleInputIds, signal);
@@ -972,6 +992,9 @@ export async function readPlatformWorkspace(
     historyScope,
     history: histories[0] ?? null,
     historyUnavailable,
+    ...(prefilledHistory?.historyVersion !== undefined
+      ? { historyVersion: prefilledHistory.historyVersion }
+      : {}),
     catalog,
     contentDeliveries,
     scriptOutputs,

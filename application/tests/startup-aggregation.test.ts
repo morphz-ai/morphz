@@ -405,3 +405,245 @@ test("conversations.history 在真实 host 下并发携带关联 contentDeliveri
     await f.close();
   }
 });
+
+test("含对话历史与事项的全量 1-RTT 启动：消费 scopeHint、零冗余 RPC、拒绝越权 hint、并在写入漂移时安全回退", async () => {
+  const f = await agentDomainFixture();
+  const seedApp = new Application(f.transport, {
+    platformWork: f.domains.work,
+  });
+  const seedSession = seedApp.session(localAccess);
+  const spaces = await seedSession.ensurePlatformSpaces();
+  const projectId = randomUUID();
+  await seedSession.createPlatformProject({
+    commandId: randomUUID(),
+    projectId,
+    title: "Parallel Startup Project",
+  });
+  await seedSession.createPlatformTask({
+    commandId: randomUUID(),
+    taskId: randomUUID(),
+    projectId,
+    title: "Preloaded startup task",
+    assigneeId: localAccess.actantId,
+  });
+  const peer = await runtimeChangeFixture([spaces.dialogueId, projectId]);
+  let latestSequence = 2;
+  let bumpSeqDuringRead = false;
+  let sessionHeadCalls = 0;
+  peer.intercept(async (path) => {
+    const url = new URL(path, "http://fixture.invalid");
+    const pathname = url.pathname;
+    if (pathname === "/api/admin/status") return { body: { model: "deepseek-flash" } };
+    if (pathname === "/api/admin/inference") {
+      return {
+        body: {
+          model: "deepseek-flash",
+          model_options: [{ id: "deepseek-flash", label: "DeepSeek Flash" }],
+          reasoning_effort: "medium",
+        },
+      };
+    }
+    if (pathname === "/api/session-io/capabilities") {
+      return {
+        body: {
+          enabled: true,
+          client_metadata: true,
+          harnesses: [],
+          retained_harnesses: [],
+        },
+      };
+    }
+    if (pathname === "/api/admin/approvals") return { body: { approvals: [], has_more: false } };
+    if (pathname === "/api/admin/delegations") return { body: { delegations: [], has_more: false } };
+    const sessionMatch = /^\/api\/sessions\/([^/]+)\/(timeline|events|policy)$/.exec(pathname);
+    if (sessionMatch) {
+      const sessionId = decodeURIComponent(sessionMatch[1]!);
+      if (sessionMatch[2] === "events") {
+        sessionHeadCalls += 1;
+        if (bumpSeqDuringRead && sessionHeadCalls % 2 === 0) {
+          latestSequence += 1;
+        }
+        return {
+          body: {
+            session_id: sessionId,
+            events: [],
+            has_more: false,
+            next_before_sequence: null,
+            latest_sequence: latestSequence,
+          },
+        };
+      }
+      if (sessionMatch[2] === "timeline") {
+        return {
+          body: {
+            entries: [],
+            next_before: null,
+            text_only: false,
+          },
+        };
+      }
+    }
+    return undefined;
+  });
+  const runtime = new RuntimeBridge(
+    f.transport,
+    { url: peer.origin, token: peer.token, namespace: "full-1rtt-test" },
+    undefined,
+    false,
+  );
+  const bound = f.domains.bindRuntime(runtime);
+  const appOptions = {
+    cloudWorkspaceProjection: true,
+    runtime,
+    platformWork: f.domains.work,
+    platformDocuments: f.domains.content,
+    platformScripts: {
+      authority: f.domains.content.authority,
+      platform: f.domains.content.platform,
+      studio: f.domains.content.studio,
+      instanceIds: f.domains.content.instanceIds,
+    },
+    platformReader: f.domains.reader,
+    images: f.domains.images,
+    uiPackages: f.domains.uiPackages,
+    cognitiveApps: f.domains.cognitiveApps,
+  };
+  const app = new Application(f.transport, appOptions);
+  const port = await freePort();
+  const httpServer = createAppServer(f.transport, {
+    ...appOptions,
+    port,
+    webRoot: "/nonexistent",
+  });
+  await new Promise<void>((resolve) =>
+    httpServer.listen(port, "127.0.0.1", resolve),
+  );
+  const local = new LocalApplicationConnection(app);
+  try {
+    const httpBase = `http://127.0.0.1:${port}`;
+    // 1. Plain GET /api/platform/bootstrap without X-Morphz-Startup: 1 must still reject query params.
+    const badPlain = await fetch(
+      `${httpBase}/api/platform/bootstrap?projectId=${projectId}&conversationId=${projectId}`,
+    );
+    assert.equal(badPlain.status, 400);
+
+    // 2. Default scope cold startup consumes 1 single RPC (no conversations.history, no tasks.list, no models).
+    const called: ApplicationMethod[] = [];
+    const coldClient = await PlatformClient.connect(
+      {
+        call(method, params, options) {
+          called.push(method);
+          return local.call(method, params, options);
+        },
+      },
+      undefined,
+      { includeStartup: true },
+    );
+    const nav = await coldClient.navigationRuntime();
+    const instances = await coldClient.appViews();
+    const preparedPersonal = await coldClient.ensurePersonalSpaces();
+    const shellEvents: string[] = [];
+    const workspaceResult = await readPlatformWorkspace(
+      coldClient,
+      instances,
+      1,
+      nav.runtime,
+      undefined,
+      undefined,
+      {},
+      undefined,
+      undefined,
+      preparedPersonal,
+      nav.historyVersion,
+      undefined,
+      (shell) => {
+        shellEvents.push(shell.historyScope?.conversationId ?? "none");
+      },
+    );
+    assert.deepEqual(
+      called,
+      ["platform.bootstrap"],
+      "warm startup satisfies catalog + tasks + prefilled history in 1 single RPC",
+    );
+    assert.equal(
+      shellEvents.length,
+      0,
+      "prefilled history renders immediately without empty shell flash",
+    );
+    assert.equal(workspaceResult.catalog.tasksLoaded, true);
+    assert.equal(workspaceResult.catalog.tasks.length, 1);
+    assert.equal(workspaceResult.catalog.tasks[0]?.title, "Preloaded startup task");
+    assert.equal(
+      coldClient.canSkipFinalNavigation(workspaceResult.historyScope),
+      true,
+    );
+    const caches = coldClient.consumeStartupCaches();
+    assert.ok(caches?.models);
+    assert.equal(caches?.models?.current, "deepseek-flash");
+
+    // 3. Authorized non-default scopeHint via HTTP X-Morphz-Startup: 1 targets that exact conversation.
+    const httpClient = new HttpApplicationClient(httpBase);
+    const projectBoot = (await httpClient.call("platform.bootstrap", {
+      includeStartup: true,
+      projectId,
+      conversationId: projectId,
+    })) as {
+      startup?: {
+        historyScope?: { projectId: string; conversationId: string };
+        verified?: boolean;
+      };
+    };
+    assert.deepEqual(projectBoot.startup?.historyScope, {
+      projectId,
+      conversationId: projectId,
+    });
+    assert.equal(projectBoot.startup?.verified, true);
+
+    // 4. Unauthorized / unknown scopeHint never touches Runtime for bogus ID and falls back safely.
+    const reqCountBeforeBogus = peer.requests.length;
+    const bogusId = randomUUID();
+    const fallbackBoot = (await httpClient.call("platform.bootstrap", {
+      includeStartup: true,
+      projectId: bogusId,
+      conversationId: bogusId,
+    })) as {
+      startup?: {
+        historyScope?: { projectId: string; conversationId: string };
+      };
+    };
+    assert.deepEqual(fallbackBoot.startup?.historyScope, {
+      projectId: spaces.dialogueId,
+      conversationId: spaces.dialogueId,
+    });
+    assert.equal(
+      peer.requests.some((req) => req.path.includes(bogusId)),
+      false,
+      "unauthorized scopeHint must never probe Runtime",
+    );
+    assert.ok(peer.requests.length > reqCountBeforeBogus);
+
+    // 5. Mid-bootstrap runtime sequence bump omits history/verified so client cannot skip verification.
+    bumpSeqDuringRead = true;
+    const drifted = (await local.call("platform.bootstrap", {
+      includeStartup: true,
+    })) as {
+      startup?: {
+        history?: unknown;
+        verified?: unknown;
+        historyVersion?: unknown;
+      };
+    };
+    assert.ok(drifted.startup, "catalog startup remains usable on message-only race");
+    assert.equal(drifted.startup?.history, undefined);
+    assert.equal(drifted.startup?.verified, undefined);
+    assert.equal(drifted.startup?.historyVersion, undefined);
+  } finally {
+    local.close();
+    httpServer.closeAllConnections?.();
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    await f.domains.unbindRuntime(bound.authority);
+    await runtime.stop();
+    await peer.close();
+    await f.close();
+  }
+});

@@ -9,6 +9,7 @@ import {
   applicationIdentity,
   RequestError,
 } from "./application-transport.js";
+import { sessionEvaluationStartupCache } from "./cache/workspace-caches.js";
 import {
   SessionEvaluationEditor,
   sessionEvaluationEditorKey,
@@ -67,6 +68,22 @@ export function useSessionEvaluation({
     const read = scope
       ? async () => {
           assertScope();
+          const cacheKey = JSON.stringify([
+            identity,
+            identityGeneration,
+            scope.projectId,
+            scope.conversationId,
+          ]);
+          const prefilled = sessionEvaluationStartupCache.get(cacheKey);
+          if (prefilled) {
+            sessionEvaluationStartupCache.delete(cacheKey);
+            if (
+              prefilled.scope.projectId !== scope.projectId ||
+              prefilled.scope.conversationId !== scope.conversationId
+            )
+              throw new Error("会话模型设置范围不匹配。");
+            return prefilled;
+          }
           const actual = sessionEvaluationSnapshotSchema.parse(
             await applicationCall("session-evaluation.read", scope, {
               identityGeneration,
