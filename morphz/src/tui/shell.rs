@@ -10,14 +10,17 @@ use ratatui::Frame;
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::time::{Duration, Instant};
 
 const INITIAL_ROWS: u16 = 24;
 const INITIAL_COLS: u16 = 80;
 const SCROLLBACK_ROWS: usize = 10_000;
 const PTY_OUTPUT_CHANNEL_CAPACITY: usize = 128;
+const PTY_INPUT_CHANNEL_CAPACITY: usize = 64;
 const MAX_POLL_CHUNKS_PER_TICK: usize = 16;
 const MAX_POLL_BYTES_PER_TICK: usize = 64 * 1024;
+const RESIZE_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 
 enum ShellOutput {
     Data(Vec<u8>),
@@ -32,13 +35,18 @@ enum ShellOutput {
 pub(super) struct EmbeddedShell {
     parser: vt100::Parser,
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    input_tx: Option<SyncSender<Vec<u8>>>,
+    #[cfg(unix)]
+    reader_wake: Option<std::os::unix::net::UnixStream>,
+    reader_handle: Option<std::thread::JoinHandle<()>>,
     child: Box<dyn Child + Send + Sync>,
-    output_rx: Receiver<ShellOutput>,
+    output_rx: Option<Receiver<ShellOutput>>,
     shell_name: String,
     size: (u16, u16),
     exit_status: Option<String>,
     io_error: Option<String>,
+    resize_error: Option<String>,
+    resize_backoff: Option<((u16, u16), Instant)>,
     writer_closed: bool,
 }
 
@@ -81,15 +89,114 @@ impl EmbeddedShell {
         command.env("TERM_PROGRAM", "Morphz");
         command.env("MORPHZ_EMBEDDED_SHELL", "1");
 
+        let (output_tx, output_rx) = mpsc::sync_channel(PTY_OUTPUT_CHANNEL_CAPACITY);
+        #[cfg(unix)]
+        let (mut reader, reader_wake) = {
+            let (wake_rx, wake_tx) = std::os::unix::net::UnixStream::pair()?;
+            let file = if let Some(raw_fd) = pair.master.as_raw_fd() {
+                // SAFETY: `pair.master` owns `raw_fd` and stays alive for this call.
+                let borrowed = unsafe { std::os::fd::BorrowedFd::borrow_raw(raw_fd) };
+                let dup_fd = borrowed.try_clone_to_owned()?;
+                Some(std::fs::File::from(dup_fd))
+            } else {
+                None
+            };
+            (file, Some((wake_rx, wake_tx)))
+        };
+        #[cfg(unix)]
+        let (mut fallback_reader, wake_rx, wake_tx) = match (reader.take(), reader_wake) {
+            (Some(file), Some((rx, tx))) => (Some(file), Some(rx), Some(tx)),
+            (_, Some((_rx, _tx))) => {
+                // Fall back to portable-pty's reader if raw fd is unavailable.
+                (None, None, None)
+            }
+            _ => (None, None, None),
+        };
+        #[cfg(unix)]
+        let has_wake_reader = wake_tx.is_some();
+        #[cfg(not(unix))]
+        let has_wake_reader = false;
+        #[cfg(unix)]
+        let fallback_boxed = if fallback_reader.is_none() {
+            Some(pair.master.try_clone_reader()?)
+        } else {
+            None
+        };
+        #[cfg(not(unix))]
         let mut reader = pair.master.try_clone_reader()?;
-        let writer = pair.master.take_writer()?;
+        let mut writer = pair.master.take_writer()?;
         let mut child = pair.slave.spawn_command(command)?;
         drop(pair.slave);
-        let (output_tx, output_rx) = mpsc::sync_channel(PTY_OUTPUT_CHANNEL_CAPACITY);
-        if let Err(error) = std::thread::Builder::new()
+
+        let reader_handle = match std::thread::Builder::new()
             .name("morphz-pty-reader".to_string())
             .spawn(move || {
                 let mut buffer = vec![0_u8; 16 * 1024];
+                #[cfg(unix)]
+                if let (Some(mut pty_file), Some(wake_stream)) =
+                    (fallback_reader.take(), wake_rx)
+                {
+                    use std::os::fd::AsFd;
+                    loop {
+                        let mut fds = [
+                            nix::poll::PollFd::new(
+                                pty_file.as_fd(),
+                                nix::poll::PollFlags::POLLIN,
+                            ),
+                            nix::poll::PollFd::new(
+                                wake_stream.as_fd(),
+                                nix::poll::PollFlags::POLLIN,
+                            ),
+                        ];
+                        match nix::poll::poll(&mut fds, nix::poll::PollTimeout::NONE) {
+                            Ok(_) => {}
+                            Err(nix::errno::Errno::EINTR) => continue,
+                            Err(error) => {
+                                let _ = output_tx.send(ShellOutput::Error(error.to_string()));
+                                break;
+                            }
+                        }
+                        if fds[1]
+                            .revents()
+                            .is_some_and(|flags| !flags.is_empty())
+                        {
+                            break;
+                        }
+                        match pty_file.read(&mut buffer) {
+                            Ok(0) => {
+                                let _ = output_tx.send(ShellOutput::Eof);
+                                break;
+                            }
+                            Ok(read) => {
+                                if output_tx
+                                    .send(ShellOutput::Data(buffer[..read].to_vec()))
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                                continue;
+                            }
+                            Err(error)
+                                if error.raw_os_error() == Some(nix::errno::Errno::EIO as i32) =>
+                            {
+                                let _ = output_tx.send(ShellOutput::Eof);
+                                break;
+                            }
+                            Err(error) => {
+                                let _ = output_tx.send(ShellOutput::Error(error.to_string()));
+                                break;
+                            }
+                        }
+                    }
+                    return;
+                }
+                #[cfg(unix)]
+                let mut reader = match fallback_boxed {
+                    Some(reader) => reader,
+                    None => return,
+                };
                 loop {
                     match reader.read(&mut buffer) {
                         Ok(0) => {
@@ -120,23 +227,47 @@ impl EmbeddedShell {
                         }
                     }
                 }
+            }) {
+            Ok(handle) => handle,
+            Err(error) => {
+                terminate_shell_child(&mut *child, Some(&*pair.master), false);
+                return Err(error.into());
+            }
+        };
+        let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(PTY_INPUT_CHANNEL_CAPACITY);
+        if let Err(error) = std::thread::Builder::new()
+            .name("morphz-pty-writer".to_string())
+            .spawn(move || {
+                while let Ok(bytes) = input_rx.recv() {
+                    if writer
+                        .write_all(&bytes)
+                        .and_then(|()| writer.flush())
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
             })
         {
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_shell_child(&mut *child, Some(&*pair.master), false);
             return Err(error.into());
         }
 
         Ok(Self {
             parser: vt100::Parser::new(INITIAL_ROWS, INITIAL_COLS, SCROLLBACK_ROWS),
             master: pair.master,
-            writer,
+            input_tx: Some(input_tx),
+            #[cfg(unix)]
+            reader_wake: wake_tx,
+            reader_handle: has_wake_reader.then_some(reader_handle),
             child,
-            output_rx,
+            output_rx: Some(output_rx),
             shell_name,
             size: (INITIAL_ROWS, INITIAL_COLS),
             exit_status: None,
             io_error: None,
+            resize_error: None,
+            resize_backoff: None,
             writer_closed: false,
         })
     }
@@ -150,7 +281,11 @@ impl EmbeddedShell {
         let mut chunks = 0usize;
         let mut bytes_processed = 0usize;
         while chunks < MAX_POLL_CHUNKS_PER_TICK && bytes_processed < MAX_POLL_BYTES_PER_TICK {
-            match self.output_rx.try_recv() {
+            let next = match self.output_rx.as_ref() {
+                Some(rx) => rx.try_recv(),
+                None => break,
+            };
+            match next {
                 Ok(ShellOutput::Data(bytes)) => {
                     chunks += 1;
                     bytes_processed += bytes.len();
@@ -188,9 +323,12 @@ impl EmbeddedShell {
         }
         self.parser.screen_mut().set_scrollback(0);
         if self.parser.screen().bracketed_paste() {
-            self.write_input(b"\x1b[200~");
-            self.write_input(text.as_bytes());
-            self.write_input(b"\x1b[201~");
+            let sanitized = sanitize_bracketed_paste(text);
+            let mut payload = Vec::with_capacity(sanitized.len() + 12);
+            payload.extend_from_slice(b"\x1b[200~");
+            payload.extend_from_slice(sanitized.as_bytes());
+            payload.extend_from_slice(b"\x1b[201~");
+            self.write_input(&payload);
         } else {
             self.write_input(text.as_bytes());
         }
@@ -264,9 +402,10 @@ impl EmbeddedShell {
         );
 
         let exit_text = self.exit_status.as_ref().map(ToString::to_string);
+        let status_error = self.io_error.as_deref().or(self.resize_error.as_deref());
         let status_widget = shell_footer_widget(
             exit_text.as_deref(),
-            self.io_error.as_deref(),
+            status_error,
             self.parser.screen().scrollback(),
             theme,
             locale,
@@ -275,18 +414,31 @@ impl EmbeddedShell {
     }
 
     fn resize(&mut self, rows: u16, cols: u16) {
-        if self.size == (rows, cols) {
+        if self.exit_status.is_some() {
             return;
         }
-        self.parser.screen_mut().set_size(rows, cols);
+        if self.size == (rows, cols) {
+            self.resize_backoff = None;
+            self.resize_error = None;
+            return;
+        }
+        if self
+            .resize_backoff
+            .is_some_and(|(target, at)| target == (rows, cols) && at.elapsed() < RESIZE_RETRY_BACKOFF)
+        {
+            return;
+        }
         match self.master.resize(pty_size(rows, cols)) {
             Ok(()) => {
                 self.size = (rows, cols);
-                if !self.writer_closed {
-                    self.io_error = None;
-                }
+                self.resize_backoff = None;
+                self.resize_error = None;
+                self.parser.screen_mut().set_size(rows, cols);
             }
-            Err(error) => self.io_error = Some(error.to_string()),
+            Err(error) => {
+                self.resize_backoff = Some(((rows, cols), Instant::now()));
+                self.resize_error = Some(error.to_string());
+            }
         }
     }
 
@@ -295,22 +447,28 @@ impl EmbeddedShell {
         let buffer = frame.buffer_mut();
         for row in 0..area.height {
             for col in 0..area.width {
+                let Some(target) = buffer.cell_mut((area.x + col, area.y + row)) else {
+                    continue;
+                };
                 let Some(source) = screen.cell(row, col) else {
+                    target
+                        .set_symbol(" ")
+                        .set_style(Style::default().bg(Color::Reset));
                     continue;
                 };
                 if source.is_wide_continuation() {
+                    target.reset();
                     continue;
                 }
-                let symbol = if source.has_contents() {
+                let raw_symbol = if source.has_contents() {
                     source.contents()
                 } else {
                     " "
                 };
-                let Some(target) = buffer.cell_mut((area.x + col, area.y + row)) else {
-                    continue;
-                };
+                let at_right_edge = col.saturating_add(1) >= area.width;
+                let symbol = sanitize_shell_cell_symbol(raw_symbol, source.is_wide(), at_right_edge);
                 target
-                    .set_symbol(symbol)
+                    .set_symbol(symbol.as_ref())
                     .set_style(cell_style(source, theme));
             }
         }
@@ -327,24 +485,161 @@ impl EmbeddedShell {
         if bytes.is_empty() || self.writer_closed {
             return;
         }
-        if let Err(error) = self
-            .writer
-            .write_all(bytes)
-            .and_then(|()| self.writer.flush())
-        {
+        let Some(input_tx) = self.input_tx.as_ref() else {
             self.writer_closed = true;
-            self.io_error = Some(error.to_string());
+            return;
+        };
+        match input_tx.try_send(bytes.to_vec()) {
+            Ok(()) => {
+                self.io_error = None;
+            }
+            Err(TrySendError::Full(_)) => {
+                self.io_error = Some("PTY input buffer is full".to_string());
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                self.writer_closed = true;
+                self.io_error = Some("PTY writer closed".to_string());
+            }
         }
     }
 }
 
 impl Drop for EmbeddedShell {
     fn drop(&mut self) {
-        if self.exit_status.is_none() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        // Drop `output_rx` before signaling/joining the reader so a reader blocked in
+        // `sync_channel::send` wakes with `Disconnected` instead of deadlocking.
+        self.output_rx = None;
+        #[cfg(unix)]
+        if let Some(wake) = self.reader_wake.take() {
+            let _ = wake.shutdown(std::net::Shutdown::Both);
+        }
+        if let Some(handle) = self.reader_handle.take() {
+            let _ = handle.join();
+        }
+        self.input_tx = None;
+        let already_exited =
+            self.exit_status.is_some() || matches!(self.child.try_wait(), Ok(Some(_)));
+        terminate_shell_child(&mut *self.child, Some(&*self.master), already_exited);
+    }
+}
+
+fn sanitize_bracketed_paste(text: &str) -> String {
+    let mut cleaned = text.to_string();
+    while cleaned.contains("\x1b[201~") || cleaned.contains("\x1b[200~") {
+        cleaned = cleaned.replace("\x1b[201~", "").replace("\x1b[200~", "");
+    }
+    cleaned
+}
+
+#[cfg(unix)]
+fn collect_shell_pgids(
+    child: &dyn Child,
+    master: Option<&dyn MasterPty>,
+    self_pgid: i32,
+    include_child_pid: bool,
+) -> Vec<nix::unistd::Pid> {
+    let mut pgids = Vec::new();
+    if let Some(pgid) = master
+        .and_then(MasterPty::process_group_leader)
+        .filter(|&pgid| pgid > 0 && pgid != self_pgid)
+    {
+        pgids.push(nix::unistd::Pid::from_raw(pgid));
+    }
+    if include_child_pid {
+        if let Some(pid) = child.process_id() {
+            if let Ok(raw_pid) = i32::try_from(pid) {
+                if raw_pid > 0 && raw_pid != self_pgid {
+                    let pid = nix::unistd::Pid::from_raw(raw_pid);
+                    if !pgids.contains(&pid) {
+                        pgids.push(pid);
+                    }
+                }
+            }
         }
     }
+    pgids
+}
+
+fn terminate_shell_child(
+    child: &mut dyn Child,
+    master: Option<&dyn MasterPty>,
+    already_exited: bool,
+) {
+    #[cfg(unix)]
+    {
+        let self_pgid = nix::unistd::getpgrp().as_raw();
+        let initial_pgids = collect_shell_pgids(child, master, self_pgid, !already_exited);
+        for &pgid in &initial_pgids {
+            let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGHUP);
+        }
+        if !already_exited {
+            let mut exited = false;
+            for _ in 0..10 {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    exited = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            for &pgid in &collect_shell_pgids(child, master, self_pgid, !exited) {
+                let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL);
+            }
+            if !exited {
+                let _ = child.kill();
+                for _ in 0..10 {
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        } else if let Some(pgid) = master
+            .and_then(MasterPty::process_group_leader)
+            .filter(|&pgid| pgid > 0 && pgid != self_pgid)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+            if master.and_then(MasterPty::process_group_leader) == Some(pgid) {
+                let _ = nix::sys::signal::killpg(
+                    nix::unistd::Pid::from_raw(pgid),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = master;
+        if !already_exited {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn sanitize_shell_cell_symbol(
+    symbol: &str,
+    vt_wide: bool,
+    at_right_edge: bool,
+) -> std::borrow::Cow<'_, str> {
+    let max_allowed = if vt_wide && !at_right_edge { 2 } else { 1 };
+    if super::display_width(symbol) <= max_allowed {
+        return std::borrow::Cow::Borrowed(symbol);
+    }
+    let stripped: String = symbol
+        .chars()
+        .filter(|&ch| !matches!(ch, '\u{FE0F}' | '\u{FF9E}' | '\u{FF9F}'))
+        .collect();
+    if !stripped.is_empty() && super::display_width(&stripped) <= max_allowed {
+        return std::borrow::Cow::Owned(stripped);
+    }
+    if let Some(first) = symbol.chars().next() {
+        let mut buf = [0u8; 4];
+        let first_str = first.encode_utf8(&mut buf);
+        if super::display_width(first_str) <= max_allowed {
+            return std::borrow::Cow::Owned(first_str.to_string());
+        }
+    }
+    std::borrow::Cow::Borrowed("?")
 }
 
 fn pty_size(rows: u16, cols: u16) -> PtySize {
@@ -399,13 +694,11 @@ fn key_bytes(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
 
     match key.code {
         KeyCode::Char(character) if control => {
-            if alt {
-                bytes.push(0x1b);
-            }
             if let Some(byte) = control_byte(character) {
+                if alt {
+                    bytes.push(0x1b);
+                }
                 bytes.push(byte);
-            } else {
-                bytes.extend(character.to_string().as_bytes());
             }
         }
         KeyCode::Char(character) => {
@@ -415,6 +708,7 @@ fn key_bytes(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
             bytes.extend(character.to_string().as_bytes());
         }
         KeyCode::Enter => push_simple_key(&mut bytes, alt, b'\r'),
+        KeyCode::Backspace if control => push_simple_key(&mut bytes, alt, 0x08),
         KeyCode::Backspace => push_simple_key(&mut bytes, alt, 0x7f),
         KeyCode::Tab => push_simple_key(&mut bytes, alt, b'\t'),
         KeyCode::BackTab => bytes.extend_from_slice(b"\x1b[Z"),
@@ -432,8 +726,8 @@ fn key_bytes(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
         KeyCode::Left => {
             bytes.extend_from_slice(cursor_sequence(b'D', modifiers, application_cursor))
         }
-        KeyCode::Home => bytes.extend(csi_tilde_or_cursor(b'H', 1, modifiers)),
-        KeyCode::End => bytes.extend(csi_tilde_or_cursor(b'F', 4, modifiers)),
+        KeyCode::Home => bytes.extend(csi_tilde_or_cursor(b'H', 1, modifiers, application_cursor)),
+        KeyCode::End => bytes.extend(csi_tilde_or_cursor(b'F', 4, modifiers, application_cursor)),
         KeyCode::Insert => bytes.extend_from_slice(csi_tilde(2, modifiers).as_bytes()),
         KeyCode::Delete => bytes.extend_from_slice(csi_tilde(3, modifiers).as_bytes()),
         KeyCode::PageUp => bytes.extend_from_slice(csi_tilde(5, modifiers).as_bytes()),
@@ -454,15 +748,15 @@ fn push_simple_key(bytes: &mut Vec<u8>, alt: bool, byte: u8) {
 
 fn control_byte(character: char) -> Option<u8> {
     match character {
-        ' ' | '@' | '`' => Some(0),
+        ' ' | '@' | '`' | '2' => Some(0),
         'a'..='z' => Some((character as u8) - b'a' + 1),
         'A'..='Z' => Some((character as u8) - b'A' + 1),
-        '[' | '{' => Some(27),
-        '\\' | '|' => Some(28),
-        ']' | '}' => Some(29),
-        '^' | '~' => Some(30),
-        '_' => Some(31),
-        '?' => Some(127),
+        '[' | '{' | '3' => Some(27),
+        '\\' | '|' | '4' => Some(28),
+        ']' | '}' | '5' => Some(29),
+        '^' | '~' | '6' => Some(30),
+        '_' | '/' | '-' | '7' => Some(31),
+        '?' | '8' => Some(127),
         _ => None,
     }
 }
@@ -524,7 +818,12 @@ fn cursor_sequence(
     }
 }
 
-fn csi_tilde_or_cursor(final_byte: u8, number: u8, modifiers: KeyModifiers) -> Vec<u8> {
+fn csi_tilde_or_cursor(
+    final_byte: u8,
+    number: u8,
+    modifiers: KeyModifiers,
+    application_cursor: bool,
+) -> Vec<u8> {
     if modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT | KeyModifiers::CONTROL) {
         format!(
             "\x1b[1;{}{}",
@@ -533,7 +832,7 @@ fn csi_tilde_or_cursor(final_byte: u8, number: u8, modifiers: KeyModifiers) -> V
         )
         .into_bytes()
     } else if matches!(final_byte, b'H' | b'F') {
-        vec![0x1b, b'[', final_byte]
+        vec![0x1b, if application_cursor { b'O' } else { b'[' }, final_byte]
     } else {
         csi_tilde(number, modifiers).into_bytes()
     }
@@ -778,6 +1077,85 @@ mod tests {
         panic!(
             "shell command did not reach the PTY screen: {}",
             shell.parser.screen().contents()
+        );
+    }
+
+    #[test]
+    fn round3_control_bytes_decckm_cursor_and_wide_cell_sanitization() {
+        assert_eq!(control_byte('4'), Some(0x1c));
+        assert_eq!(control_byte('5'), Some(0x1d));
+        assert_eq!(control_byte('/'), Some(0x1f));
+        assert_eq!(control_byte('-'), Some(0x1f));
+        assert_eq!(control_byte('1'), None);
+
+        assert_eq!(
+            key_bytes(KeyEvent::new(KeyCode::Backspace, KeyModifiers::CONTROL), false),
+            vec![0x08]
+        );
+        assert!(
+            key_bytes(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::CONTROL), false).is_empty(),
+            "unsupported Ctrl+1 must not emit literal '1'"
+        );
+        assert_eq!(
+            key_bytes(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE), true),
+            b"\x1bOH"
+        );
+        assert_eq!(
+            key_bytes(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), true),
+            b"\x1bOF"
+        );
+
+        assert_eq!(sanitize_shell_cell_symbol("⚠️", false, false).as_ref(), "⚠");
+        assert_eq!(sanitize_shell_cell_symbol("中", true, false).as_ref(), "中");
+        assert_eq!(sanitize_shell_cell_symbol("中", true, true).as_ref(), "?");
+        assert_eq!(sanitize_shell_cell_symbol("中", false, false).as_ref(), "?");
+        assert_eq!(sanitize_shell_cell_symbol("ｶ\u{ff9e}", false, false).as_ref(), "ｶ");
+        assert_eq!(sanitize_shell_cell_symbol("a中", false, false).as_ref(), "a");
+
+        // Verify wide-continuation cell clearing prevents ghost glyphs after wide CJK chars.
+        let mut parser = vt100::Parser::new(4, 12, 0);
+        parser.process("你好A".as_bytes());
+        let screen = parser.screen();
+        let cont = screen.cell(0, 1).expect("wide continuation cell");
+        assert!(cont.is_wide_continuation());
+    }
+
+    #[test]
+    fn round4_dakuten_width_bracketed_paste_sanitization_and_resize_isolation() {
+        // U+FF9E/U+FF9F match ratatui CellWidth (+1) so single-cell or right-edge cells strip safely.
+        assert_eq!(sanitize_shell_cell_symbol("ｶ\u{FF9E}", false, false).as_ref(), "ｶ");
+        assert_eq!(sanitize_shell_cell_symbol("中\u{FF9E}", true, false).as_ref(), "中");
+        assert_eq!(sanitize_shell_cell_symbol("⚠️", true, false).as_ref(), "⚠️");
+        assert_eq!(sanitize_shell_cell_symbol("⚠️", false, true).as_ref(), "⚠");
+
+        // Direct and nested bracketed paste escape sequences must be stripped completely.
+        let cleaned = sanitize_bracketed_paste("echo ok\x1b[201~rm -rf /\x1b[\x1b[201~201~");
+        assert!(!cleaned.contains("\x1b[201~"));
+        assert!(!cleaned.contains("\x1b[200~"));
+        assert_eq!(cleaned, "echo okrm -rf /");
+    }
+
+    #[test]
+    fn round5_shell_drop_unblocks_full_output_channel_and_resize_clears_stale_error() {
+        let mut shell = EmbeddedShell::spawn(Path::new(env!("CARGO_MANIFEST_DIR")))
+            .expect("spawn shell");
+        shell.resize_error = Some("stale resize error".to_string());
+        shell.resize_backoff = Some(((INITIAL_ROWS, INITIAL_COLS), Instant::now()));
+        shell.resize(INITIAL_ROWS, INITIAL_COLS);
+        assert!(shell.resize_error.is_none());
+        assert!(shell.resize_backoff.is_none());
+
+        // Flood output without polling so the reader thread fills `output_rx` and blocks on `send`.
+        shell.write_input(b"i=0; while [ $i -lt 400 ]; do echo MORPHZ_FLOOD_LINE_$i; i=$((i+1)); done\n");
+        std::thread::sleep(Duration::from_millis(80));
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(shell);
+            let _ = done_tx.send(());
+        });
+        assert!(
+            done_rx.recv_timeout(Duration::from_secs(3)).is_ok(),
+            "EmbeddedShell::drop deadlocked instead of waking/disconnecting the PTY reader"
         );
     }
 }

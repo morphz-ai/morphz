@@ -2394,10 +2394,35 @@ fn job_command(locale: Locale) -> Command {
             "Inspect or cancel delegated Sub Agent jobs",
             "检查或取消子智能体委派",
         ))
+        .arg(local_value_arg(
+            "cursor",
+            "cursor",
+            "CURSOR",
+            locale.text("Continue the preceding page", "继续读取上一页"),
+        ))
+        .arg(local_value_arg(
+            "limit",
+            "limit",
+            "N",
+            locale.text("Page size (1..200)", "每页条数（1..200）"),
+        ))
         .subcommands([
             output_examples(
                 locale,
-                Command::new("list").about(locale.text("List delegated jobs", "列出子智能体委派")),
+                Command::new("list")
+                    .about(locale.text("List delegated jobs", "列出子智能体委派"))
+                    .arg(local_value_arg(
+                        "cursor",
+                        "cursor",
+                        "CURSOR",
+                        locale.text("Continue the preceding page", "继续读取上一页"),
+                    ))
+                    .arg(local_value_arg(
+                        "limit",
+                        "limit",
+                        "N",
+                        locale.text("Page size (1..200)", "每页条数（1..200）"),
+                    )),
                 "Example:\n  morphz job list --format=json",
             ),
             output_examples(

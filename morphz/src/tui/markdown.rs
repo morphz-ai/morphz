@@ -1,10 +1,10 @@
-use super::{pad_line_to_width, truncate_display_width, Theme};
+use super::{display_width, pad_line_to_width, truncate_display_width, Theme};
 use pulldown_cmark::{
-    Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
+    Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag,
+    TagEnd,
 };
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthStr;
 
 pub(super) fn render(markdown: &str, theme: Theme, width: u16) -> Vec<Line<'static>> {
     let mut options = Options::empty();
@@ -22,8 +22,13 @@ pub(super) fn render(markdown: &str, theme: Theme, width: u16) -> Vec<Line<'stat
 }
 
 #[derive(Debug)]
-struct ListState {
-    next: Option<u64>,
+enum BlockContainer {
+    Quote,
+    List {
+        next: Option<u64>,
+        indent_cols: usize,
+        pending_marker: Option<String>,
+    },
 }
 
 #[derive(Debug)]
@@ -57,9 +62,7 @@ struct Renderer {
     lines: Vec<Line<'static>>,
     current: Vec<Span<'static>>,
     line_prefixed: bool,
-    lists: Vec<ListState>,
-    item_first_lines: Vec<bool>,
-    quote_depth: usize,
+    containers: Vec<BlockContainer>,
     heading_level: Option<HeadingLevel>,
     emphasis_depth: usize,
     strong_depth: usize,
@@ -68,7 +71,7 @@ struct Renderer {
     code_block_lang: Option<String>,
     code_block_buf: String,
     table: Option<TableState>,
-    link_destinations: Vec<String>,
+    link_destinations: Vec<(String, String)>,
     image_destinations: Vec<String>,
 }
 
@@ -80,9 +83,7 @@ impl Renderer {
             lines: Vec::new(),
             current: Vec::new(),
             line_prefixed: false,
-            lists: Vec::new(),
-            item_first_lines: Vec::new(),
-            quote_depth: 0,
+            containers: Vec::new(),
             heading_level: None,
             emphasis_depth: 0,
             strong_depth: 0,
@@ -94,6 +95,29 @@ impl Renderer {
             link_destinations: Vec::new(),
             image_destinations: Vec::new(),
         }
+    }
+
+    fn quote_depth(&self) -> usize {
+        self.containers
+            .iter()
+            .filter(|container| matches!(container, BlockContainer::Quote))
+            .count()
+    }
+
+    fn has_list_container(&self) -> bool {
+        self.containers
+            .iter()
+            .any(|container| matches!(container, BlockContainer::List { .. }))
+    }
+
+    fn prefix_cols(&self) -> usize {
+        self.containers
+            .iter()
+            .map(|container| match container {
+                BlockContainer::Quote => 2,
+                BlockContainer::List { indent_cols, .. } => *indent_cols,
+            })
+            .sum()
     }
 
     fn event(&mut self, event: Event<'_>) {
@@ -214,8 +238,11 @@ impl Renderer {
             Event::HardBreak => self.finish_line(true),
             Event::Rule => {
                 self.finish_line(false);
+                let avail = usize::from(self.width)
+                    .saturating_sub(self.prefix_cols())
+                    .clamp(1, 64);
                 self.push_text(
-                    &"─".repeat(usize::from(self.width.clamp(1, 64))),
+                    &"─".repeat(avail),
                     Style::default().fg(self.theme.border_subtle),
                 );
                 self.finish_line(false);
@@ -245,7 +272,7 @@ impl Renderer {
             }
             Tag::BlockQuote(kind) => {
                 self.finish_line(false);
-                self.quote_depth += 1;
+                self.containers.push(BlockContainer::Quote);
                 if let Some(alert) = kind {
                     let (label, color) = match alert {
                         BlockQuoteKind::Note => ("NOTE", self.theme.brand),
@@ -279,21 +306,36 @@ impl Renderer {
             }
             Tag::List(first) => {
                 self.finish_line(false);
-                self.lists.push(ListState { next: first });
+                self.containers.push(BlockContainer::List {
+                    next: first,
+                    indent_cols: 2,
+                    pending_marker: None,
+                });
             }
             Tag::Item => self.start_item(),
             Tag::Emphasis => self.emphasis_depth += 1,
             Tag::Strong => self.strong_depth += 1,
             Tag::Strikethrough => self.strike_depth += 1,
-            Tag::Link { dest_url, .. } => {
-                self.link_destinations.push(dest_url.into_string());
+            Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            } => {
+                let shown = if matches!(link_type, LinkType::Autolink | LinkType::Email) {
+                    String::new()
+                } else {
+                    dest_url.into_string()
+                };
+                self.link_destinations.push((shown, String::new()));
             }
             Tag::Image { dest_url, .. } => {
                 self.image_destinations.push(dest_url.into_string());
                 self.push_text("image: ", Style::default().fg(self.theme.text_muted));
             }
-            Tag::HtmlBlock
-            | Tag::FootnoteDefinition(_)
+            Tag::HtmlBlock => {
+                self.finish_line(false);
+            }
+            Tag::FootnoteDefinition(_)
             | Tag::DefinitionList
             | Tag::DefinitionListTitle
             | Tag::DefinitionListDefinition
@@ -310,20 +352,21 @@ impl Renderer {
         match tag {
             TagEnd::Paragraph => {
                 self.finish_line(false);
-                if self.lists.is_empty() {
-                    self.blank_line();
-                }
+                self.blank_line();
             }
             TagEnd::Heading(level) => {
+                let prefix_cols = self.prefix_cols();
                 let heading_w: usize = self
                     .current
                     .iter()
-                    .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
-                    .sum();
+                    .map(|span| display_width(span.content.as_ref()))
+                    .sum::<usize>()
+                    .saturating_sub(prefix_cols);
                 self.heading_level = None;
                 self.finish_line(false);
                 if level == HeadingLevel::H1 {
-                    let rule_len = heading_w.clamp(3, usize::from(self.width.max(3)));
+                    let max_rule = usize::from(self.width).saturating_sub(prefix_cols).max(1);
+                    let rule_len = heading_w.clamp(3.min(max_rule), max_rule);
                     self.push_text(
                         &"─".repeat(rule_len),
                         Style::default().fg(self.theme.border_strong),
@@ -334,27 +377,52 @@ impl Renderer {
             }
             TagEnd::BlockQuote(_) => {
                 self.finish_line(false);
-                self.quote_depth = self.quote_depth.saturating_sub(1);
+                if let Some(pos) = self
+                    .containers
+                    .iter()
+                    .rposition(|container| matches!(container, BlockContainer::Quote))
+                {
+                    self.containers.remove(pos);
+                }
                 self.blank_line();
             }
             TagEnd::CodeBlock => self.end_code_block(),
             TagEnd::List(_) => {
                 self.finish_line(false);
-                self.lists.pop();
-                if self.lists.is_empty() {
+                if let Some(pos) = self
+                    .containers
+                    .iter()
+                    .rposition(|container| matches!(container, BlockContainer::List { .. }))
+                {
+                    self.containers.remove(pos);
+                }
+                if !self.has_list_container() {
                     self.blank_line();
                 }
             }
             TagEnd::Item => {
+                let has_pending = self
+                    .containers
+                    .iter()
+                    .rev()
+                    .find_map(|container| match container {
+                        BlockContainer::List { pending_marker, .. } => {
+                            Some(pending_marker.is_some())
+                        }
+                        BlockContainer::Quote => None,
+                    })
+                    .unwrap_or(false);
+                if has_pending {
+                    self.ensure_line_prefix();
+                }
                 self.finish_line(false);
-                self.item_first_lines.pop();
             }
             TagEnd::Emphasis => self.emphasis_depth = self.emphasis_depth.saturating_sub(1),
             TagEnd::Strong => self.strong_depth = self.strong_depth.saturating_sub(1),
             TagEnd::Strikethrough => self.strike_depth = self.strike_depth.saturating_sub(1),
             TagEnd::Link => {
-                if let Some(destination) = self.link_destinations.pop() {
-                    if !destination.is_empty() {
+                if let Some((destination, label)) = self.link_destinations.pop() {
+                    if !destination.is_empty() && label.trim() != destination.trim() {
                         self.push_text(
                             &format!(" ({destination})"),
                             Style::default().fg(self.theme.text_muted),
@@ -372,8 +440,11 @@ impl Renderer {
                     }
                 }
             }
-            TagEnd::HtmlBlock
-            | TagEnd::FootnoteDefinition
+            TagEnd::HtmlBlock => {
+                self.finish_line(false);
+                self.blank_line();
+            }
+            TagEnd::FootnoteDefinition
             | TagEnd::DefinitionList
             | TagEnd::DefinitionListTitle
             | TagEnd::DefinitionListDefinition
@@ -390,23 +461,27 @@ impl Renderer {
     fn end_code_block(&mut self) {
         self.in_code_block = false;
         let lang = self.code_block_lang.take();
-        let raw = std::mem::take(&mut self.code_block_buf);
+        let raw = std::mem::take(&mut self.code_block_buf)
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\t', "    ");
         let raw = raw.strip_suffix('\n').unwrap_or(&raw);
-        let quote_cols = self.quote_depth * 2;
-        let avail = usize::from(self.width).saturating_sub(quote_cols).max(1);
+        let prefix_cols = self.prefix_cols();
+        let avail = usize::from(self.width).saturating_sub(prefix_cols).max(1);
         let block_width = avail.min(96);
 
-        let mut header_spans = self.quote_prefix_spans();
-        if let Some(language) = lang.as_deref() {
-            let prefix_label = format!("╭─ {language} ");
-            let label_w = UnicodeWidthStr::width(prefix_label.as_str());
+        let mut header_spans = self.block_prefix_spans(true);
+        let max_lang_w = block_width.saturating_sub(4);
+        if let Some(language) = lang.as_deref().filter(|_| max_lang_w > 0) {
+            let shown_lang = truncate_display_width(language, max_lang_w);
+            let label_w = 3 + display_width(&shown_lang) + 1;
             let fill = block_width.saturating_sub(label_w);
             header_spans.push(Span::styled(
                 "╭─ ",
                 Style::default().fg(self.theme.border_subtle),
             ));
             header_spans.push(Span::styled(
-                language.to_string(),
+                shown_lang,
                 Style::default()
                     .fg(self.theme.brand_soft)
                     .add_modifier(Modifier::BOLD),
@@ -430,7 +505,7 @@ impl Renderer {
         };
         for line in code_lines {
             let (code_spans, row_bg) = highlight_code_line(line, lang.as_deref(), self.theme);
-            let mut row_spans = self.quote_prefix_spans();
+            let mut row_spans = self.block_prefix_spans(false);
             row_spans.push(Span::styled(
                 "│ ",
                 Style::default()
@@ -445,12 +520,12 @@ impl Renderer {
             }
             self.lines.push(pad_line_to_width(
                 row_spans,
-                quote_cols + block_width,
+                prefix_cols + block_width,
                 row_bg,
             ));
         }
 
-        let mut footer_spans = self.quote_prefix_spans();
+        let mut footer_spans = self.block_prefix_spans(false);
         footer_spans.push(Span::styled(
             format!("╰{}", "─".repeat(block_width.saturating_sub(1))),
             Style::default().fg(self.theme.border_subtle),
@@ -468,12 +543,12 @@ impl Renderer {
         if col_count == 0 {
             return;
         }
-        let quote_cols = self.quote_depth * 2;
-        let max_table_w = usize::from(self.width).saturating_sub(quote_cols).max(8);
+        let prefix_cols = self.prefix_cols();
+        let max_table_w = usize::from(self.width).saturating_sub(prefix_cols).max(1);
         let chrome_w = col_count * 3 + 1;
         if max_table_w < chrome_w + col_count {
             if !table.header.is_empty() {
-                let mut header_spans = self.quote_prefix_spans();
+                let mut header_spans = self.block_prefix_spans(true);
                 header_spans.push(Span::styled(
                     truncate_display_width(&table.header.join(" | "), max_table_w),
                     Style::default()
@@ -499,7 +574,7 @@ impl Renderer {
                         .collect::<Vec<_>>()
                         .join(" · ")
                 };
-                let mut row_spans = self.quote_prefix_spans();
+                let mut row_spans = self.block_prefix_spans(table.header.is_empty());
                 row_spans.push(Span::styled(
                     truncate_display_width(&format!("• {summary}"), max_table_w),
                     Style::default().fg(self.theme.text_primary),
@@ -514,11 +589,11 @@ impl Renderer {
         let min_col_w = 4.min((avail_cell_w / col_count).max(1));
         let mut widths = vec![min_col_w; col_count];
         for (idx, cell) in table.header.iter().enumerate() {
-            widths[idx] = widths[idx].max(UnicodeWidthStr::width(cell.as_str()));
+            widths[idx] = widths[idx].max(display_width(cell.as_str()));
         }
         for row in &table.rows {
             for (idx, cell) in row.iter().enumerate() {
-                widths[idx] = widths[idx].max(UnicodeWidthStr::width(cell.as_str()));
+                widths[idx] = widths[idx].max(display_width(cell.as_str()));
             }
         }
         let total_w: usize = widths.iter().sum();
@@ -564,7 +639,7 @@ impl Renderer {
             format!("{left}{}{right}", segments.join(mid))
         };
 
-        let mut top = self.quote_prefix_spans();
+        let mut top = self.block_prefix_spans(true);
         top.push(Span::styled(
             border_line("┌", "┬", "┐"),
             Style::default().fg(self.theme.border_subtle),
@@ -572,26 +647,29 @@ impl Renderer {
         self.lines.push(Line::from(top));
 
         if !table.header.is_empty() {
-            self.lines.push(self.format_table_row(
+            let line = self.format_table_row(
                 &table.header,
                 &widths,
                 &table.alignments,
                 true,
-            ));
-            let mut mid = self.quote_prefix_spans();
-            mid.push(Span::styled(
-                border_line("├", "┼", "┤"),
-                Style::default().fg(self.theme.border_strong),
-            ));
-            self.lines.push(Line::from(mid));
+            );
+            self.lines.push(line);
+            if !table.rows.is_empty() {
+                let mut mid = self.block_prefix_spans(false);
+                mid.push(Span::styled(
+                    border_line("├", "┼", "┤"),
+                    Style::default().fg(self.theme.border_strong),
+                ));
+                self.lines.push(Line::from(mid));
+            }
         }
 
         for row in &table.rows {
-            self.lines
-                .push(self.format_table_row(row, &widths, &table.alignments, false));
+            let line = self.format_table_row(row, &widths, &table.alignments, false);
+            self.lines.push(line);
         }
 
-        let mut bottom = self.quote_prefix_spans();
+        let mut bottom = self.block_prefix_spans(false);
         bottom.push(Span::styled(
             border_line("└", "┴", "┘"),
             Style::default().fg(self.theme.border_subtle),
@@ -601,13 +679,13 @@ impl Renderer {
     }
 
     fn format_table_row(
-        &self,
+        &mut self,
         cells: &[String],
         widths: &[usize],
         alignments: &[Alignment],
         is_header: bool,
     ) -> Line<'static> {
-        let mut spans = self.quote_prefix_spans();
+        let mut spans = self.block_prefix_spans(false);
         let border_color = if is_header {
             self.theme.border_strong
         } else {
@@ -637,40 +715,77 @@ impl Renderer {
         Line::from(spans)
     }
 
-    fn quote_prefix_spans(&self) -> Vec<Span<'static>> {
-        (0..self.quote_depth)
-            .map(|_| Span::styled("│ ", Style::default().fg(self.theme.brand_soft)))
-            .collect()
+    fn block_prefix_spans(&mut self, consume_item_marker: bool) -> Vec<Span<'static>> {
+        let mut spans = Vec::new();
+        for container in &mut self.containers {
+            match container {
+                BlockContainer::Quote => spans.push(Span::styled(
+                    "│ ",
+                    Style::default().fg(self.theme.brand_soft).bg(Color::Reset),
+                )),
+                BlockContainer::List {
+                    indent_cols,
+                    pending_marker,
+                    ..
+                } => {
+                    if consume_item_marker {
+                        if let Some(marker) = pending_marker.take() {
+                            spans.push(Span::styled(
+                                marker,
+                                Style::default().fg(self.theme.brand_soft).bg(Color::Reset),
+                            ));
+                            continue;
+                        }
+                    }
+                    spans.push(Span::styled(
+                        " ".repeat(*indent_cols),
+                        Style::default().bg(Color::Reset),
+                    ));
+                }
+            }
+        }
+        spans
     }
 
     fn start_item(&mut self) {
         self.finish_line(false);
-        self.item_first_lines.push(true);
-        self.ensure_quote_prefix();
-        if self.lists.len() > 1 {
-            self.current
-                .push(Span::raw("  ".repeat(self.lists.len() - 1)));
-        }
-        let marker = self
-            .lists
-            .last_mut()
-            .map(|list| match list.next {
+        if let Some(BlockContainer::List {
+            next,
+            indent_cols,
+            pending_marker,
+        }) = self
+            .containers
+            .iter_mut()
+            .rev()
+            .find(|container| matches!(container, BlockContainer::List { .. }))
+        {
+            let marker = match next {
                 Some(number) => {
-                    list.next = Some(number.saturating_add(1));
-                    format!("{number}. ")
+                    let text = format!("{number}. ");
+                    *next = Some(number.saturating_add(1));
+                    text
                 }
                 None => "• ".to_string(),
-            })
-            .unwrap_or_else(|| "• ".to_string());
-        self.current.push(Span::styled(
-            marker,
-            Style::default().fg(self.theme.brand_soft),
-        ));
-        self.line_prefixed = true;
+            };
+            *indent_cols = display_width(&marker);
+            *pending_marker = Some(marker);
+        }
     }
 
     fn push_text(&mut self, text: &str, style: Style) {
-        let mut fragments = text.split('\n').peekable();
+        if let Some((_, label)) = self.link_destinations.last_mut() {
+            label.push_str(text);
+        }
+        let normalized = if text.contains('\t') || text.contains('\r') {
+            std::borrow::Cow::Owned(
+                text.replace("\r\n", "\n")
+                    .replace('\r', "\n")
+                    .replace('\t', "    "),
+            )
+        } else {
+            std::borrow::Cow::Borrowed(text)
+        };
+        let mut fragments = normalized.split('\n').peekable();
         while let Some(fragment) = fragments.next() {
             if !fragment.is_empty() {
                 self.ensure_line_prefix();
@@ -686,30 +801,20 @@ impl Renderer {
         if self.line_prefixed {
             return;
         }
-        self.ensure_quote_prefix();
-        if self.item_first_lines.last() == Some(&false) {
-            self.current.push(Span::raw("  ".repeat(self.lists.len())));
-        }
+        let prefix = self.block_prefix_spans(true);
+        self.current.extend(prefix);
         self.line_prefixed = true;
     }
 
-    fn ensure_quote_prefix(&mut self) {
-        for _ in 0..self.quote_depth {
-            self.current.push(Span::styled(
-                "│ ",
-                Style::default().fg(self.theme.brand_soft),
-            ));
-        }
-    }
-
     fn text_style(&self) -> Style {
+        let in_quote = self.quote_depth() > 0;
         let color = match self.heading_level {
             Some(HeadingLevel::H1) => self.theme.brand,
             Some(HeadingLevel::H2) => self.theme.text_primary,
             Some(HeadingLevel::H3) => self.theme.brand_soft,
             Some(_) => self.theme.text_secondary,
             None if !self.link_destinations.is_empty() => self.theme.brand,
-            None if self.quote_depth > 0 => self.theme.text_secondary,
+            None if in_quote => self.theme.text_secondary,
             None => self.theme.text_primary,
         };
         let mut modifiers = Modifier::empty();
@@ -720,7 +825,7 @@ impl Renderer {
             self.heading_level,
             Some(HeadingLevel::H4 | HeadingLevel::H5 | HeadingLevel::H6)
         ) || self.emphasis_depth > 0
-            || self.quote_depth > 0
+            || in_quote
         {
             modifiers |= Modifier::ITALIC;
         }
@@ -737,19 +842,17 @@ impl Renderer {
         if force || !self.current.is_empty() {
             self.lines
                 .push(Line::from(std::mem::take(&mut self.current)));
-            if let Some(first_line) = self.item_first_lines.last_mut() {
-                *first_line = false;
-            }
         }
         self.line_prefixed = false;
     }
 
     fn blank_line(&mut self) {
         self.finish_line(false);
-        let already_blank = self
-            .lines
-            .last()
-            .is_some_and(|line| line.spans.iter().all(|span| span.content.is_empty()));
+        let already_blank = self.lines.is_empty()
+            || self
+                .lines
+                .last()
+                .is_some_and(|line| line.spans.iter().all(|span| span.content.is_empty()));
         if !already_blank {
             self.lines.push(Line::from(""));
         }
@@ -779,7 +882,7 @@ impl Renderer {
 
 fn align_table_cell(raw: &str, width: usize, alignment: Alignment) -> String {
     let text = truncate_display_width(raw, width);
-    let text_w = UnicodeWidthStr::width(text.as_str());
+    let text_w = display_width(text.as_str());
     let pad = width.saturating_sub(text_w);
     match alignment {
         Alignment::Right => format!("{}{}", " ".repeat(pad), text),
@@ -861,6 +964,8 @@ fn highlight_code_line(
         Some("python" | "py" | "bash" | "sh" | "zsh" | "shell" | "yaml" | "yml" | "toml" | "ini" | "ruby" | "rb" | "perl" | "pl" | "r" | "makefile")
     );
     let is_rust = matches!(lang_lower.as_deref(), Some("rust" | "rs"));
+    let is_slash_comment_lang =
+        !is_hash_comment_lang && !is_config && lang_lower.as_deref() != Some("sql");
     let trimmed = line.trim_start();
     let looks_like_attribute_or_macro = trimmed.starts_with("#[")
         || trimmed.starts_with("#![")
@@ -873,7 +978,7 @@ fn highlight_code_line(
         || trimmed.starts_with("#elif")
         || trimmed.starts_with("#endif")
         || trimmed.starts_with("#pragma");
-    if trimmed.starts_with("//")
+    if (is_slash_comment_lang && trimmed.starts_with("//"))
         || (trimmed.starts_with('#')
             && (is_hash_comment_lang || (lang_lower.is_none() && !looks_like_attribute_or_macro)))
         || (lang_lower.as_deref() == Some("sql") && trimmed.starts_with("--"))
@@ -894,7 +999,11 @@ fn highlight_code_line(
     let bytes = line.as_bytes();
     while index < line.len() {
         let rest = &line[index..];
-        if rest.starts_with("//") {
+        let is_url_slash = index > 0 && bytes[index - 1] == b':';
+        if is_slash_comment_lang
+            && rest.starts_with("//")
+            && !(lang_lower.is_none() && is_url_slash)
+        {
             spans.push(Span::styled(
                 rest.to_string(),
                 Style::default()
@@ -1139,6 +1248,7 @@ mod tests {
     use super::super::TerminalAppearance;
     use super::*;
     use crate::config::TuiTheme;
+    use unicode_width::UnicodeWidthStr;
 
     fn text(lines: &[Line<'_>]) -> String {
         lines
@@ -1433,5 +1543,210 @@ mod tests {
         }
         let num = spans.iter().find(|s| s.content == "42").expect("number 42");
         assert_eq!(num.style.fg, Some(theme.warning));
+    }
+
+    #[test]
+    fn round3_loose_lists_and_block_first_items_preserve_markers() {
+        let theme = Theme::for_appearance(TuiTheme::Cyan, TerminalAppearance::Dark);
+        let loose = render("- First item\n\n- Second item", theme, 80);
+        let loose_text: Vec<String> = loose
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert!(loose_text.iter().any(|l| l.starts_with("• First item")));
+        assert!(loose_text.iter().any(|l| l.starts_with("• Second item")));
+
+        let block_first = render("- ```rust\n  let x = 1;\n  ```", theme, 80);
+        let block_text: Vec<String> = block_first
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert!(
+            block_text.iter().any(|l| l.starts_with("• ") && l.contains("rust")),
+            "expected list bullet on first block header line: {block_text:?}"
+        );
+        assert!(block_text.iter().any(|l| l.contains("let x = 1;")));
+    }
+
+    #[test]
+    fn round3_code_blocks_expand_tabs_normalize_cr_and_scope_slash_comments() {
+        let theme = Theme::for_appearance(TuiTheme::Cyan, TerminalAppearance::Dark);
+        let go_lines = render("```go\n\tfmt.Println(\"hi\")\r\n```", theme, 80);
+        for line in &go_lines {
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(!text.contains('\t'), "tab must expand to spaces: {text:?}");
+            assert!(!text.contains('\r'), "CR must be stripped: {text:?}");
+        }
+        assert!(go_lines.iter().any(|l| {
+            let text: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
+            text.contains("    fmt.Println")
+        }));
+
+        let bash_lines = render("```bash\ncurl https://example.com\n```", theme, 80);
+        assert!(
+            !bash_lines
+                .iter()
+                .flat_map(|l| &l.spans)
+                .any(|s| s.content.contains("//example.com") && s.style.fg == Some(theme.text_muted)),
+            "bash URL after `//` must not be highlighted as a comment"
+        );
+
+        let py_lines = render("```python\nx = 5 // 2\n```", theme, 80);
+        assert!(
+            !py_lines
+                .iter()
+                .flat_map(|l| &l.spans)
+                .any(|s| s.content.contains("// 2") && s.style.fg == Some(theme.text_muted)),
+            "python floor division `//` must not be highlighted as a comment"
+        );
+
+        let plain_lines = render("```\nhttps://example.com\n```", theme, 80);
+        assert!(
+            !plain_lines
+                .iter()
+                .flat_map(|l| &l.spans)
+                .any(|s| s.content.contains("//example.com") && s.style.fg == Some(theme.text_muted)),
+            "untagged code block URL must not be highlighted as a `//` comment"
+        );
+    }
+
+    #[test]
+    fn round3_quotes_and_tables_respect_width_and_reset_backgrounds() {
+        let theme = Theme::for_appearance(TuiTheme::Cyan, TerminalAppearance::Dark);
+        let quoted_h1 = render("> # Heading One\n>\n> ---", theme, 24);
+        for line in &quoted_h1 {
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(
+                UnicodeWidthStr::width(text.as_str()) <= 24,
+                "quoted rule exceeded width: {text:?}"
+            );
+        }
+
+        let quoted_diff = render("> ```diff\n> +added line\n> ```", theme, 40);
+        let quote_prefixes: Vec<_> = quoted_diff
+            .iter()
+            .filter_map(|l| l.spans.first())
+            .filter(|s| s.content.contains('│'))
+            .collect();
+        assert!(!quote_prefixes.is_empty());
+        for span in quote_prefixes {
+            assert_eq!(span.style.bg, Some(Color::Reset));
+        }
+
+        let header_only_table = render("| H1 | H2 |\n| --- | --- |\n", theme, 40);
+        let table_lines: Vec<String> = header_only_table
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert!(table_lines.iter().any(|l| l.contains('┌')));
+        assert!(table_lines.iter().any(|l| l.contains('└')));
+        assert!(
+            !table_lines.iter().any(|l| l.contains('├')),
+            "0-row table must not draw body divider: {table_lines:?}"
+        );
+
+        let emoji_table = render("| Status |\n| --- |\n| ⚠️⚠️⚠️⚠️⚠️ |\n", theme, 16);
+        for line in &emoji_table {
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(
+                UnicodeWidthStr::width(text.as_str()) <= 16,
+                "VS16 emoji table row exceeded width 16: {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn round4_ordered_block_first_list_quote_html_tabs_and_autolinks() {
+        let theme = Theme::for_appearance(TuiTheme::Cyan, TerminalAppearance::Dark);
+
+        // 1) Ordered list block-first elements keep continuation aligned with marker width.
+        let ord_table = render("10. | A | B |\n    | - | - |\n    | 1 | 2 |", theme, 32);
+        let ord_lines: Vec<String> = ord_table
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        let top = ord_lines.iter().find(|l| l.contains('┌')).expect("table top");
+        let mid = ord_lines.iter().find(|l| l.contains('│')).expect("table row");
+        assert_eq!(
+            top.find('┌').map(|i| display_width(&top[..i])),
+            mid.find('│').map(|i| display_width(&mid[..i])),
+            "ordered list table header and rows must align vertically: {ord_lines:?}"
+        );
+        for l in &ord_lines {
+            assert!(display_width(l) <= 32, "ordered table overflowed width: {l:?}");
+        }
+
+        // 2) List item with blockquote keeps outer bullet then quote bar.
+        let list_quote = render("- > quoted line\n  > second line", theme, 40);
+        let lq_lines: Vec<String> = list_quote
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert!(
+            lq_lines.iter().any(|l| l.starts_with("• │ quoted line")),
+            "expected bullet outside quote bar: {lq_lines:?}"
+        );
+        assert!(
+            lq_lines.iter().any(|l| l.starts_with("  │ second line")),
+            "expected aligned continuation indent: {lq_lines:?}"
+        );
+
+        // 3) Tight list followed by HTML block must break onto a new line.
+        let html_list = render("- Summary\n  <details>\n  hi\n  </details>\n\nNext", theme, 40);
+        let html_lines: Vec<String> = html_list
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert!(
+            !html_lines.iter().any(|l| l.contains("Summary<details>")),
+            "HTML block must not glue to previous tight list line: {html_lines:?}"
+        );
+
+        // 4) Long code-block language truncated within width & narrow table obeys small width.
+        let long_lang = render("```rust,no_run,should_panic,extra_long\nx\n```", theme, 16);
+        for l in &long_lang {
+            let s: String = l.spans.iter().map(|sp| sp.content.as_ref()).collect();
+            assert!(display_width(&s) <= 16, "code header overflowed width 16: {s:?}");
+        }
+        let narrow_quoted = render("> > > | Col |\n> > > | --- |\n> > > | Value |\n", theme, 10);
+        for l in &narrow_quoted {
+            let s: String = l.spans.iter().map(|sp| sp.content.as_ref()).collect();
+            assert!(display_width(&s) <= 10, "narrow nested table exceeded width 10: {s:?}");
+        }
+
+        // 5) Inline tabs expand, dakuten tables align cleanly, and autolinks do not duplicate URL.
+        let inline_tab = text(&render("`a\tb`", theme, 40));
+        assert!(inline_tab.contains("a    b"), "inline tab should expand: {inline_tab:?}");
+
+        let dakuten_table = render("| K | V |\n| - | - |\n| ｶﾞ | ok |\n", theme, 30);
+        let d_widths: Vec<usize> = dakuten_table
+            .iter()
+            .filter(|l| !l.spans.iter().all(|s| s.content.is_empty()))
+            .map(|l| display_width(&l.spans.iter().map(|s| s.content.as_ref()).collect::<String>()))
+            .collect();
+        assert!(d_widths.windows(2).all(|w| w[0] == w[1]), "dakuten table misaligned: {d_widths:?}");
+
+        let autolink = text(&render("<https://example.com>", theme, 80));
+        assert_eq!(autolink.matches("https://example.com").count(), 1);
+    }
+
+    #[test]
+    fn round5_no_leading_blank_line_and_no_duplicate_url_links() {
+        let theme = Theme::for_appearance(TuiTheme::Cyan, TerminalAppearance::Dark);
+        let leading_empty_quote = render("> \n\nHello", theme, 40);
+        let first_line: String = leading_empty_quote
+            .first()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .unwrap_or_default();
+        assert!(
+            !first_line.is_empty(),
+            "empty leading block must not emit a leading blank line: {leading_empty_quote:?}"
+        );
+
+        let same_url = text(&render("[https://example.com](https://example.com)", theme, 80));
+        assert_eq!(same_url.matches("https://example.com").count(), 1);
+
+        let titled = text(&render("[Docs](https://example.com)", theme, 80));
+        assert!(titled.contains("Docs (https://example.com)"));
     }
 }

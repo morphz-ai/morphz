@@ -437,6 +437,21 @@ impl RoutedClient {
         }
     }
 
+    pub fn for_diagnostics(app: &AppConfig) -> Result<Self, ProviderError> {
+        let catalog = EffectiveProviderCatalog::from_config(app)?;
+        Ok(Self {
+            catalog: RwLock::new(catalog),
+            llm: RwLock::new(app.llm.clone()),
+            selected_alias: RwLock::new(app.llm.model.clone()),
+            state: Arc::new(Mutex::new(RoutingState::default())),
+            account_store: RwLock::new(None),
+            agent_binding_store: RwLock::new(None),
+            auth_manager: RwLock::new(None),
+            clients: Mutex::new(HashMap::new()),
+            prompt_counters: Mutex::new(HashMap::new()),
+        })
+    }
+
     pub fn new(app: &AppConfig, selected_alias: String) -> Result<Self, ProviderError> {
         let catalog = EffectiveProviderCatalog::from_config(app)?;
         catalog.resolve_route(&selected_alias)?;

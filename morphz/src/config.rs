@@ -3537,7 +3537,7 @@ fn validate_profile_name(profile: &str) -> Result<(), String> {
     }
 }
 
-fn validate_catalog_key(kind: &str, value: &str) -> Result<(), String> {
+pub(crate) fn validate_catalog_key(kind: &str, value: &str) -> Result<(), String> {
     if value.is_empty()
         || value.trim() != value
         || value.len() > 255

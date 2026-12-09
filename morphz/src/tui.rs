@@ -14,18 +14,17 @@ use crate::i18n::Locale;
 use crate::llm::{ModelStreamEvent, ReasoningEffort};
 use crate::memory::{
     ApprovalDecisionAuthority, ApprovalPageRequest, CapabilityLeaseScope, DelegationFilter,
-    DelegationRecord, DelegationStatus, MessageDispatchMode, ObjectiveRecord, ObjectiveStatus,
-    ObjectiveWaitCondition, SessionRecord, SessionStatus, SessionUpdate,
+    DelegationRecord, DelegationStatus, ExecutionJobStatus, MessageDispatchMode, ObjectiveRecord,
+    ObjectiveStatus, ObjectiveWaitCondition, SessionRecord, SessionStatus, SessionUpdate,
 };
 use crate::orchestrator::context::ContextView;
 use crate::permission::{PermissionMode, SandboxMode};
 use crate::runtime::{
     InferenceModelOption, MorphzRuntime, RuntimeError, SessionApprovalView, SessionHandle,
 };
-use crate::sdk::{MorphzSdk, SendMessageCommand};
+use crate::sdk::{ExecutionJobQuery, MorphzSdk, SendMessageCommand};
 use crate::sexpr::SExpr;
 use crate::sexpr_vm_contract::{MORPHZ_MACHINE_NAME_EN, MORPHZ_MACHINE_NAME_ZH};
-use crate::tool::{get_tasks_map, BackgroundTaskStatus};
 use chrono::Utc;
 use crossterm::cursor::Show;
 use crossterm::event::{
@@ -40,6 +39,7 @@ use crossterm::terminal::{
     LeaveAlternateScreen,
 };
 use futures_util::StreamExt;
+use icu_segmenter::GraphemeClusterSegmenter;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -50,10 +50,11 @@ use ratatui::widgets::{
 };
 use ratatui::{Frame, Terminal};
 use serde_json::Value;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::io::{self, Stdout};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use std::io::{self, IsTerminal, Stdout};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Once;
+use unicode_width::UnicodeWidthStr;
 
 type TuiError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -166,6 +167,15 @@ pub(crate) fn query_terminal_appearance() -> Option<TerminalAppearance> {
     use std::os::fd::AsFd;
     use std::time::{Duration, Instant};
 
+    if std::env::var("MORPHZ_TUI_APPEARANCE")
+        .ok()
+        .as_deref()
+        .and_then(parse_appearance_hint)
+        .is_some()
+    {
+        return None;
+    }
+
     let mut tty = OpenOptions::new()
         .read(true)
         .write(true)
@@ -181,22 +191,35 @@ pub(crate) fn query_terminal_appearance() -> Option<TerminalAppearance> {
         let timeout_ms = remaining.as_millis().clamp(1, u128::from(u16::MAX)) as u16;
         let readable = {
             let mut descriptors = [PollFd::new(tty.as_fd(), PollFlags::POLLIN)];
-            poll(&mut descriptors, timeout_ms).ok()? > 0
-                && descriptors[0]
-                    .revents()
-                    .is_some_and(|events| events.contains(PollFlags::POLLIN))
+            match poll(&mut descriptors, timeout_ms) {
+                Ok(ready) => {
+                    ready > 0
+                        && descriptors[0]
+                            .revents()
+                            .is_some_and(|events| events.contains(PollFlags::POLLIN))
+                }
+                Err(nix::errno::Errno::EINTR) => continue,
+                Err(_) => return None,
+            }
         };
         if !readable {
             break;
         }
         let mut chunk = [0_u8; 128];
-        let count = tty.read(&mut chunk).ok()?;
+        let count = match tty.read(&mut chunk) {
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
         if count == 0 {
             break;
         }
         response.extend_from_slice(&chunk[..count]);
-        if response.contains(&b'\x07') || response.windows(2).any(|window| window == b"\x1b\\") {
-            break;
+        if let Some(osc_pos) = response.windows(4).position(|window| window == b"\x1b]11") {
+            let tail = &response[osc_pos..];
+            if tail.contains(&b'\x07') || tail.windows(2).any(|window| window == b"\x1b\\") {
+                break;
+            }
         }
     }
     appearance_from_background_response(&response)
@@ -208,14 +231,26 @@ pub(crate) fn query_terminal_appearance() -> Option<TerminalAppearance> {
 }
 
 pub(crate) fn drain_terminal_probe_events() {
-    for _ in 0..512 {
-        match poll_input_event(std::time::Duration::ZERO) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(40);
+    for idx in 0..64 {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let wait = if idx == 0 {
+            std::time::Duration::from_millis(15)
+        } else {
+            std::time::Duration::from_millis(5)
+        }
+        .min(deadline.saturating_duration_since(now));
+        match poll_input_event(wait) {
             Ok(true) => {
                 if read_input_event().is_err() {
                     break;
                 }
             }
-            _ => break,
+            Ok(false) => break,
+            Err(_) => continue,
         }
     }
 }
@@ -625,22 +660,26 @@ struct LiveToolCall {
 #[derive(Debug, Clone)]
 struct LiveAttempt {
     activation_id: String,
+    thread_id: Option<String>,
     thread_kind: String,
     reasoning_summary: String,
     text: String,
     tools: BTreeMap<usize, LiveToolCall>,
     reasoning_summary_persisted: bool,
+    completed: bool,
 }
 
 impl LiveAttempt {
     fn new(activation_id: String, thread_kind: String) -> Self {
         Self {
             activation_id,
+            thread_id: None,
             thread_kind,
             reasoning_summary: String::new(),
             text: String::new(),
             tools: BTreeMap::new(),
             reasoning_summary_persisted: false,
+            completed: false,
         }
     }
 
@@ -689,16 +728,60 @@ impl Composer {
         }
     }
 
+    fn prev_grapheme_cursor(&self) -> usize {
+        if self.cursor == 0 {
+            return 0;
+        }
+        let prefix: String = self.chars[..self.cursor].iter().collect();
+        let last_len = grapheme_clusters(&prefix)
+            .into_iter()
+            .last()
+            .map(|cluster| cluster.chars().count())
+            .unwrap_or(1);
+        self.cursor.saturating_sub(last_len)
+    }
+
+    fn next_grapheme_cursor(&self) -> usize {
+        if self.cursor >= self.chars.len() {
+            return self.chars.len();
+        }
+        let suffix: String = self.chars[self.cursor..].iter().collect();
+        let next_len = grapheme_clusters(&suffix)
+            .into_iter()
+            .next()
+            .map(|cluster| cluster.chars().count())
+            .unwrap_or(1);
+        (self.cursor + next_len).min(self.chars.len())
+    }
+
+    fn move_left(&mut self) {
+        self.cursor = self.prev_grapheme_cursor();
+    }
+
+    fn move_right(&mut self) {
+        self.cursor = self.next_grapheme_cursor();
+    }
+
+    fn move_home(&mut self) {
+        self.cursor = 0;
+    }
+
+    fn move_end(&mut self) {
+        self.cursor = self.chars.len();
+    }
+
     fn backspace(&mut self) {
         if self.cursor > 0 {
-            self.cursor -= 1;
-            self.chars.remove(self.cursor);
+            let prev = self.prev_grapheme_cursor();
+            self.chars.drain(prev..self.cursor);
+            self.cursor = prev;
         }
     }
 
     fn delete(&mut self) {
         if self.cursor < self.chars.len() {
-            self.chars.remove(self.cursor);
+            let next = self.next_grapheme_cursor();
+            self.chars.drain(self.cursor..next);
         }
     }
 
@@ -715,17 +798,16 @@ impl Composer {
     }
 
     fn row_col(&self) -> (usize, usize) {
-        let mut row = 0;
-        let mut column = 0;
-        for character in self.chars.iter().take(self.cursor) {
+        let mut row = 0usize;
+        let mut line_start = 0usize;
+        for (idx, character) in self.chars.iter().take(self.cursor).enumerate() {
             if *character == '\n' {
                 row += 1;
-                column = 0;
-            } else {
-                column += character.width().unwrap_or(0);
+                line_start = idx + 1;
             }
         }
-        (row, column)
+        let line: String = self.chars[line_start..self.cursor].iter().collect();
+        (row, display_width(&line))
     }
 
     fn move_vertical(&mut self, delta: isize) {
@@ -752,15 +834,16 @@ impl Composer {
             .get(next_row + 1)
             .map(|next| next - 1)
             .unwrap_or(self.chars.len());
+        let line_str: String = self.chars[line_start..line_end].iter().collect();
         let mut col = 0usize;
         let mut new_cursor = line_start;
-        while new_cursor < line_end {
-            let w = self.chars[new_cursor].width().unwrap_or(0);
+        for cluster in grapheme_clusters(&line_str) {
+            let w = display_width(cluster);
             if col + w > target_col {
                 break;
             }
             col += w;
-            new_cursor += 1;
+            new_cursor += cluster.chars().count();
         }
         self.cursor = new_cursor;
     }
@@ -1023,6 +1106,8 @@ struct UiState {
     entries: Vec<TranscriptEntry>,
     composer: Composer,
     live_attempts: BTreeMap<String, LiveAttempt>,
+    settled_attempt_ids: RecentTuiEventIds,
+    settled_activation_ids: RecentTuiEventIds,
     status: String,
     context_status: String,
     objectives: Vec<ObjectiveRecord>,
@@ -1046,8 +1131,10 @@ struct UiState {
     last_transcript_width: u16,
     spinner: usize,
     pending_approval: Option<PendingApproval>,
+    approval_scroll: u16,
     auto_reviewing_approvals: BTreeMap<String, PendingApproval>,
     show_help: bool,
+    help_scroll: u16,
     show_tool_details: bool,
     show_reasoning_details: bool,
     show_task_diagnostics: bool,
@@ -1060,6 +1147,8 @@ struct UiState {
     info_panel: Option<InfoPanel>,
     info_scroll: u16,
     objective_scroll: u16,
+    last_split_left_area: Option<Rect>,
+    keyboard_enhancement_enabled: bool,
     cancel_confirmation_armed: bool,
     appearance: TerminalAppearance,
     theme_kind: TuiTheme,
@@ -1078,7 +1167,7 @@ impl UiState {
 
     fn new(runtime: &MorphzRuntime, session: &SessionHandle) -> Self {
         let configured_theme = runtime.config().tui.theme;
-        let theme_kind = if std::env::var_os("NO_COLOR").is_some() {
+        let theme_kind = if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
             TuiTheme::NoColor
         } else {
             configured_theme
@@ -1097,6 +1186,8 @@ impl UiState {
             entries: Vec::new(),
             composer: Composer::new(),
             live_attempts: BTreeMap::new(),
+            settled_attempt_ids: RecentTuiEventIds::default(),
+            settled_activation_ids: RecentTuiEventIds::default(),
             status: locale.text("ready", "就绪").to_string(),
             context_status: locale.text("Context loading", "上下文正在加载").to_string(),
             objectives: Vec::new(),
@@ -1120,8 +1211,10 @@ impl UiState {
             last_transcript_width: 80,
             spinner: 0,
             pending_approval: None,
+            approval_scroll: 0,
             auto_reviewing_approvals: BTreeMap::new(),
             show_help: false,
+            help_scroll: 0,
             show_tool_details: false,
             show_reasoning_details: false,
             show_task_diagnostics: false,
@@ -1134,6 +1227,8 @@ impl UiState {
             info_panel: None,
             info_scroll: 0,
             objective_scroll: 0,
+            last_split_left_area: None,
+            keyboard_enhancement_enabled: false,
             cancel_confirmation_armed: false,
             appearance,
             theme_kind,
@@ -1169,6 +1264,7 @@ impl UiState {
 
     fn close_nonapproval_overlays(&mut self) {
         self.show_help = false;
+        self.help_scroll = 0;
         self.show_objectives = false;
         self.show_sessions = false;
         self.show_control = false;
@@ -1548,6 +1644,7 @@ impl UiState {
     fn set_active_view(&mut self, active_view: UiView) {
         self.active_view = active_view;
         self.focus = if active_view == UiView::Conversation {
+            self.last_split_left_area = None;
             UiFocus::Composer
         } else {
             UiFocus::Content
@@ -1644,8 +1741,13 @@ impl UiState {
             .filter(|objective| !objective.status.is_terminal())
             .map(|objective| objective.id.clone())
             .collect::<Vec<_>>();
-        self.selected_objective_id =
-            moved_selection_id(self.selected_objective_id.as_deref(), &ids, amount);
+        let next = moved_selection_id(self.selected_objective_id.as_deref(), &ids, amount);
+        if next != self.selected_objective_id {
+            self.selected_objective_id = next;
+            if self.last_split_left_area.is_some() {
+                self.view_scroll = 0;
+            }
+        }
     }
 
     fn move_frame_selection(&mut self, amount: isize) {
@@ -1660,8 +1762,13 @@ impl UiState {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        self.selected_frame_id =
-            moved_selection_id(self.selected_frame_id.as_deref(), &ids, amount);
+        let next = moved_selection_id(self.selected_frame_id.as_deref(), &ids, amount);
+        if next != self.selected_frame_id {
+            self.selected_frame_id = next;
+            if self.last_split_left_area.is_some() {
+                self.view_scroll = 0;
+            }
+        }
     }
 
     fn select_first_content_item(&mut self) {
@@ -1670,6 +1777,7 @@ impl UiState {
             UiView::Mind => self.move_frame_selection(isize::MIN),
             UiView::Conversation => {}
         }
+        self.view_scroll = 0;
     }
 
     fn select_last_content_item(&mut self) {
@@ -1813,23 +1921,108 @@ impl UiState {
     }
 
     fn refresh_busy_from_live_attempts(&mut self) {
-        self.busy = !self.live_attempts.is_empty();
+        self.busy = !self.live_attempts.is_empty()
+            || self.pending_approval.is_some()
+            || !self.auto_reviewing_approvals.is_empty();
         if !self.busy {
             self.cancel_confirmation_armed = false;
         }
     }
 
+    fn record_settled_attempt_id(&mut self, event: &RuntimeEvent) {
+        if let Some(attempt_id) = exact_attempt_id(&event.payload) {
+            self.settled_attempt_ids.insert(attempt_id.to_string());
+        }
+    }
+
+    fn record_settled_activation_id(&mut self, event: &RuntimeEvent) {
+        self.record_settled_attempt_id(event);
+        if let Some(activation_id) = event
+            .payload
+            .get("activation_id")
+            .and_then(Value::as_str)
+            .or_else(|| event.payload.get("attempt_id").and_then(Value::as_str))
+            .filter(|value| !value.is_empty())
+        {
+            self.settled_activation_ids
+                .insert(activation_id.to_string());
+        }
+    }
+
     fn clear_causal_live_attempt(&mut self, event: &RuntimeEvent) -> bool {
+        self.record_settled_activation_id(event);
         event_causal_id(&event.payload).is_some_and(|causal_id| self.clear_live_attempt(causal_id))
     }
 
+    fn clear_causal_live_attempt_for_retry(&mut self, event: &RuntimeEvent) -> bool {
+        self.record_settled_attempt_id(event);
+        let Some(causal_id) = event_causal_id(&event.payload) else {
+            return false;
+        };
+        let matching = self
+            .live_attempts
+            .iter()
+            .filter(|(attempt_id, attempt)| {
+                attempt_id.as_str() == causal_id || attempt.activation_id == causal_id
+            })
+            .map(|(attempt_id, _)| attempt_id.clone())
+            .collect::<Vec<_>>();
+        for attempt_id in &matching {
+            self.settled_attempt_ids.insert(attempt_id.clone());
+            self.live_attempts.remove(attempt_id);
+        }
+        !matching.is_empty()
+    }
+
+    fn resolve_completed_attempts_for(
+        &mut self,
+        activation_id: &str,
+        thread_id: Option<&str>,
+        current_attempt_id: &str,
+    ) {
+        let matching = self
+            .live_attempts
+            .iter()
+            .filter(|(attempt_id, attempt)| {
+                attempt_id.as_str() != current_attempt_id
+                    && attempt.completed
+                    && (attempt.activation_id == activation_id
+                        || thread_id
+                            .filter(|tid| !tid.is_empty())
+                            .is_some_and(|tid| attempt.thread_id.as_deref() == Some(tid)))
+            })
+            .map(|(attempt_id, _)| attempt_id.clone())
+            .collect::<Vec<_>>();
+        for attempt_id in matching {
+            if let Some(attempt) = self.live_attempts.remove(&attempt_id) {
+                self.settled_attempt_ids.insert(attempt_id.clone());
+                self.upsert_reasoning_summary(
+                    &attempt_id,
+                    &attempt.reasoning_summary,
+                    &attempt.thread_kind,
+                );
+            }
+        }
+    }
+
     fn clear_exact_live_attempt(&mut self, event: &RuntimeEvent) -> bool {
-        event
-            .payload
-            .get("attempt_id")
-            .and_then(Value::as_str)
-            .filter(|attempt_id| !attempt_id.is_empty())
+        self.record_settled_attempt_id(event);
+        exact_attempt_id(&event.payload)
             .is_some_and(|attempt_id| self.live_attempts.remove(attempt_id).is_some())
+    }
+
+    fn clear_thread_live_attempts(&mut self, thread_id: &str) -> bool {
+        let matching = self
+            .live_attempts
+            .iter()
+            .filter(|(_, attempt)| attempt.thread_id.as_deref() == Some(thread_id))
+            .map(|(attempt_id, _)| attempt_id.clone())
+            .collect::<Vec<_>>();
+        for attempt_id in &matching {
+            self.settled_attempt_ids.insert(attempt_id.clone());
+            self.live_attempts.remove(attempt_id);
+        }
+        !matching.is_empty()
     }
 
     fn resolve_live_attempt(&mut self, causal_id: &str) -> bool {
@@ -1844,7 +2037,7 @@ impl UiState {
         for attempt_id in &matching {
             if let Some(attempt) = self.live_attempts.remove(attempt_id) {
                 self.upsert_reasoning_summary(
-                    attempt_id,
+                    &attempt_id,
                     &attempt.reasoning_summary,
                     &attempt.thread_kind,
                 );
@@ -1854,26 +2047,38 @@ impl UiState {
     }
 
     fn resolve_causal_live_attempt(&mut self, event: &RuntimeEvent) -> bool {
+        self.record_settled_activation_id(event);
         event_causal_id(&event.payload)
             .is_some_and(|causal_id| self.resolve_live_attempt(causal_id))
     }
 
     fn resolve_exact_live_attempt(&mut self, event: &RuntimeEvent) -> bool {
-        event
-            .payload
-            .get("attempt_id")
-            .and_then(Value::as_str)
-            .filter(|attempt_id| !attempt_id.is_empty())
-            .is_some_and(|attempt_id| self.resolve_live_attempt(attempt_id))
+        self.record_settled_attempt_id(event);
+        let Some(attempt_id) = exact_attempt_id(&event.payload) else {
+            return false;
+        };
+        let Some(attempt) = self.live_attempts.remove(attempt_id) else {
+            return false;
+        };
+        self.upsert_reasoning_summary(attempt_id, &attempt.reasoning_summary, &attempt.thread_kind);
+        true
+    }
+
+    fn format_provider_wait_status(&self, payload: &serde_json::Map<String, Value>) -> String {
+        let secs = payload.get("retry_after_secs").and_then(Value::as_u64);
+        match (self.locale.is_chinese(), secs) {
+            (true, Some(s)) => format!("服务受限，{s} 秒后重试"),
+            (false, Some(s)) => format!("provider wait · retrying in {s}s"),
+            (true, None) => "服务受限，等待重试".to_string(),
+            (false, None) => "provider wait · waiting to retry".to_string(),
+        }
     }
 
     fn ingest_reasoning_summary(&mut self, event: &RuntimeEvent) {
-        let attempt_id = event
-            .payload
-            .get("attempt_id")
-            .and_then(Value::as_str)
-            .filter(|attempt_id| !attempt_id.is_empty())
-            .unwrap_or(&event.id);
+        if is_internal_model_output(&event.payload) {
+            return;
+        }
+        let attempt_id = exact_attempt_id(&event.payload).unwrap_or(&event.id);
         let text = event
             .payload
             .get("text")
@@ -1932,7 +2137,20 @@ impl UiState {
             MouseEventKind::ScrollDown => false,
             _ => return UiAction::None,
         };
-        if self.pending_approval.is_some() || self.show_help {
+        if self.pending_approval.is_some() {
+            if up {
+                self.approval_scroll = self.approval_scroll.saturating_sub(3);
+            } else {
+                self.approval_scroll = self.approval_scroll.saturating_add(3);
+            }
+            return UiAction::None;
+        }
+        if self.show_help {
+            if up {
+                self.help_scroll = self.help_scroll.saturating_sub(3);
+            } else {
+                self.help_scroll = self.help_scroll.saturating_add(3);
+            }
             return UiAction::None;
         }
         if self.show_control {
@@ -1958,7 +2176,7 @@ impl UiState {
                 && self.session_selection + 1 >= self.sessions.len()
                 && self.session_next_cursor.is_some()
             {
-                return UiAction::LoadMoreSessions;
+                return UiAction::LoadMoreSessions(1);
             }
             self.move_session_selection(if up { -1 } else { 1 });
             return UiAction::None;
@@ -1980,7 +2198,20 @@ impl UiState {
                 }
             }
             UiView::Tasks | UiView::Mind => {
-                if up {
+                let in_left_outline = self.last_split_left_area.is_some_and(|rect| {
+                    mouse.column >= rect.x
+                        && mouse.column < rect.right()
+                        && mouse.row >= rect.y
+                        && mouse.row < rect.bottom()
+                });
+                if in_left_outline {
+                    let step = if up { -1 } else { 1 };
+                    match self.active_view {
+                        UiView::Tasks => self.move_objective_selection(step),
+                        UiView::Mind => self.move_frame_selection(step),
+                        UiView::Conversation => {}
+                    }
+                } else if up {
                     self.view_scroll = self.view_scroll.saturating_sub(3);
                 } else {
                     self.view_scroll = self.view_scroll.saturating_add(3);
@@ -2005,9 +2236,65 @@ impl UiState {
                 self.push_user_message(text, Some(source_id));
             }
             "runtime/model_reasoning_summary" => self.ingest_reasoning_summary(event),
-            "chat/reply" | "chat/outbound_message" => self.push(EntryKind::Assistant, text),
+            "chat/reply" => {
+                self.record_settled_activation_id(event);
+                self.push(EntryKind::Assistant, text);
+            }
+            "chat/outbound_message" => self.push(EntryKind::Assistant, text),
             "chat/session_signal" => self.push_session_signal(event),
-            "chat/progress" => self.push(EntryKind::Progress, text),
+            "chat/progress" => {
+                if !is_internal_model_output(&event.payload) {
+                    self.push(EntryKind::Progress, text);
+                }
+            }
+            "chat/runtime_error" => {
+                self.record_settled_activation_id(event);
+                let message = event
+                    .payload
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| self.tr("Runtime error", "运行时错误"));
+                self.push(EntryKind::Error, message);
+            }
+            "chat/no_reply"
+            | "chat/cancelled"
+            | "runtime/thread_result"
+            | "runtime/thread_waiting" => {
+                self.record_settled_activation_id(event);
+            }
+            "plan/infer_result" => {
+                if !is_internal_model_output(&event.payload) {
+                    self.record_settled_activation_id(event);
+                }
+            }
+            "runtime/thread_cancelled" => {
+                if event_causal_id(&event.payload).is_some() {
+                    self.record_settled_activation_id(event);
+                }
+            }
+            "runtime/provider_wait" => {
+                if !is_internal_model_output(&event.payload) {
+                    self.record_settled_attempt_id(event);
+                }
+            }
+            "runtime/user_input_requested" => {
+                self.record_settled_activation_id(event);
+                if let Some(prompt) = format_user_input_request(&event.payload, self.locale) {
+                    self.push(EntryKind::Assistant, prompt);
+                }
+            }
+            "session/io_state" => {
+                self.record_settled_activation_id(event);
+                if let Some(message) = format_io_state_error(&event.payload, self.locale) {
+                    self.push(EntryKind::Error, message);
+                }
+            }
+            "runtime/model_attempt_state"
+                if event.payload.get("terminal").and_then(Value::as_bool) == Some(true)
+                    && !is_internal_model_output(&event.payload) =>
+            {
+                self.record_settled_attempt_id(event);
+            }
             "runtime/tool_calls_selected" => {
                 if event_thread_kind(&event.payload) != "execution" {
                     if let Some(activity) = format_tool_activity(&event.payload, self.locale) {
@@ -2042,12 +2329,10 @@ impl UiState {
                 }
             }
             "runtime/model_stream" => {
-                let Some(attempt_id) = event
-                    .payload
-                    .get("attempt_id")
-                    .and_then(Value::as_str)
-                    .filter(|value| !value.is_empty())
-                else {
+                if is_internal_model_output(&event.payload) {
+                    return;
+                }
+                let Some(attempt_id) = exact_attempt_id(&event.payload) else {
                     return;
                 };
                 let activation_id = event
@@ -2055,6 +2340,7 @@ impl UiState {
                     .get("activation_id")
                     .and_then(Value::as_str)
                     .unwrap_or(attempt_id);
+                let thread_id = event.payload.get("thread_id").and_then(Value::as_str);
                 let thread_kind = event
                     .payload
                     .get("thread_kind")
@@ -2064,12 +2350,21 @@ impl UiState {
                     if let Ok(stream_event) =
                         serde_json::from_value::<ModelStreamEvent>(value.clone())
                     {
-                        self.on_model_stream(attempt_id, activation_id, thread_kind, stream_event);
+                        self.on_model_stream_with_thread(
+                            attempt_id,
+                            activation_id,
+                            thread_id,
+                            thread_kind,
+                            stream_event,
+                        );
                     }
                 }
             }
             "runtime/tool_calls_selected" => {
-                self.resolve_causal_live_attempt(&event);
+                self.record_settled_attempt_id(&event);
+                if let Some(causal_id) = event_causal_id(&event.payload) {
+                    self.resolve_live_attempt(causal_id);
+                }
                 if event_thread_kind(&event.payload) != "execution" {
                     if let Some(activity) = format_tool_activity(&event.payload, self.locale) {
                         self.push_tool(activity.compact, activity.detail);
@@ -2088,18 +2383,36 @@ impl UiState {
                 }
             }
             "chat/progress" => {
-                // The durable progress fact commits the text just streamed by
-                // this exact model Attempt. Do not clear by Activation here: a
-                // later protocol-retry Attempt may already share that route.
-                self.resolve_exact_live_attempt(&event);
+                if is_internal_model_output(&event.payload) {
+                    return;
+                }
                 let text = event
                     .payload
                     .get("text")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                self.push(EntryKind::Progress, text);
+                if event.payload.get("disposition").and_then(Value::as_str) == Some("provider_wait")
+                {
+                    self.clear_causal_live_attempt_for_retry(&event);
+                    if !text.trim().is_empty() {
+                        self.push(EntryKind::Progress, text);
+                    }
+                    self.refresh_busy_from_live_attempts();
+                    if !self.busy {
+                        self.status = self.format_provider_wait_status(&event.payload);
+                    }
+                } else {
+                    // The durable progress fact commits the text just streamed by
+                    // this exact model Attempt. Do not clear by Activation here: a
+                    // later protocol-retry Attempt may already share that route.
+                    self.resolve_exact_live_attempt(&event);
+                    self.push(EntryKind::Progress, text);
+                }
             }
             "runtime/response_protocol_error" => {
+                if is_internal_model_output(&event.payload) {
+                    return;
+                }
                 self.clear_exact_live_attempt(&event);
                 self.refresh_busy_from_live_attempts();
                 self.status = self
@@ -2107,6 +2420,9 @@ impl UiState {
                     .to_string();
             }
             "runtime/response_protocol_fused" => {
+                if is_internal_model_output(&event.payload) {
+                    return;
+                }
                 self.clear_exact_live_attempt(&event);
                 self.refresh_busy_from_live_attempts();
                 self.status = if self.busy {
@@ -2215,6 +2531,94 @@ impl UiState {
                 }
                 .to_string();
             }
+            "runtime/thread_cancelled" => {
+                if event_causal_id(&event.payload).is_some() {
+                    self.clear_causal_live_attempt(&event);
+                } else if let Some(thread_id) = event
+                    .payload
+                    .get("thread_id")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                {
+                    self.clear_thread_live_attempts(thread_id);
+                } else {
+                    self.live_attempts.clear();
+                }
+                self.refresh_busy_from_live_attempts();
+                self.status = if self.busy {
+                    self.tr("running", "执行中")
+                } else {
+                    self.tr("cancelled", "已取消")
+                }
+                .to_string();
+            }
+            "runtime/model_attempt_state"
+                if event.payload.get("terminal").and_then(Value::as_bool) == Some(true) =>
+            {
+                if is_internal_model_output(&event.payload) {
+                    return;
+                }
+                let attempt_state = event
+                    .payload
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                match attempt_state {
+                    "completed" => {
+                        self.record_settled_attempt_id(&event);
+                        let yielded_to_input = event
+                            .payload
+                            .get("detail")
+                            .and_then(Value::as_str)
+                            .is_some_and(|detail| detail.contains("yielded to directed input"));
+                        if yielded_to_input {
+                            self.resolve_exact_live_attempt(&event);
+                            self.refresh_busy_from_live_attempts();
+                        } else if let Some(attempt_id) = exact_attempt_id(&event.payload) {
+                            if let Some(attempt) = self.live_attempts.get_mut(attempt_id) {
+                                attempt.completed = true;
+                            }
+                        }
+                    }
+                    "continued" => {
+                        self.resolve_exact_live_attempt(&event);
+                        self.busy = true;
+                        self.status = self
+                            .tr("continuing response", "正在续接响应")
+                            .to_string();
+                    }
+                    "protocol_invalid" | "safety_refusal" | "context_limit" => {
+                        self.clear_exact_live_attempt(&event);
+                        self.busy = true;
+                        self.status = self
+                            .tr("retrying model response", "正在重试模型响应")
+                            .to_string();
+                    }
+                    "cancelled" | "failed" | "aborted" => {
+                        self.clear_exact_live_attempt(&event);
+                        self.refresh_busy_from_live_attempts();
+                        if !self.busy {
+                            self.status = if attempt_state == "cancelled" {
+                                self.tr("cancelled", "已取消")
+                            } else {
+                                self.tr("model error", "模型错误")
+                            }
+                            .to_string();
+                        }
+                    }
+                    "runtime_persistence" | "runtime_internal" | "input_rejected" => {
+                        self.clear_exact_live_attempt(&event);
+                        self.refresh_busy_from_live_attempts();
+                        if !self.busy {
+                            self.status = self.tr("runtime error", "运行时错误").to_string();
+                        }
+                    }
+                    _ => {
+                        self.clear_exact_live_attempt(&event);
+                        self.refresh_busy_from_live_attempts();
+                    }
+                }
+            }
             "chat/runtime_error" => {
                 self.clear_causal_live_attempt(&event);
                 let message = event
@@ -2244,12 +2648,81 @@ impl UiState {
                 }
                 .to_string();
             }
+            "plan/infer_result" => {
+                if is_internal_model_output(&event.payload) {
+                    return;
+                }
+                self.resolve_causal_live_attempt(&event);
+                self.refresh_busy_from_live_attempts();
+                self.status = if self.busy {
+                    self.tr("running", "执行中")
+                } else {
+                    self.tr("ready", "就绪")
+                }
+                .to_string();
+            }
+            "runtime/user_input_requested" => {
+                self.resolve_causal_live_attempt(&event);
+                if let Some(prompt) = format_user_input_request(&event.payload, self.locale) {
+                    self.push(EntryKind::Assistant, prompt);
+                }
+                self.refresh_busy_from_live_attempts();
+                self.status = if self.busy {
+                    self.tr("running", "执行中")
+                } else {
+                    self.tr("waiting for your reply", "等待你的回复")
+                }
+                .to_string();
+            }
+            "runtime/thread_waiting" => {
+                self.resolve_causal_live_attempt(&event);
+                self.refresh_busy_from_live_attempts();
+                self.status = if self.busy {
+                    self.tr("running", "执行中")
+                } else {
+                    self.tr("waiting for background work", "正在等待后台工作")
+                }
+                .to_string();
+            }
+            "runtime/provider_wait" => {
+                if is_internal_model_output(&event.payload) {
+                    return;
+                }
+                self.clear_causal_live_attempt_for_retry(&event);
+                self.refresh_busy_from_live_attempts();
+                self.status = self.format_provider_wait_status(&event.payload);
+            }
+            "session/io_state" => {
+                self.clear_causal_live_attempt(&event);
+                if let Some(message) = format_io_state_error(&event.payload, self.locale) {
+                    self.push(EntryKind::Error, message);
+                }
+                self.refresh_busy_from_live_attempts();
+                if !self.busy {
+                    self.status = self.tr("ready", "就绪").to_string();
+                }
+            }
+            "runtime/session_permission_policy_changed" => {
+                if let Some(mode) = parse_permission_mode_from_payload(&event.payload) {
+                    self.permission_mode = mode;
+                    if !self.busy {
+                        self.status = if self.locale.is_chinese() {
+                            format!("当前会话权限 · {}", mode.as_str())
+                        } else {
+                            format!("Session permissions · {}", mode.as_str())
+                        };
+                    }
+                }
+            }
             "runtime/approval_requested" => {
                 let approval = PendingApproval::from_payload(&event.payload, self.locale);
                 let is_pending_auto = match event.payload.get("status").and_then(Value::as_str) {
                     Some("pending_auto") => true,
                     Some("pending_human") => false,
-                    _ => self.permission_mode == PermissionMode::AutoReview,
+                    _ => matches!(
+                        self.permission_mode,
+                        PermissionMode::AutoReview | PermissionMode::Custom
+                    ),
                 };
                 self.busy = true;
                 if is_pending_auto {
@@ -2260,6 +2733,8 @@ impl UiState {
                         .to_string();
                 } else {
                     self.pending_approval = Some(approval);
+                    self.approval_scroll = 0;
+                    self.cancel_confirmation_armed = false;
                     self.status = self.tr("approval required", "等待审批").to_string();
                 }
             }
@@ -2289,6 +2764,8 @@ impl UiState {
                     .unwrap_or_else(|| PendingApproval::from_payload(&event.payload, self.locale));
                 pending.escalated_note = Some(escalated_note);
                 self.pending_approval = Some(pending);
+                self.approval_scroll = 0;
+                self.cancel_confirmation_armed = false;
                 self.busy = true;
                 self.status = self
                     .tr("human approval required", "需要人工审批")
@@ -2402,14 +2879,24 @@ impl UiState {
         &mut self,
         attempt_id: &str,
         activation_id: &str,
+        thread_id: Option<&str>,
         thread_kind: &str,
     ) -> &mut LiveAttempt {
+        self.resolve_completed_attempts_for(activation_id, thread_id, attempt_id);
         self.busy = true;
-        self.live_attempts
+        let attempt = self
+            .live_attempts
             .entry(attempt_id.to_string())
-            .or_insert_with(|| LiveAttempt::new(activation_id.to_string(), thread_kind.to_string()))
+            .or_insert_with(|| LiveAttempt::new(activation_id.to_string(), thread_kind.to_string()));
+        if attempt.thread_id.is_none() {
+            attempt.thread_id = thread_id
+                .filter(|value| !value.is_empty())
+                .map(ToString::to_string);
+        }
+        attempt
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn on_model_stream(
         &mut self,
         attempt_id: &str,
@@ -2417,13 +2904,31 @@ impl UiState {
         thread_kind: &str,
         event: ModelStreamEvent,
     ) {
+        self.on_model_stream_with_thread(attempt_id, activation_id, None, thread_kind, event);
+    }
+
+    fn on_model_stream_with_thread(
+        &mut self,
+        attempt_id: &str,
+        activation_id: &str,
+        thread_id: Option<&str>,
+        thread_kind: &str,
+        event: ModelStreamEvent,
+    ) {
+        if self.settled_attempt_ids.contains(attempt_id)
+            || self.settled_activation_ids.contains(activation_id)
+        {
+            return;
+        }
         match event {
             ModelStreamEvent::Started => {
+                self.resolve_completed_attempts_for(activation_id, thread_id, attempt_id);
                 self.busy = true;
-                self.live_attempts.insert(
-                    attempt_id.to_string(),
-                    LiveAttempt::new(activation_id.to_string(), thread_kind.to_string()),
-                );
+                let mut attempt = LiveAttempt::new(activation_id.to_string(), thread_kind.to_string());
+                attempt.thread_id = thread_id
+                    .filter(|value| !value.is_empty())
+                    .map(ToString::to_string);
+                self.live_attempts.insert(attempt_id.to_string(), attempt);
                 self.status = if thread_kind == "execution" {
                     self.tr("execution evaluating", "执行正在求值")
                 } else {
@@ -2432,22 +2937,25 @@ impl UiState {
                 .to_string();
             }
             ModelStreamEvent::TextDelta { text } => {
-                let attempt = self.ensure_live_attempt(attempt_id, activation_id, thread_kind);
+                let attempt =
+                    self.ensure_live_attempt(attempt_id, activation_id, thread_id, thread_kind);
                 attempt.text.push_str(&text);
             }
             ModelStreamEvent::TextSnapshot { text } => {
-                let attempt = self.ensure_live_attempt(attempt_id, activation_id, thread_kind);
+                let attempt =
+                    self.ensure_live_attempt(attempt_id, activation_id, thread_id, thread_kind);
                 attempt.text = text;
             }
             // This is the provider-authored, presentation-safe summary channel,
             // not hidden chain-of-thought. Deltas drive the live preview; the
             // Runtime later commits one durable model_reasoning_summary fact.
             ModelStreamEvent::ReasoningSummaryDelta { text } => {
-                let attempt = self.ensure_live_attempt(attempt_id, activation_id, thread_kind);
+                let attempt =
+                    self.ensure_live_attempt(attempt_id, activation_id, thread_id, thread_kind);
                 attempt.reasoning_summary.push_str(&text);
             }
             ModelStreamEvent::ReasoningStarted => {
-                self.ensure_live_attempt(attempt_id, activation_id, thread_kind);
+                self.ensure_live_attempt(attempt_id, activation_id, thread_id, thread_kind);
                 self.status = self.tr("model reasoning", "模型正在思考").to_string();
             }
             ModelStreamEvent::ReasoningSummaryCompleted | ModelStreamEvent::ReasoningCompleted => {
@@ -2465,7 +2973,8 @@ impl UiState {
             | ModelStreamEvent::ProviderMessageItem { .. }
             | ModelStreamEvent::ProviderMessageDelta { .. } => {}
             ModelStreamEvent::ToolCallStarted { index, name, .. } => {
-                let attempt = self.ensure_live_attempt(attempt_id, activation_id, thread_kind);
+                let attempt =
+                    self.ensure_live_attempt(attempt_id, activation_id, thread_id, thread_kind);
                 attempt.tools.entry(index).or_default().name = name.clone();
                 self.status = if name == "no_reply" {
                     self.tr("finishing silently", "正在静默完成").to_string()
@@ -2476,7 +2985,8 @@ impl UiState {
                 };
             }
             ModelStreamEvent::ToolArgumentsDelta { index, delta } => {
-                let attempt = self.ensure_live_attempt(attempt_id, activation_id, thread_kind);
+                let attempt =
+                    self.ensure_live_attempt(attempt_id, activation_id, thread_id, thread_kind);
                 attempt
                     .tools
                     .entry(index)
@@ -2498,6 +3008,9 @@ impl UiState {
                     .to_string();
             }
             ModelStreamEvent::Completed => {
+                if let Some(attempt) = self.live_attempts.get_mut(attempt_id) {
+                    attempt.completed = true;
+                }
                 self.status = self.tr("processing response", "正在处理响应").to_string();
             }
             ModelStreamEvent::Failed { message } => {
@@ -2567,7 +3080,11 @@ impl UiState {
             self.render_info_panel(frame, modal_rect(size, 94, 28, 88, 84));
         }
         if self.show_control {
-            self.render_control(frame, modal_rect(size, 76, 22, 86, 76));
+            self.render_control(
+                frame,
+                modal_rect(size, 76, 22, 86, 76),
+                show_cursor && self.pending_approval.is_none(),
+            );
         }
         if let Some(approval) = self.pending_approval.as_ref() {
             let approx_inner_w = usize::from(size.width.saturating_sub(6).min(74)).max(24);
@@ -2576,9 +3093,9 @@ impl UiState {
                 .lines()
                 .map(|line| {
                     let w = UnicodeWidthStr::width(line).max(1);
-                    w.div_ceil(approx_inner_w) as u16
+                    w.div_ceil(approx_inner_w).min(u16::MAX as usize) as u16
                 })
-                .sum::<u16>()
+                .fold(0u16, |acc, lines| acc.saturating_add(lines))
                 .max(1);
             let mut extra_lines = 0u16;
             if approval.escalated_note.is_some() {
@@ -4126,6 +4643,7 @@ impl UiState {
                 Constraint::Min(1),
             ])
             .split(area);
+        self.last_split_left_area = Some(panes[0]);
         let left_border = if self.focus == UiFocus::Content {
             self.theme.border_strong
         } else {
@@ -4232,6 +4750,7 @@ impl UiState {
 
     fn render_tasks_view(&mut self, frame: &mut Frame<'_>, area: Rect) {
         if area.width < 94 || area.height < 16 {
+            self.last_split_left_area = None;
             let lines = if self.show_task_diagnostics {
                 self.task_diagnostic_lines()
             } else {
@@ -4272,6 +4791,7 @@ impl UiState {
             .unwrap_or_default();
         let total = activations + objectives + background + delegations + thread_groups;
         if total == 0 {
+            self.last_split_left_area = None;
             self.render_tasks_empty_state(frame, body_area);
             return;
         }
@@ -4554,6 +5074,7 @@ impl UiState {
 
     fn render_mind_view(&mut self, frame: &mut Frame<'_>, area: Rect) {
         if area.width < 94 || area.height < 16 {
+            self.last_split_left_area = None;
             let lines = self.mind_lines();
             if area.height >= 6 {
                 let centered = centered_content_rect(area, MAX_CONTENT_WIDTH);
@@ -4569,6 +5090,7 @@ impl UiState {
             return;
         }
         let Some(view) = self.context_view.as_ref() else {
+            self.last_split_left_area = None;
             self.render_view_lines(
                 frame,
                 area,
@@ -4597,6 +5119,7 @@ impl UiState {
         );
 
         if view.state.frames.is_empty() {
+            self.last_split_left_area = None;
             self.render_mind_empty_state(frame, body_area, view.state.version);
             return;
         }
@@ -5738,11 +6261,12 @@ impl UiState {
         }
     }
 
-    fn render_help(&self, frame: &mut Frame<'_>, area: Rect) {
+    fn render_help(&mut self, frame: &mut Frame<'_>, area: Rect) {
         frame.render_widget(Clear, area);
         let bg = self.theme.surface_elevated;
         let bottom_hints = join_key_hints(
             &[
+                ("↑/↓", self.tr("scroll", "滚动")),
                 ("Esc", self.tr("close", "关闭")),
                 ("?", self.tr("toggle", "切换")),
             ],
@@ -5924,10 +6448,8 @@ impl UiState {
             )),
         ]);
 
-        let help = Paragraph::new(help_lines)
-            .wrap(Wrap { trim: false })
-            .style(Style::default().fg(self.theme.text_primary));
-        frame.render_widget(help, inner);
+        self.help_scroll =
+            render_scrollable_modal_content(frame, inner, help_lines, self.help_scroll, &self.theme);
     }
 
     fn render_objectives(&mut self, frame: &mut Frame<'_>, area: Rect) {
@@ -6087,7 +6609,7 @@ impl UiState {
             render_scrollable_modal_content(frame, inner, lines, self.objective_scroll, &self.theme);
     }
 
-    fn render_control(&self, frame: &mut Frame<'_>, area: Rect) {
+    fn render_control(&self, frame: &mut Frame<'_>, area: Rect, show_cursor: bool) {
         frame.render_widget(Clear, area);
         let items = self.filtered_control_items();
         let bg = self.theme.surface_elevated;
@@ -6297,14 +6819,16 @@ impl UiState {
             rows[3],
         );
 
-        frame.set_cursor_position((
-            rows[0]
-                .x
-                .saturating_add(prompt_w as u16)
-                .saturating_add(column.saturating_sub(control_skipped_cols) as u16)
-                .min(rows[0].right().saturating_sub(1)),
-            rows[0].y,
-        ));
+        if show_cursor {
+            frame.set_cursor_position((
+                rows[0]
+                    .x
+                    .saturating_add(prompt_w as u16)
+                    .saturating_add(column.saturating_sub(control_skipped_cols) as u16)
+                    .min(rows[0].right().saturating_sub(1)),
+                rows[0].y,
+            ));
+        }
     }
 
     fn styled_info_panel_lines(&self, body: &str) -> Vec<Line<'static>> {
@@ -6449,8 +6973,8 @@ impl UiState {
             render_scrollable_modal_content(frame, inner, content, self.info_scroll, &self.theme);
     }
 
-    fn render_approval(&self, frame: &mut Frame<'_>, area: Rect) {
-        let Some(approval) = &self.pending_approval else {
+    fn render_approval(&mut self, frame: &mut Frame<'_>, area: Rect) {
+        let Some(approval) = self.pending_approval.clone() else {
             return;
         };
         frame.render_widget(Clear, area);
@@ -6583,10 +7107,6 @@ impl UiState {
                 Span::styled(error.to_string(), Style::default().fg(self.theme.error)),
             ]));
         }
-        lines.push(Line::from(Span::styled(
-            "─".repeat(usize::from(inner.width)),
-            Style::default().fg(self.theme.border_subtle),
-        )));
         let choice_span = |key: &str, label: &str, color: Color| -> Vec<Span<'static>> {
             vec![
                 Span::styled(
@@ -6617,14 +7137,32 @@ impl UiState {
             }
             action_spans.extend(choice_span(key, label, *color));
         }
-        lines.push(Line::from(action_spans));
 
-        frame.render_widget(
-            Paragraph::new(lines)
-                .wrap(Wrap { trim: false })
-                .style(Style::default().fg(self.theme.text_primary)),
-            inner,
-        );
+        if inner.height >= 3 {
+            let sections = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(1), Constraint::Length(2)])
+                .split(inner);
+            self.approval_scroll = render_scrollable_modal_content(
+                frame,
+                sections[0],
+                lines,
+                self.approval_scroll,
+                &self.theme,
+            );
+            frame.render_widget(
+                Paragraph::new(vec![
+                    Line::from(Span::styled(
+                        "─".repeat(usize::from(sections[1].width)),
+                        Style::default().fg(self.theme.border_subtle),
+                    )),
+                    Line::from(action_spans),
+                ]),
+                sections[1],
+            );
+        } else {
+            frame.render_widget(Paragraph::new(vec![Line::from(action_spans)]), inner);
+        }
     }
 
     fn render_sessions(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -6789,7 +7327,7 @@ enum UiAction {
     OpenControl,
     ExecuteControl(ControlAction),
     SwitchSession(String),
-    LoadMoreSessions,
+    LoadMoreSessions(isize),
     Approve(TuiApprovalChoice),
 }
 
@@ -6814,24 +7352,66 @@ struct TerminalSession {
     detected_appearance: Option<TerminalAppearance>,
 }
 
-fn restore_tui_terminal(keyboard_enhancement_enabled: bool) {
+static TERMINAL_HOOK_ONCE: Once = Once::new();
+static ACTIVE_TERMINAL_SESSION: AtomicBool = AtomicBool::new(false);
+static ACTIVE_TERMINAL_MOUSE: AtomicBool = AtomicBool::new(false);
+static ACTIVE_TERMINAL_KITTY: AtomicBool = AtomicBool::new(false);
+
+fn restore_raw_terminal_direct(mouse: bool, kitty: bool) {
     let _ = disable_raw_mode();
     let mut stdout = io::stdout();
-    if keyboard_enhancement_enabled {
+    if kitty {
         let _ = execute!(stdout, PopKeyboardEnhancementFlags);
     }
-    let _ = execute!(
-        stdout,
-        Show,
-        DisableMouseCapture,
-        DisableBracketedPaste,
-        LeaveAlternateScreen
-    );
+    if mouse {
+        let _ = execute!(stdout, DisableMouseCapture);
+    }
+    let _ = execute!(stdout, Show, DisableBracketedPaste, LeaveAlternateScreen);
+}
+
+fn install_terminal_panic_hook() {
+    TERMINAL_HOOK_ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if ACTIVE_TERMINAL_SESSION.swap(false, Ordering::SeqCst) {
+                let mouse = ACTIVE_TERMINAL_MOUSE.swap(false, Ordering::SeqCst);
+                let kitty = ACTIVE_TERMINAL_KITTY.swap(false, Ordering::SeqCst);
+                restore_raw_terminal_direct(mouse, kitty);
+            }
+            previous(info);
+        }));
+    });
+}
+
+pub(crate) fn register_active_terminal_session(mouse: bool, kitty: bool) {
+    install_terminal_panic_hook();
+    ACTIVE_TERMINAL_MOUSE.store(mouse, Ordering::SeqCst);
+    ACTIVE_TERMINAL_KITTY.store(kitty, Ordering::SeqCst);
+    ACTIVE_TERMINAL_SESSION.store(true, Ordering::SeqCst);
+}
+
+pub(crate) fn unregister_active_terminal_session() {
+    ACTIVE_TERMINAL_SESSION.store(false, Ordering::SeqCst);
+    ACTIVE_TERMINAL_MOUSE.store(false, Ordering::SeqCst);
+    ACTIVE_TERMINAL_KITTY.store(false, Ordering::SeqCst);
+}
+
+fn restore_tui_terminal(keyboard_enhancement_enabled: bool) {
+    unregister_active_terminal_session();
+    restore_raw_terminal_direct(true, keyboard_enhancement_enabled);
 }
 
 impl TerminalSession {
     fn enter() -> Result<Self, TuiError> {
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            return Err(
+                "Morphz TUI requires an interactive terminal (stdin/stdout must be a TTY); use --plain for non-interactive pipes."
+                    .into(),
+            );
+        }
+        install_terminal_panic_hook();
         enable_raw_mode()?;
+        register_active_terminal_session(false, false);
         let mut stdout = io::stdout();
         let detected_appearance = query_terminal_appearance();
         let keyboard_enhancement_enabled = supports_keyboard_enhancement().unwrap_or(false);
@@ -6848,6 +7428,7 @@ impl TerminalSession {
             restore_tui_terminal(false);
             return Err(error.into());
         }
+        register_active_terminal_session(true, false);
         let mut pushed_keyboard_flags = false;
         if keyboard_enhancement_enabled {
             if let Err(error) = execute!(
@@ -6858,6 +7439,7 @@ impl TerminalSession {
                 return Err(error.into());
             }
             pushed_keyboard_flags = true;
+            register_active_terminal_session(true, true);
         }
         let mut terminal = match Terminal::new(CrosstermBackend::new(stdout)) {
             Ok(terminal) => terminal,
@@ -6887,6 +7469,7 @@ fn keyboard_enhancement_flags() -> KeyboardEnhancementFlags {
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
+        unregister_active_terminal_session();
         let _ = disable_raw_mode();
         if self.keyboard_enhancement_enabled {
             let _ = execute!(self.terminal.backend_mut(), PopKeyboardEnhancementFlags);
@@ -6902,6 +7485,48 @@ impl Drop for TerminalSession {
     }
 }
 
+#[cfg(unix)]
+async fn wait_for_tui_termination_signal(
+    sigterm: &mut Option<tokio::signal::unix::Signal>,
+    sighup: &mut Option<tokio::signal::unix::Signal>,
+    sigint: &mut Option<tokio::signal::unix::Signal>,
+) {
+    let wait_term = async {
+        match sigterm.as_mut() {
+            Some(signal) => {
+                signal.recv().await;
+            }
+            None => std::future::pending::<()>().await,
+        }
+    };
+    let wait_hup = async {
+        match sighup.as_mut() {
+            Some(signal) => {
+                signal.recv().await;
+            }
+            None => std::future::pending::<()>().await,
+        }
+    };
+    let wait_int = async {
+        match sigint.as_mut() {
+            Some(signal) => {
+                signal.recv().await;
+            }
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::select! {
+        _ = wait_term => {}
+        _ = wait_hup => {}
+        _ = wait_int => {}
+    }
+}
+
+#[cfg(not(unix))]
+async fn wait_for_tui_termination_signal() {
+    std::future::pending::<()>().await;
+}
+
 /// Runs the full-screen terminal frontend. Streamed assistant text is transient until the
 /// Runtime commits the corresponding `chat/reply` terminal fact.
 pub async fn run(
@@ -6910,76 +7535,113 @@ pub async fn run(
     initial_prompt: Option<String>,
     initial_harness: Option<crate::harness::ExactHarnessRef>,
 ) -> Result<(), TuiError> {
-    let mut state = UiState::new(&runtime, &session);
-    if let Ok(Some(record)) = session.record().await {
-        state.model = effective_tui_session_model(&runtime, &record);
-        state.permission_mode = effective_tui_session_permission_mode(&runtime, &record);
-        state.context_id = record.context_id;
-        state.session_title = Some(record.title);
-    }
-    let mut durable_event_changes = runtime.subscribe_event_changes()?;
-    let mut durable_notifications_live = true;
-    let mut runtime_events = runtime.subscribe("*", 2_048);
-    let mut runtime_events_live = true;
-    let history = session.events(None).await.unwrap_or_default();
-    for event in &history {
-        state.ingest_history(event);
-    }
-    let mut durable_event_cursor = history
-        .iter()
-        .filter_map(|event| event.sequence)
-        .max()
-        .unwrap_or_default();
-    let mut recent_event_ids = RecentTuiEventIds::default();
-    for event in &history {
-        if event.sequence.is_some() {
-            recent_event_ids.insert(event.id.clone());
-        }
-    }
-    let mut durable_delta_pending = false;
-    if let Ok(view) = session.inspect_context_view().await {
-        let busy = view
-            .active_activations
-            .iter()
-            .any(|activation| activation.session_id == state.session_id);
-        state.update_context(&view);
-        if busy {
-            state.busy = true;
-            state.status = state.tr("running", "执行中").to_string();
-        }
-    }
-    if let Ok(delegations) = query_tui_context_delegations(&runtime, &state.context_id).await {
-        state.delegations = delegations;
-    }
-    if let Ok(model_options) = runtime.inference_model_options().await {
-        state.model_options = model_options;
-    }
-    sync_session_pending_approval(&runtime, &mut state).await;
-    let mut pending_harness = initial_harness;
-    if let Some(prompt) = initial_prompt.filter(|value| !value.trim().is_empty()) {
-        submit_prompt(
-            &runtime,
-            &session,
-            &mut state,
-            prompt,
-            &mut pending_harness,
-            None,
-        )
-        .await;
-    }
-
-    let mut terminal = TerminalSession::enter()?;
-    if let Some(appearance) = terminal.detected_appearance {
-        state.set_appearance(appearance);
-    }
-    let mut input_events = EventStream::new();
-    let mut tick = tokio::time::interval(std::time::Duration::from_millis(80));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     #[cfg(unix)]
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
     #[cfg(unix)]
     let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
+    #[cfg(unix)]
+    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
+
+    let mut state = UiState::new(&runtime, &session);
+    #[cfg(unix)]
+    let record_result = tokio::select! {
+        biased;
+        _ = wait_for_tui_termination_signal(&mut sigterm, &mut sighup, &mut sigint) => return Ok(()),
+        result = session.record() => result,
+    };
+    #[cfg(not(unix))]
+    let record_result = tokio::select! {
+        biased;
+        _ = wait_for_tui_termination_signal() => return Ok(()),
+        result = session.record() => result,
+    };
+    if let Ok(Some(record)) = record_result {
+        state.model = effective_tui_session_model(&runtime, &record);
+        state.permission_mode = effective_tui_session_permission_mode(&runtime, &record);
+        state.context_id = record.context_id;
+        state.session_title = Some(record.title);
+    }
+    let mut terminal = TerminalSession::enter()?;
+    state.keyboard_enhancement_enabled = terminal.keyboard_enhancement_enabled;
+    let explicit_appearance = std::env::var("MORPHZ_TUI_APPEARANCE")
+        .ok()
+        .as_deref()
+        .and_then(parse_appearance_hint)
+        .is_some();
+    if !explicit_appearance {
+        if let Some(appearance) = terminal.detected_appearance {
+            state.set_appearance(appearance);
+        }
+    }
+    let mut durable_event_changes = runtime.subscribe_event_changes()?;
+    let mut durable_notifications_live = true;
+    let mut runtime_events = runtime.subscribe("*", 2_048);
+    let mut runtime_events_live = true;
+    let mut durable_event_cursor = 0_u64;
+    let mut recent_event_ids = RecentTuiEventIds::default();
+    let mut durable_delta_pending = false;
+    let mut pending_harness = initial_harness;
+    {
+        let startup = async {
+            let history = session.events(None).await.unwrap_or_default();
+            for event in &history {
+                state.ingest_history(event);
+            }
+            durable_event_cursor = history
+                .iter()
+                .filter_map(|event| event.sequence)
+                .max()
+                .unwrap_or_default();
+            for event in &history {
+                if event.sequence.is_some() {
+                    recent_event_ids.insert(event.id.clone());
+                }
+            }
+            if let Ok(view) = session.inspect_context_view().await {
+                let busy = view
+                    .active_activations
+                    .iter()
+                    .any(|activation| activation.session_id == state.session_id);
+                state.update_context(&view);
+                if busy {
+                    state.busy = true;
+                    state.status = state.tr("running", "执行中").to_string();
+                }
+            }
+            if let Ok(model_options) = runtime.inference_model_options().await {
+                state.model_options = model_options;
+            }
+            sync_session_pending_approval(&runtime, &mut state).await;
+            if let Some(prompt) = initial_prompt.filter(|value| !value.trim().is_empty()) {
+                submit_prompt(
+                    &runtime,
+                    &session,
+                    &mut state,
+                    prompt,
+                    &mut pending_harness,
+                    None,
+                )
+                .await;
+            }
+        };
+        #[cfg(unix)]
+        tokio::select! {
+            biased;
+            _ = wait_for_tui_termination_signal(&mut sigterm, &mut sighup, &mut sigint) => return Ok(()),
+            () = startup => {}
+        }
+        #[cfg(not(unix))]
+        tokio::select! {
+            biased;
+            _ = wait_for_tui_termination_signal() => return Ok(()),
+            () = startup => {}
+        }
+    }
+
+    let mut input_events = EventStream::new();
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(80));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let shell_cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let mut embedded_shell: Option<shell::EmbeddedShell> = None;
     let mut shell_visible = false;
@@ -7001,34 +7663,12 @@ pub async fn run(
                 state.render(frame);
             }
         })?;
+        #[cfg(unix)]
+        let wait_signal = wait_for_tui_termination_signal(&mut sigterm, &mut sighup, &mut sigint);
+        #[cfg(not(unix))]
+        let wait_signal = wait_for_tui_termination_signal();
         tokio::select! {
-            _ = async {
-                #[cfg(unix)]
-                {
-                    let wait_term = async {
-                        match sigterm.as_mut() {
-                            Some(signal) => {
-                                signal.recv().await;
-                            }
-                            None => std::future::pending::<()>().await,
-                        }
-                    };
-                    let wait_hup = async {
-                        match sighup.as_mut() {
-                            Some(signal) => {
-                                signal.recv().await;
-                            }
-                            None => std::future::pending::<()>().await,
-                        }
-                    };
-                    tokio::select! {
-                        _ = wait_term => {}
-                        _ = wait_hup => {}
-                    }
-                }
-                #[cfg(not(unix))]
-                std::future::pending::<()>().await;
-            } => {
+            _ = wait_signal => {
                 break;
             }
             maybe_event = input_events.next() => {
@@ -7130,7 +7770,7 @@ pub async fn run(
                                         }
                                         Err(error) => {
                                             if matches!(
-                                                runtime.get_pending_approval(&approval_id).await,
+                                                runtime.get_pending_human_approval(&approval_id).await,
                                                 Ok(None)
                                             ) {
                                                 state.pending_approval = None;
@@ -7202,8 +7842,8 @@ pub async fn run(
                                     }
                                 }
                             }
-                            UiAction::LoadMoreSessions => {
-                                load_more_sessions(&runtime, &mut state).await;
+                            UiAction::LoadMoreSessions(advance) => {
+                                load_more_sessions(&runtime, &mut state, advance).await;
                             }
                             UiAction::SwitchSession(session_id) => {
                                 match switch_tui_session(
@@ -7225,6 +7865,9 @@ pub async fn run(
                                                 recent_event_ids.insert(event.id);
                                             }
                                         }
+                                        // Drop stale buffered events queued before history snapshot;
+                                        // durable delta catch-up replays any committed gap from cursor.
+                                        while runtime_events.try_recv().is_ok() {}
                                         durable_delta_pending = drain_durable_event_page(
                                             &runtime,
                                             &session,
@@ -7277,8 +7920,10 @@ pub async fn run(
                             if let Some(shell) = embedded_shell.as_mut() {
                                 shell.scroll_wheel(mouse.kind);
                             }
-                        } else if matches!(state.handle_mouse_event(mouse), UiAction::LoadMoreSessions) {
-                            load_more_sessions(&runtime, &mut state).await;
+                        } else if let UiAction::LoadMoreSessions(advance) =
+                            state.handle_mouse_event(mouse)
+                        {
+                            load_more_sessions(&runtime, &mut state, advance).await;
                         }
                     }
                     _ => {}
@@ -7301,12 +7946,7 @@ pub async fn run(
                     state.cancel_confirmation_armed = false;
                     continue;
                 };
-                if accept_live_runtime_event(
-                    &mut recent_event_ids,
-                    &state,
-                    &mut durable_event_cursor,
-                    &event,
-                ) {
+                if accept_live_runtime_event(&mut recent_event_ids, &state, &event) {
                     ingest_tui_runtime_event(&runtime, &session, &mut state, event).await;
                 }
             }
@@ -7349,13 +7989,17 @@ pub async fn run(
     Ok(())
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct RecentTuiEventIds {
     ids: HashSet<String>,
     order: VecDeque<String>,
 }
 
 impl RecentTuiEventIds {
+    fn contains(&self, event_id: &str) -> bool {
+        self.ids.contains(event_id)
+    }
+
     fn clear(&mut self) {
         self.ids.clear();
         self.order.clear();
@@ -7375,21 +8019,21 @@ impl RecentTuiEventIds {
     }
 }
 
+fn is_ephemeral_tui_event(event: &RuntimeEvent) -> bool {
+    event.event_type == "runtime_ephemeral" || event.topic == "runtime/model_stream"
+}
+
 fn accept_live_runtime_event(
     recent: &mut RecentTuiEventIds,
     state: &UiState,
-    durable_event_cursor: &mut u64,
     event: &RuntimeEvent,
 ) -> bool {
     let (matches_session, matches_context) = tui_event_relevance(state, event);
     if !matches_session && !matches_context {
         return false;
     }
-    if matches_session {
-        if let Some(sequence) = event.sequence {
-            *durable_event_cursor = (*durable_event_cursor).max(sequence);
-            return recent.insert(event.id.clone());
-        }
+    if matches_session && !is_ephemeral_tui_event(event) {
+        return recent.insert(event.id.clone());
     }
     true
 }
@@ -7415,14 +8059,16 @@ async fn drain_durable_event_page(
     };
     let fetched = events.len();
     let previous_cursor = *durable_event_cursor;
+    let mut refresh = TuiRefreshFlags::default();
     for event in events {
         if let Some(sequence) = event.sequence {
             *durable_event_cursor = (*durable_event_cursor).max(sequence);
         }
-        if event.sequence.is_none() || recent_event_ids.insert(event.id.clone()) {
-            ingest_tui_runtime_event(runtime, session, state, event).await;
+        if event.id.is_empty() || recent_event_ids.insert(event.id.clone()) {
+            refresh.merge(apply_tui_runtime_event(state, event));
         }
     }
+    reconcile_tui_refresh(runtime, session, state, refresh).await;
     durable_delta_has_more(
         fetched,
         previous_cursor,
@@ -7446,7 +8092,7 @@ async fn query_tui_context_delegations(
         .await
 }
 
-async fn load_more_sessions(runtime: &MorphzRuntime, state: &mut UiState) {
+async fn load_more_sessions(runtime: &MorphzRuntime, state: &mut UiState, advance: isize) {
     let Some(cursor) = state.session_next_cursor.clone() else {
         return;
     };
@@ -7477,6 +8123,9 @@ async fn load_more_sessions(runtime: &MorphzRuntime, state: &mut UiState) {
                     state.session_selection = index;
                 }
             }
+            if advance != 0 && !state.sessions.is_empty() {
+                state.move_session_selection(advance);
+            }
         }
         Err(error) => state.push(EntryKind::Error, error.to_string()),
     }
@@ -7490,10 +8139,125 @@ fn tui_event_relevance(state: &UiState, event: &RuntimeEvent) -> (bool, bool) {
         || event_context_id == Some(state.context_id.as_str())
         || (event_session_id.is_none()
             && event_context_id.is_none()
-            && (event.topic == "context/transaction"
+            && (event.topic == "chat/context_tx_committed"
+                || event.topic == "chat/delegate"
                 || event.topic.starts_with("objective/")
                 || event.topic.starts_with("delegation/")));
     (matches_session, matches_context)
+}
+
+#[derive(Default, Clone, Copy)]
+struct TuiRefreshFlags {
+    refresh_context: bool,
+    refresh_delegations: bool,
+    sync_approval: bool,
+}
+
+impl TuiRefreshFlags {
+    fn merge(&mut self, other: Self) {
+        self.refresh_context |= other.refresh_context;
+        self.refresh_delegations |= other.refresh_delegations;
+        self.sync_approval |= other.sync_approval;
+    }
+}
+
+fn apply_tui_runtime_event(state: &mut UiState, event: RuntimeEvent) -> TuiRefreshFlags {
+    if is_internal_model_output(&event.payload)
+        && matches!(
+            event.topic.as_str(),
+            "runtime/model_stream"
+                | "runtime/model_reasoning_summary"
+                | "chat/progress"
+                | "runtime/model_attempt_state"
+                | "runtime/response_protocol_error"
+                | "runtime/response_protocol_fused"
+                | "runtime/provider_wait"
+                | "plan/infer_result"
+        )
+    {
+        return TuiRefreshFlags::default();
+    }
+    let (matches_session, matches_context) = tui_event_relevance(state, &event);
+    let attempt_terminal = event.topic == "runtime/model_attempt_state"
+        && event.payload.get("terminal").and_then(Value::as_bool) == Some(true);
+    let progress_provider_wait = event.topic == "chat/progress"
+        && event.payload.get("disposition").and_then(Value::as_str) == Some("provider_wait");
+    let refresh_session = matches_session
+        && (attempt_terminal
+            || progress_provider_wait
+            || matches!(
+                event.topic.as_str(),
+                "chat/user_message"
+                    | "chat/steering"
+                    | "chat/reply"
+                    | "chat/no_reply"
+                    | "chat/cancelled"
+                    | "chat/runtime_error"
+                    | "chat/outbound_message"
+                    | "chat/session_signal"
+                    | "chat/tool_output"
+                    | "chat/context_tx_committed"
+                    | "chat/delegate"
+                    | "runtime/thread_cancelled"
+                    | "runtime/tool_calls_selected"
+                    | "runtime/session_restored"
+                    | "runtime/thread_result"
+                    | "runtime/thread_waiting"
+                    | "plan/infer_result"
+                    | "runtime/user_input_requested"
+                    | "runtime/provider_wait"
+                    | "runtime/response_protocol_fused"
+                    | "runtime/session_permission_policy_changed"
+                    | "session/io_state"
+                    | "runtime/approval_requested"
+                    | "runtime/approval_decision"
+                    | "runtime/approval_escalated"
+            ));
+    let refresh_context = matches_context
+        && (event.topic == "chat/context_tx_committed"
+            || event.topic == "chat/delegate"
+            || event.topic.starts_with("objective/")
+            || event.topic.starts_with("delegation/"));
+    let refresh_delegations = matches_context
+        && (event.topic == "chat/delegate"
+            || event.topic == "chat/tool_output"
+            || event.topic.starts_with("delegation/"));
+    let sync_approval = matches_session
+        && matches!(
+            event.topic.as_str(),
+            "runtime/approval_requested"
+                | "runtime/approval_escalated"
+                | "runtime/approval_decision"
+                | "chat/cancelled"
+                | "runtime/thread_cancelled"
+        );
+    state.on_runtime_event(event);
+    TuiRefreshFlags {
+        refresh_context: refresh_session || refresh_context,
+        refresh_delegations: refresh_delegations || (state.active_view == UiView::Tasks && (refresh_session || refresh_context)),
+        sync_approval,
+    }
+}
+
+async fn reconcile_tui_refresh(
+    runtime: &MorphzRuntime,
+    session: &SessionHandle,
+    state: &mut UiState,
+    flags: TuiRefreshFlags,
+) {
+    if flags.sync_approval {
+        sync_session_pending_approval(runtime, state).await;
+    }
+    if flags.refresh_context {
+        if let Ok(view) = session.inspect_context_view().await {
+            state.update_context(&view);
+        }
+    }
+    if state.active_view == UiView::Tasks && (flags.refresh_context || flags.refresh_delegations) {
+        if let Ok(delegations) = query_tui_context_delegations(runtime, &state.context_id).await {
+            state.delegations = delegations;
+        }
+    }
 }
 
 async fn ingest_tui_runtime_event(
@@ -7502,48 +8266,8 @@ async fn ingest_tui_runtime_event(
     state: &mut UiState,
     event: RuntimeEvent,
 ) {
-    let (matches_session, matches_context) = tui_event_relevance(state, &event);
-    let refresh_session = matches_session
-        && matches!(
-            event.topic.as_str(),
-            "chat/user_message"
-                | "chat/steering"
-                | "chat/reply"
-                | "chat/no_reply"
-                | "chat/outbound_message"
-                | "chat/session_signal"
-                | "chat/tool_output"
-                | "runtime/model_attempt_state"
-                | "runtime/tool_calls_selected"
-                | "runtime/session_restored"
-                | "runtime/thread_result"
-                | "runtime/approval_requested"
-                | "runtime/approval_decision"
-                | "runtime/approval_escalated"
-        );
-    let refresh_context = matches_context
-        && (event.topic == "context/transaction"
-            || event.topic.starts_with("objective/")
-            || event.topic.starts_with("delegation/"));
-    let sync_approval = matches_session
-        && matches!(
-            event.topic.as_str(),
-            "runtime/approval_requested"
-                | "runtime/approval_escalated"
-                | "runtime/approval_decision"
-        );
-    state.on_runtime_event(event);
-    if sync_approval {
-        sync_session_pending_approval(runtime, state).await;
-    }
-    if refresh_session || refresh_context {
-        if let Ok(view) = session.inspect_context_view().await {
-            state.update_context(&view);
-        }
-        if let Ok(delegations) = query_tui_context_delegations(runtime, &state.context_id).await {
-            state.delegations = delegations;
-        }
-    }
+    let flags = apply_tui_runtime_event(state, event);
+    reconcile_tui_refresh(runtime, session, state, flags).await;
 }
 
 fn effective_tui_session_model(runtime: &MorphzRuntime, record: &SessionRecord) -> String {
@@ -7642,7 +8366,13 @@ async fn execute_control_action(
             state.show_help = true;
         }
         ControlAction::ShowConversation => state.set_active_view(UiView::Conversation),
-        ControlAction::ShowTasks => state.set_active_view(UiView::Tasks),
+        ControlAction::ShowTasks => {
+            state.set_active_view(UiView::Tasks);
+            if let Ok(delegations) = query_tui_context_delegations(runtime, &state.context_id).await
+            {
+                state.delegations = delegations;
+            }
+        }
         ControlAction::ShowMind => state.set_active_view(UiView::Mind),
         ControlAction::ShowSessions => {
             let sdk = MorphzSdk::new(runtime.clone());
@@ -7698,52 +8428,79 @@ async fn execute_control_action(
             state.show_info_panel(title, body);
         }
         ControlAction::ShowExecutionJobs => {
-            let tasks = get_tasks_map();
-            let mut jobs = tasks
-                .iter()
-                .filter(|task| task.context_id == state.context_id)
-                .map(|task| {
-                    (
-                        task.id.clone(),
-                        task.session_id.clone(),
-                        task.cmd_str.clone(),
-                        task.status,
-                        task.started_at,
-                    )
-                })
-                .collect::<Vec<_>>();
-            jobs.sort_by(|left, right| right.4.cmp(&left.4).then_with(|| left.0.cmp(&right.0)));
-            let body = if jobs.is_empty() {
-                state
-                    .tr(
-                        "The current Context has no retained Execution Jobs.",
-                        "当前 Context 没有保留的执行任务。",
-                    )
-                    .to_string()
-            } else {
-                jobs.iter()
-                    .map(|(id, session_id, command, status, started_at)| {
+            let sdk = MorphzSdk::new(runtime.clone());
+            let principal = sdk.default_principal();
+            match sdk
+                .list_execution_jobs(
+                    &principal.principal_id,
+                    ExecutionJobQuery {
+                        context_id: Some(state.context_id.clone()),
+                        include_terminal: true,
+                        newest_first: true,
+                        limit: Some(50),
+                        ..Default::default()
+                    },
+                )
+                .await
+            {
+                Ok(page) => {
+                    let body = if page.items.is_empty() {
+                        state
+                            .tr(
+                                "The current Context has no retained Execution Jobs.",
+                                "当前 Context 没有保留的执行任务。",
+                            )
+                            .to_string()
+                    } else {
+                        let mut rendered = page
+                            .items
+                            .iter()
+                            .map(|job| {
+                                format!(
+                                    "{}  [{}]\n  {} · {}  ·  {} @ {}\n  {}",
+                                    job.id,
+                                    localized_execution_job_status(state.locale, job.status),
+                                    state.tr("session", "会话"),
+                                    short_id(&job.session_id),
+                                    job.tool_name,
+                                    job.target_id,
+                                    job.created_at,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                        if page.next_cursor.is_some() {
+                            rendered.push_str("\n\n");
+                            rendered.push_str(state.tr(
+                                "… Showing first 50 Execution Jobs; run `morphz execution job list` for earlier pages.",
+                                "… 已达当前单页上限 (50 条)，更多记录请运行 `morphz execution job list`。",
+                            ));
+                        }
+                        rendered
+                    };
+                    let title = if state.locale.is_chinese() {
                         format!(
-                            "{}  [{}]\n  {} · {}\n  {}",
-                            id,
-                            localized_background_status(state.locale, *status),
-                            state.tr("session", "会话"),
-                            short_id(session_id),
-                            truncate(&command.replace('\n', " "), 160),
-                        ) + &format!(
-                            "\n  {}",
-                            crate::local_time::format_utc_for_local(*started_at)
+                            "执行任务 · {}{}",
+                            page.items.len(),
+                            if page.next_cursor.is_some() { "+" } else { "" }
                         )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
-            };
-            let title = if state.locale.is_chinese() {
-                format!("执行任务 · {}", jobs.len())
-            } else {
-                format!("Execution Jobs · {}", jobs.len())
-            };
-            state.show_info_panel(title, body);
+                    } else {
+                        format!(
+                            "Execution Jobs · {}{}",
+                            page.items.len(),
+                            if page.next_cursor.is_some() { "+" } else { "" }
+                        )
+                    };
+                    state.show_info_panel(title, body);
+                }
+                Err(error) => {
+                    state.status = if state.locale.is_chinese() {
+                        format!("读取执行任务失败：{error}")
+                    } else {
+                        format!("Could not load Execution Jobs: {error}")
+                    };
+                }
+            }
         }
         ControlAction::ShowDelegations => match query_tui_context_delegations(runtime, &state.context_id).await {
             Ok(delegations) => {
@@ -7911,10 +8668,12 @@ async fn execute_control_action(
                                 .iter()
                                 .any(|activation| activation.session_id == state.session_id)
                         });
-                    if !live_busy && state.pending_approval.is_none() {
-                        state.live_attempts.clear();
-                        state.busy = false;
-                        state.cancel_confirmation_armed = false;
+                    if !live_busy {
+                        state.auto_reviewing_approvals.clear();
+                        if state.pending_approval.is_none() {
+                            state.live_attempts.clear();
+                            state.refresh_busy_from_live_attempts();
+                        }
                     }
                     state
                         .tr("nothing to cancel", "没有可取消的求值")
@@ -7972,7 +8731,6 @@ async fn switch_tui_session(
     let target = runtime.session(record.id.clone());
     let history = target.events(None).await?;
     let context_view = target.inspect_context_view().await?;
-    let delegations = query_tui_context_delegations(runtime, &record.context_id).await?;
 
     state
         .session_drafts
@@ -7986,9 +8744,11 @@ async fn switch_tui_session(
     state.session_title = Some(record.title);
     state.entries.clear();
     state.live_attempts.clear();
+    state.settled_attempt_ids.clear();
+    state.settled_activation_ids.clear();
     state.objectives.clear();
     state.context_view = None;
-    state.delegations = delegations;
+    state.delegations.clear();
     state.selected_objective_id = None;
     state.selected_frame_id = None;
     state.composer.clear();
@@ -7999,6 +8759,7 @@ async fn switch_tui_session(
     state.max_scroll = 0;
     state.follow_tail = true;
     state.view_scroll = 0;
+    state.approval_scroll = 0;
     state.close_nonapproval_overlays();
     state.pending_approval = None;
     state.auto_reviewing_approvals.clear();
@@ -8037,6 +8798,10 @@ async fn sync_session_pending_approval(runtime: &MorphzRuntime, state: &mut UiSt
     if let Ok(page) = runtime.session_pending_approvals_page(&authority, &query).await {
         if let Some(first) = page.approvals.first() {
             state.auto_reviewing_approvals.remove(&first.id);
+            let same_approval = state
+                .pending_approval
+                .as_ref()
+                .is_some_and(|pending| pending.id == first.id);
             let previous_escalated = state
                 .pending_approval
                 .as_ref()
@@ -8044,11 +8809,33 @@ async fn sync_session_pending_approval(runtime: &MorphzRuntime, state: &mut UiSt
                 .and_then(|pending| pending.escalated_note.clone());
             let mut approval = PendingApproval::from_session_view(first, state.locale);
             approval.escalated_note = previous_escalated;
+            let is_escalated = approval.escalated_note.is_some();
             state.pending_approval = Some(approval);
+            state.cancel_confirmation_armed = false;
+            if !same_approval {
+                state.approval_scroll = 0;
+            }
             state.busy = true;
-            state.status = state.tr("approval required", "等待审批").to_string();
-        } else {
-            state.pending_approval = None;
+            state.status = if is_escalated {
+                state.tr("human approval required", "需要人工审批")
+            } else {
+                state.tr("approval required", "等待审批")
+            }
+            .to_string();
+        } else if let Some(existing) = state.pending_approval.as_ref() {
+            // Confirm point status so an approval initiated by another principal
+            // on this session is not prematurely dismissed.
+            if matches!(
+                runtime.get_pending_human_approval(&existing.id).await,
+                Ok(None)
+            ) {
+                state.pending_approval = None;
+                state.approval_scroll = 0;
+                state.refresh_busy_from_live_attempts();
+                if !state.busy {
+                    state.status = state.tr("ready", "就绪").to_string();
+                }
+            }
         }
     }
 }
@@ -8119,9 +8906,8 @@ async fn submit_prompt(
                     format!("Could not send the message: {error}")
                 },
             );
-            state.busy = !state.live_attempts.is_empty() || state.pending_approval.is_some();
+            state.refresh_busy_from_live_attempts();
             if !state.busy {
-                state.cancel_confirmation_armed = false;
                 state.status = state.tr("send failed", "发送失败").to_string();
             }
         }
@@ -8130,11 +8916,24 @@ async fn submit_prompt(
 
 fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
     let is_repeat = key.kind == KeyEventKind::Repeat;
-    if !is_repeat && key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d')
+    let has_overlay = state.pending_approval.is_some()
+        || state.show_control
+        || state.info_panel.is_some()
+        || state.show_help
+        || state.show_sessions
+        || state.show_objectives;
+    if !state.busy || has_overlay || key.code != KeyCode::Esc {
+        state.cancel_confirmation_armed = false;
+    }
+    if !is_repeat
+        && key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('d') | KeyCode::Char('D'))
     {
         return UiAction::ExecuteControl(ControlAction::Quit);
     }
-    if !is_repeat && key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c')
+    if !is_repeat
+        && key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
     {
         return UiAction::ExecuteControl(if state.busy {
             ControlAction::CancelEvaluation
@@ -8143,7 +8942,34 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         });
     }
     if let Some(approval) = state.pending_approval.as_ref() {
-        if is_repeat {
+        match key.code {
+            KeyCode::Up => {
+                state.approval_scroll = state.approval_scroll.saturating_sub(1);
+                return UiAction::None;
+            }
+            KeyCode::Down => {
+                state.approval_scroll = state.approval_scroll.saturating_add(1);
+                return UiAction::None;
+            }
+            KeyCode::PageUp => {
+                state.approval_scroll = state.approval_scroll.saturating_sub(6);
+                return UiAction::None;
+            }
+            KeyCode::PageDown => {
+                state.approval_scroll = state.approval_scroll.saturating_add(6);
+                return UiAction::None;
+            }
+            KeyCode::Home => {
+                state.approval_scroll = 0;
+                return UiAction::None;
+            }
+            _ => {}
+        }
+        if is_repeat
+            || key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+        {
             return UiAction::None;
         }
         return match key.code {
@@ -8191,10 +9017,10 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
     if !is_repeat && is_control_palette_key(key) {
         return UiAction::OpenControl;
     }
-    if !is_repeat && is_theme_cycle_key(key) {
+    if !is_repeat && is_theme_cycle_key(key, !state.keyboard_enhancement_enabled) {
         return UiAction::ExecuteControl(ControlAction::CycleTheme);
     }
-    if !is_repeat && is_permission_cycle_key(key) {
+    if !is_repeat && is_permission_cycle_key(key, !state.keyboard_enhancement_enabled) {
         let permission_mode = match state.permission_mode {
             PermissionMode::AutoReview => PermissionMode::RequestApproval,
             PermissionMode::RequestApproval => PermissionMode::FullAccess,
@@ -8203,8 +9029,18 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         return UiAction::ExecuteControl(ControlAction::SetPermissionMode(permission_mode));
     }
     if state.show_help {
-        if !is_repeat && (key.code == KeyCode::Esc || is_shortcuts_key(key)) {
-            state.show_help = false;
+        match key.code {
+            KeyCode::Esc | _ if !is_repeat && (key.code == KeyCode::Esc || is_shortcuts_key(key)) =>
+            {
+                state.show_help = false;
+                state.help_scroll = 0;
+            }
+            KeyCode::Up => state.help_scroll = state.help_scroll.saturating_sub(1),
+            KeyCode::Down => state.help_scroll = state.help_scroll.saturating_add(1),
+            KeyCode::PageUp => state.help_scroll = state.help_scroll.saturating_sub(8),
+            KeyCode::PageDown => state.help_scroll = state.help_scroll.saturating_add(8),
+            KeyCode::Home => state.help_scroll = 0,
+            _ => {}
         }
         return UiAction::None;
     }
@@ -8222,7 +9058,7 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
                 if state.session_selection + 1 >= state.sessions.len()
                     && state.session_next_cursor.is_some()
                 {
-                    UiAction::LoadMoreSessions
+                    UiAction::LoadMoreSessions(1)
                 } else {
                     state.move_session_selection(1);
                     UiAction::None
@@ -8236,7 +9072,7 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
                 if state.session_selection + 8 >= state.sessions.len()
                     && state.session_next_cursor.is_some()
                 {
-                    UiAction::LoadMoreSessions
+                    UiAction::LoadMoreSessions(8)
                 } else {
                     state.move_session_selection(8);
                     UiAction::None
@@ -8267,7 +9103,9 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
                 state.show_objectives = false;
                 state.objective_scroll = 0;
             }
-            KeyCode::Char('o') if !is_repeat && key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('o') | KeyCode::Char('O')
+                if !is_repeat && key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
                 state.show_objectives = false;
                 state.objective_scroll = 0;
             }
@@ -8278,7 +9116,10 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         }
         return UiAction::None;
     }
-    if !is_repeat && is_shortcuts_key(key) && state.composer.text().is_empty() {
+    if !is_repeat
+        && is_shortcuts_key(key)
+        && (state.focus == UiFocus::Content || state.composer.text().is_empty())
+    {
         return UiAction::ExecuteControl(ControlAction::ShowHelp);
     }
     if !is_repeat && is_session_directory_key(key) {
@@ -8338,7 +9179,9 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         }
         return UiAction::None;
     }
-    if !is_repeat && key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o')
+    if !is_repeat
+        && key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('o') | KeyCode::Char('O'))
     {
         return UiAction::ExecuteControl(ControlAction::ShowObjectives);
     }
@@ -8359,6 +9202,27 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         return UiAction::None;
     }
     if state.active_view != UiView::Conversation && state.focus == UiFocus::Content {
+        let single_or_narrow = match state.active_view {
+            UiView::Tasks => {
+                state.last_split_left_area.is_none()
+                    || state
+                        .objectives
+                        .iter()
+                        .filter(|objective| !objective.status.is_terminal())
+                        .count()
+                        <= 1
+            }
+            UiView::Mind => {
+                state.last_split_left_area.is_none()
+                    || state
+                        .context_view
+                        .as_ref()
+                        .map(|view| view.state.frames.len())
+                        .unwrap_or_default()
+                        <= 1
+            }
+            UiView::Conversation => false,
+        };
         match key.code {
             KeyCode::Up => match state.active_view {
                 UiView::Tasks => state.move_objective_selection(-1),
@@ -8370,16 +9234,28 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
                 UiView::Mind => state.move_frame_selection(1),
                 UiView::Conversation => {}
             },
-            KeyCode::PageUp => match state.active_view {
-                UiView::Tasks => state.move_objective_selection(-8),
-                UiView::Mind => state.move_frame_selection(-8),
-                UiView::Conversation => {}
-            },
-            KeyCode::PageDown => match state.active_view {
-                UiView::Tasks => state.move_objective_selection(8),
-                UiView::Mind => state.move_frame_selection(8),
-                UiView::Conversation => {}
-            },
+            KeyCode::PageUp => {
+                if single_or_narrow {
+                    state.view_scroll = state.view_scroll.saturating_sub(8);
+                } else {
+                    match state.active_view {
+                        UiView::Tasks => state.move_objective_selection(-8),
+                        UiView::Mind => state.move_frame_selection(-8),
+                        UiView::Conversation => {}
+                    }
+                }
+            }
+            KeyCode::PageDown => {
+                if single_or_narrow {
+                    state.view_scroll = state.view_scroll.saturating_add(8);
+                } else {
+                    match state.active_view {
+                        UiView::Tasks => state.move_objective_selection(8),
+                        UiView::Mind => state.move_frame_selection(8),
+                        UiView::Conversation => {}
+                    }
+                }
+            }
             KeyCode::Home => state.select_first_content_item(),
             KeyCode::End => state.select_last_content_item(),
             KeyCode::Char('d') | KeyCode::Char('D')
@@ -8421,7 +9297,7 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         KeyCode::Enter if !is_repeat => {
             return submit_composer(state, None);
         }
-        KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+        KeyCode::Char('j') | KeyCode::Char('J') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             state.composer.insert('\n')
         }
         KeyCode::Char(character)
@@ -8435,12 +9311,10 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         KeyCode::Delete => state.composer.delete(),
         KeyCode::Up => state.composer.move_vertical(-1),
         KeyCode::Down => state.composer.move_vertical(1),
-        KeyCode::Left => state.composer.cursor = state.composer.cursor.saturating_sub(1),
-        KeyCode::Right => {
-            state.composer.cursor = (state.composer.cursor + 1).min(state.composer.chars.len())
-        }
-        KeyCode::Home => state.composer.cursor = 0,
-        KeyCode::End => state.composer.cursor = state.composer.chars.len(),
+        KeyCode::Left => state.composer.move_left(),
+        KeyCode::Right => state.composer.move_right(),
+        KeyCode::Home => state.composer.move_home(),
+        KeyCode::End => state.composer.move_end(),
         KeyCode::PageUp if state.active_view != UiView::Conversation => {
             state.view_scroll = state.view_scroll.saturating_sub(8)
         }
@@ -8502,12 +9376,11 @@ fn control_key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
             state.control_selection = 0;
             state.control_feedback = None;
         }
-        KeyCode::Left => state.control_input.cursor = state.control_input.cursor.saturating_sub(1),
-        KeyCode::Right => {
-            state.control_input.cursor =
-                (state.control_input.cursor + 1).min(state.control_input.chars.len())
-        }
-        KeyCode::Char('u') if !is_repeat && key.modifiers.contains(KeyModifiers::CONTROL) => {
+        KeyCode::Left => state.control_input.move_left(),
+        KeyCode::Right => state.control_input.move_right(),
+        KeyCode::Char('u') | KeyCode::Char('U')
+            if !is_repeat && key.modifiers.contains(KeyModifiers::CONTROL) =>
+        {
             state.control_input.clear();
             state.control_selection = 0;
             state.control_feedback = None;
@@ -8564,7 +9437,7 @@ fn is_shortcuts_key(key: KeyEvent) -> bool {
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
 }
 
-fn is_theme_cycle_key(key: KeyEvent) -> bool {
+fn is_theme_cycle_key(key: KeyEvent, allow_macos_fallback: bool) -> bool {
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         return false;
     }
@@ -8574,13 +9447,14 @@ fn is_theme_cycle_key(key: KeyEvent) -> bool {
         return true;
     }
     #[cfg(target_os = "macos")]
-    if key.code == KeyCode::Char('†') {
+    if allow_macos_fallback && key.code == KeyCode::Char('†') {
         return true;
     }
+    let _ = allow_macos_fallback;
     false
 }
 
-fn is_permission_cycle_key(key: KeyEvent) -> bool {
+fn is_permission_cycle_key(key: KeyEvent, allow_macos_fallback: bool) -> bool {
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         return false;
     }
@@ -8595,9 +9469,10 @@ fn is_permission_cycle_key(key: KeyEvent) -> bool {
         return true;
     }
     #[cfg(target_os = "macos")]
-    if key.code == KeyCode::Char('ß') {
+    if allow_macos_fallback && key.code == KeyCode::Char('ß') {
         return true;
     }
+    let _ = allow_macos_fallback;
     false
 }
 
@@ -8616,7 +9491,7 @@ fn is_control_palette_key(key: KeyEvent) -> bool {
 fn is_shell_escape_key(key: KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL)
         && !key.modifiers.contains(KeyModifiers::ALT)
-        && key.code == KeyCode::Char(']')
+        && matches!(key.code, KeyCode::Char(']') | KeyCode::Char('5'))
 }
 
 fn section_title(
@@ -8677,17 +9552,6 @@ fn pressure_color(level: &str, theme: &Theme) -> Color {
         "critical" | "hard" | "overflow" => theme.error,
         "warning" | "soft" => theme.warning,
         _ => theme.success,
-    }
-}
-
-fn background_status_str(status: BackgroundTaskStatus) -> &'static str {
-    match status {
-        BackgroundTaskStatus::Starting => "starting",
-        BackgroundTaskStatus::Running => "running",
-        BackgroundTaskStatus::KillRequested => "kill_requested",
-        BackgroundTaskStatus::Succeeded => "succeeded",
-        BackgroundTaskStatus::Failed => "failed",
-        BackgroundTaskStatus::Killed => "killed",
     }
 }
 
@@ -8853,18 +9717,109 @@ fn localized_objective_status(locale: Locale, status: ObjectiveStatus) -> &'stat
     }
 }
 
-fn localized_background_status(locale: Locale, status: BackgroundTaskStatus) -> &'static str {
+fn localized_execution_job_status(locale: Locale, status: ExecutionJobStatus) -> &'static str {
     if !locale.is_chinese() {
-        return background_status_str(status);
+        return status.as_str();
     }
     match status {
-        BackgroundTaskStatus::Starting => "正在启动",
-        BackgroundTaskStatus::Running => "运行中",
-        BackgroundTaskStatus::KillRequested => "等待终止",
-        BackgroundTaskStatus::Succeeded => "已完成",
-        BackgroundTaskStatus::Failed => "已失败",
-        BackgroundTaskStatus::Killed => "已终止",
+        ExecutionJobStatus::Queued => "已排队",
+        ExecutionJobStatus::WaitingApproval => "等待审批",
+        ExecutionJobStatus::Running => "运行中",
+        ExecutionJobStatus::Succeeded => "已完成",
+        ExecutionJobStatus::Failed => "已失败",
+        ExecutionJobStatus::Cancelled => "已取消",
+        ExecutionJobStatus::Lost => "已失联",
     }
+}
+
+fn format_user_input_request(
+    payload: &serde_json::Map<String, Value>,
+    locale: Locale,
+) -> Option<String> {
+    let questions = payload.get("questions").and_then(Value::as_array)?;
+    if questions.is_empty() {
+        return None;
+    }
+    let mut lines = vec![locale
+        .text("Input requested:", "需要你的补充输入：")
+        .to_string()];
+    for (idx, question) in questions.iter().enumerate() {
+        let q_text = question
+            .get("question")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        if q_text.is_empty() {
+            continue;
+        }
+        lines.push(format!("{}. {q_text}", idx + 1));
+        if let Some(options) = question.get("options").and_then(Value::as_array) {
+            for opt in options {
+                let label = opt
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .or_else(|| opt.get("id").and_then(Value::as_str))
+                    .unwrap_or_default();
+                if label.is_empty() {
+                    continue;
+                }
+                if let Some(desc) = opt.get("description").and_then(Value::as_str) {
+                    if !desc.trim().is_empty() {
+                        lines.push(format!("   - {label}：{desc}"));
+                        continue;
+                    }
+                }
+                lines.push(format!("   - {label}"));
+            }
+        }
+    }
+    if lines.len() == 1 {
+        return None;
+    }
+    lines.push(
+        locale
+            .text("Reply below to answer.", "请在下方直接输入回复。")
+            .to_string(),
+    );
+    Some(lines.join("\n"))
+}
+
+fn format_io_state_error(
+    payload: &serde_json::Map<String, Value>,
+    locale: Locale,
+) -> Option<String> {
+    let msg = payload
+        .get("io_delivery_error")
+        .and_then(Value::as_object)
+        .and_then(|err| err.get("message"))
+        .and_then(Value::as_str)
+        .or_else(|| payload.get("error").and_then(Value::as_str));
+    if let Some(msg) = msg.filter(|s| !s.trim().is_empty()) {
+        return Some(msg.to_string());
+    }
+    let failed = payload
+        .get("terminal_kind")
+        .and_then(Value::as_str)
+        .is_some_and(|k| k == "failed" || k == "cancelled")
+        || payload.contains_key("runtime_failure_kind");
+    if failed {
+        Some(
+            locale
+                .text("Session IO operation did not complete.", "会话输出投递未完成。")
+                .to_string(),
+        )
+    } else {
+        None
+    }
+}
+
+fn parse_permission_mode_from_payload(
+    payload: &serde_json::Map<String, Value>,
+) -> Option<PermissionMode> {
+    payload
+        .get("effective_permission_mode")
+        .or_else(|| payload.get("permission_mode"))
+        .and_then(|value| serde_json::from_value::<PermissionMode>(value.clone()).ok())
 }
 
 fn localized_delegation_status(locale: Locale, status: &DelegationStatus) -> &'static str {
@@ -9403,6 +10358,26 @@ fn event_user_source_id(event: &RuntimeEvent) -> String {
         .to_string()
 }
 
+fn exact_attempt_id(payload: &serde_json::Map<String, Value>) -> Option<&str> {
+    payload
+        .get("model_attempt_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            payload
+                .get("attempt_id")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+        })
+}
+
+fn is_internal_model_output(payload: &serde_json::Map<String, Value>) -> bool {
+    payload
+        .get("model_output_visibility")
+        .and_then(Value::as_str)
+        == Some("internal")
+}
+
 fn event_causal_id(payload: &serde_json::Map<String, Value>) -> Option<&str> {
     payload
         .get("activation_id")
@@ -9565,14 +10540,14 @@ fn wrap_display_lines(value: &str, max_width: usize) -> Vec<String> {
         }
         let mut line = String::new();
         let mut width: usize = 0;
-        for character in source_line.chars() {
-            let character_width = UnicodeWidthChar::width(character).unwrap_or(0);
-            if width > 0 && width.saturating_add(character_width) > max_width {
+        for cluster in grapheme_clusters(source_line) {
+            let cluster_width = display_width(cluster);
+            if width > 0 && width.saturating_add(cluster_width) > max_width {
                 lines.push(std::mem::take(&mut line));
                 width = 0;
             }
-            line.push(character);
-            width = width.saturating_add(character_width);
+            line.push_str(cluster);
+            width = width.saturating_add(cluster_width);
         }
         lines.push(line);
     }
@@ -9638,6 +10613,26 @@ pub(super) fn modal_rect(
     Rect::new(x, y, width, height)
 }
 
+pub(crate) fn grapheme_clusters(value: &str) -> Vec<&str> {
+    if value.is_empty() {
+        return Vec::new();
+    }
+    let segmenter = GraphemeClusterSegmenter::new();
+    let boundaries: Vec<usize> = segmenter.segment_str(value).collect();
+    boundaries
+        .windows(2)
+        .map(|window| &value[window[0]..window[1]])
+        .collect()
+}
+
+pub(crate) fn display_width(value: &str) -> usize {
+    UnicodeWidthStr::width(value)
+        + value
+            .chars()
+            .filter(|&c| matches!(c, '\u{FF9E}' | '\u{FF9F}'))
+            .count()
+}
+
 pub(super) fn slice_display_window_with_offset(
     value: &str,
     skip_cols: usize,
@@ -9646,20 +10641,31 @@ pub(super) fn slice_display_window_with_offset(
     if max_width == 0 {
         return (String::new(), 0);
     }
+    let total_width = display_width(value);
     let mut skipped = 0usize;
     let mut used = 0usize;
     let mut out = String::new();
-    for ch in value.chars() {
-        let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+    for cluster in grapheme_clusters(value) {
+        let cluster_width = display_width(cluster);
         if skipped < skip_cols {
-            skipped += ch_width;
+            let remaining_after = total_width.saturating_sub(skipped + cluster_width);
+            if skipped + cluster_width > skip_cols
+                && remaining_after == 0
+                && cluster_width <= max_width
+            {
+                // Keep the trailing wide cluster visible in very narrow viewports (e.g. 2 cols).
+                out.push_str(cluster);
+                used += cluster_width;
+                continue;
+            }
+            skipped += cluster_width;
             continue;
         }
-        if used + ch_width > max_width {
+        if used + cluster_width > max_width {
             break;
         }
-        out.push(ch);
-        used += ch_width;
+        out.push_str(cluster);
+        used += cluster_width;
     }
     (out, skipped)
 }
@@ -9668,7 +10674,7 @@ pub(super) fn truncate_display_width(value: &str, max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
     }
-    if UnicodeWidthStr::width(value) <= max_width {
+    if display_width(value) <= max_width {
         return value.to_string();
     }
     if max_width == 1 {
@@ -9677,13 +10683,13 @@ pub(super) fn truncate_display_width(value: &str, max_width: usize) -> String {
     let limit = max_width - 1;
     let mut out = String::new();
     let mut used = 0;
-    for ch in value.chars() {
-        let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used + ch_width > limit {
+    for cluster in grapheme_clusters(value) {
+        let cluster_width = display_width(cluster);
+        if used + cluster_width > limit {
             break;
         }
-        out.push(ch);
-        used += ch_width;
+        out.push_str(cluster);
+        used += cluster_width;
     }
     out.push('…');
     out
@@ -9692,7 +10698,7 @@ pub(super) fn truncate_display_width(value: &str, max_width: usize) -> String {
 pub(super) fn spans_display_width(spans: &[Span<'_>]) -> usize {
     spans
         .iter()
-        .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
+        .map(|span| display_width(span.content.as_ref()))
         .sum()
 }
 
@@ -9837,6 +10843,8 @@ mod tests {
             entries: Vec::new(),
             composer,
             live_attempts: BTreeMap::new(),
+            settled_attempt_ids: RecentTuiEventIds::default(),
+            settled_activation_ids: RecentTuiEventIds::default(),
             status: "ready".to_string(),
             context_status: "normal".to_string(),
             objectives: Vec::new(),
@@ -9860,8 +10868,10 @@ mod tests {
             last_transcript_width: 80,
             spinner: 0,
             pending_approval: None,
+            approval_scroll: 0,
             auto_reviewing_approvals: BTreeMap::new(),
             show_help: false,
+            help_scroll: 0,
             show_tool_details: false,
             show_reasoning_details: false,
             show_task_diagnostics: false,
@@ -9874,6 +10884,8 @@ mod tests {
             info_panel: None,
             info_scroll: 0,
             objective_scroll: 0,
+            last_split_left_area: None,
+            keyboard_enhancement_enabled: false,
             cancel_confirmation_armed: false,
             appearance: TerminalAppearance::Dark,
             theme_kind: TuiTheme::Mono,
@@ -10023,7 +11035,7 @@ mod tests {
             },
             UiAction::None
             | UiAction::Submit { .. }
-            | UiAction::LoadMoreSessions
+            | UiAction::LoadMoreSessions(_)
             | UiAction::SwitchSession(_)
             | UiAction::Approve(_) => {}
         }
@@ -13386,7 +14398,7 @@ mod tests {
                 row: 10,
                 modifiers: KeyModifiers::NONE,
             }),
-            UiAction::LoadMoreSessions
+            UiAction::LoadMoreSessions(1)
         ));
         state.show_sessions = false;
 
@@ -13405,9 +14417,8 @@ mod tests {
     fn recent_event_ids_ignores_unrelated_sessions_and_ephemeral_streams() {
         let mut state = test_state(Composer::new());
         let mut recent = RecentTuiEventIds::default();
-        let mut cursor = 0u64;
 
-        // Event belonging to another session must neither advance cursor nor poison `recent`.
+        // Event belonging to another session must not poison `recent`.
         let mut other_session = RuntimeEvent::new(
             "evt-other".into(),
             "User".into(),
@@ -13422,13 +14433,7 @@ mod tests {
             .clone(),
         );
         other_session.sequence = Some(99);
-        assert!(!accept_live_runtime_event(
-            &mut recent,
-            &state,
-            &mut cursor,
-            &other_session,
-        ));
-        assert_eq!(cursor, 0);
+        assert!(!accept_live_runtime_event(&mut recent, &state, &other_session));
         assert!(!recent.ids.contains("evt-other"));
 
         // Ephemeral streaming chunk (`sequence == None`) must not fill/evict `recent`.
@@ -13448,43 +14453,21 @@ mod tests {
             .unwrap()
             .clone(),
         );
-        assert!(accept_live_runtime_event(
-            &mut recent,
-            &state,
-            &mut cursor,
-            &stream_chunk,
-        ));
+        assert!(accept_live_runtime_event(&mut recent, &state, &stream_chunk));
         assert!(!recent.ids.contains("chunk-1"));
 
-        // Durable event for active session advances cursor and deduplicates.
+        // Durable event for active session deduplicates via `recent`.
         let mut durable = terminal_runtime_event("chat/reply", "a1", "act1", "ok");
         durable.sequence = Some(42);
-        assert!(accept_live_runtime_event(
-            &mut recent,
-            &state,
-            &mut cursor,
-            &durable,
-        ));
-        assert_eq!(cursor, 42);
-        assert!(!accept_live_runtime_event(
-            &mut recent,
-            &state,
-            &mut cursor,
-            &durable,
-        ));
+        assert!(accept_live_runtime_event(&mut recent, &state, &durable));
+        assert!(!accept_live_runtime_event(&mut recent, &state, &durable));
 
         recent.clear();
         assert!(recent.ids.is_empty());
 
         // Switching to `other-session` later can still ingest `evt-other`.
         state.session_id = "other-session".to_string();
-        assert!(accept_live_runtime_event(
-            &mut recent,
-            &state,
-            &mut cursor,
-            &other_session,
-        ));
-        assert_eq!(cursor, 99);
+        assert!(accept_live_runtime_event(&mut recent, &state, &other_session));
 
         // Pagination helper continues only on full page with cursor progress.
         assert!(durable_delta_has_more(
@@ -13721,5 +14704,715 @@ mod tests {
             .collect();
         assert!(screen.contains("▌"));
         assert!(screen.contains("Objective 7"));
+    }
+
+    #[test]
+    fn round3_approval_modal_rejects_modifiers_scrolls_and_saturates_huge_height() {
+        let mut state = test_state(Composer::new());
+        let long_text = (0..40)
+            .map(|i| format!("Line {i}: verify command permission scope and sandbox policy"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        state.pending_approval = Some(PendingApproval::simple("app-r3", long_text, "thread"));
+
+        assert!(matches!(
+            key_action(&mut state, KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)),
+            UiAction::None
+        ));
+        assert!(matches!(
+            key_action(&mut state, KeyEvent::new(KeyCode::Char('o'), KeyModifiers::ALT)),
+            UiAction::None
+        ));
+        assert!(matches!(
+            key_action(&mut state, KeyEvent::new(KeyCode::Char('s'), KeyModifiers::SUPER)),
+            UiAction::None
+        ));
+        assert_eq!(state.approval_scroll, 0);
+        assert!(matches!(
+            key_action(&mut state, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+            UiAction::None
+        ));
+        assert_eq!(state.approval_scroll, 1);
+
+        let huge_text = vec!["1234567890".repeat(20); 4000].join("\n");
+        state.pending_approval = Some(PendingApproval::simple("app-huge", huge_text, "once"));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| state.render(frame)).unwrap();
+
+        state.pending_approval = Some(PendingApproval::simple("app-ok", "Allow?", "thread"));
+        assert!(matches!(
+            key_action(&mut state, KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE)),
+            UiAction::Approve(TuiApprovalChoice::Thread)
+        ));
+    }
+
+    #[test]
+    fn round3_help_modal_scrolls_with_keys_and_mouse_wheel() {
+        let mut state = test_state(Composer::new());
+        state.show_help = true;
+        let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
+        terminal.draw(|frame| state.render(frame)).unwrap();
+
+        assert_eq!(state.help_scroll, 0);
+        assert!(matches!(
+            key_action(&mut state, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+            UiAction::None
+        ));
+        assert_eq!(state.help_scroll, 1);
+
+        let wheel_down = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 40,
+            row: 7,
+            modifiers: KeyModifiers::NONE,
+        };
+        state.handle_mouse_event(wheel_down);
+        assert!(state.help_scroll > 1);
+    }
+
+    #[test]
+    fn round3_runtime_lifecycle_topics_update_busy_and_reject_stale_streams() {
+        let mut state = test_state(Composer::new());
+
+        // Start a causal turn, then settle it cleanly with runtime/thread_cancelled.
+        state.on_runtime_event(stream_runtime_event(
+            "att-1",
+            "act-1",
+            "dialogue_turn",
+            ModelStreamEvent::Started,
+        ));
+        assert!(state.busy);
+
+        let cancelled = RuntimeEvent::new(
+            "evt-cancel-1".to_string(),
+            "Runtime".to_string(),
+            "agent_call".to_string(),
+            "runtime/thread_cancelled".to_string(),
+            serde_json::json!({
+                "session_id": "s",
+                "attempt_id": "att-1",
+                "activation_id": "act-1",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        state.on_runtime_event(cancelled);
+        assert!(!state.busy);
+        assert!(state.live_attempts.is_empty());
+
+        // A stale late stream delta sharing the settled attempt_id/activation_id must not resurrect live_attempts.
+        let stale_delta = stream_runtime_event(
+            "att-1",
+            "act-1",
+            "dialogue_turn",
+            ModelStreamEvent::TextDelta {
+                text: "stale".to_string(),
+            },
+        );
+        state.on_runtime_event(stale_delta);
+        assert!(!state.busy);
+        assert!(state.live_attempts.is_empty());
+
+        // Parallel retry attempt stays intact when earlier attempt is removed via terminal state.
+        state.on_runtime_event(stream_runtime_event(
+            "att-a",
+            "act-shared",
+            "dialogue_turn",
+            ModelStreamEvent::Started,
+        ));
+        state.on_runtime_event(stream_runtime_event(
+            "att-b",
+            "act-shared",
+            "dialogue_turn",
+            ModelStreamEvent::Started,
+        ));
+        let attempt_terminal = RuntimeEvent::new(
+            "evt-att-a-done".to_string(),
+            "Runtime".to_string(),
+            "runtime_control".to_string(),
+            "runtime/model_attempt_state".to_string(),
+            serde_json::json!({
+                "session_id": "s",
+                "attempt_id": "att-a",
+                "activation_id": "act-shared",
+                "state": "cancelled",
+                "terminal": true,
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        state.on_runtime_event(attempt_terminal);
+        assert!(state.busy);
+        assert_eq!(state.live_attempts.len(), 1);
+        assert!(state.live_attempts.contains_key("att-b"));
+
+        // Waiting, permission policy change, and chat/runtime_error history ingestion.
+        state.on_runtime_event(RuntimeEvent::new(
+            "evt-wait-input".to_string(),
+            "Runtime".to_string(),
+            "agent_call".to_string(),
+            "runtime/user_input_requested".to_string(),
+            serde_json::json!({
+                "session_id": "s",
+                "questions": [{ "question": "Enter token" }]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(state
+            .entries
+            .iter()
+            .any(|e| matches!(e.kind, EntryKind::Assistant) && e.body.contains("Enter token")));
+        assert!(!state.status.is_empty());
+
+        state.on_runtime_event(RuntimeEvent::new(
+            "evt-policy".to_string(),
+            "Runtime".to_string(),
+            "agent_call".to_string(),
+            "runtime/session_permission_policy_changed".to_string(),
+            serde_json::json!({
+                "session_id": "s",
+                "permission_mode": "auto_review",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert_eq!(state.permission_mode, PermissionMode::AutoReview);
+
+        state.ingest_history(&RuntimeEvent::new(
+            "evt-runtime-err".to_string(),
+            "Runtime".to_string(),
+            "agent_call".to_string(),
+            "chat/runtime_error".to_string(),
+            serde_json::json!({
+                "session_id": "s",
+                "error": "provider failed cleanly",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(state
+            .entries
+            .iter()
+            .any(|e| matches!(e.kind, EntryKind::Error) && e.body.contains("provider failed cleanly")));
+
+        // pending_approval keeps busy = true even without live attempts.
+        state.live_attempts.clear();
+        state.pending_approval = Some(PendingApproval::simple("app-keep", "Allow?", "once"));
+        state.refresh_busy_from_live_attempts();
+        assert!(state.busy);
+    }
+
+    #[test]
+    fn round3_relevance_keys_scroll_and_display_slice_regressions() {
+        let mut state = test_state(Composer::new());
+
+        let tx_event = RuntimeEvent::new(
+            "evt-tx".to_string(),
+            "Runtime".to_string(),
+            "agent_call".to_string(),
+            "chat/context_tx_committed".to_string(),
+            serde_json::Map::new(),
+        );
+        assert_eq!(tui_event_relevance(&state, &tx_event), (false, true));
+
+        let delegate_event = RuntimeEvent::new(
+            "evt-del".to_string(),
+            "Runtime".to_string(),
+            "agent_call".to_string(),
+            "chat/delegate".to_string(),
+            serde_json::Map::new(),
+        );
+        assert_eq!(tui_event_relevance(&state, &delegate_event), (false, true));
+
+        // CapsLock uppercase Ctrl+O opens Objectives.
+        assert!(matches!(
+            key_action(&mut state, KeyEvent::new(KeyCode::Char('O'), KeyModifiers::CONTROL)),
+            UiAction::ExecuteControl(ControlAction::ShowObjectives)
+        ));
+        state.close_nonapproval_overlays();
+
+        // `?` opens Help when focus is Content.
+        state.focus = UiFocus::Content;
+        assert!(matches!(
+            key_action(&mut state, KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE)),
+            UiAction::ExecuteControl(ControlAction::ShowHelp)
+        ));
+        state.close_nonapproval_overlays();
+
+        // Bare 'ß' triggers permission toggle only when keyboard enhancement is disabled.
+        let prev_mode = state.permission_mode;
+        assert_eq!(prev_mode, PermissionMode::AutoReview);
+        state.keyboard_enhancement_enabled = true;
+        let _ = key_action(&mut state, KeyEvent::new(KeyCode::Char('ß'), KeyModifiers::NONE));
+        assert_eq!(state.permission_mode, prev_mode);
+        state.keyboard_enhancement_enabled = false;
+        assert!(matches!(
+            key_action(&mut state, KeyEvent::new(KeyCode::Char('ß'), KeyModifiers::NONE)),
+            UiAction::ExecuteControl(ControlAction::SetPermissionMode(
+                PermissionMode::RequestApproval
+            ))
+        ));
+
+        // Ctrl+5 is recognized as shell escape key alongside Ctrl+].
+        assert!(is_shell_escape_key(KeyEvent::new(
+            KeyCode::Char('5'),
+            KeyModifiers::CONTROL
+        )));
+        assert!(is_shell_escape_key(KeyEvent::new(
+            KeyCode::Char(']'),
+            KeyModifiers::CONTROL
+        )));
+
+        // Narrow 1-item Tasks PageDown scrolls view_scroll.
+        state.set_active_view(UiView::Tasks);
+        state.objectives = vec![test_objective()];
+        state.focus = UiFocus::Content;
+        let _ = key_action(&mut state, KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        assert!(state.view_scroll > 0);
+
+        // Display slicing must preserve trailing 2-col wide char inside max_width = 2.
+        let (sliced, _) = slice_display_window_with_offset("a一", 2, 2);
+        assert_eq!(sliced, "一");
+    }
+
+    #[test]
+    fn round4_eventbus_dedup_retry_continuation_internal_visibility_and_thread_cancel() {
+        let mut state = test_state(Composer::new());
+        let mut recent = RecentTuiEventIds::default();
+
+        // 1) Durable event arriving via live EventBus with `sequence == None` must enter `recent`
+        // so the subsequent DB durable read with `sequence == Some(seq)` does NOT duplicate it.
+        let mut live_reply = terminal_runtime_event("chat/reply", "act-live", "act-live", "hello once");
+        live_reply.id = "evt-live-1".to_string();
+        live_reply.sequence = None;
+        assert!(accept_live_runtime_event(&mut recent, &state, &live_reply));
+        assert!(!recent.insert("evt-live-1".to_string()));
+        // Ephemeral model_stream still bypasses `recent`.
+        let ephemeral = stream_runtime_event("att-e", "act-e", "dialogue_turn", ModelStreamEvent::Started);
+        assert!(accept_live_runtime_event(&mut recent, &state, &ephemeral));
+        assert!(!recent.ids.contains(&ephemeral.id));
+
+        // 2) Attempt-0 shares ID with Activation (`act-retry`), then continues as `act-retry_response_retry_1`.
+        state.on_runtime_event(stream_runtime_event(
+            "act-retry",
+            "act-retry",
+            "dialogue_turn",
+            ModelStreamEvent::Started,
+        ));
+        // `model_attempt_state(state="completed", terminal=true)` keeps busy & draft intact until commit.
+        state.on_runtime_event(RuntimeEvent::new(
+            "evt-completed".to_string(),
+            "Runtime".to_string(),
+            "runtime_control".to_string(),
+            "runtime/model_attempt_state".to_string(),
+            serde_json::json!({
+                "session_id": "s",
+                "attempt_id": "act-retry",
+                "activation_id": "act-retry",
+                "state": "completed",
+                "terminal": true,
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(state.busy);
+        assert!(state.live_attempts.contains_key("act-retry"));
+
+        // Continuation (`state="continued"`) settles only Attempt-0, NOT `act-retry` Activation!
+        state.on_runtime_event(RuntimeEvent::new(
+            "evt-continued".to_string(),
+            "Runtime".to_string(),
+            "runtime_control".to_string(),
+            "runtime/model_attempt_state".to_string(),
+            serde_json::json!({
+                "session_id": "s",
+                "attempt_id": "act-retry",
+                "activation_id": "act-retry",
+                "state": "continued",
+                "terminal": true,
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(state.busy);
+
+        // Retry Attempt-1 under same Activation streams without being dropped!
+        state.on_runtime_event(stream_runtime_event(
+            "act-retry_response_retry_1",
+            "act-retry",
+            "dialogue_turn",
+            ModelStreamEvent::TextDelta {
+                text: "retry stream ok".to_string(),
+            },
+        ));
+        assert_eq!(
+            state
+                .live_attempts
+                .get("act-retry_response_retry_1")
+                .map(|a| a.text.as_str()),
+            Some("retry stream ok")
+        );
+
+        // 3) Inline `infer` with `model_output_visibility == "internal"` must never leak into live_attempts or entries.
+        let before_entries = state.entries.len();
+        state.on_runtime_event(RuntimeEvent::new(
+            "evt-internal-stream".to_string(),
+            "Model-Provider".to_string(),
+            "runtime_ephemeral".to_string(),
+            "runtime/model_stream".to_string(),
+            serde_json::json!({
+                "session_id": "s",
+                "attempt_id": "infer-1_round_1",
+                "activation_id": "act-retry",
+                "thread_kind": "dialogue_turn",
+                "model_output_visibility": "internal",
+                "stream": ModelStreamEvent::TextDelta { text: "{\"secret_json\":true}".to_string() },
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        state.on_runtime_event(RuntimeEvent::new(
+            "evt-internal-reason".to_string(),
+            "Model-Provider".to_string(),
+            "runtime_control".to_string(),
+            "runtime/model_reasoning_summary".to_string(),
+            serde_json::json!({
+                "session_id": "s",
+                "attempt_id": "infer-1_round_1",
+                "thread_kind": "dialogue_turn",
+                "model_output_visibility": "internal",
+                "text": "internal infer reasoning",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(!state.live_attempts.contains_key("infer-1_round_1"));
+        assert_eq!(state.entries.len(), before_entries);
+
+        // 4) Scoped `runtime/thread_cancelled` clears only its `thread_id`, keeping parallel threads alive.
+        state.live_attempts.clear();
+        for (att, tid) in [("att-t1", "thread-1"), ("att-t2", "thread-2")] {
+            state.on_runtime_event(RuntimeEvent::new(
+                format!("stream-{att}"),
+                "Model-Provider".to_string(),
+                "runtime_ephemeral".to_string(),
+                "runtime/model_stream".to_string(),
+                serde_json::json!({
+                    "session_id": "s",
+                    "attempt_id": att,
+                    "activation_id": att,
+                    "thread_id": tid,
+                    "thread_kind": "dialogue_turn",
+                    "stream": ModelStreamEvent::Started,
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ));
+        }
+        state.on_runtime_event(RuntimeEvent::new(
+            "evt-cancel-t1".to_string(),
+            "Runtime".to_string(),
+            "agent_call".to_string(),
+            "runtime/thread_cancelled".to_string(),
+            serde_json::json!({
+                "session_id": "s",
+                "thread_id": "thread-1",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(!state.live_attempts.contains_key("att-t1"));
+        assert!(state.live_attempts.contains_key("att-t2"));
+        assert!(state.busy);
+
+        // 5) `chat/progress` with `disposition: "provider_wait"` sets wait status cleanly.
+        state.live_attempts.clear();
+        state.on_runtime_event(RuntimeEvent::new(
+            "evt-pw".to_string(),
+            "Runtime".to_string(),
+            "agent_call".to_string(),
+            "chat/progress".to_string(),
+            serde_json::json!({
+                "session_id": "s",
+                "disposition": "provider_wait",
+                "retry_after_secs": 12,
+                "text": "Rate limited",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(state.status.contains("12"));
+    }
+
+    #[test]
+    fn round4_scroll_slice_composer_graphemes_custom_approval_and_cancel_arm_regressions() {
+        // 1) `slice_display_window_with_offset` must return empty string for short lines under scroll_x > len.
+        assert_eq!(slice_display_window_with_offset("hello", 51, 50), (String::new(), 5));
+
+        // 2) Composer grapheme cluster editing and display column tracking.
+        let mut composer = Composer::new();
+        composer.insert_str("a👨‍👩‍👧e\u{0301}");
+        assert_eq!(composer.row_col(), (0, 4));
+        composer.move_left();
+        assert_eq!(composer.row_col(), (0, 3));
+        composer.move_left();
+        assert_eq!(composer.row_col(), (0, 1));
+        composer.backspace();
+        assert_eq!(composer.text(), "👨‍👩‍👧e\u{0301}");
+
+        // 3) Narrow Tasks selection keeps `view_scroll` when `last_split_left_area` is None.
+        let mut state = test_state(Composer::new());
+        let mut obj1 = test_objective();
+        obj1.id = "o1".to_string();
+        let mut obj2 = test_objective();
+        obj2.id = "o2".to_string();
+        state.objectives = vec![obj1, obj2];
+        state.selected_objective_id = Some("o1".to_string());
+        state.last_split_left_area = None;
+        state.view_scroll = 9;
+        state.move_objective_selection(1);
+        assert_eq!(state.selected_objective_id.as_deref(), Some("o2"));
+        assert_eq!(state.view_scroll, 9);
+
+        // 4) Custom permission mode defers human modal on missing/pending_auto status.
+        state.permission_mode = PermissionMode::Custom;
+        state.on_runtime_event(RuntimeEvent::new(
+            "evt-app-custom".to_string(),
+            "System-ApprovalAuthority".to_string(),
+            "approval_requested".to_string(),
+            "runtime/approval_requested".to_string(),
+            serde_json::json!({
+                "session_id": "s",
+                "approval_id": "app-custom-1",
+                "text": "Run check",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(state.pending_approval.is_none());
+        assert!(state.auto_reviewing_approvals.contains_key("app-custom-1"));
+
+        // 5) Opening overlay disarms `cancel_confirmation_armed`.
+        state.busy = true;
+        let _ = key_action(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(state.cancel_confirmation_armed);
+        let _ = key_action(&mut state, KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert!(!state.cancel_confirmation_armed);
+    }
+
+    #[test]
+    fn round5_live_attempts_internal_visibility_wrapping_and_cursor_regressions() {
+        // 1) `completed` settles via `resolve_completed_attempts_for` on next attempt start,
+        // and steering-yield `completed` & internal errors clear `live_attempts` immediately.
+        let mut state = test_state(Composer::new());
+        state.on_model_stream_with_thread(
+            "att-empty",
+            "act-empty",
+            Some("t1"),
+            "dialogue_turn",
+            ModelStreamEvent::Started,
+        );
+        state.on_runtime_event(RuntimeEvent::new(
+            "evt-empty-comp".into(),
+            "Runtime".into(),
+            "model_attempt_state".into(),
+            "runtime/model_attempt_state".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "attempt_id": "att-empty",
+                "activation_id": "act-empty",
+                "terminal": true,
+                "state": "completed",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(state.live_attempts.get("att-empty").is_some_and(|a| a.completed));
+        state.on_model_stream_with_thread(
+            "att-next",
+            "act-empty",
+            Some("t1"),
+            "dialogue_turn",
+            ModelStreamEvent::Started,
+        );
+        assert!(!state.live_attempts.contains_key("att-empty"));
+        assert!(state.live_attempts.contains_key("att-next"));
+        state.live_attempts.clear();
+        state.refresh_busy_from_live_attempts();
+        assert!(!state.busy);
+
+        state.on_model_stream_with_thread(
+            "att-yield",
+            "act-yield",
+            Some("t1"),
+            "dialogue_turn",
+            ModelStreamEvent::TextDelta {
+                text: "partial draft".into(),
+            },
+        );
+        state.on_runtime_event(RuntimeEvent::new(
+            "evt-yield-comp".into(),
+            "Runtime".into(),
+            "model_attempt_state".into(),
+            "runtime/model_attempt_state".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "attempt_id": "att-yield",
+                "activation_id": "act-yield",
+                "terminal": true,
+                "state": "completed",
+                "detail": "Public draft preserved; unadmitted actions yielded to directed input",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(state.live_attempts.is_empty());
+
+        for origin in ["runtime_persistence", "runtime_internal", "input_rejected"] {
+            let aid = format!("att-{origin}");
+            state.on_model_stream_with_thread(
+                &aid,
+                &aid,
+                Some("t1"),
+                "dialogue_turn",
+                ModelStreamEvent::Started,
+            );
+            state.on_runtime_event(RuntimeEvent::new(
+                format!("evt-{origin}"),
+                "Runtime".into(),
+                "model_attempt_state".into(),
+                "runtime/model_attempt_state".into(),
+                serde_json::json!({
+                    "session_id": "s",
+                    "attempt_id": aid,
+                    "activation_id": aid,
+                    "terminal": true,
+                    "state": origin,
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ));
+            assert!(state.live_attempts.is_empty());
+            assert!(!state.busy);
+        }
+
+        // 2) `provider_wait` clears causal `live_attempts` without blocking future retry attempts on the same activation.
+        state.on_model_stream_with_thread(
+            "att-retry-1",
+            "act-retry-same",
+            Some("t1"),
+            "dialogue_turn",
+            ModelStreamEvent::TextDelta {
+                text: "first".into(),
+            },
+        );
+        state.on_runtime_event(RuntimeEvent::new(
+            "evt-wait".into(),
+            "Runtime".into(),
+            "agent_call".into(),
+            "runtime/provider_wait".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "activation_id": "act-retry-same",
+                "disposition": "provider_wait",
+                "retry_after_secs": 1,
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(!state.live_attempts.contains_key("att-retry-1"));
+        state.on_model_stream_with_thread(
+            "att-retry-2",
+            "act-retry-same",
+            Some("t1"),
+            "dialogue_turn",
+            ModelStreamEvent::TextDelta {
+                text: "second".into(),
+            },
+        );
+        assert_eq!(
+            state.live_attempts.get("att-retry-2").map(|a| a.text.as_str()),
+            Some("second")
+        );
+        state.live_attempts.clear();
+
+        // 3) Internal `model_output_visibility == "internal"` events never flip busy/status or trigger refreshes.
+        state.busy = false;
+        state.status = "ready".into();
+        for (topic, extra) in [
+            ("chat/progress", serde_json::json!({"text": "hidden progress"})),
+            (
+                "runtime/model_attempt_state",
+                serde_json::json!({"terminal": true, "state": "failed"}),
+            ),
+            ("runtime/response_protocol_error", serde_json::json!({})),
+            ("runtime/provider_wait", serde_json::json!({"retry_after_secs": 5})),
+            ("plan/infer_result", serde_json::json!({})),
+        ] {
+            let mut obj = extra.as_object().unwrap().clone();
+            obj.insert("session_id".into(), serde_json::json!("s"));
+            obj.insert("model_output_visibility".into(), serde_json::json!("internal"));
+            let flags = apply_tui_runtime_event(
+                &mut state,
+                RuntimeEvent::new(
+                    format!("evt-{topic}"),
+                    "Runtime".into(),
+                    "runtime_control".into(),
+                    topic.into(),
+                    obj,
+                ),
+            );
+            assert!(!flags.refresh_context);
+            assert_eq!(state.status, "ready");
+        }
+
+        // 4) Grapheme wrapping never splits multi-codepoint clusters like `👨‍👩‍👧` or `e\u{0301}`.
+        let wrapped = wrap_display_lines("a👨‍👩‍👧e\u{0301}b", 3);
+        assert_eq!(wrapped, vec!["a👨‍👩‍👧", "e\u{0301}b"]);
+
+        // 5) Opening/escalating approval disarms `cancel_confirmation_armed` and hides Control cursor.
+        state.busy = true;
+        state.cancel_confirmation_armed = true;
+        state.on_runtime_event(RuntimeEvent::new(
+            "evt-app-open".into(),
+            "System-ApprovalAuthority".into(),
+            "approval_requested".into(),
+            "runtime/approval_requested".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "approval_id": "app-r5",
+                "status": "pending_human",
+                "text": "Approve?",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(!state.cancel_confirmation_armed);
+        state.show_control = true;
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| state.render_with_composer_cursor(f, true)).unwrap();
+        // Cursor should NOT be placed inside the Control search bar row when approval modal is active.
+        let pos = term.backend().cursor_position();
+        assert_eq!((pos.x, pos.y), (0, 0));
     }
 }

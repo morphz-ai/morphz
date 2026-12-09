@@ -412,6 +412,21 @@ pub(crate) async fn restore_approval_request_event(
     {
         request_event.timestamp = persisted.timestamp;
         request_event.sequence = persisted.sequence;
+        match persisted
+            .payload
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+        {
+            None => {
+                request_event.payload.remove("status");
+            }
+            Some(status @ ("pending_auto" | "pending_human")) => {
+                request_event
+                    .payload
+                    .insert("status".to_string(), json!(status));
+            }
+            Some(_) => {}
+        }
         if request_event != persisted {
             return Err(format!(
                 "Approval request Event '{}' conflicts with its durable authority or route",
@@ -451,6 +466,7 @@ pub(crate) fn build_approval_request_event(
         .unwrap_or("thread");
     let mut payload = serde_json::Map::from_iter([
         ("approval_id".to_string(), json!(approval.id)),
+        ("status".to_string(), json!(approval.pending_status.as_str())),
         ("job_id".to_string(), json!(meta.job_id)),
         ("request_digest".to_string(), json!(approval.request_digest)),
         ("policy_digest".to_string(), json!(approval.policy_digest)),
