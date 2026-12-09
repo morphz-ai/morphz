@@ -4521,40 +4521,107 @@ summary:focus-visible {
   height: 18px;
 }
 .app .desktop-cloud-menu {
-  width: min(264px, calc(100vw - 16px));
-  padding: 12px;
+  width: min(232px, calc(100vw - 16px));
+  padding: 6px;
+}
+.desktop-cloud-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.desktop-cloud-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px 6px;
+}
+.desktop-cloud-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.desktop-cloud-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--studio-muted);
+}
+.desktop-cloud-status-dot[data-mode="cloud"] {
+  background: var(--studio-accent);
+}
+.desktop-cloud-account {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--studio-ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desktop-cloud-host {
+  font-size: 11px;
+  color: var(--studio-muted);
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desktop-cloud-divider {
+  height: 1px;
+  background: var(--studio-hairline);
+  margin: 4px 2px;
 }
 .desktop-cloud-modes {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
 }
 .app .desktop-cloud-mode-option {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   width: 100%;
-  padding: 8px 10px;
+  padding: 7px 8px;
   border-radius: var(--radius-control);
-  border: 1px solid var(--studio-border);
+  border: 1px solid transparent;
   background: transparent;
-  color: var(--studio-ink);
+  color: var(--studio-ink-secondary);
   text-align: left;
   cursor: pointer;
   transition:
     background-color var(--motion-feedback) ease,
-    border-color var(--motion-feedback) ease;
+    border-color var(--motion-feedback) ease,
+    color var(--motion-feedback) ease;
+}
+.desktop-cloud-mode-icon {
+  color: var(--studio-muted);
+  transition: color var(--motion-feedback) ease;
 }
 .app .desktop-cloud-mode-option:hover:not(:disabled) {
   background: var(--studio-hover);
+  color: var(--studio-ink);
+}
+.app .desktop-cloud-mode-option:hover:not(:disabled) .desktop-cloud-mode-icon {
+  color: var(--studio-ink-secondary);
 }
 .app .desktop-cloud-mode-option[aria-checked="true"] {
-  border-color: var(--studio-border-strong);
-  background: var(--studio-hover);
+  border-color: color-mix(in oklab, var(--studio-accent) 24%, transparent);
+  background: var(--tint);
+  color: var(--studio-ink);
+}
+.app .desktop-cloud-mode-option[aria-checked="true"] .desktop-cloud-mode-icon {
+  color: var(--studio-accent);
 }
 .app .desktop-cloud-mode-option:disabled {
   opacity: 0.55;
   cursor: default;
+}
+.app .desktop-cloud-mode-option:focus-visible,
+.app .desktop-cloud-action:focus-visible {
+  outline: 2px solid var(--studio-accent);
+  outline-offset: -2px;
 }
 .desktop-cloud-mode-copy {
   display: flex;
@@ -4564,23 +4631,141 @@ summary:focus-visible {
   gap: 1px;
 }
 .desktop-cloud-mode-copy > strong {
-  font-size: 12px;
-  font-weight: 560;
+  font-size: 13px;
+  font-weight: 500;
   line-height: 1.3;
+  color: inherit;
+}
+.app .desktop-cloud-mode-option[aria-checked="true"] .desktop-cloud-mode-copy > strong {
+  font-weight: 600;
 }
 .desktop-cloud-mode-copy > small {
   font-size: 11px;
   color: var(--studio-muted);
-  line-height: 1.3;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.app .desktop-cloud-mode-option[aria-checked="true"] .desktop-cloud-mode-copy > small {
+  color: color-mix(in oklab, var(--studio-ink) 64%, transparent);
+}
 .desktop-cloud-mode-check {
   color: var(--studio-accent);
 }
+.app .desktop-cloud-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--studio-ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-feedback) ease,
+    color var(--motion-feedback) ease;
+}
+.app .desktop-cloud-action:hover:not(:disabled) {
+  background: var(--studio-hover);
+  color: var(--studio-ink);
+}
+.app .desktop-cloud-action:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.desktop-cloud-action-icon {
+  color: var(--studio-muted);
+  flex: 0 0 auto;
+  transition: color var(--motion-feedback) ease;
+}
+.app .desktop-cloud-action:hover:not(:disabled) .desktop-cloud-action-icon {
+  color: var(--studio-ink-secondary);
+}
+.desktop-cloud-action-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desktop-cloud-action-chevron {
+  color: var(--studio-muted);
+  opacity: 0.72;
+  flex: 0 0 auto;
+  transition:
+    transform var(--motion-feedback) ease,
+    opacity var(--motion-feedback) ease;
+}
+.app .desktop-cloud-action:hover:not(:disabled) .desktop-cloud-action-chevron {
+  opacity: 1;
+  transform: translateX(1px);
+}
+.app .desktop-cloud-action-subtle {
+  justify-content: center;
+  color: var(--studio-muted);
+  font-weight: 400;
+}
+.desktop-cloud-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px 4px;
+}
+.desktop-cloud-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--studio-ink);
+  line-height: 1.35;
+}
+.desktop-cloud-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--studio-muted);
+}
+.desktop-cloud-code-row {
+  font-size: 12px;
+  color: var(--studio-muted);
+  padding-top: 2px;
+}
+.desktop-cloud-code {
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--studio-hover);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--studio-ink);
+}
+.desktop-cloud-cta-wrap {
+  padding: 4px 2px 2px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+:root[data-app-motion="reduce"] .desktop-cloud-action-chevron {
+  transition: none;
+}
+:root[data-app-motion="reduce"] .app .desktop-cloud-action:hover:not(:disabled) .desktop-cloud-action-chevron {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .desktop-cloud-action-chevron {
+    transition: none;
+  }
+  .app .desktop-cloud-action:hover:not(:disabled) .desktop-cloud-action-chevron {
+    transform: none;
+  }
+}
 @media (pointer: coarse) {
-  .app .desktop-cloud-mode-option {
+  .app :is(.desktop-cloud-mode-option, .desktop-cloud-action) {
     min-height: 44px;
   }
 }

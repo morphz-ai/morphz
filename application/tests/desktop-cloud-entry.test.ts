@@ -322,7 +322,7 @@ test(
       // 1. Signed-out state: trigger visible, neutral transparent resting background; opens popover with GitHub login and hide option.
       const trigger = page.locator(".desktop-cloud-trigger");
       await expect(trigger).toBeVisible();
-      await expect(trigger).toHaveAttribute("aria-label", "云端工作空间");
+      await expect(trigger).toHaveAttribute("aria-label", "Morphz 云端");
       await expect(trigger).toHaveCSS(
         "background-color",
         /^(?:rgba\(\d+, \d+, \d+, 0\)|transparent)$/,
@@ -396,10 +396,7 @@ test(
       });
 
       await page.mouse.move(0, 0);
-      await expect(trigger).toHaveAttribute(
-        "aria-label",
-        "云端工作空间（点击切换或管理）",
-      );
+      await expect(trigger).toHaveAttribute("aria-label", "当前：云端");
       await expect(trigger).toHaveCSS(
         "background-color",
         /^(?:rgba\(\d+, \d+, \d+, 0\)|transparent)$/,
@@ -407,9 +404,10 @@ test(
       await trigger.click();
       await expect(menu).toBeVisible();
       await expect(menu.getByText("@shafreeck")).toBeVisible();
+      await expect(menu.getByText("morphz.ai")).toBeVisible();
 
-      const cloudRadio = menu.getByRole("radio", { name: /云端工作空间/ });
-      const localRadio = menu.getByRole("radio", { name: /本机工作空间/ });
+      const cloudRadio = menu.getByRole("radio", { name: /云端/ });
+      const localRadio = menu.getByRole("radio", { name: /本地/ });
       await expect(cloudRadio).toHaveAttribute("aria-checked", "true");
       await expect(localRadio).toHaveAttribute("aria-checked", "false");
 
@@ -433,27 +431,21 @@ test(
       await trigger.click();
       await localRadio.click();
       await page.mouse.move(0, 0);
-      await expect(trigger).toHaveAttribute(
-        "aria-label",
-        "本机工作空间（点击切换云端）",
-      );
+      await expect(trigger).toHaveAttribute("aria-label", "当前：本地");
       await expect(trigger).toHaveCSS(
         "background-color",
         /^(?:rgba\(\d+, \d+, \d+, 0\)|transparent)$/,
       );
       await trigger.click();
       await expect(
-        menu.getByRole("radio", { name: /本机工作空间/ }),
+        menu.getByRole("radio", { name: /本地/ }),
       ).toHaveAttribute("aria-checked", "true");
-      await menu.getByRole("radio", { name: /云端工作空间/ }).click();
-      await expect(trigger).toHaveAttribute(
-        "aria-label",
-        "云端工作空间（点击切换或管理）",
-      );
+      await menu.getByRole("radio", { name: /云端/ }).click();
+      await expect(trigger).toHaveAttribute("aria-label", "当前：云端");
 
       // Settings button delegates to onOpenSettings.
       await trigger.click();
-      await menu.getByRole("button", { name: "管理云端与执行节点" }).click();
+      await menu.getByRole("button", { name: "云端设置" }).click();
       recordedCalls = await page.evaluate(
         () =>
           (

@@ -1,14 +1,15 @@
 import { useState } from "react";
-import { Check, ExternalLink, Monitor } from "lucide-react";
+import {
+  Check,
+  ChevronRight,
+  ExternalLink,
+  Monitor,
+  SlidersHorizontal,
+} from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
 import type { DesktopCloudState } from "./desktop.js";
 import { writeDesktopCloudModeHint } from "./StartupButterflyStage.js";
-import {
-  Badge,
-  Button,
-  FieldError,
-  Separator,
-} from "./components/ui/index.js";
+import { Badge, Button, FieldError } from "./components/ui/index.js";
 
 function CloudWorkspaceIcon({
   size = 18,
@@ -106,10 +107,10 @@ export function DesktopCloudMenu({
     : inviteRequired
       ? "云端账号待激活"
       : isCloudMode
-        ? "云端工作空间（点击切换或管理）"
+        ? "当前：云端"
         : hasSession
-          ? "本机工作空间（点击切换云端）"
-          : "云端工作空间";
+          ? "当前：本地"
+          : "Morphz 云端";
 
   const triggerIcon =
     hasSession && !isCloudMode && !inviteRequired ? (
@@ -122,7 +123,7 @@ export function DesktopCloudMenu({
     <ComposerOptions
       label={triggerLabel}
       triggerTitle={triggerLabel}
-      menuLabel="云端工作空间菜单"
+      menuLabel="云端菜单"
       below
       triggerClassName="icon-button desktop-cloud-trigger"
       triggerIcon={triggerIcon}
@@ -132,36 +133,37 @@ export function DesktopCloudMenu({
         if (!open) setActionError("");
       }}
       content={(close) => (
-        <div className="desktop-cloud-panel space-y-2.5 text-xs">
+        <div className="desktop-cloud-panel">
           {!hasSession && !state?.loginFlow ? (
             <>
-              <div className="space-y-1">
-                <div className="font-medium text-foreground">Morphz 云端</div>
-                <p className="leading-relaxed text-muted-foreground">
-                  登录云端工作空间，在网页和手机随时接续对话。本机数据始终保留，随时可切回。
+              <div className="desktop-cloud-intro">
+                <div className="desktop-cloud-title">Morphz 云端</div>
+                <p className="desktop-cloud-desc">
+                  登录云端后，可在网页和手机随时接续对话。本地数据始终保留。
                 </p>
               </div>
               {displayError && <FieldError>{displayError}</FieldError>}
+              <div className="desktop-cloud-cta-wrap">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="w-full justify-center"
+                  disabled={busy}
+                  onClick={() =>
+                    void runAction(
+                      () => cloudBridge.startLogin(),
+                      "未能发起云端登录。",
+                    )
+                  }
+                >
+                  <CloudWorkspaceIcon size={15} />
+                  使用 GitHub 登录
+                </Button>
+              </div>
+              <div className="desktop-cloud-divider" role="separator" />
               <Button
-                variant="primary"
-                size="sm"
-                className="w-full justify-center"
-                disabled={busy}
-                onClick={() =>
-                  void runAction(
-                    () => cloudBridge.startLogin(),
-                    "未能发起云端登录。",
-                  )
-                }
-              >
-                <CloudWorkspaceIcon size={15} />
-                使用 GitHub 登录
-              </Button>
-              <Separator className="my-2" />
-              <Button
-                variant="ghost"
-                size="xs"
-                className="w-full justify-center text-muted-foreground"
+                unstyled
+                className="desktop-cloud-action desktop-cloud-action-subtle"
                 disabled={busy}
                 onClick={() => {
                   close();
@@ -173,22 +175,22 @@ export function DesktopCloudMenu({
             </>
           ) : !hasSession && state?.loginFlow ? (
             <>
-              <div className="space-y-1">
-                <div className="font-medium text-foreground">正在登录云端</div>
-                <p className="leading-relaxed text-muted-foreground">
+              <div className="desktop-cloud-intro">
+                <div className="desktop-cloud-title">正在登录云端</div>
+                <p className="desktop-cloud-desc">
                   请在打开的浏览器窗口中完成 GitHub 授权。
                 </p>
                 {state.loginFlow.userCode && (
-                  <div className="pt-0.5 text-muted-foreground">
+                  <div className="desktop-cloud-code-row">
                     确认码：
-                    <code className="ml-1 rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">
+                    <code className="desktop-cloud-code">
                       {state.loginFlow.userCode}
                     </code>
                   </div>
                 )}
               </div>
               {displayError && <FieldError>{displayError}</FieldError>}
-              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <div className="desktop-cloud-cta-wrap">
                 <Button
                   variant="secondary"
                   size="sm"
@@ -227,45 +229,61 @@ export function DesktopCloudMenu({
             </>
           ) : inviteRequired ? (
             <>
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-foreground truncate">
-                  @{state?.account?.githubLogin}
+              <div className="desktop-cloud-header">
+                <span className="desktop-cloud-identity">
+                  <span
+                    className="desktop-cloud-status-dot"
+                    aria-hidden="true"
+                  />
+                  <span className="desktop-cloud-account">
+                    @{state?.account?.githubLogin}
+                  </span>
                 </span>
                 <Badge variant="outline">待激活</Badge>
               </div>
-              <p className="leading-relaxed text-muted-foreground">
-                当前账号需要填写内测邀请码后才可使用云端工作空间。
-              </p>
+              <div className="desktop-cloud-intro">
+                <p className="desktop-cloud-desc">
+                  当前账号需要填写内测邀请码后才可使用云端工作空间。
+                </p>
+              </div>
               {displayError && <FieldError>{displayError}</FieldError>}
-              <Button
-                variant="primary"
-                size="sm"
-                className="w-full justify-center"
-                onClick={() => {
-                  close();
-                  onOpenSettings();
-                }}
-              >
-                前往填写邀请码
-              </Button>
+              <div className="desktop-cloud-cta-wrap">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="w-full justify-center"
+                  onClick={() => {
+                    close();
+                    onOpenSettings();
+                  }}
+                >
+                  前往填写邀请码
+                </Button>
+              </div>
             </>
           ) : (
             <>
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-foreground truncate">
-                  @{state?.account?.githubLogin ?? "已登录"}
+              <div className="desktop-cloud-header">
+                <span className="desktop-cloud-identity">
+                  <span
+                    className="desktop-cloud-status-dot"
+                    data-mode={isCloudMode ? "cloud" : "local"}
+                    aria-hidden="true"
+                  />
+                  <span className="desktop-cloud-account">
+                    @{state?.account?.githubLogin ?? "已登录"}
+                  </span>
                 </span>
-                <span className="text-[11px] text-muted-foreground truncate">
-                  {workspaceHost}
-                </span>
+                <span className="desktop-cloud-host">{workspaceHost}</span>
               </div>
+              <div className="desktop-cloud-divider" role="separator" />
               <div
                 className="desktop-cloud-modes"
                 role="radiogroup"
                 aria-label="工作空间模式"
               >
-                <button
-                  type="button"
+                <Button
+                  unstyled
                   role="radio"
                   aria-checked={isCloudMode}
                   className="desktop-cloud-mode-option"
@@ -279,24 +297,28 @@ export function DesktopCloudMenu({
                       writeDesktopCloudModeHint("cloud");
                       await cloudBridge.switchMode("cloud");
                       close();
-                    }, "切换到云端工作空间失败。");
+                    }, "切换到云端失败。");
                   }}
                 >
-                  <CloudWorkspaceIcon size={16} className="shrink-0" />
+                  <CloudWorkspaceIcon
+                    size={16}
+                    className="desktop-cloud-mode-icon shrink-0"
+                  />
                   <span className="desktop-cloud-mode-copy">
-                    <strong>云端工作空间</strong>
-                    <small>{workspaceHost} · 多端同步</small>
+                    <strong>云端</strong>
+                    <small>多端同步</small>
                   </span>
                   {isCloudMode && (
                     <Check
                       size={14}
+                      strokeWidth={2.2}
                       className="desktop-cloud-mode-check shrink-0"
                       aria-hidden="true"
                     />
                   )}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  unstyled
                   role="radio"
                   aria-checked={!isCloudMode}
                   className="desktop-cloud-mode-option"
@@ -310,41 +332,53 @@ export function DesktopCloudMenu({
                       writeDesktopCloudModeHint("local");
                       await cloudBridge.switchMode("local");
                       close();
-                    }, "切换到本机工作空间失败。");
+                    }, "切换到本地失败。");
                   }}
                 >
                   <Monitor
                     size={16}
                     strokeWidth={1.85}
-                    className="shrink-0"
+                    className="desktop-cloud-mode-icon shrink-0"
                     aria-hidden="true"
                   />
                   <span className="desktop-cloud-mode-copy">
-                    <strong>本机工作空间</strong>
-                    <small>仅保存在当前电脑</small>
+                    <strong>本地</strong>
+                    <small>仅存本机</small>
                   </span>
                   {!isCloudMode && (
                     <Check
                       size={14}
+                      strokeWidth={2.2}
                       className="desktop-cloud-mode-check shrink-0"
                       aria-hidden="true"
                     />
                   )}
-                </button>
+                </Button>
               </div>
               {displayError && <FieldError>{displayError}</FieldError>}
-              <Separator className="my-2" />
+              <div className="desktop-cloud-divider" role="separator" />
               <Button
-                variant="secondary"
-                size="sm"
-                className="w-full justify-center"
+                unstyled
+                className="desktop-cloud-action"
                 disabled={busy}
                 onClick={() => {
                   close();
                   onOpenSettings();
                 }}
               >
-                管理云端与执行节点
+                <SlidersHorizontal
+                  size={14}
+                  strokeWidth={1.85}
+                  className="desktop-cloud-action-icon"
+                  aria-hidden="true"
+                />
+                <span className="desktop-cloud-action-label">云端设置</span>
+                <ChevronRight
+                  size={13}
+                  strokeWidth={1.85}
+                  className="desktop-cloud-action-chevron"
+                  aria-hidden="true"
+                />
               </Button>
             </>
           )}
