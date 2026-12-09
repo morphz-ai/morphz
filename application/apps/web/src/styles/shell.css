@@ -4,6 +4,7 @@
      ========================================================================= */
   .app {
     position: relative;
+    --sidebar-toggle-size: 32px;
     display: grid;
     grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
     height: 100dvh;
@@ -621,10 +622,10 @@
     background: var(--studio-hover);
   }
 
-  /* Sidebar toggle remains at exact 16px from sidebar right edge when open */
+  /* The expanded toggle shares the topbar's center but has its own slot. */
   .app:not(.sidebar-hidden) .sidebar-toggle {
     position: absolute;
-    right: calc(100% + 16px);
+    right: calc(100% + var(--ui-space-4));
     top: 50%;
     transform: translateY(-50%);
     z-index: 2;
@@ -1058,6 +1059,9 @@
 
   /* Coarse pointer & Narrow Viewport Adaptations */
   @media (pointer: coarse) {
+    .app {
+      --sidebar-toggle-size: 44px;
+    }
     .app .workspace {
       --inspector-controls-height: 44px;
       --inspector-controls-space: 68px;
@@ -1072,6 +1076,27 @@
   }
 
   @media (min-width: 561px) {
+    /* In the non-Mac shell the compact header shares a row with the
+       overlaid toggle. Account for its full target, the 16px edge inset
+       and an 8px gap, less the sidebar's existing 12px horizontal padding. */
+    .app:not([data-desktop="mac"], .sidebar-compact, .sidebar-hidden)
+      .sidebar-header {
+      padding-inline-end: calc(var(--sidebar-toggle-size) + var(--ui-space-3));
+      flex-wrap: wrap;
+      row-gap: var(--ui-space-1);
+    }
+    .app:not([data-desktop="mac"], .sidebar-compact, .sidebar-hidden)
+      .sidebar-header
+      :is(.wordmark, .sidebar-tools) {
+      max-inline-size: 100%;
+    }
+    .app:not([data-desktop="mac"], .sidebar-compact, .sidebar-hidden)
+      .sidebar-header
+      .sidebar-tools {
+      margin-inline-start: auto;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
     .app.sidebar-compact .sidebar-toggle {
       position: static;
       transform: none;

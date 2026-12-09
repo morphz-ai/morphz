@@ -75,6 +75,114 @@ test("折叠按钮位于侧栏右缘，搜索始终按内容区居中", async ({
   await assertCentered();
 });
 
+for (const hasTouch of [false, true]) {
+  test.describe(hasTouch ? "触屏网页" : "鼠标网页", () => {
+    test.use({ hasTouch });
+
+    test("展开侧栏的折叠、通知和外观按钮保持各自可点击", async ({
+      page,
+      messageHost,
+    }) => {
+      // Keep the actual Host and renderer. Model only the hosted site's SPA
+      // fallback and capability so this also exercises the extra Home link.
+      await page.route(`${messageHost.origin}/app`, async (route) => {
+        const response = await page.request.get(`${messageHost.origin}/`);
+        await route.fulfill({ response });
+      });
+      await page.route("**/api/platform/bootstrap", async (route) => {
+        const response = await route.fetch();
+        const boot = await response.json();
+        expect(response.ok()).toBe(true);
+        await route.fulfill({
+          response,
+          json: {
+            ...boot,
+            capabilities: {
+              ...boot.capabilities,
+              cloudWorkspaceProjection: true,
+            },
+          },
+        });
+      });
+      await page.setViewportSize({ width: 1440, height: 860 });
+      await page.goto("/app");
+      const header = page.locator(".sidebar-header");
+      const home = header.getByRole("link", { name: "返回官网", exact: true });
+      const appearance = header.getByRole("button", {
+        name: "外观设置",
+        exact: true,
+      });
+      const notification = header.getByRole("button", { name: /^通知/ });
+      const toggle = page.locator(".sidebar-toggle");
+      const controls = [home, appearance, notification, toggle];
+      const click = async (control: typeof toggle) => {
+        if (hasTouch) await control.tap();
+        else await control.click();
+      };
+
+      // At 680px the expanded sidebar is exactly 200px. The minimum width
+      // must also work with 44px touch targets and the extra hosted action.
+      for (const width of [1440, 680]) {
+        await page.setViewportSize({ width, height: 860 });
+        await expect(home).toHaveAttribute("href", "/?home=1");
+        await expect(toggle).toHaveAttribute("aria-expanded", "true");
+        const boxes = [];
+        for (const control of controls) {
+          await expect(control).toBeVisible();
+          const box = (await control.boundingBox())!;
+          expect(box.width).toBeGreaterThanOrEqual(hasTouch ? 44 : 32);
+          expect(box.height).toBeGreaterThanOrEqual(hasTouch ? 44 : 32);
+          boxes.push(box);
+          // Check hit-testing, not only opacity, geometry or keyboard focus.
+          expect(
+            await control.evaluate((el) => {
+              const box = el.getBoundingClientRect();
+              return el.contains(
+                document.elementFromPoint(
+                  box.x + box.width / 2,
+                  box.y + box.height / 2,
+                ),
+              );
+            }),
+          ).toBe(true);
+        }
+        for (const [i, a] of boxes.entries()) {
+          for (const b of boxes.slice(i + 1)) {
+            expect(
+              Math.min(a.x + a.width, b.x + b.width) <= Math.max(a.x, b.x) ||
+                Math.min(a.y + a.height, b.y + b.height) <= Math.max(a.y, b.y),
+            ).toBe(true);
+          }
+        }
+        await click(appearance);
+        await expect(
+          page.getByRole("group", { name: "外观设置面板" }),
+        ).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(appearance).toBeFocused();
+        await click(notification);
+        await expect(
+          page.getByRole("dialog", { name: "通知", exact: true }),
+        ).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(notification).toBeFocused();
+        await click(toggle);
+        await expect(page.locator("#workspace-sidebar")).toBeHidden();
+        await click(toggle);
+        await expect(home).toBeVisible();
+      }
+
+      // Narrow Web keeps the top navigation and does not overlay a toggle.
+      await page.setViewportSize({ width: 390, height: 740 });
+      await expect(toggle).toBeHidden();
+      await click(notification);
+      await expect(
+        page.getByRole("dialog", { name: "通知", exact: true }),
+      ).toBeVisible();
+    });
+  });
+}
+
 test("单行应用标签、固定资料工具区与侧栏全局操作", async ({ page }) => {
   await page.goto("/");
   await page.getByLabel("新建项目", { exact: true }).click();
