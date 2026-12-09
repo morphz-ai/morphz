@@ -39,20 +39,28 @@ export function UnderstandingPanel({
   const centerId = client.boot?.centerId;
   const principalId = client.boot?.principalId;
   const identityGeneration = client.boot?.csrfToken;
-  const catalogVersion = client.boot?.workspace.revision;
+  const platformRevision =
+    client.domainChangeRevisions?.platform ?? client.workspaceChangeRevision;
+  const [loadedOwner, setLoadedOwner] = useState("");
+  const currentOwner = `${centerId ?? ""}:${principalId ?? ""}:${identityGeneration ?? ""}:${projectId}`;
   useEffect(() => {
     const controller = new AbortController();
-    setStatus("loading");
-    setUnderstanding(null);
+    const ownerChanged = loadedOwner !== currentOwner;
+    if (ownerChanged) {
+      setStatus("loading");
+      setUnderstanding(null);
+    }
     void client
       .readProjectUnderstanding(projectId, undefined, controller.signal)
       .then((value) => {
         if (controller.signal.aborted) return;
+        setLoadedOwner(currentOwner);
         setUnderstanding(value);
         setStatus("ready");
       })
       .catch(() => {
-        if (!controller.signal.aborted) setStatus("error");
+        if (!controller.signal.aborted && (ownerChanged || !understanding))
+          setStatus("error");
       });
     return () => controller.abort();
     // The Platform catalog revision advances on publication; a new identity
@@ -63,7 +71,7 @@ export function UnderstandingPanel({
     centerId,
     principalId,
     identityGeneration,
-    catalogVersion,
+    platformRevision,
     retry,
   ]);
   return (

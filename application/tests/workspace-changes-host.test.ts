@@ -19,6 +19,7 @@ import { sqliteQuery, publishSqlCommit } from "../packages/storage/src/sql.js";
 import {
   workspaceChangeSchema,
   workspaceChangeScopeSchema,
+  workspaceChangeWithDomainsSchema,
   type WorkspaceChange,
 } from "../packages/core/src/workspace-changes.js";
 import { localAccess } from "../packages/core/src/model.js";
@@ -651,3 +652,141 @@ for (const driver of ["sqlite", "postgres"] as const)
       }
     },
   );
+
+test("Domain Host O(1) 增量读：N 个内容项时单次阅读高亮不扇出 O(N) 查询，且 includeDomains 仅发出受影响域", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-workspace-o1-"));
+  const transport = new WorkspaceStore(join(directory, "workspace.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, transport);
+  const app = new Application(transport, {
+    platformWork: domains.work,
+    platformDocuments: domains.content,
+    platformScripts: domains.content,
+    platformReader: domains.reader,
+    bookmarkDomain: domains.browser,
+    workspaceChanges: domains.workspaceChanges,
+  });
+  const connection = new LocalApplicationConnection(app);
+  const session = app.session(localAccess, () => {});
+  const frames: WorkspaceChange[] = [];
+  let dispose: (() => void) | undefined;
+  try {
+    const boot = (await connection.call("platform.bootstrap")) as {
+      csrfToken: string;
+    };
+    const opts = { identityGeneration: boot.csrfToken };
+    const spaces = (await connection.call("spaces.ensure", undefined, opts)) as {
+      deskId: string;
+    };
+    let docContentId = "";
+    for (let i = 0; i < 30; i++) {
+      const created = (await connection.call(
+        "documents.create",
+        {
+          commandId: randomUUID(),
+          objectId: `o1-doc-${i}`,
+          projectId: spaces.deskId,
+          title: `文档-${i}`,
+          markdown: `正文内容 ${i}`,
+        },
+        opts,
+      )) as { contentId: string };
+      if (i === 0) docContentId = created.contentId;
+    }
+    const contents = (await connection.call(
+      "reader.contents",
+      { artifactId: docContentId, revision: 1 },
+      opts,
+    )) as { id: string }[];
+    const section = (await connection.call(
+      "reader.read",
+      {
+        artifactId: docContentId,
+        revision: 1,
+        sectionId: contents[0]!.id,
+      },
+      opts,
+    )) as { id: string; sourceId: string; text: string };
+    dispose = await session.observeWorkspaceChanges(
+      (frame) => {
+        workspaceChangeWithDomainsSchema.parse(frame);
+        frames.push(frame);
+      },
+      () => {},
+      undefined,
+      { includeDomains: true },
+    );
+    await until(() => frames.length === 1);
+
+    let batchReaderCalls = 0;
+    let legacyReaderCalls = 0;
+    let objectsCalls = 0;
+    let platformCalls = 0;
+    const origBatchReader = domains.reader.service["reader"].workspaceChangeBatchVersion.bind(
+      domains.reader.service["reader"],
+    );
+    domains.reader.service["reader"].workspaceChangeBatchVersion = async (req) => {
+      batchReaderCalls++;
+      return origBatchReader(req);
+    };
+    domains.reader.service["reader"].workspaceChangeVersion = async () => {
+      legacyReaderCalls++;
+      throw new Error("O(N) legacy reader workspaceChangeVersion must not run");
+    };
+    domains.content.objects.workspaceChangeBatchVersion = async () => {
+      objectsCalls++;
+      return "unexpected";
+    };
+    const origPlatformVersion = domains.content.platform.workspaceChangeVersion.bind(
+      domains.content.platform,
+    );
+    domains.content.platform.workspaceChangeVersion = async (...a) => {
+      platformCalls++;
+      return origPlatformVersion(...a);
+    };
+
+    const beforeCount = frames.length;
+    await connection.call(
+      "reader.command",
+      {
+        commandId: randomUUID(),
+        artifactId: docContentId,
+        revision: 1,
+        command: {
+          action: "mark-add",
+          artifactId: docContentId,
+          artifactRevision: 1,
+          location: {
+            sourceId: section.sourceId,
+            sectionId: section.id,
+            start: 0,
+            end: 4,
+          },
+          quote: section.text.slice(0, 4),
+          kind: "highlight",
+          color: "yellow",
+          note: "",
+        },
+      },
+      opts,
+    );
+    await until(() => frames.length > beforeCount);
+    await pause(30);
+    assert.equal(batchReaderCalls, 1, "only 1 batch reader read regardless of N=30 items");
+    assert.equal(legacyReaderCalls, 0);
+    assert.equal(objectsCalls, 0, "objects schema must not be read on reader commit");
+    assert.equal(platformCalls, 0, "platform schema must not be read on reader commit");
+    const lastFrame = frames.at(-1)!;
+    assert.equal(lastFrame.reason, "changed");
+    assert.equal(lastFrame.accessChanged, false);
+    assert.deepEqual(lastFrame.domains, ["reader"]);
+  } finally {
+    dispose?.();
+    await pause(10);
+    connection.close();
+    await domains.close();
+    transport.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

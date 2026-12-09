@@ -16,6 +16,11 @@ import type {
 import { websiteURL } from "../../../packages/core/src/browser.js";
 import type { WorkspaceClient } from "./client.js";
 import {
+  bookmarksCache,
+  syncWorkspaceCacheScope,
+  workspaceCacheScope,
+} from "./cache/workspace-caches.js";
+import {
   Button,
   Dialog,
   DialogClose,
@@ -43,32 +48,57 @@ export function BrowserBookmarks({
   const bookmarks = client.boot?.workspace.bookmarks ?? [];
   const managed = !!client.boot?.capabilities.browserBookmarks;
   const identityGeneration = client.boot?.csrfToken;
+  const bookmarkScope = workspaceCacheScope(client);
+  syncWorkspaceCacheScope(bookmarkScope);
+  const bookmarkRevision =
+    client.domainChangeRevisions?.bookmarks ?? client.workspaceChangeRevision;
   const parsed = websiteURL.safeParse(url);
   const legacySaved = parsed.success
     ? bookmarks.find((b) => !b.deletedAt && b.url === parsed.data)
     : undefined;
+  const currentURL = parsed.success ? parsed.data : null;
   const [remoteSaved, setRemoteSaved] = useState<{
     identityGeneration: string;
     url: string;
     revision: number;
     bookmark?: Bookmark;
     error?: string;
-  } | null>(null);
+  } | null>(() => {
+    if (!managed || !identityGeneration || !currentURL || !bookmarkScope)
+      return null;
+    const cached = bookmarksCache.savedByUrl.get(
+      `${bookmarkScope}:${currentURL}`,
+    );
+    return cached !== undefined
+      ? {
+          identityGeneration,
+          url: currentURL,
+          revision: 0,
+          bookmark: cached ?? undefined,
+        }
+      : null;
+  });
   const [savedRevision, setSavedRevision] = useState(0);
-  const currentURL = parsed.success ? parsed.data : null;
   useEffect(() => {
     if (!managed || !identityGeneration || !currentURL) return;
     let active = true;
     void client
       .bookmarkList({ url: currentURL, limit: 1 })
       .then((rows) => {
-        if (active)
-          setRemoteSaved({
-            identityGeneration,
-            url: currentURL,
-            revision: savedRevision,
-            bookmark: rows.find((row) => row.url === currentURL),
-          });
+        if (!active) return;
+        const found = rows.find((row) => row.url === currentURL);
+        if (bookmarkScope) {
+          bookmarksCache.savedByUrl.set(
+            `${bookmarkScope}:${currentURL}`,
+            found ?? null,
+          );
+        }
+        setRemoteSaved({
+          identityGeneration,
+          url: currentURL,
+          revision: savedRevision,
+          bookmark: found,
+        });
       })
       .catch(() => {
         if (active)
@@ -82,7 +112,7 @@ export function BrowserBookmarks({
     return () => {
       active = false;
     };
-  }, [managed, identityGeneration, currentURL, savedRevision, client.workspaceChangeRevision]);
+  }, [managed, identityGeneration, currentURL, savedRevision, bookmarkRevision]);
   const currentSaved =
     remoteSaved?.identityGeneration === identityGeneration &&
     remoteSaved?.url === currentURL &&
@@ -230,9 +260,17 @@ function BookmarkDialog({
   const [name, setName] = useState(selected?.title ?? "");
   const [url, setURL] = useState(selected?.url ?? "");
   const [query, setQuery] = useState("");
-  const [rows, setRows] = useState<Bookmark[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [hasMore, setHasMore] = useState(false);
+  const bookmarkScope = workspaceCacheScope(client);
+  syncWorkspaceCacheScope(bookmarkScope);
+  const bookmarkRevision =
+    client.domainChangeRevisions?.bookmarks ?? client.workspaceChangeRevision;
+  const cacheListKey = `${bookmarkScope ?? "disconnected"}:${query}`;
+  const cachedList = bookmarkScope
+    ? bookmarksCache.lists.get(cacheListKey)
+    : undefined;
+  const [rows, setRows] = useState<Bookmark[]>(() => cachedList?.rows ?? []);
+  const [loading, setLoading] = useState(() => !cachedList);
+  const [hasMore, setHasMore] = useState(() => cachedList?.hasMore ?? false);
   const [listRevision, setListRevision] = useState(0);
   const [listError, setListError] = useState(""),
     [actionError, setActionError] = useState(""),
@@ -242,15 +280,24 @@ function BookmarkDialog({
     revision: number;
   } | null>(null);
   const pending = useRef(false);
-  const loadedOnce = useRef(false);
+  const loadedOnce = useRef(!!cachedList);
   const listKey = useRef("");
   const identityGeneration = client.boot?.csrfToken;
-  listKey.current = `${identityGeneration ?? ""}:${query}:${listRevision}:${client.workspaceChangeRevision}`;
+  listKey.current = `${identityGeneration ?? ""}:${query}:${listRevision}:${bookmarkRevision}`;
   useEffect(() => {
     if (!identityGeneration) return;
     let active = true;
+    const hit = bookmarkScope
+      ? bookmarksCache.lists.get(cacheListKey)
+      : undefined;
+    if (hit) {
+      setRows(hit.rows);
+      setHasMore(hit.hasMore);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setListError("");
-    setLoading(true);
     const delay = !loadedOnce.current && !query ? 0 : 180;
     const timer = setTimeout(() => {
       void client
@@ -258,15 +305,24 @@ function BookmarkDialog({
         .then((result) => {
           if (!active) return;
           loadedOnce.current = true;
+          const nextHasMore = result.length === 50;
+          if (bookmarkScope) {
+            bookmarksCache.lists.set(cacheListKey, {
+              rows: result,
+              hasMore: nextHasMore,
+            });
+          }
           setListError("");
           setRows(result);
-          setHasMore(result.length === 50);
+          setHasMore(nextHasMore);
           setLoading(false);
         })
         .catch((cause) => {
           if (!active) return;
-          setRows([]);
-          setHasMore(false);
+          if (!hit) {
+            setRows([]);
+            setHasMore(false);
+          }
           setLoading(false);
           setListError(
             cause instanceof Error ? cause.message : "读取收藏失败。",
@@ -277,7 +333,7 @@ function BookmarkDialog({
       active = false;
       clearTimeout(timer);
     };
-  }, [identityGeneration, query, listRevision, client.workspaceChangeRevision]);
+  }, [identityGeneration, query, listRevision, bookmarkRevision]);
   async function loadMore() {
     if (loading || busy || !hasMore) return;
     const key = listKey.current;
@@ -310,12 +366,36 @@ function BookmarkDialog({
     pending.current = true;
     setBusy(true);
     setActionError("");
+    const previousRows = rows;
+    if (operation.type === "bookmark-remove") {
+      const nextRows = rows.filter((row) => row.id !== operation.bookmarkId);
+      setRows(nextRows);
+      if (bookmarkScope) bookmarksCache.lists.deleteByPrefix(`${bookmarkScope}:`);
+    } else if (operation.type === "bookmark-update") {
+      const nextRows = rows.map((row) =>
+        row.id === operation.bookmarkId
+          ? {
+              ...row,
+              title: operation.title,
+              url: operation.url,
+              revision: operation.expectedRevision + 1,
+            }
+          : row,
+      );
+      setRows(nextRows);
+      if (bookmarkScope) bookmarksCache.lists.deleteByPrefix(`${bookmarkScope}:`);
+    }
     try {
       await client.bookmarkCommand(operation);
+      if (bookmarkScope) {
+        bookmarksCache.lists.deleteByPrefix(`${bookmarkScope}:`);
+        bookmarksCache.savedByUrl.deleteByPrefix(`${bookmarkScope}:`);
+      }
       setListRevision((value) => value + 1);
       onChanged();
       done();
     } catch (e) {
+      setRows(previousRows);
       setActionError(e instanceof Error ? e.message : "操作失败，请重试。");
     } finally {
       pending.current = false;
@@ -369,7 +449,6 @@ function BookmarkDialog({
             onClick={() => {
               setEditing(undefined);
               setActionError("");
-              setListRevision((value) => value + 1);
             }}
           >
             <ArrowLeft className="w-4 h-4" aria-hidden="true" />
@@ -447,7 +526,6 @@ function BookmarkDialog({
               onClick={() => {
                 setEditing(undefined);
                 setActionError("");
-                setListRevision((value) => value + 1);
               }}
             >
               取消

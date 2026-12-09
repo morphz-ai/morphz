@@ -586,6 +586,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
       const index =
         "CREATE INDEX marks_by_section_user ON reading_marks(tenant_id, reading_source_id, principal_id, section_id, deleted_at, created_at, mark_id, start_offset, end_offset);\n";
       const old = readerSchemaSql
+        .replace(/\n-- BEGIN performance-indexes-v5\n[\s\S]*?-- END performance-indexes-v5\n?$/, "")
         .replace("-- Reader schema v4.", "-- Reader schema v3.")
         .replace(index, "");
       const authority = {} as ReaderAuthorityVerifier;
@@ -622,7 +623,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
           const version = await admin.query(
             `SELECT version,schema_sha256 FROM "${schema}".reader_schema_version`,
           );
-          assert.equal(Number(version.rows[0]!.version), 4);
+          assert.equal(Number(version.rows[0]!.version), 5);
           assert.equal(
             version.rows[0]!.schema_sha256,
             schemaHash(readerSchemaSql),
@@ -647,7 +648,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
                 "SELECT version,schema_sha256 FROM reader_schema_version",
               )
               .get()!;
-            assert.equal(row.version, 4);
+            assert.equal(row.version, 5);
             assert.equal(row.schema_sha256, schemaHash(readerSchemaSql));
             assert.ok(
               db

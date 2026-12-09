@@ -5,6 +5,11 @@ import type {
   PlatformContent,
 } from "./platform-client.js";
 import type { WorkspaceClient } from "./client.js";
+import {
+  contentDirectoryCache,
+  syncWorkspaceCacheScope,
+  workspaceCacheScope,
+} from "./cache/workspace-caches.js";
 import type { SearchHit } from "../../../packages/core/src/retrieval.js";
 import {
   readContentSearchPage,
@@ -118,21 +123,76 @@ export function useContentDirectory(
     nextCursor: null,
     searchPage: undefined,
   });
-  const [result, setResult] = useState<Result>(blank);
+  const scopeIdentity = workspaceCacheScope(client);
+  syncWorkspaceCacheScope(scopeIdentity);
+  const initialCached =
+    enabled && scopeIdentity ? contentDirectoryCache.get(key) : undefined;
+  const [result, setResult] = useState<Result>(() =>
+    initialCached
+      ? {
+          key,
+          scopeKey,
+          items: initialCached.items,
+          count: initialCached.count,
+          nextCursor: initialCached.nextCursor,
+          busy: false,
+          error: "",
+          searchError: initialCached.searchError,
+          matches: initialCached.matches,
+          searchPage: initialCached.searchPage,
+        }
+      : blank(),
+  );
   const [retry, setRetry] = useState(0);
   const activeKey = useRef(key);
   const api = useRef(client);
   const nextRequest = useRef<AbortController | null>(null);
   activeKey.current = key;
   api.current = client;
-  const visible = result.key === key ? result : pending(result);
+  const visible =
+    result.key === key
+      ? result
+      : initialCached
+        ? {
+            key,
+            scopeKey,
+            items: initialCached.items,
+            count: initialCached.count,
+            nextCursor: initialCached.nextCursor,
+            busy: false,
+            error: "",
+            searchError: initialCached.searchError,
+            matches: initialCached.matches,
+            searchPage: initialCached.searchPage,
+          }
+        : pending(result);
 
   useEffect(() => {
     const controller = new AbortController();
     nextRequest.current?.abort();
     nextRequest.current = null;
+    if (!enabled) {
+      setResult(pending);
+      return;
+    }
+    const cached =
+      retry === 0 && scopeIdentity ? contentDirectoryCache.get(key) : undefined;
+    if (cached) {
+      setResult({
+        key,
+        scopeKey,
+        items: cached.items,
+        count: cached.count,
+        nextCursor: cached.nextCursor,
+        busy: false,
+        error: "",
+        searchError: cached.searchError,
+        matches: cached.matches,
+        searchPage: cached.searchPage,
+      });
+      return;
+    }
     setResult(pending);
-    if (!enabled) return;
     const timer = setTimeout(
       () => {
         const { sort: _sort, ...countFilter } = options;
@@ -145,14 +205,25 @@ export function useContentDirectory(
             .then((page) => {
               if (activeKey.current !== key || controller.signal.aborted)
                 return;
+              const nextCursor =
+                page.hasMore && page.items.length
+                  ? cursorFor(page.items.at(-1)!, options.sort)
+                  : null;
+              if (scopeIdentity) {
+                contentDirectoryCache.set(key, {
+                  items: page.items,
+                  count: page.count,
+                  nextCursor,
+                  searchError: page.state.searchError,
+                  matches: page.matches,
+                  searchPage: page.state,
+                });
+              }
               setResult({
                 ...blank(),
                 items: page.items,
                 count: page.count,
-                nextCursor:
-                  page.hasMore && page.items.length
-                    ? cursorFor(page.items.at(-1)!, options.sort)
-                    : null,
+                nextCursor,
                 searchPage: page.state,
                 matches: page.matches,
                 searchError: page.state.searchError,
@@ -180,6 +251,15 @@ export function useContentDirectory(
           .then(([page, counts]) => {
             if (activeKey.current !== key || controller.signal.aborted) return;
             const count = counts.reduce((sum, row) => sum + row.count, 0);
+            if (scopeIdentity) {
+              contentDirectoryCache.set(key, {
+                items: page.items,
+                count,
+                nextCursor: page.nextCursor,
+                searchError: "",
+                matches: [],
+              });
+            }
             setResult({
               key,
               scopeKey,
@@ -267,6 +347,15 @@ export function useContentDirectory(
       if (page.items.some((item) => seen.has(item.id)))
         throw new Error("目录在翻页期间发生变化，请刷新后重试。");
       const items = [...visible.items, ...page.items];
+      if (scopeIdentity) {
+        contentDirectoryCache.set(key, {
+          items,
+          count: visible.count,
+          nextCursor: page.nextCursor,
+          searchError: "",
+          matches: [],
+        });
+      }
       setResult({
         ...visible,
         items,
@@ -292,6 +381,7 @@ export function useContentDirectory(
     retry: () => {
       nextRequest.current?.abort();
       nextRequest.current = null;
+      contentDirectoryCache.delete(key);
       setRetry((value) => value + 1);
     },
   };

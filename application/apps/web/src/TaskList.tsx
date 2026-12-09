@@ -45,7 +45,7 @@ import { useObservedRead } from "./useObservedRead.js";
 import { Button, EmptyState, Input, Select } from "./components/ui/index.js";
 
 export function TaskList({
-  state,
+  state: rawState,
   client,
   options,
   onOptions,
@@ -62,7 +62,42 @@ export function TaskList({
   toolbarTarget: HTMLElement | null;
 }) {
   const [today, setToday] = useState(localDay);
-  const edit = useTaskArrangement(client);
+  const [optimisticTasks, setOptimisticTasks] = useState<
+    Map<string, Record<string, unknown>>
+  >(() => new Map());
+  const [optimisticOrder, setOptimisticOrder] = useState<string[] | null>(null);
+  const setOptimisticTaskPatch = (
+    taskId: string,
+    patch: Record<string, unknown> | null,
+  ) => {
+    setOptimisticTasks((previous) => {
+      const next = new Map(previous);
+      if (patch === null) next.delete(taskId);
+      else next.set(taskId, { ...(next.get(taskId) ?? {}), ...patch });
+      return next;
+    });
+  };
+  const state: Workspace =
+    optimisticTasks.size === 0 && !optimisticOrder
+      ? rawState
+      : {
+          ...rawState,
+          ...(optimisticOrder ? { taskOrder: optimisticOrder } : {}),
+          artifacts: rawState.artifacts.map((artifact) => {
+            const patch = optimisticTasks.get(artifact.id);
+            if (!patch || artifact.content.kind !== "task") return artifact;
+            const { projectId, ...contentPatch } = patch;
+            return {
+              ...artifact,
+              ...(typeof projectId === "string" ? { projectId } : {}),
+              content: {
+                ...artifact.content,
+                ...contentPatch,
+              } as TaskContent,
+            };
+          }),
+        };
+  const edit = useTaskArrangement(client, setOptimisticTaskPatch);
   const [dragging, setDragging] = useState<TaskArtifact | null>(null);
   const pointerDrag = useRef<{
     task: TaskArtifact;
@@ -169,10 +204,13 @@ export function TaskList({
     observedRuntimeErrors.scope === runtimeScope
       ? observedRuntimeErrors.errors
       : {};
+  const taskDomainRevision =
+    (client.domainChangeRevisions?.platform ?? client.workspaceChangeRevision) +
+    (client.domainChangeRevisions?.runtime ?? 0);
   useObservedRead({
     scope: runtimeScope,
     enabled: client.online && !!runtimeTasks.length,
-    revision: client.workspaceChangeRevision,
+    revision: taskDomainRevision,
     read: async (signal) => {
       let next = 0;
       const errors: Record<string, string> = {};
@@ -329,6 +367,7 @@ export function TaskList({
         pending.current = true;
         setBusy(true);
         setError("");
+        setOptimisticTaskPatch(source.id, { dueDate: nextDue });
         try {
           await client.execute({
             type: "arrange-task",
@@ -339,6 +378,7 @@ export function TaskList({
         } catch (e) {
           setError(e instanceof Error ? e.message : "截止日期未保存。");
         } finally {
+          setOptimisticTaskPatch(source.id, null);
           pending.current = false;
           setBusy(false);
         }
@@ -367,6 +407,8 @@ export function TaskList({
     pending.current = true;
     setBusy(true);
     setError("");
+    setOptimisticOrder(next);
+    if (move) setOptimisticTaskPatch(source.id, { execution: move.execution });
     try {
       await client.execute({
         type: "reorder-tasks",
@@ -390,6 +432,8 @@ export function TaskList({
     } catch (e) {
       setError(e instanceof Error ? e.message : "排序未确认。");
     } finally {
+      setOptimisticOrder(null);
+      if (move) setOptimisticTaskPatch(source.id, null);
       pending.current = false;
       setBusy(false);
     }
@@ -461,6 +505,9 @@ export function TaskList({
     pending.current = true;
     setBusy(true);
     setError("");
+    setOptimisticTaskPatch(id, {
+      execution: completed ? "completed" : "planned",
+    });
     try {
       await client.execute({
         type: "set-task-completed",
@@ -472,6 +519,7 @@ export function TaskList({
     } catch (error) {
       setError(error instanceof Error ? error.message : "操作未确认，请重试。");
     } finally {
+      setOptimisticTaskPatch(id, null);
       pending.current = false;
       setBusy(false);
     }

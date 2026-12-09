@@ -39,6 +39,11 @@ import { contentText } from "../../../packages/core/src/retrieval.js";
 import { ObjectIcon, kindLabel } from "./ui/ObjectIcon.js";
 export { ObjectIcon, kindLabel } from "./ui/ObjectIcon.js";
 import {
+  artifactVersionsCache,
+  syncWorkspaceCacheScope,
+  workspaceCacheScope,
+} from "./cache/workspace-caches.js";
+import {
   Button,
   Dialog,
   DialogBody,
@@ -139,10 +144,20 @@ export function ArtifactEditor({
       setReading(next);
     }
   }
+  const versionsScope = workspaceCacheScope(client);
+  syncWorkspaceCacheScope(versionsScope);
+  const versionsCacheKey = `${versionsScope ?? "disconnected"}:${artifact.id}:${artifact.revision}`;
   const [versionPage, setVersionPage] = useState<{
     versions: ArtifactVersionMetadata[];
     nextCursor: number | null;
-  }>({ versions: [], nextCursor: null });
+  }>(() =>
+    versionsScope
+      ? artifactVersionsCache.get(versionsCacheKey) ?? {
+          versions: [],
+          nextCursor: null,
+        }
+      : { versions: [], nextCursor: null },
+  );
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const historyRequest = useRef(0);
@@ -154,6 +169,15 @@ export function ArtifactEditor({
   const objectHistory =
     artifact.content.kind !== "task" && artifact.content.kind !== "publication";
   async function loadVersionPage(beforeRevision?: number) {
+    if (!beforeRevision && versionsScope) {
+      const cached = artifactVersionsCache.get(versionsCacheKey);
+      if (cached) {
+        setVersionPage(cached);
+        setHistoryError("");
+        setHistoryLoading(false);
+        return;
+      }
+    }
     historyAbort.current?.abort();
     const controller = new AbortController();
     historyAbort.current = controller;
@@ -167,17 +191,23 @@ export function ArtifactEditor({
         controller.signal,
       );
       if (request !== historyRequest.current) return;
-      setVersionPage((previous) => ({
-        versions: [
-          ...new Map(
-            [
-              ...(beforeRevision ? previous.versions : []),
-              ...page.versions,
-            ].map((version) => [version.revision, version]),
-          ).values(),
-        ],
-        nextCursor: page.nextCursor,
-      }));
+      setVersionPage((previous) => {
+        const nextPage = {
+          versions: [
+            ...new Map(
+              [
+                ...(beforeRevision ? previous.versions : []),
+                ...page.versions,
+              ].map((version) => [version.revision, version]),
+            ).values(),
+          ],
+          nextCursor: page.nextCursor,
+        };
+        if (versionsScope) {
+          artifactVersionsCache.set(versionsCacheKey, nextPage);
+        }
+        return nextPage;
+      });
     } catch (error) {
       if (request !== historyRequest.current) return;
       setHistoryError(
@@ -188,10 +218,12 @@ export function ArtifactEditor({
     }
   }
   useEffect(() => {
-    setVersionPage({ versions: [], nextCursor: null });
+    const cached =
+      versionsScope ? artifactVersionsCache.get(versionsCacheKey) : undefined;
+    setVersionPage(cached ?? { versions: [], nextCursor: null });
     setHistoryError("");
     setHistoryLoading(false);
-    if (historyOpen && objectHistory) void loadVersionPage();
+    if (historyOpen && objectHistory && !cached) void loadVersionPage();
     return () => {
       historyRequest.current++;
       historyAbort.current?.abort();

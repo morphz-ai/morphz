@@ -43,6 +43,7 @@ import {
   sessionEvaluationScopeSchema,
   sessionEvaluationUpdateSchema,
 } from "../../core/src/session-evaluation.js";
+import type { WorkspaceChangeDomain } from "../../core/src/workspace-changes.js";
 import type { RuntimeStatusFrame } from "../../core/src/runtime-status-stream.js";
 import { sessionContextBudgetUpdateSchema } from "../../core/src/session-context-budget.js";
 import {
@@ -215,13 +216,16 @@ export type ApplicationOptions = {
   /** Trusted Host capabilities, never accepted from a Client/Agent request. */
   workspaceChanges?: {
     sources: readonly SqlChangeSource[];
+    sourceDomains?: ReadonlyMap<string, WorkspaceChangeDomain>;
     readVersion: (
       access: AccessContext,
       assertActive: () => void,
+      dirtySources?: ReadonlySet<WorkspaceChangeDomain>,
     ) => Promise<{
       version: string;
       accessVersion: string;
       projectIds: string[];
+      domainVersions?: Partial<Record<WorkspaceChangeDomain, string>>;
     }>;
     readAccessVersion?: (
       access: AccessContext,
@@ -2950,6 +2954,7 @@ export class ApplicationSession {
               .map((entry) => entry.app_object_id),
           );
         }
+        if (!visibleIds.length) return [];
         return domain.studio.listInputDeliveries({
           credential: actor.credential,
           inputIds,
@@ -3807,20 +3812,12 @@ export class ApplicationSession {
     const taskId = identifier.parse(raw);
     const domain = this.options.platformTaskRuns;
     if (!domain) throw new ApplicationUnavailable("事项执行尚未接入新存储。");
-    const read = <T>(work: (actor: PlatformActor) => Promise<T>) =>
-      domain.authority.withSession(this.access, () => this.active(), work);
-    const task = await read((actor) => domain.store.taskHead(actor, taskId));
+    const { task, links, preparation, pendingStop } =
+      await domain.authority.withSession(this.access, () => this.active(), (actor) =>
+        domain.store.taskSnapshotBundle(actor, taskId),
+      );
     const runNumber = task.head_version.run_requested;
-    const links = await this.taskRunHistory({ taskId, limit: 50 });
     const latest = links.find((link) => link.runNumber === runNumber);
-    const preparation = runNumber
-      ? await read((actor) =>
-          domain.store.taskRunPrerequisites(actor, taskId, runNumber),
-        )
-      : null;
-    const pendingStop = latest
-      ? null
-      : await read((actor) => domain.store.taskRunPendingStop(actor, taskId));
     let live:
       Awaited<ReturnType<ApplicationSession["taskRunStatus"]>> | undefined;
     let readError = "";
@@ -3926,7 +3923,7 @@ export class ApplicationSession {
         readError ||= "暂时无法确认这次执行的待确认操作。";
       }
     }
-    await read(async (actor) => {
+    await domain.authority.withSession(this.access, () => this.active(), async (actor) => {
       const current = await domain.store.taskHead(actor, taskId);
       if (
         current.project_id !== task.project_id ||
@@ -4245,6 +4242,7 @@ export class ApplicationSession {
           () => void watcher?.check(),
           close,
           signal,
+          { accessOnly: true },
         );
       if (closed) disposeAccess?.();
       return close;
@@ -4324,6 +4322,7 @@ export class ApplicationSession {
         },
         close,
         signal,
+        { accessOnly: true },
       );
       if (closed) {
         disposeAccess();
@@ -4348,13 +4347,14 @@ export class ApplicationSession {
     emit: (value: WorkspaceChange) => void,
     onClose: () => void,
     signal?: AbortSignal,
-    options?: { accessOnly?: boolean },
+    options?: { accessOnly?: boolean; includeDomains?: boolean },
   ): Promise<() => void> {
     this.active();
     signal?.throwIfAborted();
     const domain = this.options.workspaceChanges;
     if (!domain) throw new ApplicationUnavailable("工作区变化通知尚未接入。");
     const accessOnly = Boolean(options?.accessOnly && domain.readAccessVersion);
+    const includeDomains = Boolean(options?.includeDomains);
     let closed = false,
       ready = false,
       draining = false,
@@ -4363,6 +4363,8 @@ export class ApplicationSession {
       sequence = 0,
       version: string | undefined,
       accessVersion: string | undefined;
+    let previousDomains: Record<string, string> | undefined;
+    const dirtySources = new Set<WorkspaceChangeDomain>();
     const subscriptions: ReturnType<typeof observeSqlChanges>[] = [];
     let disposeRuntime: (() => void) | undefined;
     let disposeOcr: (() => void) | undefined;
@@ -4387,6 +4389,11 @@ export class ApplicationSession {
           dirty = false;
           const resync = forceResync;
           forceResync = false;
+          const batchDirty =
+            resync || !dirtySources.size
+              ? undefined
+              : new Set(dirtySources);
+          dirtySources.clear();
           this.active();
           if (accessOnly && domain.readAccessVersion) {
             const nextAccessVersion = await domain.readAccessVersion(
@@ -4409,8 +4416,10 @@ export class ApplicationSession {
             }
             continue;
           }
-          const current = await domain.readVersion(this.access, () =>
-            this.active(),
+          const current = await domain.readVersion(
+            this.access,
+            () => this.active(),
+            batchDirty,
           );
           if (closed) break;
           this.active();
@@ -4427,35 +4436,49 @@ export class ApplicationSession {
                 )
               : undefined;
           // checkedAt is freshness bookkeeping, not a visible domain change.
-          const next = createHash("sha256")
-            .update(
-              JSON.stringify(
-                {
-                  version: current.version,
-                  runtime,
-                  ocr,
-                  execution:
-                    this.options.runtime?.platformExecutionChangeVersion(
-                      this.access,
-                      current.projectIds,
-                    ),
-                },
-                (key, value) => (key === "checkedAt" ? undefined : value),
+          const runtimeSig = JSON.stringify(
+            {
+              runtime,
+              execution: this.options.runtime?.platformExecutionChangeVersion(
+                this.access,
+                current.projectIds,
               ),
-            )
+            },
+            (key, value) => (key === "checkedAt" ? undefined : value),
+          );
+          const ocrSig = JSON.stringify(ocr ?? "");
+          const next = createHash("sha256")
+            .update(`${current.version}|${runtimeSig}|${ocrSig}`)
             .digest("hex");
+          const currentDomains: Record<string, string> = {
+            ...(current.domainVersions ?? {}),
+            runtime: runtimeSig,
+            ocr: ocrSig,
+          };
           const accessChanged =
             accessVersion !== undefined &&
             accessVersion !== current.accessVersion;
           if (resync || version !== next || accessChanged) {
+            const changedDomains =
+              includeDomains && !resync && !accessChanged && previousDomains
+                ? (Object.keys(currentDomains).filter(
+                    (k) =>
+                      currentDomains[k] !== previousDomains![k] &&
+                      k !== undefined,
+                  ) as WorkspaceChangeDomain[])
+                : undefined;
             version = next;
             accessVersion = current.accessVersion;
+            previousDomains = currentDomains;
             emit({
               kind: "workspace",
               sequence: ++sequence,
               reason: resync ? "resync" : "changed",
               accessChanged,
+              ...(changedDomains?.length ? { domains: changedDomains } : {}),
             });
+          } else {
+            previousDomains = currentDomains;
           }
         }
       } catch {
@@ -4465,10 +4488,11 @@ export class ApplicationSession {
         if (dirty && !closed) void drain();
       }
     };
-    const wake = (resync = false) => {
+    const wake = (resync = false, sourceDomain?: WorkspaceChangeDomain) => {
       if (closed) return;
       dirty = true;
       forceResync ||= resync;
+      if (sourceDomain) dirtySources.add(sourceDomain);
       void drain();
     };
     try {
@@ -4484,7 +4508,8 @@ export class ApplicationSession {
           source,
         ]),
       );
-      for (const source of sources.values())
+      for (const source of sources.values()) {
+        const mappedDomain = domain.sourceDomains?.get(source.identity);
         subscriptions.push(
           observeSqlChanges(source, (hint) => {
             if (hint.reason === "disconnected") {
@@ -4494,14 +4519,17 @@ export class ApplicationSession {
               close();
               return;
             }
-            wake(hint.reason === "resync");
+            wake(hint.reason === "resync", mappedDomain);
           }, scopedAccess ? "access" : "data"),
         );
+      }
       if (!accessOnly) {
         disposeRuntime = this.options.runtime?.observeWorkspaceChanges(() =>
-          wake(),
+          wake(false, "runtime"),
         );
-        disposeOcr = this.options.readerOcr?.observeChanges(() => wake());
+        disposeOcr = this.options.readerOcr?.observeChanges(() =>
+          wake(false, "ocr"),
+        );
       }
       await Promise.all(
         subscriptions.map((subscription) => subscription.ready),

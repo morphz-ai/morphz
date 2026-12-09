@@ -19,6 +19,7 @@ import {
   applicationCall,
   applicationIdentity,
 } from "./application-transport.js";
+import { composerPopoverCache } from "./cache/workspace-caches.js";
 import { Button } from "./components/ui/index.js";
 import { Tooltip } from "./ui/Tooltip.js";
 
@@ -121,12 +122,18 @@ export function ComposerSessionPermissions({
   ]);
   const currentKey = useRef(key);
   currentKey.current = key;
-  const [view, setView] = useState<View>({
-    key,
-    snapshot: null,
-    loading: false,
-    saving: false,
-    error: "",
+  const cacheKey = `perms:${key}`;
+  const [view, setView] = useState<View>(() => {
+    const cached = composerPopoverCache.get(cacheKey) as
+      | SessionPermissionsSnapshot
+      | undefined;
+    return {
+      key,
+      snapshot: cached ?? null,
+      loading: false,
+      saving: false,
+      error: "",
+    };
   });
   const [refresh, setRefresh] = useState(0);
   const [confirmFull, setConfirmFull] = useState(false);
@@ -197,12 +204,26 @@ export function ComposerSessionPermissions({
       mutation.current
     )
       return;
-    if (!open && current?.snapshot && !current.error) return;
+    const cached = composerPopoverCache.get(cacheKey) as
+      | SessionPermissionsSnapshot
+      | undefined;
+    if (!open && ((current?.snapshot && !current.error) || (cached && refresh === 0))) {
+      if (cached && !current?.snapshot) {
+        setView({
+          key,
+          snapshot: cached,
+          loading: false,
+          saving: false,
+          error: "",
+        });
+      }
+      return;
+    }
     const sequence = ++readSequence.current;
     const controller = new AbortController();
     setView((old) => ({
       key,
-      snapshot: old.key === key ? old.snapshot : null,
+      snapshot: old.key === key ? old.snapshot : cached ?? null,
       loading: true,
       saving: false,
       error: "",
@@ -219,6 +240,7 @@ export function ComposerSessionPermissions({
           currentKey.current !== key
         )
           return;
+        composerPopoverCache.set(cacheKey, next);
         setView({
           key,
           snapshot: next,

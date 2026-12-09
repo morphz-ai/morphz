@@ -41,6 +41,7 @@ import {
   RequestError,
   subscribeRuntimeStatus,
   subscribeWorkspaceChanges,
+  subscribeWorkspaceDomainChanges,
 } from "./application-transport.js";
 import { createRefreshDrain } from "./refresh-drain.js";
 import { applyLiveRuntimeProjection } from "./data/runtime-status-projection.js";
@@ -97,6 +98,7 @@ import {
   type HistoryScope,
 } from "./data/conversation-history.js";
 import { contentVisits } from "./recent-content.js";
+import { syncWorkspaceCacheScope } from "./cache/workspace-caches.js";
 import type { CognitiveAppCatalogSnapshot } from "./cognitive-app-client.js";
 import { runPendingFileImport } from "./pending-file-import.js";
 export { RequestError } from "./application-transport.js";
@@ -922,6 +924,17 @@ export function useWorkspace() {
     >([]),
     [contentCatalogVersion, setContentCatalogVersion] = useState(0),
     [workspaceChangeRevision, setWorkspaceChangeRevision] = useState(0),
+    [domainChangeRevisions, setDomainChangeRevisions] = useState({
+      platform: 0,
+      reader: 0,
+      objects: 0,
+      notifications: 0,
+      bookmarks: 0,
+      profile: 0,
+      scriptStudio: 0,
+      runtime: 0,
+      ocr: 0,
+    }),
     [workspaceConnection, setWorkspaceConnection] = useState<
       "connecting" | "connected" | "reconnecting"
     >("connecting"),
@@ -1989,6 +2002,85 @@ export function useWorkspace() {
     storageScope("disconnected", "anonymous");
   }
   useEffect(() => {
+    syncWorkspaceCacheScope(
+      boot && !authenticationRequired
+        ? `${boot.centerId}:${boot.principalId}:${boot.csrfToken}:${protectedReadGeneration.current}`
+        : null,
+    );
+  }, [
+    boot?.centerId,
+    boot?.principalId,
+    boot?.csrfToken,
+    authenticationRequired,
+  ]);
+  useEffect(() => {
+    let hiddenAt = 0;
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        hiddenAt = Date.now();
+        return;
+      }
+      if (document.visibilityState === "visible") {
+        const slept = hiddenAt > 0 && Date.now() - hiddenAt >= 60_000;
+        hiddenAt = 0;
+        if (!slept) return;
+        setDomainChangeRevisions((prev) => ({
+          platform: prev.platform + 1,
+          reader: prev.reader + 1,
+          objects: prev.objects + 1,
+          notifications: prev.notifications + 1,
+          bookmarks: prev.bookmarks + 1,
+          profile: prev.profile + 1,
+          scriptStudio: prev.scriptStudio + 1,
+          runtime: prev.runtime + 1,
+          ocr: prev.ocr + 1,
+        }));
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    const dispose = subscribeWorkspaceDomainChanges((change) => {
+      const domains = change.domains;
+      if (
+        !change.accessChanged &&
+        change.reason === "changed" &&
+        domains &&
+        domains.length > 0
+      ) {
+        const domainSet = new Set(domains);
+        setDomainChangeRevisions((prev) => ({
+          platform: prev.platform + (domainSet.has("platform") ? 1 : 0),
+          reader: prev.reader + (domainSet.has("reader") ? 1 : 0),
+          objects: prev.objects + (domainSet.has("objects") ? 1 : 0),
+          notifications:
+            prev.notifications + (domainSet.has("notifications") ? 1 : 0),
+          bookmarks: prev.bookmarks + (domainSet.has("bookmarks") ? 1 : 0),
+          profile: prev.profile + (domainSet.has("profile") ? 1 : 0),
+          scriptStudio:
+            prev.scriptStudio + (domainSet.has("script-studio") ? 1 : 0),
+          runtime: prev.runtime + (domainSet.has("runtime") ? 1 : 0),
+          ocr: prev.ocr + (domainSet.has("ocr") ? 1 : 0),
+        }));
+        return;
+      }
+      setDomainChangeRevisions((prev) => ({
+        platform: prev.platform + 1,
+        reader: prev.reader + 1,
+        objects: prev.objects + 1,
+        notifications: prev.notifications + 1,
+        bookmarks: prev.bookmarks + 1,
+        profile: prev.profile + 1,
+        scriptStudio: prev.scriptStudio + 1,
+        runtime: prev.runtime + 1,
+        ocr: prev.ocr + 1,
+      }));
+    });
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      dispose();
+      syncWorkspaceCacheScope(null);
+    };
+  }, []);
+  useEffect(() => {
     projectionMounted.current = true;
     void refresh();
     // Startup and foregrounding reconcile authoritative state after sleep or
@@ -2332,6 +2424,7 @@ export function useWorkspace() {
     error,
     workspaceConnection,
     workspaceChangeRevision,
+    domainChangeRevisions,
     activityPage,
     refresh,
     refreshView: refreshAfterMutation,

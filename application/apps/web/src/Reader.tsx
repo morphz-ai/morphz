@@ -82,6 +82,11 @@ import { ReaderOcrControls } from "./ReaderOcrControls.js";
 import { useTextQuotes } from "./TextQuotes.js";
 import { useReaderPagination } from "./reader-pagination.js";
 import { captureTextQuote, quoteSource } from "./text-quote-dom.js";
+import {
+  readerBookCache,
+  syncWorkspaceCacheScope,
+  workspaceCacheScope,
+} from "./cache/workspace-caches.js";
 const ReaderPdf = lazy(() => import("./ReaderPdf.js"));
 
 // Workspace updates must not replace the book's DOM and destroy a live
@@ -434,6 +439,27 @@ function ReadingBook({
       : undefined;
   const owner = client.boot!.principalId;
   const centerId = client.boot!.centerId;
+  const readerScope = workspaceCacheScope(client);
+  syncWorkspaceCacheScope(readerScope);
+  const bookCacheKey = `${readerScope ?? "disconnected"}:${artifact.id}:${version.revision}`;
+  const markQueue = useRef(Promise.resolve());
+  const resolvedMarkRefs = useRef(
+    new Map<string, { id: string; revision: number }>(),
+  );
+  const pendingMarkOps = useRef(
+    new Map<
+      string,
+      | { kind: "upsert"; mark: ReadingMark; sectionKey: string }
+      | { kind: "delete"; id: string; sectionKey: string }
+    >(),
+  );
+  const prefsSaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const pendingPrefsSave = useRef<{
+    location: ReadingLocation;
+    preferences: ReadingPreferences;
+  } | null>(null);
   const [visibleMarks, setVisibleMarks] = useState<ReadingMark[]>([]);
   const [visibleMarksReady, setVisibleMarksReady] = useState(false);
   const pendingMarkPoint = useRef<{
@@ -461,7 +487,9 @@ function ReadingBook({
   );
   const [sections, setSections] = useState<
     Array<{ id: string; title: string; characters: number }>
-  >([]);
+  >(() =>
+    readerScope ? readerBookCache.contents.get(bookCacheKey) ?? [] : [],
+  );
   const [sectionId, setSectionId] = useState(() =>
     target?.artifactId === artifact.id ? target.location.sectionId : "",
   );
@@ -486,8 +514,8 @@ function ReadingBook({
         })
       | null
     >(null),
-    [note, setNote] = useState<ReadingLocation | null>(null),
-    [busy, setBusy] = useState(false);
+    [note, setNote] = useState<ReadingLocation | null>(null);
+  const busy = false;
   const [selectionMenuOpen, setSelectionMenuOpen] = useState(false);
   const [editing, setEditing] = useState<ReadingMark | null>(null),
     [removed, setRemoved] = useState<ReadingMark | null>(null);
@@ -757,14 +785,27 @@ function ReadingBook({
     version.revision,
     active,
     retry,
-    client.workspaceChangeRevision,
+    client.domainChangeRevisions?.reader ?? client.workspaceChangeRevision,
   ]);
   useEffect(() => {
     if (!active || !readerReady) return;
+    if (retry === 0 && readerScope) {
+      const cached = readerBookCache.contents.get(bookCacheKey);
+      if (cached) {
+        setSections(cached);
+        setSectionId((old) =>
+          cached.some((s) => s.id === readingBaseSection(old))
+            ? old
+            : (cached[0]?.id ?? ""),
+        );
+        return;
+      }
+    }
     const abort = new AbortController();
     void client
       .readingContents(artifact.id, version.revision, abort.signal)
       .then((rows) => {
+        if (readerScope) readerBookCache.contents.set(bookCacheKey, rows);
         setSections(rows);
         setSectionId((old) =>
           rows.some((s) => s.id === readingBaseSection(old))
@@ -783,14 +824,29 @@ function ReadingBook({
     // returning does not clear its DOM, selection or scroll position.
     if (latest.current.section?.id === sectionId && loadedAttempt === retry)
       return;
+    const sectionKey = `${bookCacheKey}:${sectionId}`;
+    if (retry === 0 && readerScope) {
+      const cachedSection = readerBookCache.sections.get(sectionKey);
+      if (cachedSection) {
+        setError("");
+        setSelected(null);
+        setLoadedAttempt(retry);
+        setSection(cachedSection);
+        return;
+      }
+    }
     const abort = new AbortController();
     setError("");
-    setSection(null);
+    if (!isPdf || !latest.current.section || retry > 0) setSection(null);
     setSelected(null);
     void client
       .readReading(artifact.id, version.revision, sectionId, abort.signal)
       .then((value) => {
         if (abort.signal.aborted) return;
+        if (readerScope) {
+          readerBookCache.sections.set(`${bookCacheKey}:${value.id}`, value);
+          if (value.id !== sectionId) readerBookCache.sections.set(sectionKey, value);
+        }
         setLoadedAttempt(retry);
         setSection(value);
       })
@@ -843,6 +899,20 @@ function ReadingBook({
       changes.disconnect();
     };
   }, [section, active]);
+  const readerRevision =
+    client.domainChangeRevisions?.reader ?? client.workspaceChangeRevision;
+  const applyPendingMarkOverlay = (
+    rows: ReadingMark[],
+    sectionFilter?: string,
+  ): ReadingMark[] => {
+    const byId = new Map(rows.map((mark) => [mark.id, mark]));
+    for (const op of pendingMarkOps.current.values()) {
+      if (sectionFilter && op.sectionKey !== sectionFilter) continue;
+      if (op.kind === "delete") byId.delete(op.id);
+      else byId.set(op.mark.id, op.mark);
+    }
+    return [...byId.values()];
+  };
   useEffect(() => {
     if (
       !active ||
@@ -854,7 +924,14 @@ function ReadingBook({
       return;
     const abort = new AbortController(),
       generation = markReadGeneration.current;
-    setVisibleMarksReady(false);
+    const sectionMarksKey = `${bookCacheKey}:${section.id}`;
+    const cachedMarks = readerScope
+      ? readerBookCache.marksBySection.get(sectionMarksKey)
+      : undefined;
+    if (cachedMarks) {
+      setVisibleMarks(applyPendingMarkOverlay(cachedMarks, section.id));
+      setVisibleMarksReady(true);
+    }
     const live = () =>
       !abort.signal.aborted && markReadGeneration.current === generation;
     const read = async () => {
@@ -894,7 +971,14 @@ function ReadingBook({
       // Fetch dense ranges in bounded pages, then paint once. Repainting every
       // growing prefix would repeatedly traverse the same DOM ranges.
       if (live()) {
-        setVisibleMarks([...collected.values()]);
+        const merged = applyPendingMarkOverlay(
+          [...collected.values()],
+          section.id,
+        );
+        if (readerScope) {
+          readerBookCache.marksBySection.set(sectionMarksKey, merged);
+        }
+        setVisibleMarks(merged);
         setVisibleMarksReady(true);
       }
     };
@@ -903,7 +987,7 @@ function ReadingBook({
     const delay = setTimeout(() => {
       void read().catch((e) => {
         if (live()) {
-          setVisibleMarks([]);
+          if (!cachedMarks) setVisibleMarks([]);
           pendingMarkPoint.current = null;
           onNotice(e.message);
         }
@@ -924,7 +1008,7 @@ function ReadingBook({
     focusedMarkRange?.end,
     active,
     marksRefresh,
-    client.workspaceChangeRevision,
+    readerRevision,
   ]);
   useEffect(() => {
     const view = marksPanel.current;
@@ -974,7 +1058,7 @@ function ReadingBook({
           // Repaint/undo must not shrink a two-page list back to page one.
         } while (initial && collected.size < targetCount && !done);
         initial = false;
-        publishedRows = [...collected.values()];
+        publishedRows = applyPendingMarkOverlay([...collected.values()]);
         setMarks(publishedRows);
         frame = requestAnimationFrame(check);
       } catch (e) {
@@ -1003,7 +1087,7 @@ function ReadingBook({
     panel,
     active,
     marksRefresh,
-    client.workspaceChangeRevision,
+    readerRevision,
   ]);
   function refreshMarks() {
     markReadGeneration.current++;
@@ -1100,9 +1184,13 @@ function ReadingBook({
   }
   function flushPosition() {
     clearTimeout(timer.current);
+    clearTimeout(prefsSaveTimer.current);
     const pending = pendingPosition.current;
+    const pendingPrefs = pendingPrefsSave.current;
     pendingPosition.current = null;
-    if (pending) savePosition(pending);
+    pendingPrefsSave.current = null;
+    if (pending) savePosition(pending, pendingPrefs?.preferences ?? latest.current.preferences);
+    else if (pendingPrefs) savePosition(pendingPrefs.location, pendingPrefs.preferences);
   }
   // Persist the last observed location, not geometry measured after the reader
   // has been hidden or unmounted. Fast navigation must not cancel the last save.
@@ -1540,7 +1628,17 @@ function ReadingBook({
     return () => window.removeEventListener("keydown", onKey);
   }, [active]);
 
-  async function addMark(
+  function syncSectionMarkCache(
+    targetSectionId: string,
+    updater: (rows: ReadingMark[]) => ReadingMark[],
+  ) {
+    if (!readerScope) return;
+    const key = `${bookCacheKey}:${targetSectionId}`;
+    const existing = readerBookCache.marksBySection.peek(key);
+    if (existing) readerBookCache.marksBySection.set(key, updater(existing));
+  }
+
+  function addMark(
     location: ReadingLocation,
     kind: ReadingMark["kind"],
     body = "",
@@ -1548,37 +1646,101 @@ function ReadingBook({
     customQuote?: string,
   ) {
     if (!section) return;
-    setBusy(true);
-    try {
-      await client.readerCommand(artifact.id, version.revision, {
-        action: "mark-add",
-        artifactId: artifact.id,
-        artifactRevision: version.revision,
-        location,
-        quote: customQuote ?? section.text.slice(location.start, location.end),
-        kind,
-        note: body,
-        color,
-      });
-      refreshMarks();
-      if (currentSelection.current === selected) {
-        setSelected(null);
-        window.getSelection()?.removeAllRanges();
-      }
-      setNote(null);
-      setRemoved(null);
-      setFeedback(
-        kind === "bookmark"
-          ? "书签已保存"
-          : kind === "note"
-            ? "批注已保存"
-            : "已高亮",
-      );
-    } catch (e) {
-      onNotice((e as Error).message);
-    } finally {
-      setBusy(false);
+    const tempId = `pending:${crypto.randomUUID()}`;
+    const nowIso = new Date().toISOString();
+    const quoteText =
+      customQuote ?? section.text.slice(location.start, location.end);
+    const optimisticMark: ReadingMark = {
+      id: tempId,
+      ownerPrincipalId: owner,
+      artifactId: artifact.id,
+      artifactRevision: version.revision,
+      location: { ...location },
+      quote: quoteText,
+      kind,
+      color,
+      note: body,
+      revision: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      deletedAt: null,
+    };
+    const prepend = (rows: ReadingMark[]) => [
+      optimisticMark,
+      ...rows.filter((row) => row.id !== tempId),
+    ];
+    pendingMarkOps.current.set(tempId, {
+      kind: "upsert",
+      mark: optimisticMark,
+      sectionKey: location.sectionId,
+    });
+    setVisibleMarks(prepend);
+    setVisibleMarksReady(true);
+    setMarks(prepend);
+    syncSectionMarkCache(location.sectionId, prepend);
+    if (currentSelection.current === selected) {
+      setSelected(null);
+      window.getSelection()?.removeAllRanges();
     }
+    setNote(null);
+    setRemoved(null);
+    setFeedback(
+      kind === "bookmark"
+        ? "书签已保存"
+        : kind === "note"
+          ? "批注已保存"
+          : "已高亮",
+    );
+    markQueue.current = markQueue.current
+      .catch(() => {})
+      .then(async () => {
+        const snapshot = client.getSnapshot();
+        if (
+          !snapshot ||
+          snapshot.principalId !== owner ||
+          snapshot.centerId !== centerId
+        )
+          return;
+        try {
+          const receipt = (await client.readerCommand(
+            artifact.id,
+            version.revision,
+            {
+              action: "mark-add",
+              artifactId: artifact.id,
+              artifactRevision: version.revision,
+              location,
+              quote: quoteText,
+              kind,
+              note: body,
+              color,
+            },
+          )) as { id: string; revision: number; mark?: ReadingMark };
+          resolvedMarkRefs.current.set(tempId, {
+            id: receipt.id,
+            revision: receipt.revision,
+          });
+          pendingMarkOps.current.delete(tempId);
+          const confirmed: ReadingMark = receipt.mark ?? {
+            ...optimisticMark,
+            id: receipt.id,
+            revision: receipt.revision,
+          };
+          const replaceTemp = (rows: ReadingMark[]) =>
+            rows.map((row) => (row.id === tempId ? confirmed : row));
+          setVisibleMarks(replaceTemp);
+          setMarks(replaceTemp);
+          syncSectionMarkCache(location.sectionId, replaceTemp);
+        } catch (e) {
+          pendingMarkOps.current.delete(tempId);
+          const rollback = (rows: ReadingMark[]) =>
+            rows.filter((row) => row.id !== tempId);
+          setVisibleMarks(rollback);
+          setMarks(rollback);
+          syncSectionMarkCache(location.sectionId, rollback);
+          onNotice((e as Error).message);
+        }
+      });
   }
   function ask(question: string) {
     if (!selected || !section) return;
@@ -1605,89 +1767,167 @@ function ReadingBook({
     setSelected(null);
     setSelectionMenuOpen(false);
   }
-  async function changeMark(
+  function changeMark(
     mark: ReadingMark,
     action: "mark-remove" | "mark-restore" | "mark-update",
     body = mark.note,
     color = mark.color,
   ) {
-    setBusy(true);
-    try {
-      const receipt = await client.readerCommand(
-        artifact.id,
-        version.revision,
-        action === "mark-update"
-          ? {
-              action,
-              markId: mark.id,
-              expectedRevision: mark.revision,
-              note: body,
-              color,
+    const previousMark = mark;
+    const optimisticMark: ReadingMark = {
+      ...mark,
+      revision: mark.revision + 1,
+      note: body,
+      color,
+      deletedAt: action === "mark-remove" ? new Date().toISOString() : null,
+    };
+    const applyOptimistic = (rows: ReadingMark[]) =>
+      action === "mark-remove"
+        ? rows.filter((row) => row.id !== mark.id)
+        : rows.some((row) => row.id === mark.id)
+          ? rows.map((row) => (row.id === mark.id ? optimisticMark : row))
+          : [optimisticMark, ...rows];
+    pendingMarkOps.current.set(
+      mark.id,
+      action === "mark-remove"
+        ? { kind: "delete", id: mark.id, sectionKey: mark.location.sectionId }
+        : {
+            kind: "upsert",
+            mark: optimisticMark,
+            sectionKey: mark.location.sectionId,
+          },
+    );
+    setVisibleMarks(applyOptimistic);
+    setMarks(applyOptimistic);
+    syncSectionMarkCache(mark.location.sectionId, applyOptimistic);
+    if (action === "mark-remove") setRemoved(mark);
+    else setRemoved(null);
+    setEditing(null);
+    if (
+      (action !== "mark-update" || color === mark.color) &&
+      currentSelection.current === selected
+    ) {
+      setSelected(null);
+      window.getSelection()?.removeAllRanges();
+    }
+    setFeedback(
+      action === "mark-remove"
+        ? mark.kind === "bookmark"
+          ? "书签已删除"
+          : mark.kind === "note"
+            ? "批注已删除"
+            : "高亮已取消"
+        : action === "mark-restore"
+          ? "标注已恢复"
+          : color !== mark.color
+            ? "颜色已更新"
+            : "批注已更新",
+    );
+    markQueue.current = markQueue.current
+      .catch(() => {})
+      .then(async () => {
+        const snapshot = client.getSnapshot();
+        if (
+          !snapshot ||
+          snapshot.principalId !== owner ||
+          snapshot.centerId !== centerId
+        )
+          return;
+        const resolved = resolvedMarkRefs.current.get(mark.id);
+        const targetId = resolved?.id ?? mark.id;
+        const expectedRevision = resolved?.revision ?? mark.revision;
+        if (targetId.startsWith("pending:")) {
+          // Create failed earlier; nothing persisted on server.
+          pendingMarkOps.current.delete(mark.id);
+          return;
+        }
+        try {
+          const receipt = (await client.readerCommand(
+            artifact.id,
+            version.revision,
+            action === "mark-update"
+              ? {
+                  action,
+                  markId: targetId,
+                  expectedRevision,
+                  note: body,
+                  color,
+                }
+              : { action, markId: targetId, expectedRevision },
+          )) as { id: string; revision: number; mark?: ReadingMark };
+          if (resolved) {
+            resolvedMarkRefs.current.set(mark.id, {
+              id: targetId,
+              revision: receipt.revision,
+            });
+          }
+          pendingMarkOps.current.delete(mark.id);
+          const confirmed: ReadingMark | undefined = receipt.mark;
+          const applyConfirmed = (rows: ReadingMark[]) =>
+            action === "mark-remove"
+              ? rows.filter((row) => row.id !== targetId && row.id !== mark.id)
+              : rows.map((row) =>
+                  row.id === targetId || row.id === mark.id
+                    ? confirmed ?? {
+                        ...row,
+                        id: targetId,
+                        revision: receipt.revision,
+                        note: body,
+                        color,
+                        deletedAt: null,
+                      }
+                    : row,
+                );
+          setVisibleMarks(applyConfirmed);
+          setMarks(applyConfirmed);
+          syncSectionMarkCache(mark.location.sectionId, applyConfirmed);
+          if (action === "mark-remove") {
+            setRemoved(confirmed ?? { ...previousMark, id: targetId, revision: receipt.revision });
+          }
+        } catch (e) {
+          pendingMarkOps.current.delete(mark.id);
+          const revert = (rows: ReadingMark[]) => {
+            if (action === "mark-remove") {
+              return rows.some((row) => row.id === targetId)
+                ? rows
+                : [{ ...previousMark, id: targetId, revision: expectedRevision }, ...rows];
             }
-          : { action, markId: mark.id, expectedRevision: mark.revision },
-      );
-      refreshMarks();
-      const apply = (rows: ReadingMark[]) =>
-        action === "mark-remove"
-          ? rows.filter((row) => row.id !== mark.id)
-          : rows.map((row) =>
-              row.id === mark.id
-                ? {
-                    ...row,
-                    revision: receipt.revision,
-                    note: body,
-                    color,
-                    deletedAt: null,
-                  }
+            if (action === "mark-restore") {
+              return rows.filter((row) => row.id !== targetId && row.id !== mark.id);
+            }
+            return rows.map((row) =>
+              row.id === targetId || row.id === mark.id
+                ? { ...previousMark, id: targetId, revision: expectedRevision }
                 : row,
             );
-      setVisibleMarks(apply);
-      setMarks(apply);
-      if (action === "mark-remove")
-        setRemoved({ ...mark, revision: receipt.revision });
-      else setRemoved(null);
-      setEditing(null);
-      if (
-        (action !== "mark-update" || color === mark.color) &&
-        currentSelection.current === selected
-      ) {
-        setSelected(null);
-        window.getSelection()?.removeAllRanges();
-      }
-      setFeedback(
-        action === "mark-remove"
-          ? mark.kind === "bookmark"
-            ? "书签已删除"
-            : mark.kind === "note"
-              ? "批注已删除"
-              : "高亮已取消"
-          : action === "mark-restore"
-            ? "标注已恢复"
-            : color !== mark.color
-              ? "颜色已更新"
-              : "批注已更新",
-      );
-    } catch (e) {
-      onNotice((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+          };
+          setVisibleMarks(revert);
+          setMarks(revert);
+          syncSectionMarkCache(mark.location.sectionId, revert);
+          if (action === "mark-remove") setRemoved(null);
+          onNotice((e as Error).message);
+        }
+      });
   }
   function setPrefs(next: ReadingPreferences) {
-    flushPosition();
     setPreferences(next);
-    if (section)
-      savePosition(
-        progress.current?.sectionId === section.id
-          ? progress.current
-          : {
-              sourceId: section.sourceId,
-              sectionId: section.id,
-              start: 0,
-              end: 0,
-            },
-        next,
-      );
+    if (!section) return;
+    const loc =
+      progress.current?.sectionId === section.id
+        ? progress.current
+        : {
+            sourceId: section.sourceId,
+            sectionId: section.id,
+            start: 0,
+            end: 0,
+          };
+    pendingPrefsSave.current = { location: loc, preferences: next };
+    clearTimeout(prefsSaveTimer.current);
+    prefsSaveTimer.current = setTimeout(() => {
+      const pending = pendingPrefsSave.current;
+      pendingPrefsSave.current = null;
+      if (pending) savePosition(pending.location, pending.preferences);
+    }, 400);
   }
   return (
     <section

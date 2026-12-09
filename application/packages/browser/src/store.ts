@@ -276,14 +276,37 @@ export class BrowserStore {
         schema_sha256: string;
       }>("SELECT version,schema_sha256 FROM browser_schema_version");
       const hash = schemaHash(browserSchemaSql);
-      if (
-        versions.length > 1 ||
-        (versions.length &&
-          (Number(versions[0]!.version) !== 1 ||
-            versions[0]!.schema_sha256 !== hash))
-      )
+      const perfMarker = "\n-- BEGIN performance-indexes-v2";
+      const browserV1Sql = browserSchemaSql.slice(
+        0,
+        browserSchemaSql.indexOf(perfMarker),
+      );
+      const browserV1Hash =
+        "025735705738227a811a48b48d967031276505bfd1c76e4e7ef3e775df99e9ec";
+      const browserV2IndexesSql = browserSchemaSql.slice(
+        browserSchemaSql.indexOf(perfMarker) + 1,
+      );
+      if (versions.length > 1)
         throw new Error("浏览器数据库结构与当前程序不一致。");
       if (versions.length) {
+        const version = Number(versions[0]!.version);
+        const installedHash = versions[0]!.schema_sha256;
+        if (version === 1 && installedHash === browserV1Hash) {
+          await verifySchemaObjects(
+            q,
+            this.backend.kind,
+            browserV1Sql,
+            ["browser_schema_version"],
+            ["morphz_app_binding"],
+          );
+          await q.exec(browserV2IndexesSql);
+          await q.change(
+            "UPDATE browser_schema_version SET version=2,schema_sha256=? WHERE version=1 AND schema_sha256=?",
+            [hash, browserV1Hash],
+          );
+        } else if (version !== 2 || installedHash !== hash) {
+          throw new Error("浏览器数据库结构与当前程序不一致。");
+        }
         await verifySchemaObjects(
           q,
           this.backend.kind,
@@ -297,7 +320,7 @@ export class BrowserStore {
         throw new Error("浏览器数据库初始化未完成，拒绝重复建表。");
       await q.exec(browserSchemaSql);
       await q.change(
-        "INSERT INTO browser_schema_version(version,schema_sha256) VALUES(1,?)",
+        "INSERT INTO browser_schema_version(version,schema_sha256) VALUES(2,?)",
         [hash],
       );
     });
@@ -360,10 +383,35 @@ export class BrowserStore {
   async workspaceChangeVersion(request: { credential: string }) {
     const actor = await this.actor(request.credential, null);
     if (actor.kind !== "human") throw new BrowserStorageError("forbidden", "收藏通知需要用户身份。");
-    const rows = await this.transaction(q => q.all("SELECT bookmark_id,revision,deleted_at FROM bookmarks WHERE tenant_id=? AND owner_principal_id=? ORDER BY bookmark_id", [actor.tenantId, actor.ownerPrincipalId]), true);
+    const rows = await this.transaction(
+      (q) =>
+        q.all(
+          "SELECT COUNT(*) AS cnt, COALESCE(SUM(revision),0) AS rev_sum, COUNT(deleted_at) AS del_cnt, MAX(updated_at) AS max_upd, MAX(deleted_at) AS max_del FROM bookmarks WHERE tenant_id=? AND owner_principal_id=?",
+          [actor.tenantId, actor.ownerPrincipalId],
+        ),
+      true,
+    );
     const current = await this.actor(request.credential, null);
     if (current.tenantId !== actor.tenantId || current.ownerPrincipalId !== actor.ownerPrincipalId) throw new BrowserStorageError("forbidden", "收藏身份已变化。");
-    return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+    return createHash("sha256").update(JSON.stringify(rows[0] ?? null)).digest("hex");
+  }
+
+  /** Trusted host single-transaction bookmark version summary after actor auth. */
+  async workspaceChangeSummary(request: {
+    tenantId: string;
+    ownerPrincipalId: string;
+  }): Promise<string> {
+    requireId(request.tenantId, "租户 ID");
+    requireId(request.ownerPrincipalId, "所有者 ID");
+    const rows = await this.transaction(
+      (q) =>
+        q.all(
+          "SELECT COUNT(*) AS cnt, COALESCE(SUM(revision),0) AS rev_sum, COUNT(deleted_at) AS del_cnt, MAX(updated_at) AS max_upd, MAX(deleted_at) AS max_del FROM bookmarks WHERE tenant_id=? AND owner_principal_id=?",
+          [request.tenantId, request.ownerPrincipalId],
+        ),
+      true,
+    );
+    return createHash("sha256").update(JSON.stringify(rows[0] ?? null)).digest("hex");
   }
 
   async listBookmarkPage(request: BookmarkListRequest) {

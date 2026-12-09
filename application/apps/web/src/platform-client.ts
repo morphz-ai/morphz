@@ -430,6 +430,15 @@ export class PlatformClient {
     return this.call(method, params, signal);
   });
 
+  private readonly inFlightContent = new Map<
+    string,
+    {
+      controller: AbortController;
+      waiters: number;
+      promise: Promise<Page<PlatformContent, ContentCursor>>;
+    }
+  >();
+
   private constructor(
     private readonly caller: ApplicationCaller,
     readonly boot: PlatformBoot,
@@ -1103,19 +1112,95 @@ export class PlatformClient {
         contentId: entry.id,
       }));
     }
-    const items = z
-      .array(platformContentSchema)
-      .max(limit)
-      .parse(await this.call("content.list", { ...options, limit }, signal));
-    return page(items, limit, (entry) => ({
-      key:
-        options.sort === "title"
-          ? entry.title
-          : options.sort === "created"
-            ? entry.createdAt
-            : entry.updatedAt,
-      contentId: entry.id,
-    }));
+    const key = JSON.stringify({
+      projectId: options.projectId,
+      contentIds: options.contentIds,
+      appObjectIds: options.appObjectIds,
+      appId: options.appId,
+      appIds: options.appIds,
+      kind: options.kind,
+      kinds: options.kinds,
+      availability: options.availability,
+      query: options.query,
+      sort: options.sort,
+      before: options.before,
+      limit,
+    });
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException("Aborted", "AbortError");
+    }
+    let entry = this.inFlightContent.get(key);
+    if (!entry) {
+      const controller = new AbortController();
+      const promise = (async () => {
+        try {
+          const items = z
+            .array(platformContentSchema)
+            .max(limit)
+            .parse(
+              await this.call(
+                "content.list",
+                { ...options, limit },
+                controller.signal,
+              ),
+            );
+          return page(items, limit, (entry) => ({
+            key:
+              options.sort === "title"
+                ? entry.title
+                : options.sort === "created"
+                  ? entry.createdAt
+                  : entry.updatedAt,
+            contentId: entry.id,
+          }));
+        } finally {
+          this.inFlightContent.delete(key);
+        }
+      })();
+      entry = { controller, waiters: 0, promise };
+      this.inFlightContent.set(key, entry);
+    }
+    entry.waiters += 1;
+    if (!signal) {
+      try {
+        return await entry.promise;
+      } finally {
+        entry.waiters -= 1;
+      }
+    }
+    return new Promise<Page<PlatformContent, ContentCursor>>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        if (settled) return false;
+        settled = true;
+        entry!.waiters -= 1;
+        signal.removeEventListener("abort", onAbort);
+        return true;
+      };
+      const onAbort = () => {
+        if (!cleanup()) return;
+        const reason =
+          signal.reason instanceof Error
+            ? signal.reason
+            : new DOMException("Aborted", "AbortError");
+        if (entry!.waiters <= 0) {
+          this.inFlightContent.delete(key);
+          entry!.controller.abort(reason);
+        }
+        reject(reason);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      entry!.promise.then(
+        (value) => {
+          if (cleanup()) resolve(value);
+        },
+        (error) => {
+          if (cleanup()) reject(error);
+        },
+      );
+    });
   }
 
   /** Hydrate explicit references without scanning an unrelated directory.

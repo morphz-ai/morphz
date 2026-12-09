@@ -69,7 +69,7 @@ export function ReaderOcrControls({
   useObservedRead({
     scope: JSON.stringify([scope, status?.jobId ?? null]),
     enabled: expanded && active && client.online,
-    revision: client.workspaceChangeRevision,
+    revision: client.domainChangeRevisions?.ocr ?? client.workspaceChangeRevision,
     read: (signal) =>
       readOcr(
         {

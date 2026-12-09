@@ -239,3 +239,15 @@ CREATE INDEX reader_import_cache_lookup ON reader_import_cache(
   tenant_id, principal_id, sha256, format, parser_version, options_sha256,
   created_at DESC, reading_source_id
 );
+
+-- BEGIN performance-indexes-v5
+CREATE INDEX reading_sources_by_book ON reading_sources(tenant_id, book_id, book_revision);
+CREATE INDEX reader_book_events_by_book ON reader_book_events(tenant_id, book_id, book_revision);
+CREATE INDEX reading_ocr_latest ON reading_ocr_versions(tenant_id, reading_source_id, page_number, created_at DESC);
+CREATE INDEX book_sections_by_kind_ord ON book_sections(tenant_id, reading_source_id, section_kind, ordinal);
+CREATE INDEX book_text_chunks_range ON book_text_chunks(tenant_id, reading_source_id, section_id, start_offset, end_offset);
+CREATE INDEX marks_active_source_user ON reading_marks(tenant_id, reading_source_id, principal_id, created_at DESC, mark_id) WHERE deleted_at IS NULL;
+CREATE INDEX marks_deleted_source_user ON reading_marks(tenant_id, reading_source_id, principal_id, deleted_at DESC, mark_id) WHERE deleted_at IS NOT NULL;
+CREATE INDEX marks_by_user_source ON reading_marks(tenant_id, principal_id, reading_source_id);
+CREATE INDEX positions_by_user_source ON reading_positions(tenant_id, principal_id, reading_source_id);
+-- END performance-indexes-v5

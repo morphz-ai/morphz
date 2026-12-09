@@ -2081,7 +2081,7 @@ export class RuntimeBridge {
     let closed = false;
     let disposeChanges: (() => void) | undefined;
     let feed: ConversationFeed | undefined;
-    const canCacheAuth = Boolean(observeChanges && !this.teamIdentity);
+    const canCacheAuth = Boolean(observeChanges);
     let authValid = false;
     let authInFlight: Promise<void> | null = null;
     let needsGrantRefresh = false;
@@ -2094,7 +2094,13 @@ export class RuntimeBridge {
     };
     const authorize = async () => {
       do {
-        if (canCacheAuth && authValid && !needsGrantRefresh) return;
+        if (
+          canCacheAuth &&
+          authValid &&
+          !needsGrantRefresh &&
+          (!this.teamIdentity || this.identity?.allows(access))
+        )
+          return;
         if (!authInFlight) {
           const started = grantVersion;
           authInFlight = (async () => {
@@ -3121,6 +3127,9 @@ export class RuntimeBridge {
   );
   private state: z.infer<typeof storedSchema>;
   private dirtyDeliveries = new Map<string, StoredDelivery>();
+  private deliveriesVersion = 0;
+  private cachedDeliveriesVersion = -1;
+  private cachedDeliveriesHash = "";
   private deliveriesByInputId = new Map<
     string,
     { delivery: StoredDelivery; index: number }
@@ -3408,17 +3417,11 @@ export class RuntimeBridge {
       }
     }
     if (!this.workspaceChangeListeners.size) return;
-    const next = createHash("sha256")
-      .update(
-        JSON.stringify(
-          {
-            status: this.platformStatus(),
-            activity: this.state.activity,
-            attention: this.attention,
-            sessions: Object.values(this.state.sessions)
-              .filter((session) => session.platform)
-              .map((session) => [session.id, session.cursor]),
-            deliveries: this.state.deliveries
+    if (this.cachedDeliveriesVersion !== this.deliveriesVersion) {
+      this.cachedDeliveriesHash = createHash("sha256")
+        .update(
+          JSON.stringify(
+            this.state.deliveries
               .filter((delivery) => delivery.platformSource)
               .map((delivery) => [
                 delivery.inputId,
@@ -3430,6 +3433,22 @@ export class RuntimeBridge {
                 delivery.platformHeld,
                 delivery.lastActivityAt,
               ]),
+          ),
+        )
+        .digest("hex");
+      this.cachedDeliveriesVersion = this.deliveriesVersion;
+    }
+    const next = createHash("sha256")
+      .update(
+        JSON.stringify(
+          {
+            status: this.platformStatus(),
+            activity: this.state.activity,
+            attention: this.attention,
+            sessions: Object.values(this.state.sessions)
+              .filter((session) => session.platform)
+              .map((session) => [session.id, session.cursor]),
+            deliveriesHash: this.cachedDeliveriesHash,
           },
           (key, value) => (key === "checkedAt" ? undefined : value),
         ),
@@ -3545,6 +3564,7 @@ export class RuntimeBridge {
     if (persistOnConstruction) this.save();
   }
   private markDeliveryDirty(delivery: StoredDelivery) {
+    this.deliveriesVersion++;
     this.dirtyDeliveries.set(delivery.inputId, delivery);
   }
   private save(delivery?: StoredDelivery) {
@@ -7664,67 +7684,71 @@ export class RuntimeBridge {
     // diagnostic Events. Join reasons through the existing exact root/attempt
     // endpoint for visible authorized failures only; never scan Session history
     // or forward model captures. Historical Events and message text stay intact.
+    let diagCursor = 0;
     await Promise.all(
-      pageItems.map(async (item) => {
-        if (item.kind !== "message") return;
-        const timeline = pageMessageSources.get(item.id);
-        if (
-          timeline?.event.topic === "chat/progress" &&
-          timeline.input_event &&
-          !providerRecoveryFromEvent(timeline.event)
-        ) {
-          // Only the displayed message time changes. HistoryEntry.createdAt
-          // stays Runtime's SQL ordering key, so pagination neither skips nor
-          // repeats rows when first-visible and persisted times differ.
-          item.value.createdAt = await this.platformProgressCreatedAt(
-            sessionId,
-            timeline.input_event.id,
-            timeline.event,
-            access,
-          );
-        }
-        if (item.kind !== "message" || item.value.failure?.phase !== "terminal")
-          return;
-        const source = timeline?.event;
-        const attempt = item.value.failure.attemptId;
-        const root = source?.payload.root_turn_id;
-        if (
-          !source?.sequence ||
-          !attempt ||
-          !item.value.threadId ||
-          typeof root !== "string" ||
-          !root
-        )
-          return;
-        const params = new URLSearchParams({
-          root_turn_id: root,
-          attempt_id: attempt,
-          before_sequence: String(source.sequence),
-          limit: "64",
-        });
-        try {
-          const data = z
-            .object({ events: z.array(eventSchema).max(64) })
-            .parse(
-              await this.request(
-                `/api/sessions/${encodeURIComponent(sessionId)}/events?${params}`,
-                "GET",
-                undefined,
-                access,
-                undefined,
-              ),
-            );
-          const diagnostics = runtimeFailureDiagnostics(source, data.events);
-          if (diagnostics.length)
-            item.value.failure = { ...item.value.failure, diagnostics };
-        } catch (error) {
+      Array.from({ length: Math.min(4, pageItems.length) }, async () => {
+        while (diagCursor < pageItems.length) {
+          const item = pageItems[diagCursor++]!;
+          if (item.kind !== "message") continue;
+          const timeline = pageMessageSources.get(item.id);
           if (
-            !(error instanceof UpstreamError && error.status === 404) &&
-            !(await this.runtimeReadUnavailable(error))
+            timeline?.event.topic === "chat/progress" &&
+            timeline.input_event &&
+            !providerRecoveryFromEvent(timeline.event)
+          ) {
+            // Only the displayed message time changes. HistoryEntry.createdAt
+            // stays Runtime's SQL ordering key, so pagination neither skips nor
+            // repeats rows when first-visible and persisted times differ.
+            item.value.createdAt = await this.platformProgressCreatedAt(
+              sessionId,
+              timeline.input_event.id,
+              timeline.event,
+              access,
+            );
+          }
+          if (item.kind !== "message" || item.value.failure?.phase !== "terminal")
+            continue;
+          const source = timeline?.event;
+          const attempt = item.value.failure.attemptId;
+          const root = source?.payload.root_turn_id;
+          if (
+            !source?.sequence ||
+            !attempt ||
+            !item.value.threadId ||
+            typeof root !== "string" ||
+            !root
           )
-            throw error;
-          // Optional diagnostics becoming unavailable must not hide the failure
-          // or turn its preserved notice into invented technical information.
+            continue;
+          const params = new URLSearchParams({
+            root_turn_id: root,
+            attempt_id: attempt,
+            before_sequence: String(source.sequence),
+            limit: "64",
+          });
+          try {
+            const data = z
+              .object({ events: z.array(eventSchema).max(64) })
+              .parse(
+                await this.request(
+                  `/api/sessions/${encodeURIComponent(sessionId)}/events?${params}`,
+                  "GET",
+                  undefined,
+                  access,
+                  undefined,
+                ),
+              );
+            const diagnostics = runtimeFailureDiagnostics(source, data.events);
+            if (diagnostics.length)
+              item.value.failure = { ...item.value.failure, diagnostics };
+          } catch (error) {
+            if (
+              !(error instanceof UpstreamError && error.status === 404) &&
+              !(await this.runtimeReadUnavailable(error))
+            )
+              throw error;
+            // Optional diagnostics becoming unavailable must not hide the failure
+            // or turn its preserved notice into invented technical information.
+          }
         }
       }),
     );
@@ -11298,27 +11322,53 @@ export class RuntimeBridge {
     return { continuation: current, request: snapshot.user_input_request };
   }
   async confirmSupplement(inputId: string) {
-    const initial = this.state.deliveries.find((d) => d.inputId === inputId);
+    const initial = this.findDeliveryByInputId(inputId);
     if (!initial?.supplement) return;
-    const deadline = Date.now() + 12000;
     if (initial.state === "queued") void this.reconcile();
-    while (Date.now() < deadline) {
-      const delivery = this.state.deliveries.find((d) => d.inputId === inputId);
-      if (!delivery?.supplement) return;
-      if (delivery.acceptedEventId) return;
-      if (delivery.rejection === "closed" || delivery.rejection === "changed")
-        throw new ContinuationConflict(delivery.rejection);
-      if (delivery.rejection === "forbidden")
-        throw new DomainError("forbidden", "原工作不再允许补充，草稿已保留。");
-      if (delivery.rejection === "invalid")
-        throw new DomainError(
-          "invalid",
-          delivery.error || "补充未送达，请检查输入；草稿已保留。",
-        );
-      if (delivery.state === "failed") break;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    throw new SupplementUnconfirmed();
+    if (
+      this.inputAdmissionListeners.size >= 128 &&
+      !this.inputAdmissionListeners.has(inputId)
+    )
+      throw new SupplementUnconfirmed();
+    await new Promise<void>((resolve, reject) => {
+      const listeners =
+        this.inputAdmissionListeners.get(inputId) ?? new Set<() => void>();
+      this.inputAdmissionListeners.set(inputId, listeners);
+      const finish = (error?: unknown) => {
+        clearTimeout(deadline);
+        listeners.delete(check);
+        if (!listeners.size) this.inputAdmissionListeners.delete(inputId);
+        if (error) reject(error);
+        else resolve();
+      };
+      const check = () => {
+        const delivery = this.findDeliveryByInputId(inputId);
+        if (!delivery?.supplement) return finish();
+        if (delivery.acceptedEventId) return finish();
+        if (delivery.rejection === "closed" || delivery.rejection === "changed")
+          return finish(new ContinuationConflict(delivery.rejection));
+        if (delivery.rejection === "forbidden")
+          return finish(
+            new DomainError("forbidden", "原工作不再允许补充，草稿已保留。"),
+          );
+        if (delivery.rejection === "invalid")
+          return finish(
+            new DomainError(
+              "invalid",
+              delivery.error || "补充未送达，请检查输入；草稿已保留。",
+            ),
+          );
+        if (delivery.state === "failed")
+          return finish(new SupplementUnconfirmed());
+      };
+      const deadline = setTimeout(
+        () => finish(new SupplementUnconfirmed()),
+        12000,
+      );
+      deadline.unref();
+      listeners.add(check);
+      check();
+    });
   }
   /** New Platform-scoped plain input. The immutable Runtime request is the
    * durable outbox entry; no project, conversation or input is written into

@@ -93,22 +93,27 @@ export function ObjectRelations({
     error: string;
   }>({ scope: "", entries: new Map(), error: "" });
   useEffect(() => {
-    let active = true;
+    if (!lookupIds.length) {
+      setResolved({ scope: lookupScope, entries: new Map(), error: "" });
+      return;
+    }
+    const abort = new AbortController();
     void (async () => {
       const entries = new Map<string, PlatformContent>();
       try {
-        for (let index = 0; index < lookupIds.length; index += 8) {
-          const batch = await Promise.all(
-            lookupIds
-              .slice(index, index + 8)
-              .map((id) => client.resolveCatalogContent(id)),
+        for (let index = 0; index < lookupIds.length; index += 50) {
+          const chunk = lookupIds.slice(index, index + 50);
+          const page = await client.listContentPage(
+            { contentIds: chunk, limit: chunk.length },
+            abort.signal,
           );
-          if (!active) return;
-          for (const entry of batch) if (entry) entries.set(entry.id, entry);
+          if (abort.signal.aborted) return;
+          for (const entry of page.items) entries.set(entry.id, entry);
         }
-        if (active) setResolved({ scope: lookupScope, entries, error: "" });
+        if (!abort.signal.aborted)
+          setResolved({ scope: lookupScope, entries, error: "" });
       } catch (cause) {
-        if (active)
+        if (!abort.signal.aborted)
           setResolved({
             scope: lookupScope,
             entries,
@@ -118,7 +123,7 @@ export function ObjectRelations({
       }
     })();
     return () => {
-      active = false;
+      abort.abort();
     };
   }, [lookupScope]);
   const related = visibleRelations.flatMap((relation) => {
@@ -152,9 +157,18 @@ export function ObjectRelations({
   const canAdd = artifact.content.kind !== "task";
   async function linkTarget(targetId: string) {
     if (!targetId || saving) return;
+    const optimisticRelation: PlatformWorkRelation = {
+      id: `pending:${targetId}`,
+      fromId: artifact.id,
+      toId: targetId,
+      type: "references",
+    };
+    const previousRelations = relations;
     setTarget(targetId);
     setSaving(true);
     setSubmitError("");
+    setRelations([...previousRelations, optimisticRelation]);
+    setEditing(false);
     try {
       await client.execute({
         type: "link-artifacts",
@@ -165,8 +179,9 @@ export function ObjectRelations({
       setRelations(await client.workRelationsFor(artifact.id));
       setTarget("");
       setQuery("");
-      setEditing(false);
     } catch (cause) {
+      setRelations(previousRelations);
+      setEditing(true);
       setSubmitError(
         cause instanceof Error ? cause.message : "关联未保存，请重试。",
       );

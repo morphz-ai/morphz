@@ -35,7 +35,7 @@ import {
   type DiscussionReplyNotices,
 } from "../../../packages/core/src/comment-discussions.js";
 import {
-  workspaceChangeSchema,
+  workspaceChangeWithDomainsSchema,
   type WorkspaceChange,
 } from "../../../packages/core/src/workspace-changes.js";
 import {
@@ -479,15 +479,48 @@ function subscribeChangeHints<T extends { sequence: number }>(
   };
 }
 
+const workspaceDomainListeners = new Set<(value: WorkspaceChange) => void>();
+const GLOBAL_WORKSPACE_DOMAINS = new Set([
+  "platform",
+  "objects",
+  "script-studio",
+  "runtime",
+]);
+
+export function subscribeWorkspaceDomainChanges(
+  listener: (value: WorkspaceChange) => void,
+): () => void {
+  workspaceDomainListeners.add(listener);
+  return () => {
+    workspaceDomainListeners.delete(listener);
+  };
+}
+
 export function subscribeWorkspaceChanges(
   update: (value: WorkspaceChange) => void,
   lifecycle: { onConnected?: () => void; onClosed?: () => void } = {},
 ) {
   return subscribeChangeHints(
     { kind: "workspace" },
-    "/api/platform/workspace/stream",
-    (raw) => workspaceChangeSchema.parse(raw),
-    update,
+    workspaceDomainListeners.size > 0
+      ? "/api/platform/workspace/stream?domains=1"
+      : "/api/platform/workspace/stream",
+    (raw) => workspaceChangeWithDomainsSchema.parse(raw),
+    (value) => {
+      for (const listener of workspaceDomainListeners) {
+        try {
+          listener(value);
+        } catch {
+          // Listener isolation: never break primary transport stream.
+        }
+      }
+      const isGlobal =
+        value.accessChanged ||
+        value.reason === "resync" ||
+        !value.domains?.length ||
+        value.domains.some((domain) => GLOBAL_WORKSPACE_DOMAINS.has(domain));
+      if (isGlobal) update(value);
+    },
     lifecycle,
   );
 }

@@ -426,7 +426,7 @@ export function BrowserHost({
     !!artifact,
     csrfToken,
     bookmarkCapability,
-    client.workspaceChangeRevision,
+    client.domainChangeRevisions?.bookmarks ?? client.workspaceChangeRevision,
   ]);
   const pending = useRef(false);
   const openedFromIntent = useRef(false);

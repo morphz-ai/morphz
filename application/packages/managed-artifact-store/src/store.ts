@@ -1603,11 +1603,16 @@ export class ManagedArtifactStore {
             [nextCommittedBytes, committedBytes],
           );
           if (updated !== 1) throw new Error("Store 已提交字节计数并发冲突。");
-          for (const chunk of chunkDigests)
+          for (let i = 0; i < chunkDigests.length; i += 200) {
+            const slice = chunkDigests.slice(i, i + 200);
+            const params: Array<string | number> = [];
+            for (const chunk of slice)
+              params.push(sha256, chunk.ordinal, chunk.sha256, chunk.byteLength);
             await q.change(
-              "INSERT INTO blob_chunks(sha256,ordinal,chunk_sha256,byte_length) VALUES(?,?,?,?)",
-              [sha256, chunk.ordinal, chunk.sha256, chunk.byteLength],
+              `INSERT INTO blob_chunks(sha256,ordinal,chunk_sha256,byte_length) VALUES${slice.map(() => "(?,?,?,?)").join(",")}`,
+              params,
             );
+          }
         }
         const blobRows = await q.all<{
           byte_length: number | string;
@@ -2273,17 +2278,42 @@ export class ManagedArtifactStore {
 
   /** Explicit maintenance check; never deletes an unreferenced or damaged file. */
   async inspectIntegrity() {
-    const snapshot = await this.transaction(async (q) => {
-      const blobs = await q.all<{
-        sha256: string;
-        byte_length: number | string;
-      }>("SELECT sha256,byte_length FROM blobs ORDER BY sha256");
-      const usage = await q.all<{ committed_bytes: number | string }>(
-        "SELECT committed_bytes FROM store_usage WHERE id=1",
-      );
-      return { blobs, usage };
-    }, true);
-    const { blobs, usage } = snapshot;
+    const blobs: Array<{ sha256: string; byte_length: number | string }> = [];
+    let usageRowCount = 0;
+    let recordedCommittedBytes = 0;
+    let afterSha: string | null = null;
+    for (;;) {
+      const page = await this.transaction(async (q) => {
+        const batch = await q.all<{
+          sha256: string;
+          byte_length: number | string;
+        }>(
+          afterSha === null
+            ? "SELECT sha256,byte_length FROM blobs ORDER BY sha256 LIMIT 500"
+            : "SELECT sha256,byte_length FROM blobs WHERE sha256>? ORDER BY sha256 LIMIT 500",
+          afterSha === null ? [] : [afterSha],
+        );
+        const usage =
+          afterSha === null
+            ? await q.all<{ committed_bytes: number | string }>(
+                "SELECT committed_bytes FROM store_usage WHERE id=1",
+              )
+            : null;
+        return { batch, usage };
+      }, true);
+      if (page.usage !== null) {
+        usageRowCount = page.usage.length;
+        if (page.usage.length === 1) {
+          recordedCommittedBytes = safeInteger(
+            page.usage[0]!.committed_bytes,
+            "Store 已提交字节数",
+          );
+        }
+      }
+      blobs.push(...page.batch);
+      if (page.batch.length < 500) break;
+      afterSha = page.batch.at(-1)!.sha256;
+    }
     const committedBytes = blobs.reduce(
       (total, blob) => total + safeInteger(blob.byte_length, "Blob 长度"),
       0,
@@ -2291,9 +2321,7 @@ export class ManagedArtifactStore {
     if (!Number.isSafeInteger(committedBytes))
       throw new Error("Store 已提交字节数超过安全整数范围。");
     const usageMismatch =
-      usage.length !== 1 ||
-      safeInteger(usage[0]!.committed_bytes, "Store 已提交字节数") !==
-        committedBytes;
+      usageRowCount !== 1 || recordedCommittedBytes !== committedBytes;
     const known = new Set(blobs.map((row) => row.sha256));
     const damaged: string[] = [];
     for (const blob of blobs) {

@@ -14,6 +14,7 @@ import { emptyScriptDraft } from "../packages/core/src/script-studio.js";
 const taskRunColumn =
   "  task_run_event_id TEXT CHECK (task_run_event_id IS NULL OR length(task_run_event_id) BETWEEN 1 AND 100),\n";
 const versionSixSql = scriptStudioSchemaSql
+  .replace(/\n-- BEGIN performance-indexes-v9\n[\s\S]*?-- END performance-indexes-v9\n?$/, "")
   .replace(
     "  submission_mode TEXT NOT NULL DEFAULT 'candidate' CHECK (submission_mode IN ('candidate','current')),\n",
     "",
@@ -155,6 +156,13 @@ for (const backend of ["sqlite", "postgres"] as const) {
               "script_editor_candidate_versions",
               "script_editor_reviews",
               "script_editor_exports",
+              "script_outbox_pending_prod",
+              "script_outbox_pending_kind",
+              "script_reviews_open_item",
+              "script_reviews_by_cmd",
+              "script_candidates_prod_status",
+              "script_draft_sources_by_src",
+              "script_receipts_lookup",
             ])
               await admin.query(`DROP INDEX "${schema}"."${name}"`);
             if (priorVersion === 4)
@@ -180,6 +188,13 @@ for (const backend of ["sqlite", "postgres"] as const) {
                 "script_editor_candidate_versions",
                 "script_editor_reviews",
                 "script_editor_exports",
+                "script_outbox_pending_prod",
+                "script_outbox_pending_kind",
+                "script_reviews_open_item",
+                "script_reviews_by_cmd",
+                "script_candidates_prod_status",
+                "script_draft_sources_by_src",
+                "script_receipts_lookup",
               ])
                 db.exec(`DROP INDEX ${name}`);
               if (priorVersion === 4)
@@ -217,7 +232,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
                   )
                 ).rows[0].version,
               ),
-              8,
+              9,
             );
             assert.equal(
               Number(
@@ -245,7 +260,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
               assert.equal(
                 db.prepare("SELECT version FROM script_schema_version").get()
                   ?.version,
-                8,
+                9,
               );
               assert.equal(
                 db
@@ -302,7 +317,7 @@ test("SQLite 剧本私库 v3 补交付索引与审阅命令来源", async () => 
       assert.equal(
         upgraded.prepare("SELECT version FROM script_schema_version").get()
           ?.version,
-        8,
+        9,
       );
       assert.equal(
         upgraded.prepare("SELECT command_id FROM script_command_receipts").get()
@@ -413,7 +428,7 @@ test("SQLite 剧本私库 v2 升级领域结构，原回执和重复启动保持
       const version = upgraded
         .prepare("SELECT version,schema_sha256 FROM script_schema_version")
         .get();
-      assert.equal(version?.version, 8);
+      assert.equal(version?.version, 9);
       assert.equal(version?.schema_sha256, schemaHash(scriptStudioSchemaSql));
       assert.deepEqual(
         upgraded
@@ -518,7 +533,7 @@ test(
       const version = await admin.query(
         `SELECT version,schema_sha256 FROM "${schema}".script_schema_version`,
       );
-      assert.equal(Number(version.rows[0]?.version), 8);
+      assert.equal(Number(version.rows[0]?.version), 9);
       assert.equal(
         version.rows[0]?.schema_sha256,
         schemaHash(scriptStudioSchemaSql),

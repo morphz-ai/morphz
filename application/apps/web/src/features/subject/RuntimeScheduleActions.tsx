@@ -112,7 +112,7 @@ export function RuntimeScheduleActions({
         { identityGeneration: origin, signal: AbortSignal.timeout(12000) },
       );
       if (identity.current === origin) setEditing(null);
-      await client.refreshView();
+      void client.refreshView();
     } catch (cause) {
       if (identity.current === origin)
         setError(

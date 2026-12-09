@@ -7,6 +7,7 @@ import {
   type DirectoryGrant,
 } from "../../../packages/core/src/local-files.js";
 import { applicationCall } from "./application-transport.js";
+import { directoriesListCache } from "./cache/workspace-caches.js";
 import { restoreInputToolFocus } from "./input-tool-focus.js";
 import { Button } from "./components/ui/index.js";
 
@@ -39,42 +40,66 @@ export function AgentDirectories({
   variant?: "tool" | "settings";
 }) {
   const scope = `${projectId}:${conversationId}`;
-  const [grants, setGrants] = useState<DirectoryGrant[]>([]);
+  const cacheKey = `${identity}:${scope}`;
+  const initialCached = directoriesListCache.lists.get(cacheKey);
+  const [grants, setGrants] = useState<DirectoryGrant[]>(() => initialCached ?? []);
   const [busy, setBusy] = useState(false);
-  const [ready, setReady] = useState(false);
+  const [ready, setReady] = useState(() => !!initialCached);
   const alive = useRef(true);
   const trigger = useRef<HTMLButtonElement>(null);
   const callbacks = useRef({ onState, onError });
   callbacks.current = { onState, onError };
   function publish(value: DirectoryGrant[]) {
+    directoriesListCache.lists.set(cacheKey, value);
     if (!alive.current) return;
     setGrants(value);
     setReady(true);
     callbacks.current.onState({ scope, ready: true, grants: value });
   }
-  async function list() {
-    return z
-      .array(directoryGrantSchema)
-      .parse(
-        await applicationCall(
-          "directories.list",
-          { projectId, conversationId },
-          { identityGeneration: identity },
-        ),
-      );
+  async function list(force = false) {
+    if (!force) {
+      const cached = directoriesListCache.lists.get(cacheKey);
+      if (cached) return cached;
+      const pending = directoriesListCache.inFlight.get(cacheKey);
+      if (pending) return pending;
+    }
+    const promise = (async () => {
+      try {
+        const rows = z
+          .array(directoryGrantSchema)
+          .parse(
+            await applicationCall(
+              "directories.list",
+              { projectId, conversationId },
+              { identityGeneration: identity },
+            ),
+          );
+        directoriesListCache.lists.set(cacheKey, rows);
+        return rows;
+      } finally {
+        directoriesListCache.inFlight.delete(cacheKey);
+      }
+    })();
+    directoriesListCache.inFlight.set(cacheKey, promise);
+    return promise;
   }
   useEffect(() => {
     alive.current = true;
-    callbacks.current.onState({ scope, ready: false, grants: [] });
-    void list()
-      .then(publish)
-      .catch((e) => {
-        if (alive.current) callbacks.current.onError(e.message);
-      });
+    const cached = directoriesListCache.lists.get(cacheKey);
+    if (cached) {
+      publish(cached);
+    } else {
+      callbacks.current.onState({ scope, ready: false, grants: [] });
+      void list()
+        .then(publish)
+        .catch((e) => {
+          if (alive.current) callbacks.current.onError(e.message);
+        });
+    }
     return () => {
       alive.current = false;
     };
-  }, [scope, identity]);
+  }, [cacheKey]);
   async function choose() {
     const origin = trigger.current;
     // The native sheet blurs the renderer. Suspend auto-collapse before IPC,
@@ -88,7 +113,8 @@ export function AgentDirectories({
       if (!window.morphzDesktop?.directories)
         throw new Error("当前桌面尚未加载目录授权，请重开应用。");
       await window.morphzDesktop.directories.choose(projectId, conversationId);
-      publish(await list());
+      directoriesListCache.lists.delete(cacheKey);
+      publish(await list(true));
     } catch (e) {
       if (alive.current) {
         callbacks.current.onError((e as Error).message);

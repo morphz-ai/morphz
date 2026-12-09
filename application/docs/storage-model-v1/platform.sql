@@ -745,3 +745,25 @@ CREATE TABLE cognitive_app_registrations (
 CREATE INDEX cognitive_app_registrations_by_version
   ON cognitive_app_registrations(tenant_id, app_id, version, definition_hash);
 -- END cognitive-app-registration-v1
+
+-- BEGIN performance-indexes-v13
+CREATE INDEX outbox_pending_tenant_kind ON outbox(tenant_id, event_kind, created_at, event_id) WHERE delivered_at IS NULL;
+CREATE INDEX outbox_by_aggregate ON outbox(tenant_id, aggregate_kind, aggregate_id, aggregate_revision DESC, event_id);
+CREATE INDEX projects_active_by_updated ON projects(tenant_id, updated_at DESC, project_id) WHERE deleted_at IS NULL AND archived_at IS NULL;
+CREATE INDEX conversations_by_tenant_updated ON conversations(tenant_id, updated_at DESC, conversation_id) WHERE archived_at IS NULL;
+CREATE INDEX conversations_by_project_archived ON conversations(tenant_id, project_id, updated_at DESC, conversation_id) WHERE archived_at IS NOT NULL;
+CREATE INDEX tasks_active_by_rank ON tasks(tenant_id, order_rank, task_id) WHERE deleted_at IS NULL;
+CREATE INDEX tasks_active_by_creator ON tasks(tenant_id, created_by_principal_id, task_id) WHERE deleted_at IS NULL;
+CREATE INDEX tasks_active_counts ON tasks(tenant_id, project_id, execution, assignee_id) WHERE deleted_at IS NULL;
+CREATE INDEX content_active_by_updated ON content_entries(tenant_id, updated_at DESC, content_id DESC) WHERE deleted_at IS NULL;
+CREATE INDEX content_project_by_created ON content_entries(tenant_id, project_id, created_at DESC, content_id DESC) WHERE deleted_at IS NULL;
+CREATE INDEX content_project_by_title ON content_entries(tenant_id, project_id, title, content_id) WHERE deleted_at IS NULL;
+CREATE INDEX receipts_by_input_committed ON command_receipts(tenant_id, runtime_input_id, committed_at, command_id);
+CREATE INDEX task_responses_by_author ON task_responses(tenant_id, task_id, author_actant_id, created_at DESC, response_id DESC);
+CREATE INDEX cog_cmds_recoverable ON cognitive_app_commands(tenant_id, command_id) WHERE state IN ('dispatching','unknown');
+CREATE INDEX cog_cmds_pending_proj ON cognitive_app_commands(tenant_id, command_id) WHERE state = 'committed' AND projection_state = 'pending';
+CREATE INDEX cog_conns_by_owner_app ON cognitive_app_connections(tenant_id, owner_principal_id, app_id, connection_id);
+CREATE INDEX task_run_links_stop_pending ON task_run_links(tenant_id, sequence) WHERE bridge_stop_requested = 1;
+CREATE INDEX task_run_links_control_pending ON task_run_links(tenant_id, sequence) WHERE bridge_control_pending IS NOT NULL;
+CREATE INDEX task_run_links_watched ON task_run_links(tenant_id, sequence) WHERE bridge_paused = 0 AND bridge_source_stopped = 0 AND bridge_stop_requested = 0 AND bridge_control_pending IS NULL;
+-- END performance-indexes-v13

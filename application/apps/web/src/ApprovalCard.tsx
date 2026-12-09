@@ -238,7 +238,7 @@ export function ApprovalCard({
     }
     // Remain locked even if the cached poll still contains this approval. A new
     // fingerprint is a new explicit decision, not an automatic resubmission.
-    await client.refresh();
+    void client.refresh();
   }
   return (
     <section

@@ -276,21 +276,27 @@ function ScriptItemEditorView({
         item.id,
       );
       const titles = new Map<string, string>();
+      const targets: Array<{ id: string; revision: number }> = [];
       for (const event of page.events) {
         const match =
           event.action === "invalidate" &&
           /^上游 (.+) 更新至 v(\d+)$/.exec(event.note);
-        if (match)
-          titles.set(
-            `${match[1]}:${match[2]}`,
-            (
-              await client.readScriptVersion(
-                production,
-                match[1]!,
-                Number(match[2]),
-              )
-            ).draft.title,
-          );
+        if (match) {
+          targets.push({ id: match[1]!, revision: Number(match[2]) });
+        }
+      }
+      for (let i = 0; i < targets.length; i += 4) {
+        const batch = await Promise.all(
+          targets.slice(i, i + 4).map(async (target) => {
+            const ver = await client.readScriptVersion(
+              production,
+              target.id,
+              target.revision,
+            );
+            return [`${target.id}:${target.revision}`, ver.draft.title] as const;
+          }),
+        );
+        for (const [key, title] of batch) titles.set(key, title);
       }
       return { ...page, titles };
     },
@@ -307,17 +313,20 @@ function ScriptItemEditorView({
           ReturnType<typeof client.readScriptEditorPage<"versions">>
         >["versions"]
       >();
-      for (const ref of local.draft.dependencies)
-        versions.set(
-          ref.itemId,
-          (
-            await client.readScriptEditorPage(
+      const deps = local.draft.dependencies;
+      for (let i = 0; i < deps.length; i += 4) {
+        const batch = await Promise.all(
+          deps.slice(i, i + 4).map(async (ref) => {
+            const page = await client.readScriptEditorPage(
               production,
               "versions",
               ref.itemId,
-            )
-          ).versions,
+            );
+            return [ref.itemId, page.versions] as const;
+          }),
         );
+        for (const [id, list] of batch) versions.set(id, list);
+      }
       return versions;
     },
     activeView && metadataOpen,

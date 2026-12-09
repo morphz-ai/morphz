@@ -56,12 +56,11 @@ export class ProfileService {
     // Existing identity presentation remains separate from optional Custom fields.
     // Merely viewing/saving an unset Profile must not copy identity defaults into it.
     const profile = await this.readRuntimeProfile(actor, active);
-    const [humanAvatar, agentAvatar] = await Promise.all([
-      this.platform.readProfileAvatar(actor, "human"),
-      profile
-        ? this.platform.readProfileAvatar(actor, "agent")
-        : Promise.resolve({ revision: 0, media: null }),
-    ]);
+    const { human: humanAvatar, agent: agentAvatar } =
+      await this.platform.readProfileAvatars(
+        actor,
+        profile?.identity.agentId ?? null,
+      );
     active();
     return profileSnapshotSchema.parse({
       human: {

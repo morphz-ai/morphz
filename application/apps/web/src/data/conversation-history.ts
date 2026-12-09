@@ -123,7 +123,21 @@ export function createConversationHistory(ports: {
 }) {
   let selectedScope: HistoryScope | null = null;
   let cache: HistoryProjection | null = null;
+  const recentCaches = new Map<string, HistoryProjection>();
+  const MAX_HISTORY_CACHE_ENTRIES = 10;
   let loadingEarlier: Promise<void> | null = null;
+  const scopeKey = (scope: HistoryScope) =>
+    `${scope.projectId}:${scope.conversationId}`;
+  const rememberCache = (entry: HistoryProjection) => {
+    const key = scopeKey(entry.scope);
+    recentCaches.delete(key);
+    recentCaches.set(key, entry);
+    while (recentCaches.size > MAX_HISTORY_CACHE_ENTRIES) {
+      const oldest = recentCaches.keys().next().value;
+      if (oldest === undefined) break;
+      recentCaches.delete(oldest);
+    }
+  };
   const stillCurrent = (
     captured: HistoryProjection,
     connection: HistoryConnection,
@@ -182,6 +196,7 @@ export function createConversationHistory(ports: {
           break;
       }
       cache = { ...captured, value: history };
+      rememberCache(cache);
       ports.invalidateProjectionReuse();
       await ports.refreshProjection();
     })().finally(() => {
@@ -219,6 +234,7 @@ export function createConversationHistory(ports: {
         if (found) break;
       }
       cache = { ...captured, value: history };
+      rememberCache(cache);
       ports.invalidateProjectionReuse();
       await ports.refreshProjection();
       if (!found && history.nextCursor)
@@ -238,16 +254,24 @@ export function createConversationHistory(ports: {
     captureSelection: () => selectedScope,
     isSelectionCurrent: (captured: HistoryScope | null) =>
       selectedScope === captured,
-    cachedForCatalog: (catalogVersion: number) =>
-      cache?.catalogVersion === catalogVersion ? cache : undefined,
+    cachedForCatalog: (catalogVersion: number) => {
+      if (selectedScope) {
+        const hit = recentCaches.get(scopeKey(selectedScope));
+        if (hit && hit.catalogVersion === catalogVersion) return hit;
+      }
+      return cache?.catalogVersion === catalogVersion ? cache : undefined;
+    },
     // Called only after the Client invalidates identity/access changes.
     // This retains a same-scope old window, never certifies a fresh head.
-    retainedForUnavailable: (scope: HistoryScope | null) =>
-      scope &&
-      cache?.scope.projectId === scope.projectId &&
-      cache.scope.conversationId === scope.conversationId
+    retainedForUnavailable: (scope: HistoryScope | null) => {
+      if (!scope) return undefined;
+      const hit = recentCaches.get(scopeKey(scope));
+      if (hit) return hit;
+      return cache?.scope.projectId === scope.projectId &&
+        cache.scope.conversationId === scope.conversationId
         ? cache
-        : undefined,
+        : undefined;
+    },
     commitProjection(
       resolvedScope: HistoryScope | null,
       history: PlatformHistory | null,
@@ -255,15 +279,18 @@ export function createConversationHistory(ports: {
       catalogVersion: number,
     ) {
       selectedScope = resolvedScope;
-      cache =
-        history && resolvedScope && historyVersion
-          ? {
-              version: historyVersion,
-              catalogVersion,
-              scope: resolvedScope,
-              value: history,
-            }
-          : null;
+      if (history && resolvedScope && historyVersion) {
+        cache = {
+          version: historyVersion,
+          catalogVersion,
+          scope: resolvedScope,
+          value: history,
+        };
+        rememberCache(cache);
+      } else {
+        if (resolvedScope) recentCaches.delete(scopeKey(resolvedScope));
+        cache = null;
+      }
     },
     get olderCursor() {
       return cache?.value.nextCursor ?? null;
@@ -271,6 +298,7 @@ export function createConversationHistory(ports: {
     clear() {
       selectedScope = null;
       cache = null;
+      recentCaches.clear();
     },
   };
 }

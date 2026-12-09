@@ -364,6 +364,7 @@ export class S3BlobBytes {
         if (status(error) !== 404) throw error;
       }
     }
+    let collided = false;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         await this.client.send(
@@ -377,16 +378,20 @@ export class S3BlobBytes {
             IfNoneMatch: "*",
           }),
         );
+        collided = false;
         break;
       } catch (error) {
-        if (status(error) === 412) break;
+        if (status(error) === 412) {
+          collided = true;
+          break;
+        }
         if (status(error) === 409 && attempt < 2) continue;
         throw error;
       }
     }
-    // A conditional collision is acceptable only when the existing bytes
-    // really have the same digest. Never trust ETag as a content digest.
-    await this.verify(sha256, byteLength);
+    // Clean 200 OK PutObject already verified ChecksumSHA256 atomically on write.
+    // A 412 collision only passes if the pre-existing bytes match our digest.
+    if (collided) await this.verify(sha256, byteLength);
   }
 
   async readChunk(

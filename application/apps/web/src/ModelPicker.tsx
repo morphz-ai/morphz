@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Brain } from "lucide-react";
-import { applicationCall } from "./application-transport.js";
+import { applicationCall, applicationIdentity } from "./application-transport.js";
+import { modelCatalogCache } from "./cache/workspace-caches.js";
 import { composerSettingsSummary } from "./composer-settings-summary.js";
 import { ComposerReasoningControl } from "./ComposerReasoningControl.js";
 import {
@@ -43,32 +44,48 @@ export function ModelPicker({
     summary: ReturnType<typeof composerSettingsSummary>,
   ) => void;
 }) {
-  const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
+  const cacheKey = `${applicationIdentity()}:models`;
+  const [catalog, setCatalog] = useState<ModelCatalog | null>(() => {
+    if (disabled) return null;
+    const hit = modelCatalogCache.get(cacheKey);
+    return (hit as ModelCatalog | undefined) ?? null;
+  });
   const [error, setError] = useState("");
   const [attempt, retry] = useState(0);
   const picker = useRef<HTMLDivElement>(null);
   const select = useRef<HTMLSelectElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    const refresh = () => retry((value) => value + 1);
+    const refresh = () => {
+      modelCatalogCache.delete(cacheKey);
+      retry((value) => value + 1);
+    };
     window.addEventListener("morphz:models-changed", refresh);
     return () => window.removeEventListener("morphz:models-changed", refresh);
-  }, []);
+  }, [cacheKey]);
   useEffect(() => {
     if (disabled) return;
+    const hit = modelCatalogCache.get(cacheKey) as ModelCatalog | undefined;
+    if (hit && attempt === 0) {
+      setCatalog(hit);
+      setError("");
+      return;
+    }
     const controller = new AbortController();
     setError("");
-    setCatalog(null);
+    if (!hit) setCatalog(null);
     void applicationCall("models", undefined, { signal: controller.signal })
       .then((data) => {
-        if (!controller.signal.aborted)
-          setCatalog(modelCatalogSchema.parse(data));
+        if (controller.signal.aborted) return;
+        const parsed = modelCatalogSchema.parse(data);
+        modelCatalogCache.set(cacheKey, parsed);
+        setCatalog(parsed);
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError(e.message);
       });
     return () => controller.abort();
-  }, [attempt, disabled]);
+  }, [attempt, disabled, cacheKey]);
   useLayoutEffect(() => {
     // Retry removes its own button while loading. Keep focus inside this
     // stable control so an unpinned composer does not collapse; never steal

@@ -214,3 +214,9 @@ CREATE TABLE interactive_version_rows (
     REFERENCES interactive_row_versions(tenant_id, object_id, row_id, row_revision)
 );
 CREATE INDEX interactive_rows_by_order ON interactive_version_rows(tenant_id, object_id, object_revision, ordinal, row_id);
+
+-- BEGIN performance-indexes-v6
+CREATE INDEX object_outbox_pending_tenant ON object_outbox(tenant_id, created_at, event_id) WHERE delivered_at IS NULL;
+CREATE INDEX object_versions_images ON object_versions(tenant_id) WHERE kind = 'image';
+CREATE INDEX object_receipts_by_obj_rev ON object_command_receipts(tenant_id, object_id, revision);
+-- END performance-indexes-v6

@@ -357,31 +357,20 @@ export class ReaderService {
     actor: PlatformActor,
     contentId: string,
     revision: number,
+    operation: "read" | "write" = "read",
   ) {
     if (!Number.isSafeInteger(revision) || revision < 1)
       throw new Error("阅读原件版本无效。");
-    const entry = await this.platform.content(actor, contentId);
-    if (
-      !(
-        (entry.app_id === "morphz.objects" &&
-          entry.instance_id === this.objectsInstanceId &&
-          entry.kind === "document") ||
-        (entry.app_id === "morphz.reader" &&
-          entry.instance_id === this.readerInstanceId &&
-          entry.kind === "publication")
-      ) ||
-      entry.availability !== "available"
-    )
-      throw new Error("所选内容不是可阅读的文档原件。");
-    const identity = await this.platform.authorizeApplicationObject(
+    const { entry, identity } = await this.platform.authorizeReaderContent(
       actor,
-      entry.instance_id,
-      entry.app_id,
-      entry.app_object_id,
-      "read",
-      entry.app_id === "morphz.reader"
-        ? this.readerProvider()
-        : this.objectsProvider(),
+      contentId,
+      {
+        objectsInstanceId: this.objectsInstanceId,
+        readerInstanceId: this.readerInstanceId,
+        objectsProvider: this.objectsProvider(),
+        readerProvider: this.readerProvider(),
+        operation,
+      },
     );
     if (identity.contentId !== contentId)
       throw new Error("文档目录身份已变化。");
@@ -396,22 +385,19 @@ export class ReaderService {
       .update(JSON.stringify(original))
       .digest("hex")}`;
     const sourceLocatorId = `${contentId}@${revision}`;
+    const action = operation === "write" ? "annotate" : "read";
+    let binding = await this.reader.authorizeHostBinding({
+      tenantId: original.tenantId,
+      principalId: identity.principalId,
+      ...(identity.runtimeInputId ? { inputId: identity.runtimeInputId } : {}),
+      readingSourceId,
+      original,
+      action,
+    });
     if (entry.app_id === "morphz.reader") {
-      if (
-        !(await this.reader.hasSourceBinding({
-          tenantId: original.tenantId,
-          readingSourceId,
-          original,
-        }))
-      )
+      if (!binding.present)
         throw new Error("阅读书籍原件缺少派生阅读数据。");
-    } else if (
-      !(await this.reader.hasSourceBinding({
-        tenantId: original.tenantId,
-        readingSourceId,
-        original,
-      }))
-    ) {
+    } else if (!binding.present) {
       const version = await this.objects.readDocument({
         credential: actor.credential,
         objectId: original.objectId,
@@ -455,6 +441,16 @@ export class ReaderService {
           throw error;
         await this.reader.verifyImportedSource(source);
       }
+      binding = await this.reader.authorizeHostBinding({
+        tenantId: original.tenantId,
+        principalId: identity.principalId,
+        ...(identity.runtimeInputId ? { inputId: identity.runtimeInputId } : {}),
+        readingSourceId,
+        original,
+        action,
+      });
+      if (!binding.present)
+        throw new Error("阅读来源导出后未绑定成功。");
     }
     return {
       credential: actor.credential,
@@ -463,6 +459,9 @@ export class ReaderService {
       projectId: identity.projectId,
       ...(identity.runtimeInputId ? { inputId: identity.runtimeInputId } : {}),
       readingSourceId,
+      preauthorization: binding.preauthorization,
+      appId: entry.app_id,
+      instanceId: entry.instance_id,
     };
   }
 
@@ -561,20 +560,21 @@ export class ReaderService {
     start: number,
     endExclusive: number,
   ) {
-    const overview = await this.bookOverview(actor, contentId, revision);
-    if (overview.format !== "pdf" || endExclusive > overview.byteLength)
+    const source = await this.source(actor, contentId, revision);
+    const ref = await this.reader.readBookByteRef(source);
+    if (ref.format !== "pdf" || endExclusive > ref.byteLength)
       throw new Error("PDF 原件读取范围无效。");
     const result = await this.originalStore.readRange({
       credential: actor.credential,
-      artifactId: overview.bookId,
+      artifactId: ref.bookId,
       revision,
       start,
       endExclusive,
     });
     if (
       result.version.storeId !== this.originalStoreId ||
-      result.version.sha256 !== overview.sha256 ||
-      result.version.byteLength !== overview.byteLength
+      result.version.sha256 !== ref.sha256 ||
+      result.version.byteLength !== ref.byteLength
     )
       throw new Error("PDF 原件字节与阅读器版本不一致。");
     return result.bytes;
@@ -589,30 +589,24 @@ export class ReaderService {
   ) {
     if (!Number.isSafeInteger(page) || page < 1 || page > 300)
       throw new Error("PDF 页码无效。");
-    const source = await this.source(actor, contentId, revision);
+    const source = await this.source(
+      actor,
+      contentId,
+      revision,
+      write ? "write" : "read",
+    );
+    if (
+      write &&
+      (source.appId !== "morphz.reader" ||
+        source.instanceId !== this.readerInstanceId)
+    )
+      throw new Error("OCR 原件不属于当前阅读器或不可修改。");
     const overview = await this.reader.bookOverview(source);
     if (
       overview.format !== "pdf" ||
       !overview.sections.some((section) => section.id === `page-${page}`)
     )
       throw new Error("请选择存在的 PDF 页面。");
-    if (write) {
-      const entry = await this.platform.content(actor, contentId);
-      const permitted = await this.platform.authorizeApplicationObject(
-        actor,
-        this.readerInstanceId,
-        "morphz.reader",
-        entry.app_object_id,
-        "write",
-        this.readerProvider(),
-      );
-      if (
-        entry.app_id !== "morphz.reader" ||
-        entry.instance_id !== this.readerInstanceId ||
-        permitted.contentId !== contentId
-      )
-        throw new Error("OCR 原件不属于当前阅读器或不可修改。");
-    }
     return { source, overview };
   }
 
@@ -810,37 +804,64 @@ export class ReaderService {
       location.end <= location.start
     )
       throw new Error("阅读选文与原件位置不匹配，请重新选择。");
-    const quote = await this.reader.readSection({
-      ...source,
-      sectionId: location.sectionId,
-      offset: location.start,
-      limit: location.end - location.start,
-    });
-    if (quote.text !== reference.quote)
-      throw new Error("阅读选文与原件版本不匹配，请重新选择。");
-    if (reference.before) {
-      if (reference.before.length > location.start)
-        throw new Error("阅读选文前文已变化，请重新选择。");
-      const before = await this.reader.readSection({
+    const beforeLen = reference.before?.length ?? 0;
+    const afterLen = reference.after?.length ?? 0;
+    if (beforeLen > location.start)
+      throw new Error("阅读选文前文已变化，请重新选择。");
+    if (location.end + afterLen > metadata.totalCharacters)
+      throw new Error("阅读选文后文已变化，请重新选择。");
+    const quoteLen = location.end - location.start;
+    const windowLen = beforeLen + quoteLen + afterLen;
+    if (windowLen <= 8000) {
+      const combined = await this.reader.readSection({
         ...source,
         sectionId: location.sectionId,
-        offset: location.start - reference.before.length,
-        limit: reference.before.length,
+        offset: location.start - beforeLen,
+        limit: windowLen,
       });
-      if (before.text !== reference.before)
+      if (
+        combined.text.slice(beforeLen, beforeLen + quoteLen) !== reference.quote
+      )
+        throw new Error("阅读选文与原件版本不匹配，请重新选择。");
+      if (
+        reference.before &&
+        combined.text.slice(0, beforeLen) !== reference.before
+      )
         throw new Error("阅读选文前文已变化，请重新选择。");
-    }
-    if (reference.after) {
-      if (location.end + reference.after.length > metadata.totalCharacters)
+      if (
+        reference.after &&
+        combined.text.slice(beforeLen + quoteLen) !== reference.after
+      )
         throw new Error("阅读选文后文已变化，请重新选择。");
-      const after = await this.reader.readSection({
+    } else {
+      const quote = await this.reader.readSection({
         ...source,
         sectionId: location.sectionId,
-        offset: location.end,
-        limit: reference.after.length,
+        offset: location.start,
+        limit: quoteLen,
       });
-      if (after.text !== reference.after)
-        throw new Error("阅读选文后文已变化，请重新选择。");
+      if (quote.text !== reference.quote)
+        throw new Error("阅读选文与原件版本不匹配，请重新选择。");
+      if (reference.before) {
+        const before = await this.reader.readSection({
+          ...source,
+          sectionId: location.sectionId,
+          offset: location.start - beforeLen,
+          limit: beforeLen,
+        });
+        if (before.text !== reference.before)
+          throw new Error("阅读选文前文已变化，请重新选择。");
+      }
+      if (reference.after) {
+        const after = await this.reader.readSection({
+          ...source,
+          sectionId: location.sectionId,
+          offset: location.end,
+          limit: afterLen,
+        });
+        if (after.text !== reference.after)
+          throw new Error("阅读选文后文已变化，请重新选择。");
+      }
     }
   }
 
@@ -933,6 +954,7 @@ export class ReaderService {
       actor,
       request.contentId,
       request.revision,
+      "write",
     );
     const command = request.command;
     let action: ReaderDomainAction;
@@ -956,6 +978,7 @@ export class ReaderService {
       ...(binding.inputId ? { inputId: binding.inputId } : {}),
       commandId: request.commandId,
       expectedReadingSourceId: binding.readingSourceId,
+      preauthorization: binding.preauthorization,
       action,
     });
   }

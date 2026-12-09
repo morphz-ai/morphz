@@ -197,15 +197,28 @@ async function fixture(backend: "sqlite" | "postgres") {
     },
     async migrateFromV7() {
       await store.close();
-      const oldSql = scriptStudioSchemaSql.replace(
-        "  submission_mode TEXT NOT NULL DEFAULT 'candidate' CHECK (submission_mode IN ('candidate','current')),\n",
-        "",
-      );
+      const oldSql = scriptStudioSchemaSql
+        .replace(/\n-- BEGIN performance-indexes-v9\n[\s\S]*?-- END performance-indexes-v9\n?$/, "")
+        .replace(
+          "  submission_mode TEXT NOT NULL DEFAULT 'candidate' CHECK (submission_mode IN ('candidate','current')),\n",
+          "",
+        );
       assert.equal(
         schemaHash(oldSql),
         "d0ae8d4ba27aaaca746bbf96a3ee18c2e184f95c330579f4cd63b28567951fef",
       );
+      const dropV9 = [
+        "script_outbox_pending_prod",
+        "script_outbox_pending_kind",
+        "script_reviews_open_item",
+        "script_reviews_by_cmd",
+        "script_candidates_prod_status",
+        "script_draft_sources_by_src",
+        "script_receipts_lookup",
+      ];
       if (admin) {
+        for (const name of dropV9)
+          await admin.query(`DROP INDEX "${schema}"."${name}"`);
         await admin.query(
           `ALTER TABLE "${schema}".script_preparations DROP COLUMN submission_mode`,
         );
@@ -216,6 +229,7 @@ async function fixture(backend: "sqlite" | "postgres") {
       } else {
         const db = new DatabaseSync(filename);
         try {
+          for (const name of dropV9) db.exec(`DROP INDEX ${name}`);
           db.exec(
             "ALTER TABLE script_preparations DROP COLUMN submission_mode",
           );

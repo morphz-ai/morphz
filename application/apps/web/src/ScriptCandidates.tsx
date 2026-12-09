@@ -77,21 +77,27 @@ export function ScriptCandidates({
         candidate.baseRevision,
       );
       const titles = new Map<string, string>();
+      const refs: Array<{ key: string; itemId: string; revision: number }> = [];
       for (const draft of [candidate.draft, before.draft])
         for (const ref of draft.dependencies) {
           const key = `${ref.itemId}:${ref.revision}`;
-          if (!titles.has(key))
-            titles.set(
-              key,
-              (
-                await client.readScriptVersion(
-                  production,
-                  ref.itemId,
-                  ref.revision,
-                )
-              ).draft.title,
-            );
+          if (!refs.some((item) => item.key === key)) {
+            refs.push({ key, itemId: ref.itemId, revision: ref.revision });
+          }
         }
+      for (let i = 0; i < refs.length; i += 4) {
+        const batch = await Promise.all(
+          refs.slice(i, i + 4).map(async (ref) => {
+            const ver = await client.readScriptVersion(
+              production,
+              ref.itemId,
+              ref.revision,
+            );
+            return [ref.key, ver.draft.title] as const;
+          }),
+        );
+        for (const [key, title] of batch) titles.set(key, title);
+      }
       return { candidate, before: before.draft, titles };
     },
     activeView && !!summary,

@@ -102,7 +102,17 @@ const scriptStudioV7Indexes = [
 ] as const;
 const scriptStudioV8ModeColumn =
   "  submission_mode TEXT NOT NULL DEFAULT 'candidate' CHECK (submission_mode IN ('candidate','current')),\n";
-const scriptStudioV7Sql = scriptStudioSchemaSql.replace(
+const scriptStudioV8Hash =
+  "d5db263d82dfa6ad4a6acd259dd07ea2736c408d5a3e56e98f8c5372dfeb3475";
+const scriptStudioPerfMarker = "\n-- BEGIN performance-indexes-v9";
+const scriptStudioV9IndexesSql = scriptStudioSchemaSql.slice(
+  scriptStudioSchemaSql.indexOf(scriptStudioPerfMarker) + 1,
+);
+const scriptStudioV8Sql = scriptStudioSchemaSql.slice(
+  0,
+  scriptStudioSchemaSql.indexOf(scriptStudioPerfMarker),
+);
+const scriptStudioV7Sql = scriptStudioV8Sql.replace(
   scriptStudioV8ModeColumn,
   "",
 );
@@ -465,6 +475,26 @@ async function insert(
     Object.values(record),
   );
 }
+async function insertBatch(
+  q: SqlQuery,
+  table: string,
+  columns: readonly string[],
+  rows: readonly SqlScalar[][],
+  batchSize = 200,
+) {
+  if (!rows.length) return;
+  const placeholder = `(${columns.map(() => "?").join(",")})`;
+  const colList = columns.join(",");
+  for (let i = 0; i < rows.length; i += batchSize) {
+    const slice = rows.slice(i, i + batchSize);
+    const values: SqlScalar[] = [];
+    for (const row of slice) values.push(...row);
+    await q.change(
+      `INSERT INTO ${table}(${colList}) VALUES${slice.map(() => placeholder).join(",")}`,
+      values,
+    );
+  }
+}
 function draftIdentity(productionId: string, owner: string) {
   return `draft_${createHash("sha256").update(`${productionId}\0${owner}`).digest("hex").slice(0, 40)}`;
 }
@@ -651,8 +681,10 @@ export class ScriptStudioStore {
           version === 6 && installed.schema_sha256 === scriptStudioV6Hash;
         const priorV7 =
           version === 7 && installed.schema_sha256 === scriptStudioV7Hash;
+        const priorV8 =
+          version === 8 && installed.schema_sha256 === scriptStudioV8Hash;
         const currentSchema =
-          version === 8 && installed.schema_sha256 === schemaSha256;
+          version === 9 && installed.schema_sha256 === schemaSha256;
         if (
           !priorV2 &&
           !priorV3 &&
@@ -660,6 +692,7 @@ export class ScriptStudioStore {
           !priorV5 &&
           !priorV6 &&
           !priorV7 &&
+          !priorV8 &&
           !currentSchema
         )
           throw new Error("剧本工作室数据库结构与当前程序不一致。");
@@ -741,6 +774,28 @@ export class ScriptStudioStore {
             "ALTER TABLE script_preparations ADD COLUMN submission_mode TEXT NOT NULL DEFAULT 'candidate' CHECK (submission_mode IN ('candidate','current'));",
           );
         }
+        if (
+          priorV2 ||
+          priorV3 ||
+          priorV4 ||
+          priorV5 ||
+          priorV6 ||
+          priorV7 ||
+          priorV8
+        ) {
+          if (priorV8) {
+            if (schemaHash(scriptStudioV8Sql) !== scriptStudioV8Hash)
+              throw new Error("剧本性能索引升级定义与旧结构不一致。");
+            await verifySchemaObjects(
+              q,
+              this.backend.kind,
+              scriptStudioV8Sql,
+              ["script_schema_version"],
+              ["morphz_app_binding"],
+            );
+          }
+          await q.exec(scriptStudioV9IndexesSql);
+        }
         await verifySchemaObjects(
           q,
           this.backend.kind,
@@ -751,9 +806,17 @@ export class ScriptStudioStore {
         await q.all(
           "SELECT task_run_event_id FROM script_command_receipts LIMIT 0",
         );
-        if (priorV2 || priorV3 || priorV4 || priorV5 || priorV6 || priorV7) {
+        if (
+          priorV2 ||
+          priorV3 ||
+          priorV4 ||
+          priorV5 ||
+          priorV6 ||
+          priorV7 ||
+          priorV8
+        ) {
           const changed = await q.change(
-            "UPDATE script_schema_version SET version=8,schema_sha256=? WHERE version=? AND schema_sha256=?",
+            "UPDATE script_schema_version SET version=9,schema_sha256=? WHERE version=? AND schema_sha256=?",
             [schemaSha256, version, installed.schema_sha256],
           );
           if (changed !== 1) throw new Error("剧本工作室结构升级回执不一致。");
@@ -764,7 +827,7 @@ export class ScriptStudioStore {
         throw new Error("剧本工作室初始化未完成，拒绝重复建表。");
       await q.exec(scriptStudioSchemaSql);
       await q.change(
-        "INSERT INTO script_schema_version(version,schema_sha256) VALUES(8,?)",
+        "INSERT INTO script_schema_version(version,schema_sha256) VALUES(9,?)",
         [schemaSha256],
       );
     });
@@ -1152,6 +1215,29 @@ export class ScriptStudioStore {
     );
   }
 
+  /** Trusted host O(1)-per-batch aggregate for already-authorized script productions. */
+  async workspaceChangeBatchVersion(request: {
+    tenantId: string;
+    productionIds: readonly string[];
+  }): Promise<string> {
+    requireDomainId(request.tenantId, "租户 ID");
+    if (!request.productionIds.length) return "empty";
+    const unique = [...new Set(request.productionIds)];
+    return this.transaction(async (q) => {
+      const summaries: unknown[] = [];
+      for (let i = 0; i < unique.length; i += 400) {
+        const batch = unique.slice(i, i + 400);
+        const placeholders = batch.map(() => "?").join(",");
+        const [agg] = await q.all<Row>(
+          `SELECT COUNT(*) AS cnt, COALESCE(SUM(activity_revision),0) AS act_sum, COALESCE(SUM(metadata_revision),0) AS meta_sum, COUNT(deleted_at) AS del_cnt, MAX(updated_at) AS max_upd FROM script_productions WHERE tenant_id=? AND production_id IN (${placeholders})`,
+          [request.tenantId, ...batch],
+        );
+        summaries.push(agg);
+      }
+      return createHash("sha256").update(JSON.stringify(summaries)).digest("hex");
+    }, true);
+  }
+
   /** Small production header; the Platform project is a live directory fact,
    * while creative revisions and the brief are Script Studio facts. */
   async readProductionOverview(request: {
@@ -1536,41 +1622,20 @@ export class ScriptStudioStore {
           ...itemIds,
           ...itemIds,
         ];
-        const scopeSql = scopedIds
-          ? " WHERE item_id IN (" + scopedIds.map(() => "?").join(",") + ")"
-          : "";
-        const scopedValues = [...values, ...(scopedIds ?? [])];
-        const allCount = (
-          await q.all<{ total: number | string }>(
-            cte + "SELECT COUNT(*) AS total FROM affected",
-            values,
-          )
-        )[0]!;
-        const scopedCount = (
-          await q.all<{ total: number | string }>(
-            cte + "SELECT COUNT(*) AS total FROM affected" + scopeSql,
-            scopedValues,
-          )
-        )[0]!;
-        const total = safeInteger(scopedCount.total, "已固定影响条目数量");
-        const rows = await q.all<Row>(
+        const allRows = await q.all<Row>(
           cte +
-            "SELECT item_id,kind,head_revision,status,title FROM affected" +
-            scopeSql +
-            " ORDER BY collection_ordinal,item_id LIMIT ? OFFSET ?",
-          [...scopedValues, limit, offset],
+            "SELECT item_id,kind,head_revision,status,title FROM affected ORDER BY collection_ordinal,item_id",
+          values,
         );
+        const scopedSet = scopedIds ? new Set(scopedIds) : null;
+        const scopedRows = scopedSet
+          ? allRows.filter((row) => scopedSet.has(String(row.item_id)))
+          : allRows;
+        const total = scopedRows.length;
+        const rows = scopedRows.slice(offset, offset + limit);
         // This bounded ID-only list is used to explain coverage to inference.
-        const scopedAffected = scopedIds
-          ? (
-              await q.all<{ item_id: string }>(
-                cte +
-                  "SELECT item_id FROM affected" +
-                  scopeSql +
-                  " ORDER BY collection_ordinal,item_id",
-                scopedValues,
-              )
-            ).map((row) => row.item_id)
+        const scopedAffected = scopedSet
+          ? scopedRows.map((row) => String(row.item_id))
           : null;
         return {
           affected: rows.map((row) => ({
@@ -1585,7 +1650,7 @@ export class ScriptStudioStore {
           })),
           total,
           hasMore: offset + rows.length < total,
-          outOfScopeCount: safeInteger(allCount.total, "影响条目总数") - total,
+          outOfScopeCount: allRows.length - total,
           scopedAffected,
           semanticQualityChecked: false as const,
         };
@@ -1648,22 +1713,29 @@ export class ScriptStudioStore {
           productionId,
           actor.tenantId,
         ];
-        const count = (
-          await q.all<{ total: number | string }>(
-            cte + "SELECT COUNT(*) AS total FROM issues",
-            values,
-          )
-        )[0]!;
         const rows = await q.all<{
           code: string;
           item_id: string;
           related_id: string;
+          total_count: number | string;
         }>(
           cte +
-            "SELECT code,item_id,related_id FROM issues ORDER BY item_id,code,related_id LIMIT ? OFFSET ?",
+            "SELECT code,item_id,related_id,COUNT(*) OVER () AS total_count FROM issues ORDER BY item_id,code,related_id LIMIT ? OFFSET ?",
           [...values, limit, offset],
         );
-        const total = safeInteger(count.total, "结构问题数量");
+        const total = rows.length
+          ? safeInteger(rows[0]!.total_count, "结构问题数量")
+          : offset === 0
+            ? 0
+            : safeInteger(
+                (
+                  await q.all<{ total: number | string }>(
+                    cte + "SELECT COUNT(*) AS total FROM issues",
+                    values,
+                  )
+                )[0]!.total,
+                "结构问题数量",
+              );
         return {
           total,
           hasMore: offset + rows.length < total,
@@ -2178,23 +2250,27 @@ export class ScriptStudioStore {
         ? "btrim(d.body_text,?)"
         : "trim(d.body_text,?)";
     const outputs: ScriptOutput[] = [];
-    for (const productionId of productionIds) {
-      const found = await this.authorizedRead(
-        request.credential,
-        productionId,
-        async (q, actor) => {
-          if (actor.kind !== "human")
-            throw new Error("剧本交付列表只供已授权的对话读者读取。");
-          const production = (
-            await q.all<Row>(
-              "SELECT title FROM script_productions WHERE tenant_id=? AND production_id=? AND deleted_at IS NULL",
-              [actor.tenantId, productionId],
-            )
-          )[0];
-          if (!production) throw new Error("剧本原件不存在。");
-          const args = [actor.tenantId, productionId, ...inputIds];
-          const rows = await q.all<Row>(
-            `SELECT * FROM (
+    let cursor = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(4, productionIds.length) }, async () => {
+        while (cursor < productionIds.length) {
+          const productionId = productionIds[cursor++]!;
+          const found = await this.authorizedRead(
+            request.credential,
+            productionId,
+            async (q, actor) => {
+              if (actor.kind !== "human")
+                throw new Error("剧本交付列表只供已授权的对话读者读取。");
+              const production = (
+                await q.all<Row>(
+                  "SELECT title FROM script_productions WHERE tenant_id=? AND production_id=? AND deleted_at IS NULL",
+                  [actor.tenantId, productionId],
+                )
+              )[0];
+              if (!production) throw new Error("剧本原件不存在。");
+              const args = [actor.tenantId, productionId, ...inputIds];
+              const rows = await q.all<Row>(
+                `SELECT * FROM (
               SELECT 'item' AS kind,r.command_id,r.input_id,r.committed_at,
                 i.item_id,v.revision,d.title,
                 NULL AS candidate_id,NULL AS review_id,
@@ -2243,46 +2319,48 @@ export class ScriptStudioStore {
                 AND r.operation IN ('add-review','submit-reviews')
                 AND r.input_id IN (${placeholders})
             ) deliveries ORDER BY committed_at,command_id`,
-            [trimWhitespace, ...args, ...args, ...args],
+                [trimWhitespace, ...args, ...args, ...args],
+              );
+              return rows.map((row): ScriptOutput => ({
+                commandId: String(row.command_id),
+                inputId: String(row.input_id),
+                projectId: actor.projectId,
+                productionId,
+                kind: String(row.kind) as ScriptOutput["kind"],
+                itemId: String(row.item_id),
+                revision: safeInteger(row.revision as number | string, "交付版本"),
+                title: String(row.title),
+                productionTitle: String(production.title),
+                itemKind: row.item_kind as ScriptOutput["itemKind"],
+                ...(row.is_empty === null
+                  ? {}
+                  : {
+                      isEmpty:
+                        safeInteger(
+                          row.is_empty as number | string,
+                          "交付版本是否空白",
+                        ) === 1,
+                    }),
+                ...(row.candidate_status === null
+                  ? {}
+                  : {
+                      candidateStatus:
+                        row.candidate_status as ScriptOutput["candidateStatus"],
+                    }),
+                createdAt: String(row.committed_at),
+                ...(row.candidate_id === null
+                  ? {}
+                  : { candidateId: String(row.candidate_id) }),
+                ...(row.review_id === null
+                  ? {}
+                  : { reviewId: String(row.review_id) }),
+              }));
+            },
           );
-          return rows.map((row): ScriptOutput => ({
-            commandId: String(row.command_id),
-            inputId: String(row.input_id),
-            projectId: actor.projectId,
-            productionId,
-            kind: String(row.kind) as ScriptOutput["kind"],
-            itemId: String(row.item_id),
-            revision: safeInteger(row.revision as number | string, "交付版本"),
-            title: String(row.title),
-            productionTitle: String(production.title),
-            itemKind: row.item_kind as ScriptOutput["itemKind"],
-            ...(row.is_empty === null
-              ? {}
-              : {
-                  isEmpty:
-                    safeInteger(
-                      row.is_empty as number | string,
-                      "交付版本是否空白",
-                    ) === 1,
-                }),
-            ...(row.candidate_status === null
-              ? {}
-              : {
-                  candidateStatus:
-                    row.candidate_status as ScriptOutput["candidateStatus"],
-                }),
-            createdAt: String(row.committed_at),
-            ...(row.candidate_id === null
-              ? {}
-              : { candidateId: String(row.candidate_id) }),
-            ...(row.review_id === null
-              ? {}
-              : { reviewId: String(row.review_id) }),
-          }));
-        },
-      );
-      outputs.push(...found);
-    }
+          outputs.push(...found);
+        }
+      }),
+    );
     return outputs.sort(
       (a, b) =>
         a.createdAt.localeCompare(b.createdAt) ||
@@ -2789,14 +2867,19 @@ export class ScriptStudioStore {
         created_by_actant_id: actor.actantId,
         created_at: now,
       });
-      for (const [ordinal, ref] of items.entries())
-        await insert(q, "script_export_items", {
-          tenant_id: actor.tenantId,
-          export_id: commandId,
+      await insertBatch(
+        q,
+        "script_export_items",
+        ["tenant_id", "export_id", "ordinal", "item_id", "revision"],
+        items.map((ref, ordinal) => [
+          actor.tenantId,
+          commandId,
           ordinal,
-          item_id: ref.itemId,
-          revision: ref.revision,
-        });
+          ref.itemId,
+          ref.revision,
+        ]),
+        200,
+      );
       const activityRevision =
         safeInteger(production.activityRevision!, "剧本活动修订") + 1;
       if (
@@ -7051,6 +7134,54 @@ export class ScriptStudioStore {
     });
   }
 
+  /** Single-transaction verifier dispatching via script_outbox.event_kind instead of probing 10 failing transactions. */
+  async verifyCommittedCatalogEvent(request: {
+    tenantId: string;
+    principalId: string;
+    actantId: string;
+    runtimeInputId: string | null;
+    runtimeTaskRunEventId?: string | null;
+    productionId: string;
+    projectId: string;
+    title: string;
+    versionRef: string;
+    receiptId: string;
+  }): Promise<boolean> {
+    return this.transaction(async (q) => {
+      const head = (
+        await q.all<{ event_kind: string; operation: string }>(
+          "SELECT o.event_kind,r.operation FROM script_outbox o JOIN script_command_receipts r ON r.tenant_id=o.tenant_id AND r.command_id=o.event_id WHERE o.tenant_id=? AND o.event_id=?",
+          [request.tenantId, request.receiptId],
+        )
+      )[0];
+      if (!head) return false;
+      switch (head.event_kind) {
+        case "script.created":
+          return this.verifyCommittedProductionQuery(q, request);
+        case "script.updated":
+          return head.operation === "rename-production"
+            ? this.verifyCommittedProductionRenameQuery(q, request)
+            : this.verifyCommittedProductionUpdateQuery(q, request);
+        case "script.export-recorded":
+          return this.verifyCommittedExportQuery(q, request);
+        case "script.workflow-changed":
+          return this.verifyCommittedWorkflowQuery(q, request);
+        case "script.review-changed":
+          return this.verifyCommittedReviewQuery(q, request);
+        case "script.item-created":
+          return this.verifyCommittedItemCreationQuery(q, request);
+        case "script.item-revised":
+          return this.verifyCommittedItemRevisionQuery(q, request);
+        case "script.candidate-submitted":
+          return this.verifyCommittedCandidateSubmissionQuery(q, request);
+        case "script.candidate-decided":
+          return this.verifyCommittedCandidateDecisionQuery(q, request);
+        default:
+          return false;
+      }
+    }, true);
+  }
+
   /** Trusted Platform verifier checks a committed app receipt, not a model
    * claim. The project is command context only, not a second app-owned owner.
    */
@@ -7066,31 +7197,49 @@ export class ScriptStudioStore {
     versionRef: string;
     receiptId: string;
   }): Promise<boolean> {
-    return this.transaction(async (q) => {
-      const rows = await q.all<{
-        owner_principal_id: string;
-        created_by_actant_id: string;
-        input_id: string | null;
-        task_run_event_id: string | null;
-        title: string;
-        result_version_ref: string;
-        requested_project_id: string | null;
-      }>(
-        "SELECT p.owner_principal_id,p.created_by_actant_id,r.input_id,r.task_run_event_id,m.title,r.result_version_ref,o.requested_project_id FROM script_command_receipts r JOIN script_productions p ON p.tenant_id=r.tenant_id AND p.production_id=r.result_object_id JOIN script_metadata_versions m ON m.tenant_id=r.tenant_id AND m.production_id=p.production_id AND m.revision=1 JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=p.production_id AND o.object_id=p.production_id AND o.version_ref=r.result_version_ref AND o.event_kind='script.created' WHERE r.tenant_id=? AND r.command_id=? AND r.operation='create-production' AND r.result_object_id=? AND p.deleted_at IS NULL",
-        [request.tenantId, request.receiptId, request.productionId],
-      );
-      return (
-        rows.length === 1 &&
-        rows[0]!.owner_principal_id === request.principalId &&
-        rows[0]!.created_by_actant_id === request.actantId &&
-        rows[0]!.input_id === request.runtimeInputId &&
-        rows[0]!.task_run_event_id ===
-          (request.runtimeTaskRunEventId ?? null) &&
-        rows[0]!.title === request.title &&
-        rows[0]!.result_version_ref === request.versionRef &&
-        rows[0]!.requested_project_id === request.projectId
-      );
-    }, true);
+    return this.transaction(
+      (q) => this.verifyCommittedProductionQuery(q, request),
+      true,
+    );
+  }
+
+  private async verifyCommittedProductionQuery(
+    q: SqlQuery,
+    request: {
+      tenantId: string;
+      principalId: string;
+      actantId: string;
+      runtimeInputId: string | null;
+      runtimeTaskRunEventId?: string | null;
+      productionId: string;
+      projectId: string;
+      title: string;
+      versionRef: string;
+      receiptId: string;
+    },
+  ): Promise<boolean> {
+    const rows = await q.all<{
+      owner_principal_id: string;
+      created_by_actant_id: string;
+      input_id: string | null;
+      task_run_event_id: string | null;
+      title: string;
+      result_version_ref: string;
+      requested_project_id: string | null;
+    }>(
+      "SELECT p.owner_principal_id,p.created_by_actant_id,r.input_id,r.task_run_event_id,m.title,r.result_version_ref,o.requested_project_id FROM script_command_receipts r JOIN script_productions p ON p.tenant_id=r.tenant_id AND p.production_id=r.result_object_id JOIN script_metadata_versions m ON m.tenant_id=r.tenant_id AND m.production_id=p.production_id AND m.revision=1 JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=p.production_id AND o.object_id=p.production_id AND o.version_ref=r.result_version_ref AND o.event_kind='script.created' WHERE r.tenant_id=? AND r.command_id=? AND r.operation='create-production' AND r.result_object_id=? AND p.deleted_at IS NULL",
+      [request.tenantId, request.receiptId, request.productionId],
+    );
+    return (
+      rows.length === 1 &&
+      rows[0]!.owner_principal_id === request.principalId &&
+      rows[0]!.created_by_actant_id === request.actantId &&
+      rows[0]!.input_id === request.runtimeInputId &&
+      rows[0]!.task_run_event_id === (request.runtimeTaskRunEventId ?? null) &&
+      rows[0]!.title === request.title &&
+      rows[0]!.result_version_ref === request.versionRef &&
+      rows[0]!.requested_project_id === request.projectId
+    );
   }
 
   async verifyCommittedProductionUpdate(request: {
@@ -7104,28 +7253,46 @@ export class ScriptStudioStore {
     versionRef: string;
     receiptId: string;
   }): Promise<boolean> {
-    return this.transaction(async (q) => {
-      const rows = await q.all<Row>(
-        "SELECT p.activity_revision,m.title,m.author_principal_id,m.author_actant_id,r.input_id,r.task_run_event_id,r.result_version_ref FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.object_id=? AND o.version_ref=r.result_version_ref AND o.event_kind='script.updated' JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_metadata_versions m ON m.tenant_id=p.tenant_id AND m.production_id=p.production_id AND m.revision=p.metadata_revision WHERE r.tenant_id=? AND r.command_id=? AND r.operation='update-production' AND r.result_object_id=? AND p.deleted_at IS NULL",
-        [
-          request.productionId,
-          request.productionId,
-          request.tenantId,
-          request.receiptId,
-          request.productionId,
-        ],
-      );
-      return (
-        rows.length === 1 &&
-        String(rows[0]!.activity_revision) === request.versionRef &&
-        rows[0]!.result_version_ref === request.versionRef &&
-        rows[0]!.title === request.title &&
-        rows[0]!.author_principal_id === request.principalId &&
-        rows[0]!.author_actant_id === request.actantId &&
-        rows[0]!.input_id === request.runtimeInputId &&
-        rows[0]!.task_run_event_id === (request.runtimeTaskRunEventId ?? null)
-      );
-    }, true);
+    return this.transaction(
+      (q) => this.verifyCommittedProductionUpdateQuery(q, request),
+      true,
+    );
+  }
+
+  private async verifyCommittedProductionUpdateQuery(
+    q: SqlQuery,
+    request: {
+      tenantId: string;
+      principalId: string;
+      actantId: string;
+      runtimeInputId: string | null;
+      runtimeTaskRunEventId?: string | null;
+      productionId: string;
+      title: string;
+      versionRef: string;
+      receiptId: string;
+    },
+  ): Promise<boolean> {
+    const rows = await q.all<Row>(
+      "SELECT p.activity_revision,m.title,m.author_principal_id,m.author_actant_id,r.input_id,r.task_run_event_id,r.result_version_ref FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.object_id=? AND o.version_ref=r.result_version_ref AND o.event_kind='script.updated' JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_metadata_versions m ON m.tenant_id=p.tenant_id AND m.production_id=p.production_id AND m.revision=p.metadata_revision WHERE r.tenant_id=? AND r.command_id=? AND r.operation='update-production' AND r.result_object_id=? AND p.deleted_at IS NULL",
+      [
+        request.productionId,
+        request.productionId,
+        request.tenantId,
+        request.receiptId,
+        request.productionId,
+      ],
+    );
+    return (
+      rows.length === 1 &&
+      String(rows[0]!.activity_revision) === request.versionRef &&
+      rows[0]!.result_version_ref === request.versionRef &&
+      rows[0]!.title === request.title &&
+      rows[0]!.author_principal_id === request.principalId &&
+      rows[0]!.author_actant_id === request.actantId &&
+      rows[0]!.input_id === request.runtimeInputId &&
+      rows[0]!.task_run_event_id === (request.runtimeTaskRunEventId ?? null)
+    );
   }
 
   async verifyCommittedProductionRename(
@@ -7133,75 +7300,85 @@ export class ScriptStudioStore {
       ScriptStudioStore["verifyCommittedProductionUpdate"]
     >[0],
   ): Promise<boolean> {
-    return this.transaction(async (q) => {
-      const rows = await q.all<Row>(
-        "SELECT p.activity_revision,p.metadata_revision,p.creative_epoch,m.*,r.input_id,r.task_run_event_id,r.result_version_ref FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.object_id=? AND o.version_ref=r.result_version_ref AND o.event_kind='script.updated' JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_metadata_versions m ON m.tenant_id=p.tenant_id AND m.production_id=p.production_id AND m.revision=p.metadata_revision WHERE r.tenant_id=? AND r.command_id=? AND r.operation='rename-production' AND r.result_object_id=? AND p.deleted_at IS NULL",
-        [
-          request.productionId,
-          request.productionId,
-          request.tenantId,
-          request.receiptId,
-          request.productionId,
-        ],
-      );
-      if (rows.length !== 1) return false;
-      const row = rows[0]!;
-      const revision = safeInteger(
-        row.metadata_revision as number | string,
-        "剧本元数据修订",
-      );
-      const previous = (
-        await q.all<Row>(
-          "SELECT * FROM script_metadata_versions WHERE tenant_id=? AND production_id=? AND revision=?",
-          [request.tenantId, request.productionId, revision - 1],
-        )
-      )[0];
-      if (!previous) return false;
-      const unchanged = [
-        "mode",
-        "audience",
-        "genre",
-        "episode_count",
-        "episode_seconds",
-        "style",
-        "constraints_text",
-        "rights_statement",
-        "model_processing_allowed",
-        "template_title",
-        "template_include_notes",
-        "template_include_continuity",
-        "template_page_break_episodes",
-        "template_font",
-        "template_font_size",
-        "template_scene_heading",
-      ];
-      if (unchanged.some((key) => String(row[key]) !== String(previous[key])))
-        return false;
-      const reviewers = await q.all<{
-        revision: number | string;
-        ordinal: number | string;
-        principal_id: string;
-      }>(
-        "SELECT revision,ordinal,principal_id FROM script_metadata_reviewers WHERE tenant_id=? AND production_id=? AND revision IN (?,?) ORDER BY revision,ordinal",
-        [request.tenantId, request.productionId, revision - 1, revision],
-      );
-      const oldReviewers = reviewers
-        .filter((item) => Number(item.revision) === revision - 1)
-        .map((item) => item.principal_id);
-      const newReviewers = reviewers
-        .filter((item) => Number(item.revision) === revision)
-        .map((item) => item.principal_id);
-      return (
-        JSON.stringify(oldReviewers) === JSON.stringify(newReviewers) &&
-        row.title === request.title &&
-        String(row.activity_revision) === request.versionRef &&
-        row.result_version_ref === request.versionRef &&
-        row.author_principal_id === request.principalId &&
-        row.author_actant_id === request.actantId &&
-        row.input_id === request.runtimeInputId &&
-        row.task_run_event_id === (request.runtimeTaskRunEventId ?? null)
-      );
-    }, true);
+    return this.transaction(
+      (q) => this.verifyCommittedProductionRenameQuery(q, request),
+      true,
+    );
+  }
+
+  private async verifyCommittedProductionRenameQuery(
+    q: SqlQuery,
+    request: Parameters<
+      ScriptStudioStore["verifyCommittedProductionUpdate"]
+    >[0],
+  ): Promise<boolean> {
+    const rows = await q.all<Row>(
+      "SELECT p.activity_revision,p.metadata_revision,p.creative_epoch,m.*,r.input_id,r.task_run_event_id,r.result_version_ref FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.object_id=? AND o.version_ref=r.result_version_ref AND o.event_kind='script.updated' JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_metadata_versions m ON m.tenant_id=p.tenant_id AND m.production_id=p.production_id AND m.revision=p.metadata_revision WHERE r.tenant_id=? AND r.command_id=? AND r.operation='rename-production' AND r.result_object_id=? AND p.deleted_at IS NULL",
+      [
+        request.productionId,
+        request.productionId,
+        request.tenantId,
+        request.receiptId,
+        request.productionId,
+      ],
+    );
+    if (rows.length !== 1) return false;
+    const row = rows[0]!;
+    const revision = safeInteger(
+      row.metadata_revision as number | string,
+      "剧本元数据修订",
+    );
+    const previous = (
+      await q.all<Row>(
+        "SELECT * FROM script_metadata_versions WHERE tenant_id=? AND production_id=? AND revision=?",
+        [request.tenantId, request.productionId, revision - 1],
+      )
+    )[0];
+    if (!previous) return false;
+    const unchanged = [
+      "mode",
+      "audience",
+      "genre",
+      "episode_count",
+      "episode_seconds",
+      "style",
+      "constraints_text",
+      "rights_statement",
+      "model_processing_allowed",
+      "template_title",
+      "template_include_notes",
+      "template_include_continuity",
+      "template_page_break_episodes",
+      "template_font",
+      "template_font_size",
+      "template_scene_heading",
+    ];
+    if (unchanged.some((key) => String(row[key]) !== String(previous[key])))
+      return false;
+    const reviewers = await q.all<{
+      revision: number | string;
+      ordinal: number | string;
+      principal_id: string;
+    }>(
+      "SELECT revision,ordinal,principal_id FROM script_metadata_reviewers WHERE tenant_id=? AND production_id=? AND revision IN (?,?) ORDER BY revision,ordinal",
+      [request.tenantId, request.productionId, revision - 1, revision],
+    );
+    const oldReviewers = reviewers
+      .filter((item) => Number(item.revision) === revision - 1)
+      .map((item) => item.principal_id);
+    const newReviewers = reviewers
+      .filter((item) => Number(item.revision) === revision)
+      .map((item) => item.principal_id);
+    return (
+      JSON.stringify(oldReviewers) === JSON.stringify(newReviewers) &&
+      row.title === request.title &&
+      String(row.activity_revision) === request.versionRef &&
+      row.result_version_ref === request.versionRef &&
+      row.author_principal_id === request.principalId &&
+      row.author_actant_id === request.actantId &&
+      row.input_id === request.runtimeInputId &&
+      row.task_run_event_id === (request.runtimeTaskRunEventId ?? null)
+    );
   }
 
   async verifyCommittedExport(request: {
@@ -7215,23 +7392,30 @@ export class ScriptStudioStore {
     versionRef: string;
     receiptId: string;
   }): Promise<boolean> {
-    return this.transaction(async (q) => {
-      const rows = await q.all<Row>(
-        "SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_version_ref,e.created_by_principal_id,e.created_by_actant_id FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.version_ref=r.result_version_ref AND o.event_kind='script.export-recorded' JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_exports e ON e.tenant_id=o.tenant_id AND e.production_id=p.production_id AND e.export_id=o.object_id WHERE r.tenant_id=? AND r.command_id=? AND r.operation='record-export' AND r.result_object_id=e.export_id AND p.deleted_at IS NULL",
-        [request.productionId, request.tenantId, request.receiptId],
-      );
-      return (
-        rows.length === 1 &&
-        rows[0]!.title === request.title &&
-        String(rows[0]!.activity_revision) === request.versionRef &&
-        rows[0]!.result_version_ref === request.versionRef &&
-        rows[0]!.input_id === request.runtimeInputId &&
-        rows[0]!.task_run_event_id ===
-          (request.runtimeTaskRunEventId ?? null) &&
-        rows[0]!.created_by_principal_id === request.principalId &&
-        rows[0]!.created_by_actant_id === request.actantId
-      );
-    }, true);
+    return this.transaction(
+      (q) => this.verifyCommittedExportQuery(q, request),
+      true,
+    );
+  }
+
+  private async verifyCommittedExportQuery(
+    q: SqlQuery,
+    request: Parameters<ScriptStudioStore["verifyCommittedExport"]>[0],
+  ): Promise<boolean> {
+    const rows = await q.all<Row>(
+      "SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_version_ref,e.created_by_principal_id,e.created_by_actant_id FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.version_ref=r.result_version_ref AND o.event_kind='script.export-recorded' JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_exports e ON e.tenant_id=o.tenant_id AND e.production_id=p.production_id AND e.export_id=o.object_id WHERE r.tenant_id=? AND r.command_id=? AND r.operation='record-export' AND r.result_object_id=e.export_id AND p.deleted_at IS NULL",
+      [request.productionId, request.tenantId, request.receiptId],
+    );
+    return (
+      rows.length === 1 &&
+      rows[0]!.title === request.title &&
+      String(rows[0]!.activity_revision) === request.versionRef &&
+      rows[0]!.result_version_ref === request.versionRef &&
+      rows[0]!.input_id === request.runtimeInputId &&
+      rows[0]!.task_run_event_id === (request.runtimeTaskRunEventId ?? null) &&
+      rows[0]!.created_by_principal_id === request.principalId &&
+      rows[0]!.created_by_actant_id === request.actantId
+    );
   }
 
   async verifyCommittedWorkflow(request: {
@@ -7245,22 +7429,30 @@ export class ScriptStudioStore {
     versionRef: string;
     receiptId: string;
   }): Promise<boolean> {
-    return this.transaction(async (q) => {
-      const rows = await q.all<Row>(
-        "SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_version_ref,e.author_principal_id,e.author_actant_id FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.version_ref=r.result_version_ref AND o.event_kind='script.workflow-changed' AND o.object_id=r.result_object_id JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_item_events e ON e.tenant_id=o.tenant_id AND e.item_id=o.object_id AND e.created_at=r.committed_at AND ((r.operation='submit-review' AND e.action='submit') OR (r.operation='review-decision' AND e.action IN ('approve','request-changes')) OR (r.operation='lock-item' AND e.action='lock') OR (r.operation='unlock-item' AND e.action='unlock')) WHERE r.tenant_id=? AND r.command_id=? AND r.result_object_id=o.object_id AND p.deleted_at IS NULL",
-        [request.productionId, request.tenantId, request.receiptId],
-      );
-      return rows.some(
-        (row) =>
-          row.title === request.title &&
-          String(row.activity_revision) === request.versionRef &&
-          row.result_version_ref === request.versionRef &&
-          row.input_id === request.runtimeInputId &&
-          row.task_run_event_id === (request.runtimeTaskRunEventId ?? null) &&
-          row.author_principal_id === request.principalId &&
-          row.author_actant_id === request.actantId,
-      );
-    }, true);
+    return this.transaction(
+      (q) => this.verifyCommittedWorkflowQuery(q, request),
+      true,
+    );
+  }
+
+  private async verifyCommittedWorkflowQuery(
+    q: SqlQuery,
+    request: Parameters<ScriptStudioStore["verifyCommittedWorkflow"]>[0],
+  ): Promise<boolean> {
+    const rows = await q.all<Row>(
+      "SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_version_ref,e.author_principal_id,e.author_actant_id FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.version_ref=r.result_version_ref AND o.event_kind='script.workflow-changed' AND o.object_id=r.result_object_id JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_item_events e ON e.tenant_id=o.tenant_id AND e.item_id=o.object_id AND e.created_at=r.committed_at AND ((r.operation='submit-review' AND e.action='submit') OR (r.operation='review-decision' AND e.action IN ('approve','request-changes')) OR (r.operation='lock-item' AND e.action='lock') OR (r.operation='unlock-item' AND e.action='unlock')) WHERE r.tenant_id=? AND r.command_id=? AND r.result_object_id=o.object_id AND p.deleted_at IS NULL",
+      [request.productionId, request.tenantId, request.receiptId],
+    );
+    return rows.some(
+      (row) =>
+        row.title === request.title &&
+        String(row.activity_revision) === request.versionRef &&
+        row.result_version_ref === request.versionRef &&
+        row.input_id === request.runtimeInputId &&
+        row.task_run_event_id === (request.runtimeTaskRunEventId ?? null) &&
+        row.author_principal_id === request.principalId &&
+        row.author_actant_id === request.actantId,
+    );
   }
 
   async verifyCommittedReview(request: {
@@ -7274,39 +7466,47 @@ export class ScriptStudioStore {
     versionRef: string;
     receiptId: string;
   }): Promise<boolean> {
-    return this.transaction(async (q) => {
-      const rows = await q.all<Row>(
-        "SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_version_ref,v.author_principal_id,v.author_actant_id,v.resolved_by_principal_id,v.resolved_by_actant_id,r.operation FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.version_ref=r.result_version_ref AND o.event_kind='script.review-changed' AND o.object_id=r.result_object_id JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_reviews v ON v.tenant_id=o.tenant_id AND (v.review_id=o.object_id OR (r.operation='submit-reviews' AND v.command_id=r.command_id)) JOIN script_items i ON i.tenant_id=v.tenant_id AND i.item_id=v.item_id AND i.production_id=p.production_id WHERE r.tenant_id=? AND r.command_id=? AND ((r.operation IN ('add-review','submit-reviews') AND v.created_at=r.committed_at AND (v.input_id=r.input_id OR (v.input_id IS NULL AND r.input_id IS NULL))) OR (r.operation='resolve-review' AND v.resolved_at=r.committed_at)) AND p.deleted_at IS NULL",
-        [request.productionId, request.tenantId, request.receiptId],
-      );
-      rows.push(
-        ...(await q.all<Row>(
-          `SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_version_ref,
-          report.author_principal_id,report.author_actant_id,NULL AS resolved_by_principal_id,NULL AS resolved_by_actant_id,r.operation
-        FROM script_check_reports report
-        JOIN script_command_receipts r ON r.tenant_id=report.tenant_id AND r.command_id=report.command_id
-          AND r.operation='submit-reviews' AND r.input_id=report.input_id AND r.result_object_id=report.command_id AND r.committed_at=report.created_at
-        JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=report.production_id
-          AND o.version_ref=r.result_version_ref AND o.event_kind='script.review-changed' AND o.object_id=r.result_object_id
-        JOIN script_productions p ON p.tenant_id=report.tenant_id AND p.production_id=report.production_id
-        WHERE report.tenant_id=? AND report.command_id=? AND report.production_id=? AND report.purpose IN ('continuity','impact') AND p.deleted_at IS NULL`,
-          [request.tenantId, request.receiptId, request.productionId],
-        )),
-      );
-      return rows.some(
-        (row) =>
-          row.title === request.title &&
-          String(row.activity_revision) === request.versionRef &&
-          row.result_version_ref === request.versionRef &&
-          row.input_id === request.runtimeInputId &&
-          row.task_run_event_id === (request.runtimeTaskRunEventId ?? null) &&
-          (row.operation === "add-review" || row.operation === "submit-reviews"
-            ? row.author_principal_id === request.principalId &&
-              row.author_actant_id === request.actantId
-            : row.resolved_by_principal_id === request.principalId &&
-              row.resolved_by_actant_id === request.actantId),
-      );
-    }, true);
+    return this.transaction(
+      (q) => this.verifyCommittedReviewQuery(q, request),
+      true,
+    );
+  }
+
+  private async verifyCommittedReviewQuery(
+    q: SqlQuery,
+    request: Parameters<ScriptStudioStore["verifyCommittedReview"]>[0],
+  ): Promise<boolean> {
+    const rows = await q.all<Row>(
+      "SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_version_ref,v.author_principal_id,v.author_actant_id,v.resolved_by_principal_id,v.resolved_by_actant_id,r.operation FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.version_ref=r.result_version_ref AND o.event_kind='script.review-changed' AND o.object_id=r.result_object_id JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_reviews v ON v.tenant_id=o.tenant_id AND (v.review_id=o.object_id OR (r.operation='submit-reviews' AND v.command_id=r.command_id)) JOIN script_items i ON i.tenant_id=v.tenant_id AND i.item_id=v.item_id AND i.production_id=p.production_id WHERE r.tenant_id=? AND r.command_id=? AND ((r.operation IN ('add-review','submit-reviews') AND v.created_at=r.committed_at AND (v.input_id=r.input_id OR (v.input_id IS NULL AND r.input_id IS NULL))) OR (r.operation='resolve-review' AND v.resolved_at=r.committed_at)) AND p.deleted_at IS NULL",
+      [request.productionId, request.tenantId, request.receiptId],
+    );
+    rows.push(
+      ...(await q.all<Row>(
+        `SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_version_ref,
+        report.author_principal_id,report.author_actant_id,NULL AS resolved_by_principal_id,NULL AS resolved_by_actant_id,r.operation
+      FROM script_check_reports report
+      JOIN script_command_receipts r ON r.tenant_id=report.tenant_id AND r.command_id=report.command_id
+        AND r.operation='submit-reviews' AND r.input_id=report.input_id AND r.result_object_id=report.command_id AND r.committed_at=report.created_at
+      JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=report.production_id
+        AND o.version_ref=r.result_version_ref AND o.event_kind='script.review-changed' AND o.object_id=r.result_object_id
+      JOIN script_productions p ON p.tenant_id=report.tenant_id AND p.production_id=report.production_id
+      WHERE report.tenant_id=? AND report.command_id=? AND report.production_id=? AND report.purpose IN ('continuity','impact') AND p.deleted_at IS NULL`,
+        [request.tenantId, request.receiptId, request.productionId],
+      )),
+    );
+    return rows.some(
+      (row) =>
+        row.title === request.title &&
+        String(row.activity_revision) === request.versionRef &&
+        row.result_version_ref === request.versionRef &&
+        row.input_id === request.runtimeInputId &&
+        row.task_run_event_id === (request.runtimeTaskRunEventId ?? null) &&
+        (row.operation === "add-review" || row.operation === "submit-reviews"
+          ? row.author_principal_id === request.principalId &&
+            row.author_actant_id === request.actantId
+          : row.resolved_by_principal_id === request.principalId &&
+            row.resolved_by_actant_id === request.actantId),
+    );
   }
 
   /** Platform can refresh a production directory only from this committed
@@ -7323,31 +7523,38 @@ export class ScriptStudioStore {
     versionRef: string;
     receiptId: string;
   }): Promise<boolean> {
-    return this.transaction(async (q) => {
-      const rows = await q.all<{
-        title: string;
-        activity_revision: number | string;
-        input_id: string | null;
-        task_run_event_id: string | null;
-        result_version_ref: string;
-        author_principal_id: string;
-        author_actant_id: string;
-      }>(
-        "SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_version_ref,v.author_principal_id,v.author_actant_id FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.object_id=r.result_object_id AND o.version_ref=r.result_version_ref AND o.event_kind='script.item-created' JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_items i ON i.tenant_id=p.tenant_id AND i.production_id=p.production_id AND i.item_id=r.result_object_id JOIN script_item_versions v ON v.tenant_id=i.tenant_id AND v.item_id=i.item_id AND v.revision=1 WHERE r.tenant_id=? AND r.command_id=? AND r.operation='create-item' AND p.deleted_at IS NULL",
-        [request.productionId, request.tenantId, request.receiptId],
-      );
-      return (
-        rows.length === 1 &&
-        rows[0]!.title === request.title &&
-        String(rows[0]!.activity_revision) === request.versionRef &&
-        rows[0]!.result_version_ref === request.versionRef &&
-        rows[0]!.input_id === request.runtimeInputId &&
-        rows[0]!.task_run_event_id ===
-          (request.runtimeTaskRunEventId ?? null) &&
-        rows[0]!.author_principal_id === request.principalId &&
-        rows[0]!.author_actant_id === request.actantId
-      );
-    }, true);
+    return this.transaction(
+      (q) => this.verifyCommittedItemCreationQuery(q, request),
+      true,
+    );
+  }
+
+  private async verifyCommittedItemCreationQuery(
+    q: SqlQuery,
+    request: Parameters<ScriptStudioStore["verifyCommittedItemCreation"]>[0],
+  ): Promise<boolean> {
+    const rows = await q.all<{
+      title: string;
+      activity_revision: number | string;
+      input_id: string | null;
+      task_run_event_id: string | null;
+      result_version_ref: string;
+      author_principal_id: string;
+      author_actant_id: string;
+    }>(
+      "SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_version_ref,v.author_principal_id,v.author_actant_id FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.object_id=r.result_object_id AND o.version_ref=r.result_version_ref AND o.event_kind='script.item-created' JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_items i ON i.tenant_id=p.tenant_id AND i.production_id=p.production_id AND i.item_id=r.result_object_id JOIN script_item_versions v ON v.tenant_id=i.tenant_id AND v.item_id=i.item_id AND v.revision=1 WHERE r.tenant_id=? AND r.command_id=? AND r.operation='create-item' AND p.deleted_at IS NULL",
+      [request.productionId, request.tenantId, request.receiptId],
+    );
+    return (
+      rows.length === 1 &&
+      rows[0]!.title === request.title &&
+      String(rows[0]!.activity_revision) === request.versionRef &&
+      rows[0]!.result_version_ref === request.versionRef &&
+      rows[0]!.input_id === request.runtimeInputId &&
+      rows[0]!.task_run_event_id === (request.runtimeTaskRunEventId ?? null) &&
+      rows[0]!.author_principal_id === request.principalId &&
+      rows[0]!.author_actant_id === request.actantId
+    );
   }
 
   /** A directory revision is proved by the exact immutable item version
@@ -7364,49 +7571,55 @@ export class ScriptStudioStore {
     versionRef: string;
     receiptId: string;
   }): Promise<boolean> {
-    return this.transaction(async (q) => {
-      const rows = await q.all<{
-        title: string;
-        activity_revision: number | string;
-        input_id: string | null;
-        task_run_event_id: string | null;
-        event_version_ref: string;
-        author_principal_id: string;
-        author_actant_id: string;
-        result_object_id: string;
-        batch_id: string | null;
-        batch_version_ref: string | null;
-      }>(
-        "SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_object_id,o.version_ref AS event_version_ref,v.author_principal_id,v.author_actant_id,b.command_id AS batch_id,b.result_version_ref AS batch_version_ref FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.version_ref=? AND o.event_kind='script.item-revised' JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_items i ON i.tenant_id=p.tenant_id AND i.production_id=p.production_id AND i.item_id=r.result_object_id AND o.object_id=i.item_id JOIN script_item_versions v ON v.tenant_id=i.tenant_id AND v.item_id=i.item_id AND v.revision=CAST(r.result_version_ref AS BIGINT) LEFT JOIN script_command_receipts b ON b.tenant_id=r.tenant_id AND b.input_id=r.input_id AND b.operation='submit-results' AND b.result_object_id=p.production_id WHERE r.tenant_id=? AND r.command_id=? AND r.operation='revise-item' AND p.deleted_at IS NULL",
-        [
-          request.productionId,
-          request.versionRef,
-          request.tenantId,
-          request.receiptId,
-        ],
-      );
-      return (
-        rows.length === 1 &&
-        rows[0]!.title === request.title &&
-        (String(rows[0]!.activity_revision) === request.versionRef ||
-          (typeof rows[0]!.batch_id === "string" &&
-            typeof rows[0]!.result_object_id === "string" &&
-            resultItemCommandId(
-              rows[0]!.batch_id,
-              rows[0]!.result_object_id,
-            ) === request.receiptId &&
-            String(rows[0]!.batch_version_ref) ===
-              String(rows[0]!.activity_revision) &&
-            Number(rows[0]!.activity_revision) >=
-              Number(request.versionRef))) &&
-        rows[0]!.event_version_ref === request.versionRef &&
-        rows[0]!.input_id === request.runtimeInputId &&
-        rows[0]!.task_run_event_id ===
-          (request.runtimeTaskRunEventId ?? null) &&
-        rows[0]!.author_principal_id === request.principalId &&
-        rows[0]!.author_actant_id === request.actantId
-      );
-    }, true);
+    return this.transaction(
+      (q) => this.verifyCommittedItemRevisionQuery(q, request),
+      true,
+    );
+  }
+
+  private async verifyCommittedItemRevisionQuery(
+    q: SqlQuery,
+    request: Parameters<ScriptStudioStore["verifyCommittedItemRevision"]>[0],
+  ): Promise<boolean> {
+    const rows = await q.all<{
+      title: string;
+      activity_revision: number | string;
+      input_id: string | null;
+      task_run_event_id: string | null;
+      event_version_ref: string;
+      author_principal_id: string;
+      author_actant_id: string;
+      result_object_id: string;
+      batch_id: string | null;
+      batch_version_ref: string | null;
+    }>(
+      "SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_object_id,o.version_ref AS event_version_ref,v.author_principal_id,v.author_actant_id,b.command_id AS batch_id,b.result_version_ref AS batch_version_ref FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.version_ref=? AND o.event_kind='script.item-revised' JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_items i ON i.tenant_id=p.tenant_id AND i.production_id=p.production_id AND i.item_id=r.result_object_id AND o.object_id=i.item_id JOIN script_item_versions v ON v.tenant_id=i.tenant_id AND v.item_id=i.item_id AND v.revision=CAST(r.result_version_ref AS BIGINT) LEFT JOIN script_command_receipts b ON b.tenant_id=r.tenant_id AND b.input_id=r.input_id AND b.operation='submit-results' AND b.result_object_id=p.production_id WHERE r.tenant_id=? AND r.command_id=? AND r.operation='revise-item' AND p.deleted_at IS NULL",
+      [
+        request.productionId,
+        request.versionRef,
+        request.tenantId,
+        request.receiptId,
+      ],
+    );
+    return (
+      rows.length === 1 &&
+      rows[0]!.title === request.title &&
+      (String(rows[0]!.activity_revision) === request.versionRef ||
+        (typeof rows[0]!.batch_id === "string" &&
+          typeof rows[0]!.result_object_id === "string" &&
+          resultItemCommandId(
+            rows[0]!.batch_id,
+            rows[0]!.result_object_id,
+          ) === request.receiptId &&
+          String(rows[0]!.batch_version_ref) ===
+            String(rows[0]!.activity_revision) &&
+          Number(rows[0]!.activity_revision) >= Number(request.versionRef))) &&
+      rows[0]!.event_version_ref === request.versionRef &&
+      rows[0]!.input_id === request.runtimeInputId &&
+      rows[0]!.task_run_event_id === (request.runtimeTaskRunEventId ?? null) &&
+      rows[0]!.author_principal_id === request.principalId &&
+      rows[0]!.author_actant_id === request.actantId
+    );
   }
 
   /** A Platform refresh proof is an actual committed decision, never a
@@ -7423,36 +7636,45 @@ export class ScriptStudioStore {
     versionRef: string;
     receiptId: string;
   }): Promise<boolean> {
-    return this.transaction(async (q) => {
-      const rows = await q.all<{
-        title: string;
-        activity_revision: number | string;
-        input_id: string | null;
-        task_run_event_id: string | null;
-        result_version_ref: string;
-        decided_by_principal_id: string | null;
-        decided_by_actant_id: string | null;
-      }>(
-        "SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_version_ref,c.decided_by_principal_id,c.decided_by_actant_id FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.object_id=? AND o.version_ref=r.result_version_ref AND o.event_kind='script.candidate-decided' JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_candidates c ON c.tenant_id=r.tenant_id AND c.candidate_id=r.result_object_id AND c.production_id=p.production_id WHERE r.tenant_id=? AND r.command_id=? AND ((r.operation='decide-candidate:accept' AND c.status='accepted') OR (r.operation='decide-candidate:reject' AND c.status='rejected')) AND p.deleted_at IS NULL",
-        [
-          request.productionId,
-          request.productionId,
-          request.tenantId,
-          request.receiptId,
-        ],
-      );
-      return (
-        rows.length === 1 &&
-        rows[0]!.title === request.title &&
-        String(rows[0]!.activity_revision) === request.versionRef &&
-        rows[0]!.result_version_ref === request.versionRef &&
-        rows[0]!.input_id === request.runtimeInputId &&
-        rows[0]!.task_run_event_id ===
-          (request.runtimeTaskRunEventId ?? null) &&
-        rows[0]!.decided_by_principal_id === request.principalId &&
-        rows[0]!.decided_by_actant_id === request.actantId
-      );
-    }, true);
+    return this.transaction(
+      (q) => this.verifyCommittedCandidateDecisionQuery(q, request),
+      true,
+    );
+  }
+
+  private async verifyCommittedCandidateDecisionQuery(
+    q: SqlQuery,
+    request: Parameters<
+      ScriptStudioStore["verifyCommittedCandidateDecision"]
+    >[0],
+  ): Promise<boolean> {
+    const rows = await q.all<{
+      title: string;
+      activity_revision: number | string;
+      input_id: string | null;
+      task_run_event_id: string | null;
+      result_version_ref: string;
+      decided_by_principal_id: string | null;
+      decided_by_actant_id: string | null;
+    }>(
+      "SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_version_ref,c.decided_by_principal_id,c.decided_by_actant_id FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.object_id=? AND o.version_ref=r.result_version_ref AND o.event_kind='script.candidate-decided' JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_candidates c ON c.tenant_id=r.tenant_id AND c.candidate_id=r.result_object_id AND c.production_id=p.production_id WHERE r.tenant_id=? AND r.command_id=? AND ((r.operation='decide-candidate:accept' AND c.status='accepted') OR (r.operation='decide-candidate:reject' AND c.status='rejected')) AND p.deleted_at IS NULL",
+      [
+        request.productionId,
+        request.productionId,
+        request.tenantId,
+        request.receiptId,
+      ],
+    );
+    return (
+      rows.length === 1 &&
+      rows[0]!.title === request.title &&
+      String(rows[0]!.activity_revision) === request.versionRef &&
+      rows[0]!.result_version_ref === request.versionRef &&
+      rows[0]!.input_id === request.runtimeInputId &&
+      rows[0]!.task_run_event_id === (request.runtimeTaskRunEventId ?? null) &&
+      rows[0]!.decided_by_principal_id === request.principalId &&
+      rows[0]!.decided_by_actant_id === request.actantId
+    );
   }
 
   async verifyCommittedCandidateSubmission(request: {
@@ -7466,28 +7688,37 @@ export class ScriptStudioStore {
     versionRef: string;
     receiptId: string;
   }): Promise<boolean> {
-    return this.transaction(async (q) => {
-      const rows = await q.all<Row>(
-        "SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_version_ref,c.created_by_principal_id,c.created_by_actant_id FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.object_id=? AND o.version_ref=r.result_version_ref AND o.event_kind='script.candidate-submitted' JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_candidates c ON c.tenant_id=r.tenant_id AND c.candidate_id=r.result_object_id AND c.production_id=p.production_id WHERE r.tenant_id=? AND r.command_id=? AND r.operation='submit-candidate' AND p.deleted_at IS NULL",
-        [
-          request.productionId,
-          request.productionId,
-          request.tenantId,
-          request.receiptId,
-        ],
-      );
-      return (
-        rows.length === 1 &&
-        rows[0]!.title === request.title &&
-        String(rows[0]!.activity_revision) === request.versionRef &&
-        rows[0]!.result_version_ref === request.versionRef &&
-        rows[0]!.input_id === request.runtimeInputId &&
-        rows[0]!.task_run_event_id ===
-          (request.runtimeTaskRunEventId ?? null) &&
-        rows[0]!.created_by_principal_id === request.principalId &&
-        rows[0]!.created_by_actant_id === request.actantId
-      );
-    }, true);
+    return this.transaction(
+      (q) => this.verifyCommittedCandidateSubmissionQuery(q, request),
+      true,
+    );
+  }
+
+  private async verifyCommittedCandidateSubmissionQuery(
+    q: SqlQuery,
+    request: Parameters<
+      ScriptStudioStore["verifyCommittedCandidateSubmission"]
+    >[0],
+  ): Promise<boolean> {
+    const rows = await q.all<Row>(
+      "SELECT p.title,p.activity_revision,r.input_id,r.task_run_event_id,r.result_version_ref,c.created_by_principal_id,c.created_by_actant_id FROM script_command_receipts r JOIN script_outbox o ON o.tenant_id=r.tenant_id AND o.event_id=r.command_id AND o.production_id=? AND o.object_id=? AND o.version_ref=r.result_version_ref AND o.event_kind='script.candidate-submitted' JOIN script_productions p ON p.tenant_id=o.tenant_id AND p.production_id=o.production_id JOIN script_candidates c ON c.tenant_id=r.tenant_id AND c.candidate_id=r.result_object_id AND c.production_id=p.production_id WHERE r.tenant_id=? AND r.command_id=? AND r.operation='submit-candidate' AND p.deleted_at IS NULL",
+      [
+        request.productionId,
+        request.productionId,
+        request.tenantId,
+        request.receiptId,
+      ],
+    );
+    return (
+      rows.length === 1 &&
+      rows[0]!.title === request.title &&
+      String(rows[0]!.activity_revision) === request.versionRef &&
+      rows[0]!.result_version_ref === request.versionRef &&
+      rows[0]!.input_id === request.runtimeInputId &&
+      rows[0]!.task_run_event_id === (request.runtimeTaskRunEventId ?? null) &&
+      rows[0]!.created_by_principal_id === request.principalId &&
+      rows[0]!.created_by_actant_id === request.actantId
+    );
   }
 
   async markDirectoryProjected(tenantId: string, eventId: string) {
@@ -7830,33 +8061,62 @@ export class ScriptStudioStore {
       production_notes: draft.productionNotes,
       created_at: createdAt,
     });
-    for (const [ordinal, source] of draft.sources.entries()) {
-      await insert(q, "script_draft_sources", {
-        tenant_id: tenantId,
-        draft_id: draftId,
+    await insertBatch(
+      q,
+      "script_draft_sources",
+      [
+        "tenant_id",
+        "draft_id",
+        "ordinal",
+        "source_app_id",
+        "source_instance_id",
+        "source_object_id",
+        "source_version_ref",
+        "quote_text",
+      ],
+      draft.sources.map((source, ordinal) => [
+        tenantId,
+        draftId,
         ordinal,
-        source_app_id: source.appId,
-        source_instance_id: source.instanceId,
-        source_object_id: source.objectId,
-        source_version_ref: source.versionRef,
-        quote_text: source.quote,
-      });
-    }
-    for (const [ordinal, dependency] of draft.dependencies.entries())
-      await insert(q, "script_draft_dependencies", {
-        tenant_id: tenantId,
-        draft_id: draftId,
+        source.appId,
+        source.instanceId,
+        source.objectId,
+        source.versionRef,
+        source.quote,
+      ]),
+      200,
+    );
+    await insertBatch(
+      q,
+      "script_draft_dependencies",
+      [
+        "tenant_id",
+        "draft_id",
+        "ordinal",
+        "depends_on_item_id",
+        "depends_on_revision",
+      ],
+      draft.dependencies.map((dependency, ordinal) => [
+        tenantId,
+        draftId,
         ordinal,
-        depends_on_item_id: dependency.itemId,
-        depends_on_revision: dependency.revision,
-      });
-    for (const [ordinal, characterId] of draft.characters.entries())
-      await insert(q, "script_draft_characters", {
-        tenant_id: tenantId,
-        draft_id: draftId,
+        dependency.itemId,
+        dependency.revision,
+      ]),
+      200,
+    );
+    await insertBatch(
+      q,
+      "script_draft_characters",
+      ["tenant_id", "draft_id", "ordinal", "character_item_id"],
+      draft.characters.map((characterId, ordinal) => [
+        tenantId,
+        draftId,
         ordinal,
-        character_item_id: characterId,
-      });
+        characterId,
+      ]),
+      200,
+    );
   }
 
   /** Read one production for the existing editor. This is a bounded-by-ID

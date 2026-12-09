@@ -152,6 +152,7 @@
     display: flex;
     align-items: center;
     gap: 9px;
+    min-width: 0;
     min-height: 44px;
     padding: 0 6px;
     border-radius: var(--radius-control);
@@ -160,6 +161,18 @@
     color: var(--studio-ink);
     background: transparent;
     border: 0;
+    overflow: hidden;
+  }
+
+  .wordmark > :first-child {
+    flex-shrink: 0;
+  }
+
+  .wordmark > .wordmark-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .brand-mark {
@@ -1088,6 +1101,12 @@
     .app:not([data-desktop="mac"]):not(.sidebar-compact):not(.sidebar-hidden)
       .sidebar-header {
       padding-right: 44px;
+    }
+    @media (pointer: coarse) {
+      .app:not([data-desktop="mac"]):not(.sidebar-compact):not(.sidebar-hidden)
+        .sidebar-header {
+        padding-right: 56px;
+      }
     }
     .app.sidebar-compact .sidebar-toggle {
       position: static;

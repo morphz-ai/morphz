@@ -123,8 +123,10 @@ export function ConnectionSettings({
     setBusy(true);
     setError("");
     try {
-      await latest.current.refresh();
-      if (pending.signal.aborted) return;
+      if (!latest.current.online) {
+        await latest.current.refresh();
+        if (pending.signal.aborted) return;
+      }
       const value = await latest.current.checkConnection(pending.signal);
       if (!pending.signal.aborted) setDetails(value);
     } catch (e) {
