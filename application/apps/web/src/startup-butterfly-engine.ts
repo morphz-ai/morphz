@@ -1,6 +1,4 @@
 import type * as ThreeTypes from "three";
-import wingForeUrl from "./assets/wing-fore.webp";
-import wingHindUrl from "./assets/wing-hind.webp";
 
 export interface StartupButterflyHandle {
   dispose: () => void;
@@ -10,7 +8,7 @@ export interface StartupButterflyHandle {
 export interface MountStartupButterflyOptions {
   canvas: HTMLCanvasElement;
   container: HTMLElement;
-  mode?: "splash" | "ambient";
+  mode?: "splash" | "ambient" | "stars";
   onFirstFrame?: () => void;
   onWebGLError?: () => void;
 }
@@ -203,20 +201,167 @@ function evalCompFlap(clock: number): number {
   return 0.3;
 }
 
+function createCosmosStarfield(
+  THREE: typeof ThreeTypes,
+  scene: ThreeTypes.Scene,
+  pr: number,
+) {
+  const rnd = mkRnd(7);
+  const ptVS = `
+    attribute vec4 aR; uniform float uTime, uFocus, uBright, uPr; uniform vec3 uSO, uSD; varying float vA; varying float vSharp;
+    void main() {
+      vec3 p = position;
+      p.y = mod(p.y + uTime * 0.045 * (0.4 + aR.z) + 6.5, 13.0) - 6.5;
+      p.x += sin(uTime * 0.35 + aR.y * 6.283) * 0.07;
+      vec4 mv = modelViewMatrix * vec4(p, 1.0); float depth = -mv.z;
+      float sz = aR.x * aR.x * aR.x;
+      float base = (0.9 + sz * 3.2) * (6.0 / max(depth, 0.3));
+      float coc = clamp(abs(depth - uFocus) / max(depth, 0.6), 0.0, 1.8) * 11.0;
+      vec3 w = (modelMatrix * vec4(p, 1.0)).xyz; vec3 rel = w - uSO; float along = dot(rel, uSD); float dist = length(rel - uSD * along);
+      float lit = exp(-dist * dist / (0.5 + 0.08 * max(along, 0.0)));
+      float size = base + coc; gl_PointSize = size * uPr; vSharp = base / size;
+      vA = uBright * (0.04 + 0.22 * aR.w + 2.8 * lit) * clamp(vSharp * vSharp * 2.6, 0.004, 1.0) * smoothstep(0.6, 1.8, depth);
+      gl_Position = projectionMatrix * mv;
+    }`;
+  const ptFS = `
+    varying float vA; varying float vSharp;
+    void main() { float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard;
+      float core = smoothstep(1.0, 0.2, r); float disc = smoothstep(1.0, 0.82, r) * (0.55 + 0.45 * smoothstep(0.35, 0.92, r));
+      float a = mix(disc, core, smoothstep(0.35, 0.9, vSharp)); gl_FragColor = vec4(vec3(0.72, 0.84, 1.0) * a * vA, 1.0); }`;
+
+  const dustGeo = new THREE.BufferGeometry();
+  const dustP = new Float32Array(1500 * 3);
+  const dustR = new Float32Array(1500 * 4);
+  for (let i = 0; i < 1500; i++) {
+    dustP[i * 3] = (rnd() - 0.5) * 22;
+    dustP[i * 3 + 1] = (rnd() - 0.5) * 13;
+    dustP[i * 3 + 2] = -24 + rnd() * 27.5;
+    dustR.set([rnd(), rnd(), rnd(), rnd()], i * 4);
+  }
+  dustGeo.setAttribute("position", new THREE.BufferAttribute(dustP, 3));
+  dustGeo.setAttribute("aR", new THREE.BufferAttribute(dustR, 4));
+  const dustMat = new THREE.ShaderMaterial({
+    vertexShader: ptVS,
+    fragmentShader: ptFS,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uFocus: { value: 4 },
+      uBright: { value: 1 },
+      uPr: { value: pr },
+      uSO: { value: new THREE.Vector3() },
+      uSD: { value: new THREE.Vector3() },
+    },
+  });
+  const dustPts = new THREE.Points(dustGeo, dustMat);
+  dustPts.frustumCulled = false;
+  dustPts.renderOrder = -2;
+  scene.add(dustPts);
+
+  const starGeo = new THREE.BufferGeometry();
+  const starP = new Float32Array(420 * 3);
+  const starR = new Float32Array(420 * 4);
+  for (let i = 0; i < 420; i++) {
+    starP[i * 3] = (rnd() - 0.5) * 48;
+    starP[i * 3 + 1] = (rnd() - 0.5) * 32;
+    starP[i * 3 + 2] = -12 - rnd() * 24;
+    starR.set([rnd(), rnd(), rnd(), rnd()], i * 4);
+  }
+  starGeo.setAttribute("position", new THREE.BufferAttribute(starP, 3));
+  starGeo.setAttribute("aR", new THREE.BufferAttribute(starR, 4));
+  const starMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uBright: { value: 0 },
+      uPr: { value: pr },
+    },
+    vertexShader: `
+      attribute vec4 aR; uniform float uTime, uBright, uPr; varying float vA;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        float hero = smoothstep(0.78, 1.0, aR.x);
+        float twinkle = 0.72 + 0.28 * sin(uTime * (0.9 + aR.y * 2.2) + aR.w * 6.283);
+        gl_PointSize = (1.1 + aR.x * aR.x * 2.1 + hero * 2.4) * max(1.0, uPr);
+        vA = uBright * twinkle * (0.28 + 0.62 * aR.x * aR.x + hero * 1.45);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying float vA;
+      void main() {
+        float r = length(gl_PointCoord - 0.5) * 2.0;
+        if (r > 1.0) discard;
+        float core = exp(-r * r * 7.5) + 0.32 * smoothstep(1.0, 0.12, r);
+        gl_FragColor = vec4(vec3(0.85, 0.94, 1.0) * core * vA, 1.0);
+      }`,
+  });
+  const starPts = new THREE.Points(starGeo, starMat);
+  starPts.frustumCulled = false;
+  starPts.renderOrder = -3;
+  scene.add(starPts);
+
+  const shaftMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime: { value: 0 },
+      uA: { value: 0 },
+      uTint: { value: new THREE.Vector3(0.55, 0.75, 1.0) },
+    },
+    vertexShader: `varying vec2 vUv; varying vec3 vN; varying vec3 vV; void main() { vUv = uv; vec4 w = modelMatrix * vec4(position, 1.0); vN = normalize(mat3(modelMatrix) * normal); vV = normalize(cameraPosition - w.xyz); gl_Position = projectionMatrix * viewMatrix * w; }`,
+    fragmentShader: `uniform float uTime, uA; uniform vec3 uTint; varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+      void main() { float f = abs(dot(normalize(vN), normalize(vV))); float edge = pow(f, 2.5);
+        float len = smoothstep(0.0, 0.45, vUv.y) * (1.0 - smoothstep(0.82, 1.0, vUv.y));
+        float flick = 0.85 + 0.15 * sin(vUv.y * 18.0 + uTime * 0.9) * sin(vUv.x * 30.0 - uTime * 0.6);
+        gl_FragColor = vec4(uTint * edge * len * flick * uA, 1.0); }`,
+  });
+  const shaft = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.12, 2.3, 26, 64, 1, true),
+    shaftMat,
+  );
+  shaft.position.set(-2.2, 4.5, -9);
+  shaft.rotation.set(0.25, 0, 0.62);
+  shaft.renderOrder = -1;
+  scene.add(shaft);
+
+  const shaftTop = new THREE.Vector3();
+  const shaftBot = new THREE.Vector3();
+  const syncShaftUniforms = () => {
+    shaft.updateMatrixWorld();
+    shaftTop.set(0, 13, 0).applyMatrix4(shaft.matrixWorld);
+    shaftBot.set(0, -13, 0).applyMatrix4(shaft.matrixWorld);
+    dustMat.uniforms.uSO!.value.copy(shaftTop);
+    dustMat.uniforms.uSD!.value.copy(shaftBot.sub(shaftTop).normalize());
+  };
+  syncShaftUniforms();
+
+  return { rnd, dustGeo, dustMat, starGeo, starMat, shaft, shaftMat, syncShaftUniforms };
+}
+
 export async function mountStartupButterflyEngine(
   options: MountStartupButterflyOptions,
 ): Promise<StartupButterflyHandle | null> {
   const { canvas, container, mode = "splash", onFirstFrame, onWebGLError } = options;
-  const isAmbient = mode === "ambient";
+  const isStarsOnly = mode === "stars";
+  const isAmbient = mode === "ambient" || isStarsOnly;
 
   let disposed = false;
+  let rafId = 0;
 
   let THREE: typeof ThreeTypes;
   let EffectComposerCtor: typeof import("three/examples/jsm/postprocessing/EffectComposer.js").EffectComposer;
   let RenderPassCtor: typeof import("three/examples/jsm/postprocessing/RenderPass.js").RenderPass;
   let UnrealBloomPassCtor: typeof import("three/examples/jsm/postprocessing/UnrealBloomPass.js").UnrealBloomPass;
   let OutputPassCtor: typeof import("three/examples/jsm/postprocessing/OutputPass.js").OutputPass;
-  let RoomEnvironmentCtor: typeof import("three/examples/jsm/environments/RoomEnvironment.js").RoomEnvironment;
+  let RoomEnvironmentCtor:
+    | typeof import("three/examples/jsm/environments/RoomEnvironment.js").RoomEnvironment
+    | null = null;
 
   try {
     const [t, ec, rp, ub, op, re] = await Promise.all([
@@ -225,14 +370,16 @@ export async function mountStartupButterflyEngine(
       import("three/examples/jsm/postprocessing/RenderPass.js"),
       import("three/examples/jsm/postprocessing/UnrealBloomPass.js"),
       import("three/examples/jsm/postprocessing/OutputPass.js"),
-      import("three/examples/jsm/environments/RoomEnvironment.js"),
+      isStarsOnly
+        ? Promise.resolve(null)
+        : import("three/examples/jsm/environments/RoomEnvironment.js"),
     ]);
     THREE = t;
     EffectComposerCtor = ec.EffectComposer;
     RenderPassCtor = rp.RenderPass;
     UnrealBloomPassCtor = ub.UnrealBloomPass;
     OutputPassCtor = op.OutputPass;
-    RoomEnvironmentCtor = re.RoomEnvironment;
+    RoomEnvironmentCtor = re ? re.RoomEnvironment : null;
   } catch {
     if (!disposed) onWebGLError?.();
     return null;
@@ -272,11 +419,6 @@ export async function mountStartupButterflyEngine(
   scene.background = new THREE.Color(0x000000);
   const camera = new THREE.PerspectiveCamera(34, 16 / 9, 0.05, 80);
 
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const roomEnv = new RoomEnvironmentCtor();
-  const envTex = pmrem.fromScene(roomEnv, 0.04).texture;
-  roomEnv.dispose();
-
   const rt = new THREE.WebGLRenderTarget(800, 600, {
     type: THREE.HalfFloatType,
     samples: 0,
@@ -292,6 +434,162 @@ export async function mountStartupButterflyEngine(
   );
   composer.addPass(bloom);
   composer.addPass(new OutputPassCtor());
+
+  if (isStarsOnly) {
+    const {
+      dustGeo,
+      dustMat,
+      starGeo,
+      starMat,
+      shaft,
+      shaftMat,
+      syncShaftUniforms,
+    } = createCosmosStarfield(THREE, scene, pr);
+
+    const finalPosBase = new THREE.Vector3(0, 0.22, 3.25);
+    const finalLook = new THREE.Vector3(0, 0.2, 0);
+    const camPos = new THREE.Vector3();
+
+    const measureAndResize = () => {
+      const rect = container.getBoundingClientRect();
+      const vw = Math.max(280, Math.round(rect.width || window.innerWidth || 800));
+      const vh = Math.max(280, Math.round(rect.height || window.innerHeight || 600));
+      renderer.setSize(vw, vh, false);
+      composer.setSize(vw, vh);
+      bloom.setSize(vw, vh);
+      const aspect = vw / Math.max(1, vh);
+      camera.aspect = aspect;
+      camera.fov = aspect >= 1.1 ? 34 : clamp(34 / Math.pow(aspect / 1.1, 0.48), 34, 54);
+      camera.clearViewOffset();
+      camera.updateProjectionMatrix();
+    };
+    measureAndResize();
+
+    let firstFrameNotified = false;
+    let externalPaused = false;
+    let windowBlurred = false;
+    const minFrameMs = 33;
+    let lastNow = performance.now();
+    let lastRenderNow = 0;
+    let fadeElapsed = 0;
+    let worldTime = 4.2;
+
+    const isPaused = () =>
+      disposed || document.hidden || externalPaused || windowBlurred;
+
+    const step = (now: number) => {
+      rafId = 0;
+      if (isPaused()) return;
+      if (firstFrameNotified && now - lastRenderNow < minFrameMs) {
+        rafId = window.requestAnimationFrame(step);
+        return;
+      }
+      lastRenderNow = now;
+      const rawDt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+      lastNow = now;
+      fadeElapsed += rawDt;
+      worldTime += rawDt * 0.56;
+
+      camPos.copy(finalPosBase);
+      camPos.x += Math.sin(worldTime * 0.9) * 0.01;
+      camPos.y += Math.sin(worldTime * 1.3 + 1) * 0.007;
+      camera.position.copy(camPos);
+      camera.lookAt(finalLook);
+      camera.updateMatrixWorld();
+
+      syncShaftUniforms();
+      shaftMat.uniforms.uTime!.value = worldTime;
+      shaftMat.uniforms.uA!.value = 0.028 * sstep(0.05, 1.0, worldTime);
+      dustMat.uniforms.uTime!.value = worldTime;
+      dustMat.uniforms.uFocus!.value = camera.position.distanceTo(finalLook);
+      dustMat.uniforms.uBright!.value = 0.58 * sstep(0, 0.8, worldTime);
+      starMat.uniforms.uTime!.value = worldTime;
+      starMat.uniforms.uBright!.value = 0.78 * sstep(0.05, 0.8, worldTime);
+
+      bloom.strength = 0.36;
+      renderer.toneMappingExposure = 0.16 + 0.7 * seg(fadeElapsed, 0.0, 0.9, p3io);
+      composer.render();
+
+      if (!firstFrameNotified) {
+        firstFrameNotified = true;
+        try {
+          onFirstFrame?.();
+        } catch {}
+      }
+      if (!isPaused()) {
+        rafId = window.requestAnimationFrame(step);
+      }
+    };
+
+    const kick = () => {
+      if (isPaused() || rafId) return;
+      lastNow = performance.now();
+      rafId = window.requestAnimationFrame(step);
+    };
+    const syncPlayback = () => {
+      if (isPaused()) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        kick();
+      }
+    };
+    const onResize = () => {
+      measureAndResize();
+      if (!rafId && !isPaused()) kick();
+    };
+    const onVisibility = () => syncPlayback();
+    const onWindowBlur = () => {
+      windowBlurred = true;
+      syncPlayback();
+    };
+    const onWindowFocus = () => {
+      windowBlurred = false;
+      syncPlayback();
+    };
+
+    const ro = new ResizeObserver(onResize);
+    ro.observe(container);
+    window.addEventListener("resize", onResize, { passive: true });
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("focus", onWindowFocus);
+
+    kick();
+
+    return {
+      setPaused(paused: boolean) {
+        externalPaused = paused;
+        syncPlayback();
+      },
+      dispose() {
+        disposed = true;
+        if (rafId) window.cancelAnimationFrame(rafId);
+        ro.disconnect();
+        canvas.removeEventListener("webglcontextlost", onContextLost);
+        window.removeEventListener("resize", onResize);
+        document.removeEventListener("visibilitychange", onVisibility);
+        window.removeEventListener("blur", onWindowBlur);
+        window.removeEventListener("focus", onWindowFocus);
+        dustGeo.dispose();
+        dustMat.dispose();
+        starGeo.dispose();
+        starMat.dispose();
+        shaft.geometry.dispose();
+        shaftMat.dispose();
+        rt.dispose();
+        composer.dispose();
+        renderer.dispose();
+      },
+    };
+  }
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const roomEnv = new RoomEnvironmentCtor!();
+  const envTex = pmrem.fromScene(roomEnv, 0.04).texture;
+  roomEnv.dispose();
 
   const loader = new THREE.TextureLoader();
   const loadWing = (url: string) =>
@@ -311,6 +609,10 @@ export async function mountStartupButterflyEngine(
   let foreTex: ThreeTypes.Texture;
   let hindTex: ThreeTypes.Texture;
   try {
+    const [{ default: wingForeUrl }, { default: wingHindUrl }] = await Promise.all([
+      import("./assets/wing-fore.webp"),
+      import("./assets/wing-hind.webp"),
+    ]);
     [foreTex, hindTex] = await Promise.all([
       loadWing(wingForeUrl),
       loadWing(wingHindUrl),
@@ -590,140 +892,16 @@ export async function mountStartupButterflyEngine(
   key.position.set(-2, 3, 3);
   scene.add(key);
 
-  const rnd = mkRnd(7);
-  const ptVS = `
-    attribute vec4 aR; uniform float uTime, uFocus, uBright, uPr; uniform vec3 uSO, uSD; varying float vA; varying float vSharp;
-    void main() {
-      vec3 p = position;
-      p.y = mod(p.y + uTime * 0.045 * (0.4 + aR.z) + 6.5, 13.0) - 6.5;
-      p.x += sin(uTime * 0.35 + aR.y * 6.283) * 0.07;
-      vec4 mv = modelViewMatrix * vec4(p, 1.0); float depth = -mv.z;
-      float sz = aR.x * aR.x * aR.x;
-      float base = (0.9 + sz * 3.2) * (6.0 / max(depth, 0.3));
-      float coc = clamp(abs(depth - uFocus) / max(depth, 0.6), 0.0, 1.8) * 11.0;
-      vec3 w = (modelMatrix * vec4(p, 1.0)).xyz; vec3 rel = w - uSO; float along = dot(rel, uSD); float dist = length(rel - uSD * along);
-      float lit = exp(-dist * dist / (0.5 + 0.08 * max(along, 0.0)));
-      float size = base + coc; gl_PointSize = size * uPr; vSharp = base / size;
-      vA = uBright * (0.04 + 0.22 * aR.w + 2.8 * lit) * clamp(vSharp * vSharp * 2.6, 0.004, 1.0) * smoothstep(0.6, 1.8, depth);
-      gl_Position = projectionMatrix * mv;
-    }`;
-  const ptFS = `
-    varying float vA; varying float vSharp;
-    void main() { float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard;
-      float core = smoothstep(1.0, 0.2, r); float disc = smoothstep(1.0, 0.82, r) * (0.55 + 0.45 * smoothstep(0.35, 0.92, r));
-      float a = mix(disc, core, smoothstep(0.35, 0.9, vSharp)); gl_FragColor = vec4(vec3(0.72, 0.84, 1.0) * a * vA, 1.0); }`;
-
-  const dustGeo = new THREE.BufferGeometry();
-  const dustP = new Float32Array(1500 * 3);
-  const dustR = new Float32Array(1500 * 4);
-  for (let i = 0; i < 1500; i++) {
-    dustP[i * 3] = (rnd() - 0.5) * 22;
-    dustP[i * 3 + 1] = (rnd() - 0.5) * 13;
-    dustP[i * 3 + 2] = -24 + rnd() * 27.5;
-    dustR.set([rnd(), rnd(), rnd(), rnd()], i * 4);
-  }
-  dustGeo.setAttribute("position", new THREE.BufferAttribute(dustP, 3));
-  dustGeo.setAttribute("aR", new THREE.BufferAttribute(dustR, 4));
-  const dustMat = new THREE.ShaderMaterial({
-    vertexShader: ptVS,
-    fragmentShader: ptFS,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    uniforms: {
-      uTime: { value: 0 },
-      uFocus: { value: 4 },
-      uBright: { value: 1 },
-      uPr: { value: pr },
-      uSO: { value: new THREE.Vector3() },
-      uSD: { value: new THREE.Vector3() },
-    },
-  });
-  const dustPts = new THREE.Points(dustGeo, dustMat);
-  dustPts.frustumCulled = false;
-  dustPts.renderOrder = -2;
-  scene.add(dustPts);
-
-  const starGeo = new THREE.BufferGeometry();
-  const starP = new Float32Array(420 * 3);
-  const starR = new Float32Array(420 * 4);
-  for (let i = 0; i < 420; i++) {
-    starP[i * 3] = (rnd() - 0.5) * 48;
-    starP[i * 3 + 1] = (rnd() - 0.5) * 32;
-    starP[i * 3 + 2] = -12 - rnd() * 24;
-    starR.set([rnd(), rnd(), rnd(), rnd()], i * 4);
-  }
-  starGeo.setAttribute("position", new THREE.BufferAttribute(starP, 3));
-  starGeo.setAttribute("aR", new THREE.BufferAttribute(starR, 4));
-  const starMat = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    uniforms: {
-      uTime: { value: 0 },
-      uBright: { value: 0 },
-      uPr: { value: pr },
-    },
-    vertexShader: `
-      attribute vec4 aR; uniform float uTime, uBright, uPr; varying float vA;
-      void main() {
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
-        float hero = smoothstep(0.78, 1.0, aR.x);
-        float twinkle = 0.72 + 0.28 * sin(uTime * (0.9 + aR.y * 2.2) + aR.w * 6.283);
-        gl_PointSize = (1.1 + aR.x * aR.x * 2.1 + hero * 2.4) * max(1.0, uPr);
-        vA = uBright * twinkle * (0.28 + 0.62 * aR.x * aR.x + hero * 1.45);
-        gl_Position = projectionMatrix * mv;
-      }`,
-    fragmentShader: `
-      varying float vA;
-      void main() {
-        float r = length(gl_PointCoord - 0.5) * 2.0;
-        if (r > 1.0) discard;
-        float core = exp(-r * r * 7.5) + 0.32 * smoothstep(1.0, 0.12, r);
-        gl_FragColor = vec4(vec3(0.85, 0.94, 1.0) * core * vA, 1.0);
-      }`,
-  });
-  const starPts = new THREE.Points(starGeo, starMat);
-  starPts.frustumCulled = false;
-  starPts.renderOrder = -3;
-  scene.add(starPts);
-
-  const shaftMat = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-    uniforms: {
-      uTime: { value: 0 },
-      uA: { value: 0 },
-      uTint: { value: new THREE.Vector3(0.55, 0.75, 1.0) },
-    },
-    vertexShader: `varying vec2 vUv; varying vec3 vN; varying vec3 vV; void main() { vUv = uv; vec4 w = modelMatrix * vec4(position, 1.0); vN = normalize(mat3(modelMatrix) * normal); vV = normalize(cameraPosition - w.xyz); gl_Position = projectionMatrix * viewMatrix * w; }`,
-    fragmentShader: `uniform float uTime, uA; uniform vec3 uTint; varying vec2 vUv; varying vec3 vN; varying vec3 vV;
-      void main() { float f = abs(dot(normalize(vN), normalize(vV))); float edge = pow(f, 2.5);
-        float len = smoothstep(0.0, 0.45, vUv.y) * (1.0 - smoothstep(0.82, 1.0, vUv.y));
-        float flick = 0.85 + 0.15 * sin(vUv.y * 18.0 + uTime * 0.9) * sin(vUv.x * 30.0 - uTime * 0.6);
-        gl_FragColor = vec4(uTint * edge * len * flick * uA, 1.0); }`,
-  });
-  const shaft = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.12, 2.3, 26, 64, 1, true),
+  const {
+    rnd,
+    dustGeo,
+    dustMat,
+    starGeo,
+    starMat,
+    shaft,
     shaftMat,
-  );
-  shaft.position.set(-2.2, 4.5, -9);
-  shaft.rotation.set(0.25, 0, 0.62);
-  shaft.renderOrder = -1;
-  scene.add(shaft);
-
-  const shaftTop = new THREE.Vector3();
-  const shaftBot = new THREE.Vector3();
-  const syncShaftUniforms = () => {
-    shaft.updateMatrixWorld();
-    shaftTop.set(0, 13, 0).applyMatrix4(shaft.matrixWorld);
-    shaftBot.set(0, -13, 0).applyMatrix4(shaft.matrixWorld);
-    dustMat.uniforms.uSO!.value.copy(shaftTop);
-    dustMat.uniforms.uSD!.value.copy(shaftBot.sub(shaftTop).normalize());
-  };
-  syncShaftUniforms();
+    syncShaftUniforms,
+  } = createCosmosStarfield(THREE, scene, pr);
 
   // Start directly at F0 - 0.1 so loading screen begins mid-flight instead of a slow macro pause
   const T_START = 1.65;
@@ -1009,7 +1187,6 @@ export async function mountStartupButterflyEngine(
   };
   measureAndResize();
 
-  let rafId = 0;
   let firstFrameNotified = false;
   let externalPaused = false;
   let windowBlurred = false;

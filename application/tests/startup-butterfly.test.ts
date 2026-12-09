@@ -606,11 +606,11 @@ test(
         window.dispatchEvent(new Event("focus"));
       });
 
-      // Reduced motion keeps static starfield frosted look without running Three.js loop
+      // Reduced motion keeps static starfield frosted look without running WebGL canvas loop
       await page.emulateMedia({ reducedMotion: "reduce" });
       await expect(backdrop).toHaveAttribute("data-reduced-motion", "true");
       await expect(backdrop.locator(".cosmic-backdrop-nebula")).toHaveCount(1);
-      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(0);
       await page.emulateMedia({ reducedMotion: "no-preference" });
       await expect(backdrop).toHaveAttribute("data-reduced-motion", "false");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
@@ -637,7 +637,7 @@ test(
       await expect(backdrop).toHaveAttribute("data-suspended", "false");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
 
-      // Switching live from "cosmos" (WebGL) back to "stars" (2D canvas) swaps canvas cleanly without context error
+      // Switching live from "cosmos" back to "stars" swaps canvas cleanly without context error
       await page.getByRole("button", { name: "打开外观设置" }).click();
       await backdropGroup.getByRole("button", { name: "星空", exact: true }).click();
       await expect(backdrop).toHaveAttribute("data-variant", "stars");
@@ -654,7 +654,7 @@ test(
 );
 
 test(
-  "Default stars backdrop renders without requesting Three.js or butterfly WebGL engine",
+  "Default stars backdrop reuses exact Three.js starfield without requesting butterfly textures",
   { timeout: 120_000 },
   async () => {
     const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
@@ -744,10 +744,14 @@ test(
       await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
 
-      const threeRequests = requestedUrls.filter((u) =>
-        /(?:^|[/_.-])three(?:[/_.-]|$)|startup-butterfly-engine/i.test(u),
+      const wingTextureRequests = requestedUrls.filter((u) =>
+        /wing-fore|wing-hind|RoomEnvironment/i.test(u),
       );
-      assert.deepEqual(threeRequests, [], `expected zero Three.js requests in stars mode, got ${threeRequests.join(", ")}`);
+      assert.deepEqual(
+        wingTextureRequests,
+        [],
+        `expected zero butterfly texture/env requests in stars mode, got ${wingTextureRequests.join(", ")}`,
+      );
       assert.deepEqual(pageErrors, []);
     } finally {
       await browser?.close().catch(() => {});

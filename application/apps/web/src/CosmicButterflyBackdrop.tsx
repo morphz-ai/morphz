@@ -1,8 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  mountStarfieldBackdrop,
-  type StarfieldBackdropHandle,
-} from "./starfield-backdrop-engine.js";
 import type { StartupButterflyHandle } from "./startup-butterfly-engine.js";
 
 export type CosmicBackdropVariant = "stars" | "cosmos";
@@ -10,18 +6,18 @@ export type CosmicBackdropVariant = "stars" | "cosmos";
 export interface CosmicButterflyBackdropProps {
   /** Active only when dark frosted backdrop is enabled and safe. */
   enabled: boolean;
-  /** "stars" renders lightweight 2D Canvas starfield; "cosmos" adds WebGL butterfly. */
+  /** "stars" mounts the exact cosmos starfield without butterfly; "cosmos" includes the 3D butterfly. */
   variant?: CosmicBackdropVariant;
-  /** Honor reduced motion (OS or user setting): render static starfield without Three.js/animation. */
+  /** Honor reduced motion (OS or user setting): keep static void backdrop without GPU loop. */
   reducedMotion: boolean;
-  /** Pause/defer while startup splash stage owns screen focus. */
+  /** Pause/unmount WebGL canvas while startup splash stage owns screen focus. */
   suspended: boolean;
 }
 
 /**
  * Ambient cosmic backdrop layer positioned beneath `.workspace-canvas` and `.sidebar`.
- * Uses lightweight 2D Canvas by default ("stars"), keeping WebGL / Three.js strictly
- * opt-in ("cosmos") so normal sessions carry zero WebGL memory overhead.
+ * Reuses the exact Three.js starfield shader from `startup-butterfly-engine.ts` for both
+ * `"stars"` (pure pitch-black starfield + volumetric beam) and `"cosmos"` (+ 3D butterfly).
  */
 export function CosmicButterflyBackdrop({
   enabled,
@@ -31,55 +27,21 @@ export function CosmicButterflyBackdrop({
 }: CosmicButterflyBackdropProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const webglHandleRef = useRef<StartupButterflyHandle | null>(null);
-  const starfieldHandleRef = useRef<StarfieldBackdropHandle | null>(null);
+  const handleRef = useRef<StartupButterflyHandle | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
   const [ready, setReady] = useState(false);
 
-  const useWebGL =
-    enabled && variant === "cosmos" && !reducedMotion && !webglFailed;
+  const shouldRenderCanvas =
+    enabled && !reducedMotion && !suspended && !webglFailed;
 
-  // Reset webgl failure state if user switches back to stars and later tries cosmos again
+  // Reset webgl failure state when switching variants so users can retry cosmos/stars
   useEffect(() => {
-    if (variant === "stars") {
-      setWebglFailed(false);
-    }
+    setWebglFailed(false);
   }, [variant]);
 
-  // 2D starfield path: active for "stars", or as static/graceful fallback for "cosmos"
   useEffect(() => {
-    if (!enabled || useWebGL) {
-      return;
-    }
-    const container = containerRef.current;
-    const canvas = canvasRef.current;
-    if (!container || !canvas) {
-      return;
-    }
-
-    let handle: StarfieldBackdropHandle | null = null;
-    handle = mountStarfieldBackdrop({
-      canvas,
-      container,
-      reducedMotion,
-      onFirstFrame: () => setReady(true),
-    });
-    handle.setPaused(suspended);
-    starfieldHandleRef.current = handle;
-
-    return () => {
-      starfieldHandleRef.current = null;
-      handle?.dispose();
-    };
-  }, [enabled, useWebGL, reducedMotion]);
-
-  useEffect(() => {
-    starfieldHandleRef.current?.setPaused(suspended);
-  }, [suspended]);
-
-  // WebGL butterfly path: strictly opt-in ("cosmos") when motion & WebGL allowed and not suspended
-  useEffect(() => {
-    if (!useWebGL || suspended) {
+    if (!shouldRenderCanvas) {
+      setReady(false);
       return;
     }
     const container = containerRef.current;
@@ -90,6 +52,7 @@ export function CosmicButterflyBackdrop({
 
     let disposed = false;
     let handle: StartupButterflyHandle | null = null;
+    setReady(false);
 
     void import("./startup-butterfly-engine.js")
       .then(({ mountStartupButterflyEngine }) => {
@@ -99,7 +62,7 @@ export function CosmicButterflyBackdrop({
         return mountStartupButterflyEngine({
           canvas,
           container,
-          mode: "ambient",
+          mode: variant === "cosmos" ? "ambient" : "stars",
           onFirstFrame: () => {
             if (!disposed) {
               setReady(true);
@@ -120,7 +83,7 @@ export function CosmicButterflyBackdrop({
             return;
           }
           handle = mounted;
-          webglHandleRef.current = mounted;
+          handleRef.current = mounted;
         });
       })
       .catch(() => {
@@ -131,10 +94,10 @@ export function CosmicButterflyBackdrop({
 
     return () => {
       disposed = true;
-      webglHandleRef.current = null;
+      handleRef.current = null;
       handle?.dispose();
     };
-  }, [useWebGL, suspended]);
+  }, [shouldRenderCanvas, variant]);
 
   if (!enabled) {
     return null;
@@ -153,9 +116,9 @@ export function CosmicButterflyBackdrop({
       aria-hidden="true"
     >
       <div className="cosmic-backdrop-nebula" />
-      {(!useWebGL || !suspended) && (
+      {shouldRenderCanvas && (
         <canvas
-          key={useWebGL ? "webgl" : "2d"}
+          key={variant}
           ref={canvasRef}
           className="cosmic-backdrop-canvas"
         />
