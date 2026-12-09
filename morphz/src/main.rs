@@ -33,8 +33,61 @@ use morphz::web::{Server, ServerDefaults};
 use std::io::IsTerminal;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::{fmt, EnvFilter};
+
+static STDERR_LOGS_SILENCED: AtomicBool = AtomicBool::new(false);
+
+struct ConditionalStderrWriter;
+
+struct ConditionalStderrHandle {
+    silenced: bool,
+}
+
+impl<'a> MakeWriter<'a> for ConditionalStderrWriter {
+    type Writer = ConditionalStderrHandle;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        ConditionalStderrHandle {
+            silenced: STDERR_LOGS_SILENCED.load(Ordering::Relaxed),
+        }
+    }
+}
+
+impl Write for ConditionalStderrHandle {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.silenced {
+            Ok(buf.len())
+        } else {
+            std::io::stderr().write(buf)
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.silenced {
+            Ok(())
+        } else {
+            std::io::stderr().flush()
+        }
+    }
+}
+
+struct SilenceStderrLogsGuard;
+
+impl SilenceStderrLogsGuard {
+    fn activate() -> Self {
+        STDERR_LOGS_SILENCED.store(true, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for SilenceStderrLogsGuard {
+    fn drop(&mut self) {
+        STDERR_LOGS_SILENCED.store(false, Ordering::SeqCst);
+    }
+}
 
 type AppError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -79,12 +132,14 @@ fn init_logging(log_level: Option<&str>, tui_mode: bool) -> Result<(), AppError>
             .with_timer(LocalRfc3339Time)
             .with_current_span(true)
             .with_span_list(true)
+            .with_writer(ConditionalStderrWriter)
             .try_init()?;
     } else {
         fmt()
             .with_env_filter(filter)
             .with_target(true)
             .with_timer(LocalRfc3339Time)
+            .with_writer(ConditionalStderrWriter)
             .try_init()?;
     }
     Ok(())
@@ -213,11 +268,13 @@ async fn main() -> Result<(), AppError> {
     // database/runtime initialization and, most importantly, before a model
     // credential exists.
     if invocation.command_path() == ["setup"] && tui_mode {
+        let _silence_guard = SilenceStderrLogsGuard::activate();
         let result = morphz::setup::run_interactive_setup_with_theme(
             resolved.config.ui.language.resolve(),
             resolved.config.tui.theme,
         )
         .await?;
+        drop(_silence_guard);
         setup_oauth_account = result.oauth_account;
         if setup_oauth_account.is_none() {
             return Ok(());
@@ -243,11 +300,13 @@ async fn main() -> Result<(), AppError> {
             "No model service is configured. Opening first-run setup.\nMorphz does not automatically load a workspace .env; credentials use user-level configuration.\n",
             "尚未配置模型服务，正在进入首次启动设置。\nMorphz 不会自动读取工作目录中的 .env；凭证使用用户级配置。\n",
         ));
+        let _silence_guard = SilenceStderrLogsGuard::activate();
         let result = morphz::setup::run_interactive_setup_with_theme(
             resolved.config.ui.language.resolve(),
             resolved.config.tui.theme,
         )
         .await?;
+        drop(_silence_guard);
         setup_oauth_account = result.oauth_account;
         // The setup wizard writes the managed user layer. Re-resolve all
         // layers so this very invocation can continue into the TUI without a

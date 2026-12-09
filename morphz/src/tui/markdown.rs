@@ -1,5 +1,7 @@
 use super::{pad_line_to_width, truncate_display_width, Theme};
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
+};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
@@ -147,7 +149,23 @@ impl Renderer {
                     _ => {}
                 },
                 Event::Text(text) | Event::Code(text) if table.in_cell => {
-                    table.current_cell.push_str(&text);
+                    table.current_cell.push_str(&text.replace(['\r', '\n', '\t'], " "));
+                }
+                Event::InlineMath(math) if table.in_cell => {
+                    table.current_cell.push('$');
+                    table.current_cell.push_str(&math.replace(['\r', '\n', '\t'], " "));
+                    table.current_cell.push('$');
+                }
+                Event::Html(html) | Event::InlineHtml(html) if table.in_cell => {
+                    table.current_cell.push_str(&html.replace(['\r', '\n', '\t'], " "));
+                }
+                Event::FootnoteReference(label) if table.in_cell => {
+                    table.current_cell.push_str(&format!("[^{label}]"));
+                }
+                Event::TaskListMarker(checked) if table.in_cell => {
+                    table
+                        .current_cell
+                        .push_str(if checked { "[✓] " } else { "[ ] " });
                 }
                 Event::SoftBreak | Event::HardBreak if table.in_cell => {
                     table.current_cell.push(' ');
@@ -225,9 +243,23 @@ impl Renderer {
                 self.finish_line(false);
                 self.heading_level = Some(level);
             }
-            Tag::BlockQuote(_) => {
+            Tag::BlockQuote(kind) => {
                 self.finish_line(false);
                 self.quote_depth += 1;
+                if let Some(alert) = kind {
+                    let (label, color) = match alert {
+                        BlockQuoteKind::Note => ("NOTE", self.theme.brand),
+                        BlockQuoteKind::Tip => ("TIP", self.theme.success),
+                        BlockQuoteKind::Important => ("IMPORTANT", self.theme.focus),
+                        BlockQuoteKind::Warning => ("WARNING", self.theme.warning),
+                        BlockQuoteKind::Caution => ("CAUTION", self.theme.error),
+                    };
+                    self.push_text(
+                        label,
+                        Style::default().fg(color).add_modifier(Modifier::BOLD),
+                    );
+                    self.finish_line(true);
+                }
             }
             Tag::CodeBlock(kind) => {
                 self.finish_line(false);
@@ -438,7 +470,49 @@ impl Renderer {
         }
         let quote_cols = self.quote_depth * 2;
         let max_table_w = usize::from(self.width).saturating_sub(quote_cols).max(8);
-        let mut widths = vec![3usize; col_count];
+        let chrome_w = col_count * 3 + 1;
+        if max_table_w < chrome_w + col_count {
+            if !table.header.is_empty() {
+                let mut header_spans = self.quote_prefix_spans();
+                header_spans.push(Span::styled(
+                    truncate_display_width(&table.header.join(" | "), max_table_w),
+                    Style::default()
+                        .fg(self.theme.text_primary)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                self.lines.push(Line::from(header_spans));
+            }
+            for row in &table.rows {
+                let summary = if table.header.is_empty() {
+                    row.join(" | ")
+                } else {
+                    row.iter()
+                        .enumerate()
+                        .map(|(idx, cell)| {
+                            let key = table
+                                .header
+                                .get(idx)
+                                .map(String::as_str)
+                                .unwrap_or("col");
+                            format!("{key}: {cell}")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                };
+                let mut row_spans = self.quote_prefix_spans();
+                row_spans.push(Span::styled(
+                    truncate_display_width(&format!("• {summary}"), max_table_w),
+                    Style::default().fg(self.theme.text_primary),
+                ));
+                self.lines.push(Line::from(row_spans));
+            }
+            self.blank_line();
+            return;
+        }
+
+        let avail_cell_w = max_table_w - chrome_w;
+        let min_col_w = 4.min((avail_cell_w / col_count).max(1));
+        let mut widths = vec![min_col_w; col_count];
         for (idx, cell) in table.header.iter().enumerate() {
             widths[idx] = widths[idx].max(UnicodeWidthStr::width(cell.as_str()));
         }
@@ -447,22 +521,42 @@ impl Renderer {
                 widths[idx] = widths[idx].max(UnicodeWidthStr::width(cell.as_str()));
             }
         }
-        let chrome_w = col_count * 3 + 1;
-        let avail_cell_w = max_table_w.saturating_sub(chrome_w).max(col_count * 2);
-        let min_col_w = 4.min((avail_cell_w / col_count).max(1));
-        while widths.iter().sum::<usize>() > avail_cell_w {
-            let Some((max_idx, max_val)) = widths
-                .iter()
-                .enumerate()
-                .filter(|(_, w)| **w > min_col_w)
-                .max_by_key(|(_, w)| **w)
-            else {
-                break;
-            };
-            if *max_val <= min_col_w {
-                break;
+        let total_w: usize = widths.iter().sum();
+        if total_w > avail_cell_w {
+            let mut excess = total_w - avail_cell_w;
+            let mut adjustable: Vec<usize> = (0..col_count).collect();
+            adjustable.sort_by(|a, b| widths[*b].cmp(&widths[*a]));
+            for step in 0..col_count {
+                if excess == 0 {
+                    break;
+                }
+                let idx = adjustable[step];
+                let reducible = widths[idx].saturating_sub(min_col_w);
+                if reducible == 0 {
+                    continue;
+                }
+                let next_floor = adjustable
+                    .get(step + 1)
+                    .map(|next| widths[*next].max(min_col_w))
+                    .unwrap_or(min_col_w);
+                let per_col_gap = widths[idx].saturating_sub(next_floor);
+                let group_len = step + 1;
+                let max_group_cut = per_col_gap.saturating_mul(group_len);
+                if excess >= max_group_cut {
+                    for &member in &adjustable[..=step] {
+                        widths[member] -= per_col_gap;
+                    }
+                    excess -= max_group_cut;
+                } else {
+                    let base = excess / group_len;
+                    let rem = excess % group_len;
+                    for (pos, &member) in adjustable[..=step].iter().enumerate() {
+                        let cut = base + usize::from(pos < rem);
+                        widths[member] = widths[member].saturating_sub(cut).max(min_col_w);
+                    }
+                    excess = 0;
+                }
             }
-            widths[max_idx] -= 1;
         }
 
         let border_line = |left: &str, mid: &str, right: &str| -> String {
@@ -762,9 +856,26 @@ fn highlight_code_line(
         lang_lower.as_deref(),
         Some("json" | "toml" | "yaml" | "yml" | "ini")
     );
+    let is_hash_comment_lang = matches!(
+        lang_lower.as_deref(),
+        Some("python" | "py" | "bash" | "sh" | "zsh" | "shell" | "yaml" | "yml" | "toml" | "ini" | "ruby" | "rb" | "perl" | "pl" | "r" | "makefile")
+    );
+    let is_rust = matches!(lang_lower.as_deref(), Some("rust" | "rs"));
     let trimmed = line.trim_start();
+    let looks_like_attribute_or_macro = trimmed.starts_with("#[")
+        || trimmed.starts_with("#![")
+        || trimmed.starts_with("#include")
+        || trimmed.starts_with("#define")
+        || trimmed.starts_with("#ifdef")
+        || trimmed.starts_with("#ifndef")
+        || trimmed.starts_with("#if")
+        || trimmed.starts_with("#else")
+        || trimmed.starts_with("#elif")
+        || trimmed.starts_with("#endif")
+        || trimmed.starts_with("#pragma");
     if trimmed.starts_with("//")
-        || trimmed.starts_with('#')
+        || (trimmed.starts_with('#')
+            && (is_hash_comment_lang || (lang_lower.is_none() && !looks_like_attribute_or_macro)))
         || (lang_lower.as_deref() == Some("sql") && trimmed.starts_with("--"))
     {
         return (
@@ -795,6 +906,38 @@ fn highlight_code_line(
         let Some(ch) = rest.chars().next() else {
             break;
         };
+        if ch == '\'' && is_rust {
+            let after_quote = &rest[1..];
+            if let Some(end) = rust_char_literal_len(rest) {
+                spans.push(Span::styled(
+                    rest[..end].to_string(),
+                    Style::default().fg(theme.success),
+                ));
+                index += end;
+                continue;
+            }
+            if let Some(first) = after_quote.chars().next() {
+                if first.is_ascii_alphabetic() || first == '_' {
+                    let end = 1
+                        + after_quote
+                            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                            .unwrap_or(after_quote.len());
+                    spans.push(Span::styled(
+                        rest[..end].to_string(),
+                        Style::default().fg(theme.brand_soft),
+                    ));
+                    index += end;
+                    continue;
+                }
+            }
+            // Stray apostrophe in Rust (not a char literal or lifetime): never start a string span.
+            spans.push(Span::styled(
+                "'".to_string(),
+                Style::default().fg(theme.text_primary),
+            ));
+            index += 1;
+            continue;
+        }
         if ch == '"' || ch == '\'' {
             let quote = ch;
             let mut end = ch.len_utf8();
@@ -850,7 +993,10 @@ fn highlight_code_line(
             index += end;
             continue;
         }
-        if ch == '#' && (index == 0 || bytes[index - 1].is_ascii_whitespace()) {
+        if ch == '#'
+            && (is_hash_comment_lang || (lang_lower.is_none() && !looks_like_attribute_or_macro))
+            && (index == 0 || bytes[index - 1].is_ascii_whitespace())
+        {
             spans.push(Span::styled(
                 rest.to_string(),
                 Style::default()
@@ -879,6 +1025,60 @@ fn highlight_code_line(
         spans.push(Span::raw(""));
     }
     (spans, theme.surface_code)
+}
+
+fn rust_char_literal_len(rest: &str) -> Option<usize> {
+    let inner = rest.strip_prefix('\'')?;
+    let first = inner.chars().next()?;
+    if first != '\\' {
+        if first == '\'' {
+            return None;
+        }
+        let after = &inner[first.len_utf8()..];
+        return after.starts_with('\'').then_some(1 + first.len_utf8() + 1);
+    }
+    let after_slash = &inner[1..];
+    let esc = after_slash.chars().next()?;
+    match esc {
+        'n' | 'r' | 't' | '\\' | '0' | '\'' | '"' => {
+            let after_esc = &after_slash[esc.len_utf8()..];
+            after_esc
+                .starts_with('\'')
+                .then_some(2 + esc.len_utf8() + 1)
+        }
+        'x' => {
+            let hex = after_slash.get(1..)?;
+            let mut chars = hex.chars();
+            let h1 = chars.next()?;
+            let h2 = chars.next()?;
+            let close = chars.next()?;
+            (h1.is_ascii_hexdigit() && h2.is_ascii_hexdigit() && close == '\'')
+                .then_some(2 + 1 + 2 + 1)
+        }
+        'u' => {
+            let braced = after_slash.get(1..)?.strip_prefix('{')?;
+            let close_brace = braced.find('}')?;
+            let digits = &braced[..close_brace];
+            let mut hex_count = 0usize;
+            for c in digits.chars() {
+                if c == '_' {
+                    continue;
+                }
+                if !c.is_ascii_hexdigit() {
+                    return None;
+                }
+                hex_count += 1;
+            }
+            if !(1..=6).contains(&hex_count) {
+                return None;
+            }
+            let after_brace = &braced[close_brace + 1..];
+            after_brace
+                .starts_with('\'')
+                .then_some(2 + 1 + 1 + close_brace + 1 + 1)
+        }
+        _ => None,
+    }
 }
 
 fn is_code_keyword(word: &str) -> bool {
@@ -1138,5 +1338,100 @@ mod tests {
         assert_eq!(removed.style.bg, Some(theme.surface_diff_del));
         assert_eq!(added.style.fg, Some(theme.success));
         assert_eq!(added.style.bg, Some(theme.surface_diff_add));
+    }
+
+    #[test]
+    fn renders_gfm_alerts_preserves_inline_html_in_tables_and_highlights_rust_safely() {
+        let theme = Theme::for_appearance(TuiTheme::Cyan, TerminalAppearance::Dark);
+        let alert_lines = render("> [!WARNING]\n> Check bounds carefully.", theme, 60);
+        let alert_text = text(&alert_lines);
+        assert!(alert_text.contains("WARNING"));
+        assert!(alert_text.contains("Check bounds carefully."));
+
+        let table_lines = render(
+            "| Type | Formula | Extra | Notes |\n| --- | --- | --- | --- |\n| Vec<T> | $x^2$ | verylongcellvalue | ok |",
+            theme,
+            40,
+        );
+        let table_text = text(&table_lines);
+        assert!(table_text.contains("Vec<T>"));
+        assert!(table_text.contains("$x^2$"));
+        for line in &table_lines {
+            let line_str: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(UnicodeWidthStr::width(line_str.as_str()) <= 40);
+        }
+
+        let very_narrow = render(
+            "| Type | Formula | Extra | Notes |\n| --- | --- | --- | --- |\n| Vec<T> | $x^2$ | verylongcellvalue | ok |",
+            theme,
+            16,
+        );
+        let very_narrow_text = text(&very_narrow);
+        assert!(very_narrow_text.contains("Vec<T>"));
+        for line in &very_narrow {
+            let line_str: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(UnicodeWidthStr::width(line_str.as_str()) <= 16);
+        }
+
+        let rust_lines = render(
+            "```rust\n#[derive(Debug)]\nfn foo<'a>(s: &'a str, c: 'x') -> &'static str { \"ok\" }\n```",
+            theme,
+            100,
+        );
+        let attr_span = rust_lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.content.contains("#["))
+            .expect("attribute span");
+        assert_ne!(attr_span.style.fg, Some(theme.text_muted));
+
+        let lifetime_span = rust_lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.content == "'a")
+            .expect("lifetime span");
+        assert_eq!(lifetime_span.style.fg, Some(theme.brand_soft));
+
+        let char_span = rust_lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.content == "'x'")
+            .expect("char literal span");
+        assert_eq!(char_span.style.fg, Some(theme.success));
+
+        let static_span = rust_lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.content == "'static")
+            .expect("static lifetime");
+        assert_eq!(static_span.style.fg, Some(theme.brand_soft));
+    }
+
+    #[test]
+    fn rust_escaped_single_quote_char_literal_does_not_bleed_into_rest_of_line() {
+        let theme = Theme::for_appearance(TuiTheme::Cyan, TerminalAppearance::Dark);
+        let lines = render(
+            "```rust\nlet q = '\\''; let b = '\\\\'; let u = '\\u{4e2d}'; let x = 42;\n```",
+            theme,
+            120,
+        );
+        let spans: Vec<&Span<'_>> = lines.iter().flat_map(|l| &l.spans).collect();
+        for lit in ["'\\''", "'\\\\'", "'\\u{4e2d}'"] {
+            let span = spans
+                .iter()
+                .find(|s| s.content == lit)
+                .unwrap_or_else(|| panic!("missing char literal span {lit}"));
+            assert_eq!(span.style.fg, Some(theme.success));
+        }
+        assert_eq!(
+            spans.iter().filter(|s| s.content == "let").count(),
+            4,
+            "all four `let` keywords must remain highlighted instead of swallowed into a string"
+        );
+        for s in spans.iter().filter(|s| s.content == "let") {
+            assert_eq!(s.style.fg, Some(theme.brand));
+        }
+        let num = spans.iter().find(|s| s.content == "42").expect("number 42");
+        assert_eq!(num.style.fg, Some(theme.warning));
     }
 }

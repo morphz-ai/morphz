@@ -9,7 +9,8 @@ use crate::provider::{
     builtin_provider_catalog, probe_protocol_client, store_keychain_credential, ProtocolClient,
 };
 use crate::tui::{
-    detect_terminal_appearance, query_terminal_appearance, Theme, BRAND_MARK,
+    detect_terminal_appearance, drain_terminal_probe_events, query_terminal_appearance, Theme,
+    BRAND_MARK,
 };
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
@@ -132,6 +133,10 @@ impl Choice {
 struct SetupTerminal {
     terminal: Terminal<CrosstermBackend<Stdout>>,
     events: EventStream,
+    #[cfg(unix)]
+    sigterm: Option<tokio::signal::unix::Signal>,
+    #[cfg(unix)]
+    sighup: Option<tokio::signal::unix::Signal>,
     step: usize,
     total_steps: usize,
     locale: Locale,
@@ -165,6 +170,7 @@ impl SetupTerminal {
         }
         enable_raw_mode()?;
         let appearance = query_terminal_appearance().unwrap_or_else(detect_terminal_appearance);
+        drain_terminal_probe_events();
         let mut stdout = io::stdout();
         if let Err(error) = execute!(stdout, EnterAlternateScreen, EnableBracketedPaste, Hide) {
             restore_terminal();
@@ -182,9 +188,18 @@ impl SetupTerminal {
         } else {
             theme
         };
+        #[cfg(unix)]
+        let sigterm =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        #[cfg(unix)]
+        let sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
         Ok(Self {
             terminal,
             events: EventStream::new(),
+            #[cfg(unix)]
+            sigterm,
+            #[cfg(unix)]
+            sighup,
             step: 1,
             total_steps: 5,
             locale,
@@ -210,12 +225,61 @@ impl SetupTerminal {
         }
     }
 
-    fn draw(&mut self, page: SetupPage<'_>) -> Result<(), SetupError> {
-        self.terminal.draw(|frame| render_setup_page(frame, page))?;
-        Ok(())
+    fn draw(&mut self, page: SetupPage<'_>) -> Result<u16, SetupError> {
+        let mut clamped_scroll = page.scroll;
+        self.terminal
+            .draw(|frame| clamped_scroll = render_setup_page(frame, page))?;
+        Ok(clamped_scroll)
     }
 
     async fn next_event(&mut self) -> Result<Event, SetupError> {
+        #[cfg(unix)]
+        {
+            let Self {
+                events,
+                sigterm,
+                sighup,
+                locale,
+                ..
+            } = self;
+            let wait_term = async {
+                match sigterm.as_mut() {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            let wait_hup = async {
+                match sighup.as_mut() {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            tokio::select! {
+                _ = wait_term => {
+                    return Err(Box::new(SetupCancelled(locale.text("Setup cancelled", "设置已取消"))));
+                }
+                _ = wait_hup => {
+                    return Err(Box::new(SetupCancelled(locale.text("Setup cancelled", "设置已取消"))));
+                }
+                maybe_event = events.next() => {
+                    return maybe_event
+                        .ok_or_else(|| {
+                            locale
+                                .text(
+                                    "The setup terminal event stream was closed",
+                                    "初始化终端事件流已关闭",
+                                )
+                                .to_string()
+                        })?
+                        .map_err(Into::into);
+                }
+            }
+        }
+        #[cfg(not(unix))]
         self.events
             .next()
             .await
@@ -277,15 +341,22 @@ impl SetupTerminal {
                 Event::Key(key)
                     if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
                 {
+                    let is_repeat = key.kind == KeyEventKind::Repeat;
                     if key.code == KeyCode::Esc && state.searching {
-                        state.query.clear();
-                        state.searching = false;
-                        state.selected = 0;
+                        if !is_repeat {
+                            state.query.clear();
+                            state.searching = false;
+                            state.selected = 0;
+                        }
                     } else if is_cancel(key) {
-                        return Err(self.cancelled());
+                        if !is_repeat {
+                            return Err(self.cancelled());
+                        }
                     } else if key.code == KeyCode::Enter {
-                        if let Some(index) = indices.get(state.selected) {
-                            return Ok(*index);
+                        if !is_repeat {
+                            if let Some(index) = indices.get(state.selected) {
+                                return Ok(*index);
+                            }
                         }
                     } else {
                         state.key(key, indices.len());
@@ -374,18 +445,22 @@ impl SetupTerminal {
                 Event::Key(key)
                     if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
                 {
+                    let is_repeat = key.kind == KeyEventKind::Repeat;
                     if is_cancel(key) {
-                        return Err(self.cancelled());
-                    }
-                    if key.code == KeyCode::Enter {
-                        let result = if buffer.value.trim().is_empty() {
-                            default.unwrap_or_default()
-                        } else {
-                            buffer.value.trim()
-                        };
-                        match validate_input(kind, result, self.locale) {
-                            Ok(()) => return Ok(result.to_string()),
-                            Err(message) => error = Some(message.to_string()),
+                        if !is_repeat {
+                            return Err(self.cancelled());
+                        }
+                    } else if key.code == KeyCode::Enter {
+                        if !is_repeat {
+                            let result = if buffer.value.trim().is_empty() {
+                                default.unwrap_or_default()
+                            } else {
+                                buffer.value.trim()
+                            };
+                            match validate_input(kind, result, self.locale) {
+                                Ok(()) => return Ok(result.to_string()),
+                                Err(message) => error = Some(message.to_string()),
+                            }
                         }
                     } else {
                         buffer.key(key);
@@ -435,7 +510,7 @@ impl SetupTerminal {
                 ).into())),
                 event = self.next_event() => {
                     if let Event::Key(key) = event? {
-                        if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) && is_cancel(key) {
+                        if key.kind == KeyEventKind::Press && is_cancel(key) {
                             return Err(self.cancelled());
                         }
                     }
@@ -453,7 +528,7 @@ impl SetupTerminal {
                 .text("Working, please wait…", "正在处理，请稍候…"),
         );
         page.body = vec![Line::from(message.to_string())];
-        self.draw(page)
+        self.draw(page).map(|_| ())
     }
 
     async fn acknowledge(
@@ -483,16 +558,20 @@ impl SetupTerminal {
                 .collect();
             page.border_color = color;
             page.scroll = scroll;
-            self.draw(page)?;
+            scroll = self.draw(page)?;
             if let Event::Key(key) = self.next_event().await? {
                 if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
                     continue;
                 }
+                let is_repeat = key.kind == KeyEventKind::Repeat;
                 if is_cancel(key) {
-                    return Err(self.cancelled());
+                    if !is_repeat {
+                        return Err(self.cancelled());
+                    }
+                    continue;
                 }
                 match key.code {
-                    KeyCode::Enter => return Ok(()),
+                    KeyCode::Enter if !is_repeat => return Ok(()),
                     KeyCode::Up => scroll = scroll.saturating_sub(1),
                     KeyCode::Down => scroll = scroll.saturating_add(1),
                     KeyCode::PageUp => scroll = scroll.saturating_sub(5),
@@ -735,7 +814,7 @@ struct SetupInput {
     helper: String,
 }
 
-fn render_setup_page(frame: &mut Frame<'_>, page: SetupPage<'_>) {
+fn render_setup_page(frame: &mut Frame<'_>, page: SetupPage<'_>) -> u16 {
     let theme = page.theme;
     if frame.area().width < 40 || frame.area().height < 16 {
         frame.render_widget(
@@ -747,7 +826,7 @@ fn render_setup_page(frame: &mut Frame<'_>, page: SetupPage<'_>) {
             .style(Style::default().fg(theme.brand)),
             frame.area(),
         );
-        return;
+        return page.scroll;
     }
     let area = centered_setup_rect(frame.area());
     frame.render_widget(Clear, area);
@@ -807,6 +886,7 @@ fn render_setup_page(frame: &mut Frame<'_>, page: SetupPage<'_>) {
     let content =
         Layout::vertical([Constraint::Length(subtitle_height), Constraint::Min(0)]).split(inner);
     frame.render_widget(subtitle, content[0]);
+    let mut clamped_scroll = page.scroll;
     if let Some(input) = page.input {
         render_setup_input(frame, content[1], input, page.border_color, theme);
     } else if let Some(choices) = page.choices {
@@ -816,8 +896,9 @@ fn render_setup_page(frame: &mut Frame<'_>, page: SetupPage<'_>) {
         let max_scroll = paragraph
             .line_count(content[1].width)
             .saturating_sub(usize::from(content[1].height));
+        clamped_scroll = page.scroll.min(max_scroll.min(u16::MAX as usize) as u16);
         frame.render_widget(
-            paragraph.scroll((page.scroll.min(max_scroll.min(u16::MAX as usize) as u16), 0)),
+            paragraph.scroll((clamped_scroll, 0)),
             content[1],
         );
     }
@@ -828,6 +909,7 @@ fn render_setup_page(frame: &mut Frame<'_>, page: SetupPage<'_>) {
             .style(Style::default().fg(theme.text_muted)),
         chunks[3],
     );
+    clamped_scroll
 }
 
 fn render_choices(
@@ -2173,7 +2255,7 @@ mod tests {
                                     scroll: 0,
                                     locale,
                                 },
-                            )
+                            );
                         })
                         .unwrap();
                     let buffer = terminal.backend().buffer();
@@ -2369,5 +2451,33 @@ mod tests {
         assert!(screen.contains("Morphz"));
         assert!(!screen.contains("INITIAL SETUP"));
         assert!(!screen.contains("STEP"));
+    }
+
+    #[test]
+    fn render_setup_page_clamps_overshot_scroll_value() {
+        let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
+        let mut returned_scroll = 999u16;
+        terminal
+            .draw(|frame| {
+                returned_scroll = render_setup_page(
+                    frame,
+                    SetupPage {
+                        step: 1,
+                        total_steps: 5,
+                        title: "Review",
+                        subtitle: "Summary",
+                        body: vec![Line::from("Short body")],
+                        footer: "Enter Confirm",
+                        border_color: test_theme().brand,
+                        theme: test_theme(),
+                        choices: None,
+                        scroll: 999,
+                        input: None,
+                        locale: Locale::English,
+                    },
+                );
+            })
+            .unwrap();
+        assert_eq!(returned_scroll, 0);
     }
 }

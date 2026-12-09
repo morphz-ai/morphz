@@ -7,14 +7,14 @@
 mod markdown;
 mod shell;
 
-use crate::approval::{ApprovalAction, ApprovalDecision, CapabilityDelta};
+use crate::approval::{ApprovalAction, ApprovalDecision, ApprovalScope, CapabilityDelta};
 use crate::config::TuiTheme;
 use crate::event::Event as RuntimeEvent;
 use crate::i18n::Locale;
 use crate::llm::{ModelStreamEvent, ReasoningEffort};
 use crate::memory::{
-    ApprovalDecisionAuthority, ApprovalPageRequest, CapabilityLeaseScope, DelegationRecord,
-    DelegationStatus, MessageDispatchMode, ObjectiveRecord, ObjectiveStatus,
+    ApprovalDecisionAuthority, ApprovalPageRequest, CapabilityLeaseScope, DelegationFilter,
+    DelegationRecord, DelegationStatus, MessageDispatchMode, ObjectiveRecord, ObjectiveStatus,
     ObjectiveWaitCondition, SessionRecord, SessionStatus, SessionUpdate,
 };
 use crate::orchestrator::context::ContextView;
@@ -50,6 +50,7 @@ use ratatui::widgets::{
 };
 use ratatui::{Frame, Terminal};
 use serde_json::Value;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{self, Stdout};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -80,6 +81,7 @@ const COGNITIVE_PULSE_TICKS_PER_FRAME: usize = 2;
 const COGNITIVE_SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const REASONING_PREVIEW_LINES: usize = 2;
 const TUI_RECENT_EVENT_ID_CAPACITY: usize = 16_384;
+const TUI_DURABLE_EVENT_PAGE_LIMIT: usize = 1_000;
 
 fn interpolate_color(start: Color, end: Color, step: usize, last_step: usize) -> Color {
     let (Color::Rgb(start_r, start_g, start_b), Color::Rgb(end_r, end_g, end_b)) = (start, end)
@@ -205,7 +207,7 @@ pub(crate) fn query_terminal_appearance() -> Option<TerminalAppearance> {
     None
 }
 
-fn drain_terminal_probe_events() {
+pub(crate) fn drain_terminal_probe_events() {
     for _ in 0..512 {
         match poll_input_event(std::time::Duration::ZERO) {
             Ok(true) => {
@@ -675,8 +677,15 @@ impl Composer {
     }
 
     fn insert_str(&mut self, value: &str) {
-        for character in value.chars() {
-            self.insert(character);
+        let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
+        for character in normalized.chars() {
+            if character == '\t' {
+                for _ in 0..4 {
+                    self.insert(' ');
+                }
+            } else if character == '\n' || !character.is_control() {
+                self.insert(character);
+            }
         }
     }
 
@@ -718,6 +727,43 @@ impl Composer {
         }
         (row, column)
     }
+
+    fn move_vertical(&mut self, delta: isize) {
+        if delta == 0 || self.chars.is_empty() {
+            return;
+        }
+        let mut line_starts = vec![0usize];
+        for (idx, ch) in self.chars.iter().enumerate() {
+            if *ch == '\n' {
+                line_starts.push(idx + 1);
+            }
+        }
+        let (row, target_col) = self.row_col();
+        let next_row = if delta.is_negative() {
+            row.saturating_sub(delta.unsigned_abs())
+        } else {
+            row.saturating_add(delta as usize).min(line_starts.len() - 1)
+        };
+        if next_row == row {
+            return;
+        }
+        let line_start = line_starts[next_row];
+        let line_end = line_starts
+            .get(next_row + 1)
+            .map(|next| next - 1)
+            .unwrap_or(self.chars.len());
+        let mut col = 0usize;
+        let mut new_cursor = line_start;
+        while new_cursor < line_end {
+            let w = self.chars[new_cursor].width().unwrap_or(0);
+            if col + w > target_col {
+                break;
+            }
+            col += w;
+            new_cursor += 1;
+        }
+        self.cursor = new_cursor;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -725,6 +771,7 @@ struct PendingApproval {
     id: String,
     text: String,
     requested_scope: String,
+    available_scopes: Vec<ApprovalScope>,
     tool_label: Option<String>,
     command_preview: Option<String>,
     capabilities: Vec<String>,
@@ -743,12 +790,22 @@ impl PendingApproval {
             id: id.into(),
             text: text.into(),
             requested_scope: requested_scope.into(),
+            available_scopes: vec![
+                ApprovalScope::Once,
+                ApprovalScope::Thread,
+                ApprovalScope::Objective,
+                ApprovalScope::Session,
+            ],
             tool_label: None,
             command_preview: None,
             capabilities: Vec::new(),
             escalated_note: None,
             error_notice: None,
         }
+    }
+
+    fn allows_scope(&self, scope: ApprovalScope) -> bool {
+        scope == ApprovalScope::Once || self.available_scopes.contains(&scope)
     }
 
     fn from_payload(payload: &serde_json::Map<String, Value>, locale: Locale) -> Self {
@@ -782,6 +839,18 @@ impl PendingApproval {
             .and_then(Value::as_str)
             .unwrap_or("thread")
             .to_string();
+        let available_scopes = payload
+            .get("available_scopes")
+            .and_then(|value| serde_json::from_value::<Vec<ApprovalScope>>(value.clone()).ok())
+            .filter(|scopes| !scopes.is_empty())
+            .unwrap_or_else(|| {
+                vec![
+                    ApprovalScope::Once,
+                    ApprovalScope::Thread,
+                    ApprovalScope::Objective,
+                    ApprovalScope::Session,
+                ]
+            });
         let tool_label = payload
             .get("tool_name")
             .and_then(Value::as_str)
@@ -814,6 +883,7 @@ impl PendingApproval {
             id,
             text,
             requested_scope,
+            available_scopes,
             tool_label,
             command_preview,
             capabilities,
@@ -862,6 +932,7 @@ impl PendingApproval {
             id: view.id.clone(),
             text,
             requested_scope: view.requested_scope.as_str().to_string(),
+            available_scopes: view.available_scopes.clone(),
             tool_label,
             command_preview,
             capabilities: format_capability_delta_summary(&view.requested, locale),
@@ -972,6 +1043,7 @@ struct UiState {
     follow_tail: bool,
     scroll: u16,
     max_scroll: u16,
+    last_transcript_width: u16,
     spinner: usize,
     pending_approval: Option<PendingApproval>,
     auto_reviewing_approvals: BTreeMap<String, PendingApproval>,
@@ -1045,6 +1117,7 @@ impl UiState {
             follow_tail: true,
             scroll: 0,
             max_scroll: 0,
+            last_transcript_width: 80,
             spinner: 0,
             pending_approval: None,
             auto_reviewing_approvals: BTreeMap::new(),
@@ -1618,9 +1691,31 @@ impl UiState {
             detail: None,
             source_id: None,
         });
-        if self.entries.len() > 500 {
-            self.entries.drain(..100);
+        self.trim_entries_if_needed();
+    }
+
+    fn push_user_message(&mut self, body: impl Into<String>, source_id: Option<String>) -> bool {
+        let body = body.into();
+        if body.trim().is_empty() {
+            return false;
         }
+        if let Some(id) = source_id.as_deref() {
+            if self
+                .entries
+                .iter()
+                .any(|entry| entry.kind == EntryKind::User && entry.source_id.as_deref() == Some(id))
+            {
+                return false;
+            }
+        }
+        self.entries.push(TranscriptEntry {
+            kind: EntryKind::User,
+            body,
+            detail: None,
+            source_id,
+        });
+        self.trim_entries_if_needed();
+        true
     }
 
     fn push_tool(&mut self, body: impl Into<String>, detail: impl Into<String>) {
@@ -1634,14 +1729,38 @@ impl UiState {
             detail: Some(detail.into()),
             source_id: None,
         });
-        if self.entries.len() > 500 {
-            self.entries.drain(..100);
-        }
+        self.trim_entries_if_needed();
     }
 
+    fn trim_entries_if_needed(&mut self) {
+        if self.entries.len() <= 500 {
+            return;
+        }
+        let drop_count = 100.min(self.entries.len());
+        if !self.follow_tail {
+            let width = self.last_transcript_width.max(1);
+            let mut dropped_lines = Vec::new();
+            for entry in self.entries.iter().take(drop_count) {
+                dropped_lines.extend(self.entry_lines(entry, width, false));
+            }
+            let visual_dropped = Paragraph::new(dropped_lines)
+                .wrap(Wrap { trim: false })
+                .line_count(width)
+                .min(u16::MAX as usize) as u16;
+            self.scroll = self.scroll.saturating_sub(visual_dropped);
+        }
+        self.entries.drain(..drop_count);
+    }
+
+    #[cfg(test)]
     fn begin_request(&mut self, prompt: &str) {
+        self.begin_request_with_source(prompt, None);
+    }
+
+    fn begin_request_with_source(&mut self, prompt: &str, source_id: Option<String>) {
         self.follow_tail = true;
-        self.push(EntryKind::User, prompt.to_string());
+        self.cancel_confirmation_armed = false;
+        self.push_user_message(prompt.to_string(), source_id);
         self.busy = true;
         self.status = self.tr("queued", "已排队").to_string();
     }
@@ -1695,6 +1814,9 @@ impl UiState {
 
     fn refresh_busy_from_live_attempts(&mut self) {
         self.busy = !self.live_attempts.is_empty();
+        if !self.busy {
+            self.cancel_confirmation_armed = false;
+        }
     }
 
     fn clear_causal_live_attempt(&mut self, event: &RuntimeEvent) -> bool {
@@ -1780,9 +1902,7 @@ impl UiState {
                 detail: None,
                 source_id: Some(attempt_id.to_string()),
             });
-            if self.entries.len() > 500 {
-                self.entries.drain(..100);
-            }
+            self.trim_entries_if_needed();
         }
     }
 
@@ -1806,14 +1926,14 @@ impl UiState {
         self.scroll = self.max_scroll;
     }
 
-    fn handle_mouse_event(&mut self, mouse: MouseEvent) {
+    fn handle_mouse_event(&mut self, mouse: MouseEvent) -> UiAction {
         let up = match mouse.kind {
             MouseEventKind::ScrollUp => true,
             MouseEventKind::ScrollDown => false,
-            _ => return,
+            _ => return UiAction::None,
         };
         if self.pending_approval.is_some() || self.show_help {
-            return;
+            return UiAction::None;
         }
         if self.show_control {
             if up {
@@ -1823,7 +1943,7 @@ impl UiState {
                 self.control_selection = (self.control_selection + 1).min(len.saturating_sub(1));
             }
             self.reconcile_control_selection();
-            return;
+            return UiAction::None;
         }
         if self.info_panel.is_some() {
             if up {
@@ -1831,11 +1951,17 @@ impl UiState {
             } else {
                 self.info_scroll = self.info_scroll.saturating_add(3);
             }
-            return;
+            return UiAction::None;
         }
         if self.show_sessions {
+            if !up
+                && self.session_selection + 1 >= self.sessions.len()
+                && self.session_next_cursor.is_some()
+            {
+                return UiAction::LoadMoreSessions;
+            }
             self.move_session_selection(if up { -1 } else { 1 });
-            return;
+            return UiAction::None;
         }
         if self.show_objectives {
             if up {
@@ -1843,7 +1969,7 @@ impl UiState {
             } else {
                 self.objective_scroll = self.objective_scroll.saturating_add(3);
             }
-            return;
+            return UiAction::None;
         }
         match self.active_view {
             UiView::Conversation => {
@@ -1861,6 +1987,7 @@ impl UiState {
                 }
             }
         }
+        UiAction::None
     }
 
     fn ingest_history(&mut self, event: &RuntimeEvent) {
@@ -1873,7 +2000,10 @@ impl UiState {
             .and_then(Value::as_str)
             .unwrap_or_default();
         match event.topic.as_str() {
-            "chat/user_message" => self.push(EntryKind::User, text),
+            "chat/user_message" | "chat/steering" => {
+                let source_id = event_user_source_id(event);
+                self.push_user_message(text, Some(source_id));
+            }
             "runtime/model_reasoning_summary" => self.ingest_reasoning_summary(event),
             "chat/reply" | "chat/outbound_message" => self.push(EntryKind::Assistant, text),
             "chat/session_signal" => self.push_session_signal(event),
@@ -1899,6 +2029,18 @@ impl UiState {
             return;
         }
         match event.topic.as_str() {
+            "chat/user_message" | "chat/steering" => {
+                let text = event
+                    .payload
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let source_id = event_user_source_id(&event);
+                if self.push_user_message(text, Some(source_id)) && !self.busy {
+                    self.busy = true;
+                    self.status = self.tr("queued", "已排队").to_string();
+                }
+            }
             "runtime/model_stream" => {
                 let Some(attempt_id) = event
                     .payload
@@ -1932,9 +2074,9 @@ impl UiState {
                     if let Some(activity) = format_tool_activity(&event.payload, self.locale) {
                         self.push_tool(activity.compact, activity.detail);
                     }
+                    self.busy = true;
+                    self.status = self.tr("running tools", "正在执行工具").to_string();
                 }
-                self.busy = true;
-                self.status = self.tr("running tools", "正在执行工具").to_string();
             }
             "chat/tool_output" => {
                 if event_thread_kind(&event.payload) != "execution" {
@@ -1942,8 +2084,8 @@ impl UiState {
                         self.push_tool(activity.compact, activity.detail);
                     }
                     self.busy = true;
+                    self.status = self.tr("processing results", "正在处理结果").to_string();
                 }
-                self.status = self.tr("processing results", "正在处理结果").to_string();
             }
             "chat/progress" => {
                 // The durable progress fact commits the text just streamed by
@@ -1990,7 +2132,7 @@ impl UiState {
                     .get("tool_calls")
                     .and_then(Value::as_array)
                     .is_some_and(|calls| !calls.is_empty());
-                if has_tool_calls {
+                if has_tool_calls && event_thread_kind(&event.payload) != "execution" {
                     self.busy = true;
                     if self.status != self.tr("running tools", "正在执行工具") {
                         self.status = self.tr("running tools", "正在执行工具").to_string();
@@ -2256,6 +2398,18 @@ impl UiState {
         );
     }
 
+    fn ensure_live_attempt(
+        &mut self,
+        attempt_id: &str,
+        activation_id: &str,
+        thread_kind: &str,
+    ) -> &mut LiveAttempt {
+        self.busy = true;
+        self.live_attempts
+            .entry(attempt_id.to_string())
+            .or_insert_with(|| LiveAttempt::new(activation_id.to_string(), thread_kind.to_string()))
+    }
+
     fn on_model_stream(
         &mut self,
         attempt_id: &str,
@@ -2278,24 +2432,22 @@ impl UiState {
                 .to_string();
             }
             ModelStreamEvent::TextDelta { text } => {
-                if let Some(attempt) = self.live_attempts.get_mut(attempt_id) {
-                    attempt.text.push_str(&text);
-                }
+                let attempt = self.ensure_live_attempt(attempt_id, activation_id, thread_kind);
+                attempt.text.push_str(&text);
             }
             ModelStreamEvent::TextSnapshot { text } => {
-                if let Some(attempt) = self.live_attempts.get_mut(attempt_id) {
-                    attempt.text = text;
-                }
+                let attempt = self.ensure_live_attempt(attempt_id, activation_id, thread_kind);
+                attempt.text = text;
             }
             // This is the provider-authored, presentation-safe summary channel,
             // not hidden chain-of-thought. Deltas drive the live preview; the
             // Runtime later commits one durable model_reasoning_summary fact.
             ModelStreamEvent::ReasoningSummaryDelta { text } => {
-                if let Some(attempt) = self.live_attempts.get_mut(attempt_id) {
-                    attempt.reasoning_summary.push_str(&text);
-                }
+                let attempt = self.ensure_live_attempt(attempt_id, activation_id, thread_kind);
+                attempt.reasoning_summary.push_str(&text);
             }
             ModelStreamEvent::ReasoningStarted => {
+                self.ensure_live_attempt(attempt_id, activation_id, thread_kind);
                 self.status = self.tr("model reasoning", "模型正在思考").to_string();
             }
             ModelStreamEvent::ReasoningSummaryCompleted | ModelStreamEvent::ReasoningCompleted => {
@@ -2313,9 +2465,8 @@ impl UiState {
             | ModelStreamEvent::ProviderMessageItem { .. }
             | ModelStreamEvent::ProviderMessageDelta { .. } => {}
             ModelStreamEvent::ToolCallStarted { index, name, .. } => {
-                if let Some(attempt) = self.live_attempts.get_mut(attempt_id) {
-                    attempt.tools.entry(index).or_default().name = name.clone();
-                }
+                let attempt = self.ensure_live_attempt(attempt_id, activation_id, thread_kind);
+                attempt.tools.entry(index).or_default().name = name.clone();
                 self.status = if name == "no_reply" {
                     self.tr("finishing silently", "正在静默完成").to_string()
                 } else if self.locale.is_chinese() {
@@ -2325,14 +2476,13 @@ impl UiState {
                 };
             }
             ModelStreamEvent::ToolArgumentsDelta { index, delta } => {
-                if let Some(attempt) = self.live_attempts.get_mut(attempt_id) {
-                    attempt
-                        .tools
-                        .entry(index)
-                        .or_default()
-                        .arguments
-                        .push_str(&delta);
-                }
+                let attempt = self.ensure_live_attempt(attempt_id, activation_id, thread_kind);
+                attempt
+                    .tools
+                    .entry(index)
+                    .or_default()
+                    .arguments
+                    .push_str(&delta);
             }
             ModelStreamEvent::ToolCallCompleted { index } => {
                 if let Some(attempt) = self.live_attempts.get_mut(attempt_id) {
@@ -2474,6 +2624,13 @@ impl UiState {
         (activations, objectives, background, delegations)
     }
 
+    fn thread_group_count(&self) -> usize {
+        self.context_view
+            .as_ref()
+            .map(|view| view.thread_groups.len())
+            .unwrap_or_default()
+    }
+
     fn context_background_tasks(&self) -> &[crate::orchestrator::context::BackgroundTaskView] {
         self.context_view
             .as_ref()
@@ -2484,7 +2641,8 @@ impl UiState {
     fn task_overview_lines(&self) -> Vec<Line<'static>> {
         const MAX_ITEMS_PER_SECTION: usize = 4;
         let (activations, objectives, background_count, delegations) = self.runtime_task_counts();
-        let total = activations + objectives + background_count + delegations;
+        let total =
+            activations + objectives + background_count + delegations + self.thread_group_count();
         let mut lines = vec![
             Line::from(vec![
                 Span::styled(
@@ -3999,12 +4157,53 @@ impl UiState {
             left_block = left_block.style(Style::default().bg(self.theme.surface_subtle));
             right_block = right_block.style(Style::default().bg(self.theme.surface_subtle));
         }
-        frame.render_widget(
-            Paragraph::new(left_lines)
-                .block(left_block)
-                .wrap(Wrap { trim: false }),
-            panes[0],
-        );
+        let left_inner = left_block.inner(panes[0]);
+        frame.render_widget(left_block, panes[0]);
+        if left_inner.width > 0 && left_inner.height > 0 {
+            let selected_idx = left_lines
+                .iter()
+                .position(|line| {
+                    line.spans
+                        .first()
+                        .is_some_and(|span| span.content.as_ref() == "▌ ")
+                })
+                .unwrap_or(0);
+            let selected_visual_start = if selected_idx == 0 {
+                0
+            } else {
+                Paragraph::new(left_lines[..selected_idx].to_vec())
+                    .wrap(Wrap { trim: false })
+                    .line_count(left_inner.width)
+            };
+            let selected_visual_end = if left_lines.is_empty() {
+                0
+            } else {
+                Paragraph::new(left_lines[..=selected_idx].to_vec())
+                    .wrap(Wrap { trim: false })
+                    .line_count(left_inner.width)
+            };
+            let left_paragraph = Paragraph::new(left_lines).wrap(Wrap { trim: false });
+            let total_rows = left_paragraph.line_count(left_inner.width);
+            let viewport = usize::from(left_inner.height);
+            let max_left_scroll = total_rows.saturating_sub(viewport).min(u16::MAX as usize) as u16;
+            let desired_scroll = selected_visual_end
+                .saturating_sub(viewport)
+                .min(selected_visual_start);
+            let left_scroll = (desired_scroll.min(u16::MAX as usize) as u16).min(max_left_scroll);
+            frame.render_widget(left_paragraph.scroll((left_scroll, 0)), left_inner);
+            if max_left_scroll > 0 {
+                let scrollbar_x = left_inner.right().min(panes[0].right().saturating_sub(2));
+                render_slim_scrollbar(
+                    frame,
+                    Rect::new(scrollbar_x, left_inner.y, 1, left_inner.height),
+                    left_scroll,
+                    max_left_scroll,
+                    viewport,
+                    false,
+                    &self.theme,
+                );
+            }
+        }
         let right_inner = right_block.inner(panes[2]);
         frame.render_widget(right_block, panes[2]);
         if right_inner.width > 0 && right_inner.height > 0 {
@@ -4780,6 +4979,74 @@ impl UiState {
         }
     }
 
+    fn entry_lines(
+        &self,
+        entry: &TranscriptEntry,
+        width: u16,
+        rail_animated: bool,
+    ) -> Vec<Line<'static>> {
+        if entry.kind == EntryKind::Tool {
+            return self.tool_activity_lines(&entry.body, entry.detail.as_deref());
+        }
+        if entry.kind == EntryKind::Reasoning {
+            return self.reasoning_summary_lines(&entry.body, width, false);
+        }
+        if entry.kind == EntryKind::Assistant {
+            let mut lines = self.assistant_message_lines(&entry.body, width);
+            lines.push(Line::from(""));
+            return lines;
+        }
+        if entry.kind == EntryKind::User {
+            let mut lines = Vec::new();
+            let wrap_width = width.saturating_sub(3).max(1) as usize;
+            for body_line in entry.body.lines() {
+                for wrapped in wrap_display_lines(body_line, wrap_width) {
+                    let mut spans = self.user_message_marker_spans(rail_animated);
+                    spans.push(Span::styled(
+                        wrapped,
+                        Style::default().fg(self.theme.text_primary),
+                    ));
+                    lines.push(pad_line_to_width(
+                        spans,
+                        usize::from(width),
+                        self.theme.surface_subtle,
+                    ));
+                }
+            }
+            lines.push(Line::from(""));
+            return lines;
+        }
+        let (marker, marker_color, body_color) = match entry.kind {
+            EntryKind::Progress => ("✦ ", self.theme.brand_soft, self.theme.text_primary),
+            EntryKind::Coordination => ("↔ ", self.theme.brand_soft, self.theme.text_secondary),
+            EntryKind::System => ("· ", self.theme.text_muted, self.theme.text_muted),
+            EntryKind::Error => ("✗ ", self.theme.error, self.theme.error),
+            EntryKind::User
+            | EntryKind::Reasoning
+            | EntryKind::Assistant
+            | EntryKind::Tool => unreachable!(),
+        };
+        let mut lines = Vec::new();
+        for (index, body_line) in entry.body.lines().enumerate() {
+            let prefix = if index == 0 {
+                marker.to_string()
+            } else {
+                " ".repeat(UnicodeWidthStr::width(marker))
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    prefix,
+                    Style::default()
+                        .fg(marker_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(body_line.to_string(), Style::default().fg(body_color)),
+            ]));
+        }
+        lines.push(Line::from(""));
+        lines
+    }
+
     fn transcript_lines(&self, width: u16) -> Vec<Line<'static>> {
         let mut lines = self.startup_lines(width);
         let latest_user_entry = self
@@ -4787,68 +5054,9 @@ impl UiState {
             .iter()
             .rposition(|entry| entry.kind == EntryKind::User);
         for (entry_index, entry) in self.entries.iter().enumerate() {
-            if entry.kind == EntryKind::Tool {
-                lines.extend(self.tool_activity_lines(&entry.body, entry.detail.as_deref()));
-                continue;
-            }
-            if entry.kind == EntryKind::Reasoning {
-                lines.extend(self.reasoning_summary_lines(&entry.body, width, false));
-                continue;
-            }
-            if entry.kind == EntryKind::Assistant {
-                lines.extend(self.assistant_message_lines(&entry.body, width));
-                lines.push(Line::from(""));
-                continue;
-            }
-            if entry.kind == EntryKind::User {
-                let wrap_width = width.saturating_sub(3).max(1) as usize;
-                let rail_animated = self.busy && latest_user_entry == Some(entry_index);
-                for body_line in entry.body.lines() {
-                    for wrapped in wrap_display_lines(body_line, wrap_width) {
-                        let mut spans = self.user_message_marker_spans(rail_animated);
-                        spans.push(Span::styled(
-                            wrapped,
-                            Style::default().fg(self.theme.text_primary),
-                        ));
-                        lines.push(pad_line_to_width(
-                            spans,
-                            usize::from(width),
-                            self.theme.surface_subtle,
-                        ));
-                    }
-                }
-                lines.push(Line::from(""));
-                continue;
-            }
-            let (marker, marker_color, body_color) = match entry.kind {
-                EntryKind::Progress => ("✦ ", self.theme.brand_soft, self.theme.text_primary),
-                EntryKind::Coordination => {
-                    ("↔ ", self.theme.brand_soft, self.theme.text_secondary)
-                }
-                EntryKind::System => ("· ", self.theme.text_muted, self.theme.text_muted),
-                EntryKind::Error => ("✗ ", self.theme.error, self.theme.error),
-                EntryKind::User
-                | EntryKind::Reasoning
-                | EntryKind::Assistant
-                | EntryKind::Tool => unreachable!(),
-            };
-            for (index, body_line) in entry.body.lines().enumerate() {
-                let prefix = if index == 0 {
-                    marker.to_string()
-                } else {
-                    " ".repeat(UnicodeWidthStr::width(marker))
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        prefix,
-                        Style::default()
-                            .fg(marker_color)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(body_line.to_string(), Style::default().fg(body_color)),
-                ]));
-            }
-            lines.push(Line::from(""));
+            let rail_animated =
+                entry.kind == EntryKind::User && self.busy && latest_user_entry == Some(entry_index);
+            lines.extend(self.entry_lines(entry, width, rail_animated));
         }
         let mut has_streaming_text = false;
         let mut tail_already_has_live_spinner = false;
@@ -5145,6 +5353,7 @@ impl UiState {
 
     fn render_transcript(&mut self, frame: &mut Frame<'_>, area: Rect) {
         let inner = centered_content_rect(area, MAX_CONTENT_WIDTH);
+        self.last_transcript_width = inner.width.max(1);
         let lines = self.transcript_lines(inner.width);
         let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
         // Use Ratatui's own word-wrapping implementation. Dividing the display
@@ -5185,43 +5394,6 @@ impl UiState {
             self.theme.focus
         } else {
             self.theme.text_muted
-        };
-        let text = self.composer.text();
-        let content = if text.is_empty() {
-            vec![Line::from(vec![
-                Span::styled(
-                    COMPOSER_PREFIX,
-                    Style::default()
-                        .fg(prompt_color)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    self.tr("Type a message…", "输入消息…"),
-                    Style::default().fg(self.theme.text_muted),
-                ),
-            ])]
-        } else {
-            text.split('\n')
-                .enumerate()
-                .map(|(index, line)| {
-                    Line::from(vec![
-                        Span::styled(
-                            if index == 0 {
-                                COMPOSER_PREFIX.to_string()
-                            } else {
-                                " ".repeat(UnicodeWidthStr::width(COMPOSER_PREFIX))
-                            },
-                            Style::default()
-                                .fg(prompt_color)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(
-                            line.to_string(),
-                            Style::default().fg(self.theme.text_primary),
-                        ),
-                    ])
-                })
-                .collect::<Vec<_>>()
         };
         let box_area = centered_content_rect(area, MAX_CONTENT_WIDTH);
         let (perm_dot_color, perm_text_color, perm_label) = match self.permission_mode {
@@ -5299,6 +5471,61 @@ impl UiState {
             composer_block = composer_block.style(Style::default().bg(self.theme.surface_subtle));
         }
         let inner = composer_block.inner(box_area);
+        let prefix_w = UnicodeWidthStr::width(COMPOSER_PREFIX);
+        let text_cols = usize::from(inner.width).saturating_sub(prefix_w).max(1);
+        let visible_rows = usize::from(inner.height).max(1);
+        let (cursor_row, cursor_col) = self.composer.row_col();
+        let scroll_y = cursor_row.saturating_add(1).saturating_sub(visible_rows);
+        let scroll_x = if cursor_col >= text_cols {
+            cursor_col - text_cols + 1
+        } else {
+            0
+        };
+        let mut cursor_line_skipped = 0usize;
+        let text = self.composer.text();
+        let content = if text.is_empty() {
+            vec![Line::from(vec![
+                Span::styled(
+                    COMPOSER_PREFIX,
+                    Style::default()
+                        .fg(prompt_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    self.tr("Type a message…", "输入消息…"),
+                    Style::default().fg(self.theme.text_muted),
+                ),
+            ])]
+        } else {
+            text.split('\n')
+                .enumerate()
+                .skip(scroll_y)
+                .take(visible_rows)
+                .map(|(index, line)| {
+                    let (visible_slice, skipped_cols) =
+                        slice_display_window_with_offset(line, scroll_x, text_cols);
+                    if index == cursor_row {
+                        cursor_line_skipped = skipped_cols;
+                    }
+                    Line::from(vec![
+                        Span::styled(
+                            if index == 0 {
+                                COMPOSER_PREFIX.to_string()
+                            } else {
+                                " ".repeat(prefix_w)
+                            },
+                            Style::default()
+                                .fg(prompt_color)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            visible_slice,
+                            Style::default().fg(self.theme.text_primary),
+                        ),
+                    ])
+                })
+                .collect::<Vec<_>>()
+        };
         frame.render_widget(composer_block, box_area);
         frame.render_widget(Paragraph::new(content), inner);
         if show_cursor
@@ -5310,15 +5537,16 @@ impl UiState {
             && !self.show_control
             && self.info_panel.is_none()
         {
-            let (row, column) = self.composer.row_col();
+            let rel_col = cursor_col.saturating_sub(cursor_line_skipped);
+            let rel_row = cursor_row.saturating_sub(scroll_y);
             let x = inner
                 .x
-                .saturating_add(UnicodeWidthStr::width(COMPOSER_PREFIX) as u16)
-                .saturating_add(column as u16)
+                .saturating_add(prefix_w as u16)
+                .saturating_add(rel_col as u16)
                 .min(inner.right().saturating_sub(1));
             let y = inner
                 .y
-                .saturating_add(row as u16)
+                .saturating_add(rel_row as u16)
                 .min(inner.bottom().saturating_sub(1));
             frame.set_cursor_position((x, y));
         }
@@ -5898,7 +6126,17 @@ impl UiState {
             ])
             .split(inner);
         let prompt = self.tr("Control › ", "控制 › ");
+        let prompt_w = UnicodeWidthStr::width(prompt);
+        let input_cols = usize::from(rows[0].width).saturating_sub(prompt_w).max(1);
         let query = self.control_input.text();
+        let (_, column) = self.control_input.row_col();
+        let control_scroll_x = if column >= input_cols {
+            column - input_cols + 1
+        } else {
+            0
+        };
+        let (visible_query, control_skipped_cols) =
+            slice_display_window_with_offset(&query, control_scroll_x, input_cols);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(
@@ -5907,7 +6145,7 @@ impl UiState {
                         .fg(self.theme.focus)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(query.clone(), Style::default().fg(self.theme.text_primary)),
+                Span::styled(visible_query, Style::default().fg(self.theme.text_primary)),
                 if query.is_empty() {
                     Span::styled(
                         self.tr("Search actions…", "搜索操作…"),
@@ -6059,12 +6297,11 @@ impl UiState {
             rows[3],
         );
 
-        let (_, column) = self.control_input.row_col();
         frame.set_cursor_position((
             rows[0]
                 .x
-                .saturating_add(UnicodeWidthStr::width(prompt) as u16)
-                .saturating_add(column as u16)
+                .saturating_add(prompt_w as u16)
+                .saturating_add(column.saturating_sub(control_skipped_cols) as u16)
                 .min(rows[0].right().saturating_sub(1)),
             rows[0].y,
         ));
@@ -6224,9 +6461,20 @@ impl UiState {
             "session" => self.tr("Session", "会话"),
             _ => self.tr("Thread", "线程"),
         };
+        let mut approve_keys = vec!["1"];
+        if approval.allows_scope(ApprovalScope::Thread) {
+            approve_keys.push("t");
+        }
+        if approval.allows_scope(ApprovalScope::Objective) {
+            approve_keys.push("o");
+        }
+        if approval.allows_scope(ApprovalScope::Session) {
+            approve_keys.push("s");
+        }
+        let approve_hint = approve_keys.join("/");
         let bottom_hints = join_key_hints(
             &[
-                ("1/t/o/s", self.tr("approve", "批准")),
+                (&approve_hint, self.tr("approve", "批准")),
                 ("n/Esc", self.tr("deny", "拒绝")),
             ],
             &self.theme,
@@ -6352,13 +6600,17 @@ impl UiState {
             ]
         };
         let mut action_spans = Vec::new();
-        let choices = [
-            ("1", self.tr("Once", "一次"), self.theme.success),
-            ("t", self.tr("Thread", "线程"), self.theme.brand),
-            ("o", self.tr("Objective", "目标"), self.theme.brand),
-            ("s", self.tr("Session", "会话"), self.theme.warning),
-            ("n", self.tr("Deny", "拒绝"), self.theme.error),
-        ];
+        let mut choices = vec![("1", self.tr("Once", "一次"), self.theme.success)];
+        if approval.allows_scope(ApprovalScope::Thread) {
+            choices.push(("t", self.tr("Thread", "线程"), self.theme.brand));
+        }
+        if approval.allows_scope(ApprovalScope::Objective) {
+            choices.push(("o", self.tr("Objective", "目标"), self.theme.brand));
+        }
+        if approval.allows_scope(ApprovalScope::Session) {
+            choices.push(("s", self.tr("Session", "会话"), self.theme.warning));
+        }
+        choices.push(("n", self.tr("Deny", "拒绝"), self.theme.error));
         for (idx, (key, label, color)) in choices.iter().enumerate() {
             if idx > 0 {
                 action_spans.push(Span::raw("  "));
@@ -6562,6 +6814,21 @@ struct TerminalSession {
     detected_appearance: Option<TerminalAppearance>,
 }
 
+fn restore_tui_terminal(keyboard_enhancement_enabled: bool) {
+    let _ = disable_raw_mode();
+    let mut stdout = io::stdout();
+    if keyboard_enhancement_enabled {
+        let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+    }
+    let _ = execute!(
+        stdout,
+        Show,
+        DisableMouseCapture,
+        DisableBracketedPaste,
+        LeaveAlternateScreen
+    );
+}
+
 impl TerminalSession {
     fn enter() -> Result<Self, TuiError> {
         enable_raw_mode()?;
@@ -6572,23 +6839,40 @@ impl TerminalSession {
         // Capture mouse wheel events so trackpad/scroll wheel scrolls transcript
         // history, modals, and the embedded shell smoothly. Users can hold
         // Option/Shift while dragging for native terminal selection and copy.
-        execute!(
+        if let Err(error) = execute!(
             stdout,
             EnterAlternateScreen,
             EnableBracketedPaste,
             EnableMouseCapture
-        )?;
+        ) {
+            restore_tui_terminal(false);
+            return Err(error.into());
+        }
+        let mut pushed_keyboard_flags = false;
         if keyboard_enhancement_enabled {
-            execute!(
+            if let Err(error) = execute!(
                 stdout,
                 PushKeyboardEnhancementFlags(keyboard_enhancement_flags())
-            )?;
+            ) {
+                restore_tui_terminal(false);
+                return Err(error.into());
+            }
+            pushed_keyboard_flags = true;
         }
-        let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
-        terminal.show_cursor()?;
+        let mut terminal = match Terminal::new(CrosstermBackend::new(stdout)) {
+            Ok(terminal) => terminal,
+            Err(error) => {
+                restore_tui_terminal(pushed_keyboard_flags);
+                return Err(error.into());
+            }
+        };
+        if let Err(error) = terminal.show_cursor() {
+            restore_tui_terminal(pushed_keyboard_flags);
+            return Err(error.into());
+        }
         Ok(Self {
             terminal,
-            keyboard_enhancement_enabled,
+            keyboard_enhancement_enabled: pushed_keyboard_flags,
             detected_appearance,
         })
     }
@@ -6636,6 +6920,7 @@ pub async fn run(
     let mut durable_event_changes = runtime.subscribe_event_changes()?;
     let mut durable_notifications_live = true;
     let mut runtime_events = runtime.subscribe("*", 2_048);
+    let mut runtime_events_live = true;
     let history = session.events(None).await.unwrap_or_default();
     for event in &history {
         state.ingest_history(event);
@@ -6647,12 +6932,23 @@ pub async fn run(
         .unwrap_or_default();
     let mut recent_event_ids = RecentTuiEventIds::default();
     for event in &history {
-        recent_event_ids.insert(event.id.clone());
+        if event.sequence.is_some() {
+            recent_event_ids.insert(event.id.clone());
+        }
     }
+    let mut durable_delta_pending = false;
     if let Ok(view) = session.inspect_context_view().await {
+        let busy = view
+            .active_activations
+            .iter()
+            .any(|activation| activation.session_id == state.session_id);
         state.update_context(&view);
+        if busy {
+            state.busy = true;
+            state.status = state.tr("running", "执行中").to_string();
+        }
     }
-    if let Ok(delegations) = runtime.list_delegations().await {
+    if let Ok(delegations) = query_tui_context_delegations(&runtime, &state.context_id).await {
         state.delegations = delegations;
     }
     if let Ok(model_options) = runtime.inference_model_options().await {
@@ -6666,7 +6962,7 @@ pub async fn run(
             &session,
             &mut state,
             prompt,
-            pending_harness.take(),
+            &mut pending_harness,
             None,
         )
         .await;
@@ -6679,6 +6975,11 @@ pub async fn run(
     let mut input_events = EventStream::new();
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(80));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    #[cfg(unix)]
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    #[cfg(unix)]
+    let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
     let shell_cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let mut embedded_shell: Option<shell::EmbeddedShell> = None;
     let mut shell_visible = false;
@@ -6686,14 +6987,9 @@ pub async fn run(
     loop {
         if let Some(shell) = embedded_shell.as_mut() {
             shell.poll();
-        }
-        if shell_visible
-            && embedded_shell
-                .as_mut()
-                .is_some_and(shell::EmbeddedShell::is_finished)
-        {
-            shell_visible = false;
-            embedded_shell = None;
+            if !shell_visible && shell.is_finished() {
+                embedded_shell = None;
+            }
         }
         terminal.terminal.draw(|frame| {
             if shell_visible && state.pending_approval.is_none() {
@@ -6706,13 +7002,58 @@ pub async fn run(
             }
         })?;
         tokio::select! {
+            _ = async {
+                #[cfg(unix)]
+                {
+                    let wait_term = async {
+                        match sigterm.as_mut() {
+                            Some(signal) => {
+                                signal.recv().await;
+                            }
+                            None => std::future::pending::<()>().await,
+                        }
+                    };
+                    let wait_hup = async {
+                        match sighup.as_mut() {
+                            Some(signal) => {
+                                signal.recv().await;
+                            }
+                            None => std::future::pending::<()>().await,
+                        }
+                    };
+                    tokio::select! {
+                        _ = wait_term => {}
+                        _ = wait_hup => {}
+                    }
+                }
+                #[cfg(not(unix))]
+                std::future::pending::<()>().await;
+            } => {
+                break;
+            }
             maybe_event = input_events.next() => {
                 let Some(event) = maybe_event else { break; };
                 match event? {
                     Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
                         if shell_visible && state.pending_approval.is_none() {
-                            if is_shell_escape_key(key) {
-                                shell_visible = false;
+                            if embedded_shell
+                                .as_mut()
+                                .is_some_and(shell::EmbeddedShell::is_finished)
+                            {
+                                if key.kind == KeyEventKind::Press
+                                    && (is_shell_escape_key(key)
+                                        || matches!(
+                                            key.code,
+                                            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')
+                                        ))
+                                {
+                                    shell_visible = false;
+                                    embedded_shell = None;
+                                }
+                            } else if is_shell_escape_key(key) {
+                                if key.kind == KeyEventKind::Press {
+                                    shell_visible = false;
+                                }
                             } else if let Some(shell) = embedded_shell.as_mut() {
                                 shell.send_key(key);
                             }
@@ -6785,6 +7126,7 @@ pub async fn run(
                                                     .to_string();
                                             }
                                             state.push(EntryKind::System, message);
+                                            sync_session_pending_approval(&runtime, &mut state).await;
                                         }
                                         Err(error) => {
                                             if matches!(
@@ -6806,6 +7148,7 @@ pub async fn run(
                                                         "该权限请求已处理完成，已关闭审批窗口。",
                                                     ),
                                                 );
+                                                sync_session_pending_approval(&runtime, &mut state).await;
                                             } else {
                                                 if let Some(pending) = state.pending_approval.as_mut() {
                                                     pending.error_notice = Some(error.clone());
@@ -6822,7 +7165,7 @@ pub async fn run(
                                     &session,
                                     &mut state,
                                     text,
-                                    pending_harness.take(),
+                                    &mut pending_harness,
                                     dispatch_mode,
                                 )
                                 .await;
@@ -6860,44 +7203,47 @@ pub async fn run(
                                 }
                             }
                             UiAction::LoadMoreSessions => {
-                                if let Some(cursor)=state.session_next_cursor.clone() {
-                                    let sdk=MorphzSdk::new(runtime.clone());
-                                    let principal=sdk.default_principal();
-                                    match sdk.list_sessions_page(&principal.principal_id,crate::memory::RuntimeDirectoryQuery{cursor:Some(cursor),..Default::default()}).await {
-                                        Ok(page)=>{
-                                            state.session_next_cursor=page.next_cursor;
-                                            let selected=state.selected_session_id().map(str::to_owned);
-                                            let mut sessions=std::mem::take(&mut state.sessions);
-                                            let ids=sessions.iter().map(|s|s.id.clone()).collect::<std::collections::HashSet<_>>();
-                                            sessions.extend(page.sessions.into_iter().filter(|s|!ids.contains(&s.id)));
-                                            state.set_sessions(sessions);
-                                            if let Some(selected)=selected {if let Some(index)=state.sessions.iter().position(|s|s.id==selected){state.session_selection=index;}}
-                                        }
-                                        Err(error)=>state.push(EntryKind::Error,error.to_string()),
-                                    }
-                                }
+                                load_more_sessions(&runtime, &mut state).await;
                             }
                             UiAction::SwitchSession(session_id) => {
-                                if let Err(error) = switch_tui_session(
+                                match switch_tui_session(
                                     &runtime,
                                     &mut session,
                                     &mut state,
                                     &session_id,
                                 ).await {
-                                    state.push(
-                                        EntryKind::Error,
-                                        if state.locale.is_chinese() {
-                                            format!("切换会话失败：{error}")
-                                        } else {
-                                            format!("Could not switch Session: {error}")
-                                        },
-                                    );
-                                } else if let Ok(history) = session.events(None).await {
-                                    for event in history {
-                                        if let Some(sequence) = event.sequence {
-                                            durable_event_cursor = durable_event_cursor.max(sequence);
+                                    Ok(Some(history)) => {
+                                        recent_event_ids.clear();
+                                        pending_harness = None;
+                                        durable_event_cursor = history
+                                            .iter()
+                                            .filter_map(|event| event.sequence)
+                                            .max()
+                                            .unwrap_or_default();
+                                        for event in history {
+                                            if event.sequence.is_some() {
+                                                recent_event_ids.insert(event.id);
+                                            }
                                         }
-                                        recent_event_ids.insert(event.id);
+                                        durable_delta_pending = drain_durable_event_page(
+                                            &runtime,
+                                            &session,
+                                            &mut state,
+                                            &mut durable_event_cursor,
+                                            &mut recent_event_ids,
+                                        )
+                                        .await;
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        state.push(
+                                            EntryKind::Error,
+                                            if state.locale.is_chinese() {
+                                                format!("切换会话失败：{error}")
+                                            } else {
+                                                format!("Could not switch Session: {error}")
+                                            },
+                                        );
                                     }
                                 }
                             }
@@ -6931,26 +7277,36 @@ pub async fn run(
                             if let Some(shell) = embedded_shell.as_mut() {
                                 shell.scroll_wheel(mouse.kind);
                             }
-                        } else {
-                            state.handle_mouse_event(mouse);
+                        } else if matches!(state.handle_mouse_event(mouse), UiAction::LoadMoreSessions) {
+                            load_more_sessions(&runtime, &mut state).await;
                         }
                     }
                     _ => {}
                 }
             }
-            event = runtime_events.recv() => {
+            event = async {
+                if runtime_events_live {
+                    runtime_events.recv().await
+                } else {
+                    std::future::pending().await
+                }
+            } => {
                 let Some(event) = event else {
+                    runtime_events_live = false;
                     state.push(EntryKind::Error, state.tr(
                         "The Runtime event channel has closed.",
                         "运行时事件通道已关闭。",
                     ));
                     state.busy = false;
+                    state.cancel_confirmation_armed = false;
                     continue;
                 };
-                if let Some(sequence) = event.sequence {
-                    durable_event_cursor = durable_event_cursor.max(sequence);
-                }
-                if recent_event_ids.insert(event.id.clone()) {
+                if accept_live_runtime_event(
+                    &mut recent_event_ids,
+                    &state,
+                    &mut durable_event_cursor,
+                    &event,
+                ) {
                     ingest_tui_runtime_event(&runtime, &session, &mut state, event).await;
                 }
             }
@@ -6960,21 +7316,30 @@ pub async fn run(
             } => {
                 if changed.is_err() {
                     durable_notifications_live=false;
+                    durable_delta_pending = false;
                     state.push(EntryKind::Error,"Durable change notifications closed; retained output is preserved. Reopen the view to reconnect.");
                     continue;
                 }
                 // A native committed-change hint owns this bounded delta.
                 // Local animation ticks perform no data reads.
-                if let Ok(events) = session.events(Some(durable_event_cursor)).await {
-                    for event in events {
-                        if let Some(sequence) = event.sequence {
-                            durable_event_cursor = durable_event_cursor.max(sequence);
-                        }
-                        if recent_event_ids.insert(event.id.clone()) {
-                            ingest_tui_runtime_event(&runtime, &session, &mut state, event).await;
-                        }
-                    }
-                }
+                durable_delta_pending = drain_durable_event_page(
+                    &runtime,
+                    &session,
+                    &mut state,
+                    &mut durable_event_cursor,
+                    &mut recent_event_ids,
+                )
+                .await;
+            }
+            _ = tokio::task::yield_now(), if durable_delta_pending => {
+                durable_delta_pending = drain_durable_event_page(
+                    &runtime,
+                    &session,
+                    &mut state,
+                    &mut durable_event_cursor,
+                    &mut recent_event_ids,
+                )
+                .await;
             }
             _ = tick.tick() => {
                 state.spinner = state.spinner.wrapping_add(1);
@@ -6991,6 +7356,11 @@ struct RecentTuiEventIds {
 }
 
 impl RecentTuiEventIds {
+    fn clear(&mut self) {
+        self.ids.clear();
+        self.order.clear();
+    }
+
     fn insert(&mut self, event_id: String) -> bool {
         if !self.ids.insert(event_id.clone()) {
             return false;
@@ -7005,41 +7375,172 @@ impl RecentTuiEventIds {
     }
 }
 
+fn accept_live_runtime_event(
+    recent: &mut RecentTuiEventIds,
+    state: &UiState,
+    durable_event_cursor: &mut u64,
+    event: &RuntimeEvent,
+) -> bool {
+    let (matches_session, matches_context) = tui_event_relevance(state, event);
+    if !matches_session && !matches_context {
+        return false;
+    }
+    if matches_session {
+        if let Some(sequence) = event.sequence {
+            *durable_event_cursor = (*durable_event_cursor).max(sequence);
+            return recent.insert(event.id.clone());
+        }
+    }
+    true
+}
+
+fn durable_delta_has_more(
+    fetched: usize,
+    previous_cursor: u64,
+    next_cursor: u64,
+    page_limit: usize,
+) -> bool {
+    fetched >= page_limit && next_cursor > previous_cursor
+}
+
+async fn drain_durable_event_page(
+    runtime: &MorphzRuntime,
+    session: &SessionHandle,
+    state: &mut UiState,
+    durable_event_cursor: &mut u64,
+    recent_event_ids: &mut RecentTuiEventIds,
+) -> bool {
+    let Ok(events) = session.events(Some(*durable_event_cursor)).await else {
+        return false;
+    };
+    let fetched = events.len();
+    let previous_cursor = *durable_event_cursor;
+    for event in events {
+        if let Some(sequence) = event.sequence {
+            *durable_event_cursor = (*durable_event_cursor).max(sequence);
+        }
+        if event.sequence.is_none() || recent_event_ids.insert(event.id.clone()) {
+            ingest_tui_runtime_event(runtime, session, state, event).await;
+        }
+    }
+    durable_delta_has_more(
+        fetched,
+        previous_cursor,
+        *durable_event_cursor,
+        TUI_DURABLE_EVENT_PAGE_LIMIT,
+    )
+}
+
+async fn query_tui_context_delegations(
+    runtime: &MorphzRuntime,
+    context_id: &str,
+) -> Result<Vec<DelegationRecord>, RuntimeError> {
+    runtime
+        .query_delegations(DelegationFilter {
+            parent_context_id: Some(context_id.to_string()),
+            include_terminal: true,
+            newest_first: true,
+            limit: Some(100),
+            ..Default::default()
+        })
+        .await
+}
+
+async fn load_more_sessions(runtime: &MorphzRuntime, state: &mut UiState) {
+    let Some(cursor) = state.session_next_cursor.clone() else {
+        return;
+    };
+    let sdk = MorphzSdk::new(runtime.clone());
+    let principal = sdk.default_principal();
+    match sdk
+        .list_sessions_page(
+            &principal.principal_id,
+            crate::memory::RuntimeDirectoryQuery {
+                cursor: Some(cursor),
+                ..Default::default()
+            },
+        )
+        .await
+    {
+        Ok(page) => {
+            state.session_next_cursor = page.next_cursor;
+            let selected = state.selected_session_id().map(str::to_owned);
+            let mut sessions = std::mem::take(&mut state.sessions);
+            let ids = sessions
+                .iter()
+                .map(|session| session.id.clone())
+                .collect::<HashSet<_>>();
+            sessions.extend(page.sessions.into_iter().filter(|s| !ids.contains(&s.id)));
+            state.set_sessions(sessions);
+            if let Some(selected) = selected {
+                if let Some(index) = state.sessions.iter().position(|s| s.id == selected) {
+                    state.session_selection = index;
+                }
+            }
+        }
+        Err(error) => state.push(EntryKind::Error, error.to_string()),
+    }
+}
+
+fn tui_event_relevance(state: &UiState, event: &RuntimeEvent) -> (bool, bool) {
+    let event_session_id = event.payload.get("session_id").and_then(Value::as_str);
+    let event_context_id = event.payload.get("context_id").and_then(Value::as_str);
+    let matches_session = event_session_id == Some(state.session_id.as_str());
+    let matches_context = matches_session
+        || event_context_id == Some(state.context_id.as_str())
+        || (event_session_id.is_none()
+            && event_context_id.is_none()
+            && (event.topic == "context/transaction"
+                || event.topic.starts_with("objective/")
+                || event.topic.starts_with("delegation/")));
+    (matches_session, matches_context)
+}
+
 async fn ingest_tui_runtime_event(
     runtime: &MorphzRuntime,
     session: &SessionHandle,
     state: &mut UiState,
     event: RuntimeEvent,
 ) {
-    let refresh = matches!(
-        event.topic.as_str(),
-        "chat/user_message"
-            | "chat/reply"
-            | "chat/no_reply"
-            | "chat/outbound_message"
-            | "chat/session_signal"
-            | "chat/tool_output"
-            | "context/transaction"
-            | "runtime/model_attempt_state"
-            | "runtime/tool_calls_selected"
-            | "runtime/session_restored"
-            | "runtime/approval_requested"
-            | "runtime/approval_decision"
-            | "runtime/approval_escalated"
-    ) || event.topic.starts_with("objective/");
-    let sync_approval = matches!(
-        event.topic.as_str(),
-        "runtime/approval_requested" | "runtime/approval_escalated"
-    );
+    let (matches_session, matches_context) = tui_event_relevance(state, &event);
+    let refresh_session = matches_session
+        && matches!(
+            event.topic.as_str(),
+            "chat/user_message"
+                | "chat/steering"
+                | "chat/reply"
+                | "chat/no_reply"
+                | "chat/outbound_message"
+                | "chat/session_signal"
+                | "chat/tool_output"
+                | "runtime/model_attempt_state"
+                | "runtime/tool_calls_selected"
+                | "runtime/session_restored"
+                | "runtime/thread_result"
+                | "runtime/approval_requested"
+                | "runtime/approval_decision"
+                | "runtime/approval_escalated"
+        );
+    let refresh_context = matches_context
+        && (event.topic == "context/transaction"
+            || event.topic.starts_with("objective/")
+            || event.topic.starts_with("delegation/"));
+    let sync_approval = matches_session
+        && matches!(
+            event.topic.as_str(),
+            "runtime/approval_requested"
+                | "runtime/approval_escalated"
+                | "runtime/approval_decision"
+        );
     state.on_runtime_event(event);
     if sync_approval {
         sync_session_pending_approval(runtime, state).await;
     }
-    if refresh {
+    if refresh_session || refresh_context {
         if let Ok(view) = session.inspect_context_view().await {
             state.update_context(&view);
         }
-        if let Ok(delegations) = runtime.list_delegations().await {
+        if let Ok(delegations) = query_tui_context_delegations(runtime, &state.context_id).await {
             state.delegations = delegations;
         }
     }
@@ -7244,7 +7745,7 @@ async fn execute_control_action(
             };
             state.show_info_panel(title, body);
         }
-        ControlAction::ShowDelegations => match runtime.list_delegations().await {
+        ControlAction::ShowDelegations => match query_tui_context_delegations(runtime, &state.context_id).await {
             Ok(delegations) => {
                 state.delegations.clone_from(&delegations);
                 let body = if delegations.is_empty() {
@@ -7399,9 +7900,26 @@ async fn execute_control_action(
                 Ok(cancelled) if cancelled > 0 => state
                     .tr("cancelling current evaluation", "正在取消当前求值")
                     .to_string(),
-                Ok(_) => state
-                    .tr("nothing to cancel", "没有可取消的求值")
-                    .to_string(),
+                Ok(_) => {
+                    let live_busy = session
+                        .inspect_context_view()
+                        .await
+                        .ok()
+                        .is_some_and(|view| {
+                            state.update_context(&view);
+                            view.active_activations
+                                .iter()
+                                .any(|activation| activation.session_id == state.session_id)
+                        });
+                    if !live_busy && state.pending_approval.is_none() {
+                        state.live_attempts.clear();
+                        state.busy = false;
+                        state.cancel_confirmation_armed = false;
+                    }
+                    state
+                        .tr("nothing to cancel", "没有可取消的求值")
+                        .to_string()
+                }
                 Err(error) => {
                     if state.locale.is_chinese() {
                         format!("取消求值失败：{error}")
@@ -7413,7 +7931,12 @@ async fn execute_control_action(
         }
         ControlAction::ClearView => {
             state.entries.clear();
-            state.live_attempts.clear();
+            state.scroll = 0;
+            state.max_scroll = 0;
+            state.follow_tail = true;
+            if !state.busy {
+                state.live_attempts.clear();
+            }
             state.status = state
                 .tr(
                     "local transcript cleared · durable history unchanged",
@@ -7431,11 +7954,11 @@ async fn switch_tui_session(
     session: &mut SessionHandle,
     state: &mut UiState,
     target_session_id: &str,
-) -> Result<(), TuiError> {
+) -> Result<Option<Vec<RuntimeEvent>>, TuiError> {
     if target_session_id == session.id() {
         state.show_sessions = false;
         state.focus = UiFocus::Composer;
-        return Ok(());
+        return Ok(None);
     }
 
     let sdk = MorphzSdk::new(runtime.clone());
@@ -7449,7 +7972,7 @@ async fn switch_tui_session(
     let target = runtime.session(record.id.clone());
     let history = target.events(None).await?;
     let context_view = target.inspect_context_view().await?;
-    let delegations = runtime.list_delegations().await?;
+    let delegations = query_tui_context_delegations(runtime, &record.context_id).await?;
 
     state
         .session_drafts
@@ -7498,7 +8021,7 @@ async fn switch_tui_session(
     state.set_active_view(UiView::Conversation);
     sync_session_pending_approval(runtime, state).await;
     *session = target;
-    Ok(())
+    Ok(Some(history))
 }
 
 async fn sync_session_pending_approval(runtime: &MorphzRuntime, state: &mut UiState) {
@@ -7511,69 +8034,57 @@ async fn sync_session_pending_approval(runtime: &MorphzRuntime, state: &mut UiSt
         cursor: None,
         limit: Some(1),
     };
-    match runtime.session_pending_approvals_page(&authority, &query).await {
-        Ok(page) => {
-            if let Some(first) = page.approvals.first() {
-                state.auto_reviewing_approvals.remove(&first.id);
-                let previous_escalated = state
-                    .pending_approval
-                    .as_ref()
-                    .filter(|pending| pending.id == first.id)
-                    .and_then(|pending| pending.escalated_note.clone());
-                let mut approval = PendingApproval::from_session_view(first, state.locale);
-                approval.escalated_note = previous_escalated;
-                state.pending_approval = Some(approval);
-                state.busy = true;
-                state.status = state.tr("approval required", "等待审批").to_string();
-            } else {
-                state.pending_approval = None;
-            }
-        }
-        Err(_) => {
+    if let Ok(page) = runtime.session_pending_approvals_page(&authority, &query).await {
+        if let Some(first) = page.approvals.first() {
+            state.auto_reviewing_approvals.remove(&first.id);
+            let previous_escalated = state
+                .pending_approval
+                .as_ref()
+                .filter(|pending| pending.id == first.id)
+                .and_then(|pending| pending.escalated_note.clone());
+            let mut approval = PendingApproval::from_session_view(first, state.locale);
+            approval.escalated_note = previous_escalated;
+            state.pending_approval = Some(approval);
+            state.busy = true;
+            state.status = state.tr("approval required", "等待审批").to_string();
+        } else {
             state.pending_approval = None;
         }
     }
 }
+
+static TUI_CLIENT_MESSAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 async fn submit_prompt(
     runtime: &MorphzRuntime,
     session: &SessionHandle,
     state: &mut UiState,
     prompt: String,
-    harness: Option<crate::harness::ExactHarnessRef>,
+    pending_harness: &mut Option<crate::harness::ExactHarnessRef>,
     dispatch_mode: Option<MessageDispatchMode>,
 ) {
-    state.begin_request(&prompt);
-    if let Some(mode) = dispatch_mode {
-        state.status = match (state.locale.is_chinese(), mode) {
-            (true, MessageDispatchMode::Parallel) => "已排队 · 并发".to_string(),
-            (true, MessageDispatchMode::FollowUp) => "已排队 · 跟进".to_string(),
-            (true, MessageDispatchMode::Interrupt) => "已排队 · 打断".to_string(),
-            (false, MessageDispatchMode::Parallel) => "queued · parallel".to_string(),
-            (false, MessageDispatchMode::FollowUp) => "queued · follow-up".to_string(),
-            (false, MessageDispatchMode::Interrupt) => "queued · interrupt".to_string(),
-        };
-    }
+    let seq = TUI_CLIENT_MESSAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     let message_id = format!(
-        "tui_{}",
-        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        "tui_{}_{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or_default(),
+        seq
     );
     let sdk = MorphzSdk::new(runtime.clone());
     let principal = sdk.default_principal();
-    if let Err(error) = sdk
+    match sdk
         .send_message(
             &principal,
             SendMessageCommand {
                 response_annotations: None,
                 input_destination: None,
                 session_id: session.id().to_string(),
-                text: prompt,
+                text: prompt.clone(),
                 actor: "User".to_string(),
-                client_message_id: Some(message_id),
+                client_message_id: Some(message_id.clone()),
                 attachments: Vec::new(),
                 staged_attachment_ids: Vec::new(),
                 references: Vec::new(),
-                harness,
+                harness: pending_harness.clone(),
                 dispatch_mode,
                 model_alias: None,
                 reasoning_effort: None,
@@ -7582,34 +8093,77 @@ async fn submit_prompt(
         )
         .await
     {
-        state.push(
-            EntryKind::Error,
-            if state.locale.is_chinese() {
-                format!("发送消息失败：{error}")
-            } else {
-                format!("Could not send the message: {error}")
-            },
-        );
-        state.busy = false;
-        state.status = state.tr("send failed", "发送失败").to_string();
+        Ok(_) => {
+            *pending_harness = None;
+            state.begin_request_with_source(&prompt, Some(message_id));
+            if let Some(mode) = dispatch_mode {
+                state.status = match (state.locale.is_chinese(), mode) {
+                    (true, MessageDispatchMode::Parallel) => "已排队 · 并发".to_string(),
+                    (true, MessageDispatchMode::FollowUp) => "已排队 · 跟进".to_string(),
+                    (true, MessageDispatchMode::Interrupt) => "已排队 · 打断".to_string(),
+                    (false, MessageDispatchMode::Parallel) => "queued · parallel".to_string(),
+                    (false, MessageDispatchMode::FollowUp) => "queued · follow-up".to_string(),
+                    (false, MessageDispatchMode::Interrupt) => "queued · interrupt".to_string(),
+                };
+            }
+        }
+        Err(error) => {
+            if state.composer.text().is_empty() {
+                state.composer.insert_str(&prompt);
+            }
+            state.push(
+                EntryKind::Error,
+                if state.locale.is_chinese() {
+                    format!("发送消息失败：{error}")
+                } else {
+                    format!("Could not send the message: {error}")
+                },
+            );
+            state.busy = !state.live_attempts.is_empty() || state.pending_approval.is_some();
+            if !state.busy {
+                state.cancel_confirmation_armed = false;
+                state.status = state.tr("send failed", "发送失败").to_string();
+            }
+        }
     }
 }
 
 fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d') {
+    let is_repeat = key.kind == KeyEventKind::Repeat;
+    if !is_repeat && key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d')
+    {
         return UiAction::ExecuteControl(ControlAction::Quit);
     }
-    if state.pending_approval.is_some() {
+    if !is_repeat && key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c')
+    {
+        return UiAction::ExecuteControl(if state.busy {
+            ControlAction::CancelEvaluation
+        } else {
+            ControlAction::Quit
+        });
+    }
+    if let Some(approval) = state.pending_approval.as_ref() {
+        if is_repeat {
+            return UiAction::None;
+        }
         return match key.code {
             KeyCode::Char('1')
             | KeyCode::Char('１')
             | KeyCode::Char('y')
             | KeyCode::Char('Y') => UiAction::Approve(TuiApprovalChoice::Once),
-            KeyCode::Char('t') | KeyCode::Char('T') => UiAction::Approve(TuiApprovalChoice::Thread),
-            KeyCode::Char('o') | KeyCode::Char('O') => {
+            KeyCode::Char('t') | KeyCode::Char('T')
+                if approval.allows_scope(ApprovalScope::Thread) =>
+            {
+                UiAction::Approve(TuiApprovalChoice::Thread)
+            }
+            KeyCode::Char('o') | KeyCode::Char('O')
+                if approval.allows_scope(ApprovalScope::Objective) =>
+            {
                 UiAction::Approve(TuiApprovalChoice::Objective)
             }
-            KeyCode::Char('s') | KeyCode::Char('S') => {
+            KeyCode::Char('s') | KeyCode::Char('S')
+                if approval.allows_scope(ApprovalScope::Session) =>
+            {
                 UiAction::Approve(TuiApprovalChoice::Session)
             }
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
@@ -7622,11 +8176,11 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         return control_key_action(state, key);
     }
     if state.info_panel.is_some() {
-        if is_control_palette_key(key) {
+        if !is_repeat && is_control_palette_key(key) {
             return UiAction::OpenControl;
         }
         match key.code {
-            KeyCode::Esc => state.info_panel = None,
+            KeyCode::Esc if !is_repeat => state.info_panel = None,
             KeyCode::PageUp => state.info_scroll = state.info_scroll.saturating_sub(8),
             KeyCode::PageDown => state.info_scroll = state.info_scroll.saturating_add(8),
             KeyCode::Home => state.info_scroll = 0,
@@ -7634,16 +8188,13 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         }
         return UiAction::None;
     }
-    if is_control_palette_key(key) {
+    if !is_repeat && is_control_palette_key(key) {
         return UiAction::OpenControl;
     }
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d') {
-        return UiAction::ExecuteControl(ControlAction::Quit);
-    }
-    if is_theme_cycle_key(key) {
+    if !is_repeat && is_theme_cycle_key(key) {
         return UiAction::ExecuteControl(ControlAction::CycleTheme);
     }
-    if is_permission_cycle_key(key) {
+    if !is_repeat && is_permission_cycle_key(key) {
         let permission_mode = match state.permission_mode {
             PermissionMode::AutoReview => PermissionMode::RequestApproval,
             PermissionMode::RequestApproval => PermissionMode::FullAccess,
@@ -7652,14 +8203,14 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         return UiAction::ExecuteControl(ControlAction::SetPermissionMode(permission_mode));
     }
     if state.show_help {
-        if key.code == KeyCode::Esc || is_shortcuts_key(key) {
+        if !is_repeat && (key.code == KeyCode::Esc || is_shortcuts_key(key)) {
             state.show_help = false;
         }
         return UiAction::None;
     }
     if state.show_sessions {
         return match key.code {
-            KeyCode::Esc => {
+            KeyCode::Esc if !is_repeat => {
                 state.show_sessions = false;
                 UiAction::None
             }
@@ -7699,11 +8250,11 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
                 state.session_selection = state.sessions.len().saturating_sub(1);
                 UiAction::None
             }
-            KeyCode::Enter => state
+            KeyCode::Enter if !is_repeat => state
                 .selected_session_id()
                 .map(|id| UiAction::SwitchSession(id.to_string()))
                 .unwrap_or(UiAction::None),
-            _ if is_session_directory_key(key) => {
+            _ if !is_repeat && is_session_directory_key(key) => {
                 state.show_sessions = false;
                 UiAction::None
             }
@@ -7712,11 +8263,11 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
     }
     if state.show_objectives {
         match key.code {
-            KeyCode::Esc => {
+            KeyCode::Esc if !is_repeat => {
                 state.show_objectives = false;
                 state.objective_scroll = 0;
             }
-            KeyCode::Char('o') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('o') if !is_repeat && key.modifiers.contains(KeyModifiers::CONTROL) => {
                 state.show_objectives = false;
                 state.objective_scroll = 0;
             }
@@ -7727,11 +8278,14 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         }
         return UiAction::None;
     }
-    if is_shortcuts_key(key) && state.composer.text().is_empty() {
+    if !is_repeat && is_shortcuts_key(key) && state.composer.text().is_empty() {
         return UiAction::ExecuteControl(ControlAction::ShowHelp);
     }
-    if is_session_directory_key(key) {
+    if !is_repeat && is_session_directory_key(key) {
         return UiAction::ExecuteControl(ControlAction::ShowSessions);
+    }
+    if is_repeat && key.code == KeyCode::Esc {
+        return UiAction::None;
     }
     if !state.busy || (state.cancel_confirmation_armed && key.code != KeyCode::Esc) {
         state.cancel_confirmation_armed = false;
@@ -7744,21 +8298,16 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         state.cancel_confirmation_armed = true;
         return UiAction::None;
     }
-    if key.modifiers.contains(KeyModifiers::CONTROL)
+    if !is_repeat
+        && key.modifiers.contains(KeyModifiers::CONTROL)
         && matches!(key.code, KeyCode::Char('r') | KeyCode::Char('R'))
     {
         return UiAction::ExecuteControl(ControlAction::SetReasoningDetails(
             !state.show_reasoning_details,
         ));
     }
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-        return UiAction::ExecuteControl(if state.busy {
-            ControlAction::CancelEvaluation
-        } else {
-            ControlAction::Quit
-        });
-    }
-    if key.modifiers.contains(KeyModifiers::CONTROL)
+    if !is_repeat
+        && key.modifiers.contains(KeyModifiers::CONTROL)
         && matches!(key.code, KeyCode::Char('t') | KeyCode::Char('T'))
     {
         return UiAction::ExecuteControl(if state.active_view == UiView::Tasks {
@@ -7767,7 +8316,8 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
             ControlAction::ShowTasks
         });
     }
-    if key.modifiers.contains(KeyModifiers::CONTROL)
+    if !is_repeat
+        && key.modifiers.contains(KeyModifiers::CONTROL)
         && matches!(key.code, KeyCode::Char('k') | KeyCode::Char('K'))
     {
         return UiAction::ExecuteControl(if state.active_view == UiView::Mind {
@@ -7776,7 +8326,7 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
             ControlAction::ShowMind
         });
     }
-    if key.code == KeyCode::Tab && state.active_view != UiView::Conversation {
+    if !is_repeat && key.code == KeyCode::Tab && state.active_view != UiView::Conversation {
         state.toggle_secondary_focus();
         return UiAction::None;
     }
@@ -7788,7 +8338,8 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         }
         return UiAction::None;
     }
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o') {
+    if !is_repeat && key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o')
+    {
         return UiAction::ExecuteControl(ControlAction::ShowObjectives);
     }
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Home {
@@ -7831,14 +8382,17 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
             },
             KeyCode::Home => state.select_first_content_item(),
             KeyCode::End => state.select_last_content_item(),
-            KeyCode::Char('d') | KeyCode::Char('D') if state.active_view == UiView::Tasks => {
+            KeyCode::Char('d') | KeyCode::Char('D')
+                if !is_repeat && state.active_view == UiView::Tasks =>
+            {
                 state.show_task_diagnostics = !state.show_task_diagnostics;
                 state.view_scroll = 0;
             }
             KeyCode::Char(_)
-                if !key.modifiers.intersects(
-                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
-                ) =>
+                if !is_repeat
+                    && !key.modifiers.intersects(
+                        KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                    ) =>
             {
                 state.focus = UiFocus::Composer;
             }
@@ -7849,31 +8403,38 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         }
     }
     match key.code {
-        KeyCode::Esc => state.composer.clear(),
+        KeyCode::Esc if !is_repeat => state.composer.clear(),
         KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
             state.composer.insert('\n')
         }
-        KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
+        KeyCode::Enter if !is_repeat && key.modifiers.contains(KeyModifiers::ALT) => {
             return submit_composer(state, Some(MessageDispatchMode::Parallel));
         }
         KeyCode::Enter
-            if key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER) =>
+            if !is_repeat
+                && key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER) =>
         {
             return submit_composer(state, Some(MessageDispatchMode::FollowUp));
         }
-        KeyCode::Enter => {
+        KeyCode::Enter if !is_repeat => {
             return submit_composer(state, None);
         }
         KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             state.composer.insert('\n')
         }
-        KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+        KeyCode::Char(character)
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+        {
             state.composer.insert(character)
         }
         KeyCode::Backspace => state.composer.backspace(),
         KeyCode::Delete => state.composer.delete(),
+        KeyCode::Up => state.composer.move_vertical(-1),
+        KeyCode::Down => state.composer.move_vertical(1),
         KeyCode::Left => state.composer.cursor = state.composer.cursor.saturating_sub(1),
         KeyCode::Right => {
             state.composer.cursor = (state.composer.cursor + 1).min(state.composer.chars.len())
@@ -7896,9 +8457,10 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
 }
 
 fn control_key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
+    let is_repeat = key.kind == KeyEventKind::Repeat;
     match key.code {
-        KeyCode::Esc => state.close_control(),
-        _ if is_control_palette_key(key) => state.close_control(),
+        KeyCode::Esc if !is_repeat => state.close_control(),
+        _ if !is_repeat && is_control_palette_key(key) => state.close_control(),
         KeyCode::Up => {
             state.control_selection = state.control_selection.saturating_sub(1);
             state.control_feedback = None;
@@ -7921,7 +8483,7 @@ fn control_key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         KeyCode::End => {
             state.control_selection = state.filtered_control_items().len().saturating_sub(1)
         }
-        KeyCode::Enter => {
+        KeyCode::Enter if !is_repeat => {
             let items = state.filtered_control_items();
             if let Some(item) = items.get(state.control_selection) {
                 if item.enabled {
@@ -7945,7 +8507,7 @@ fn control_key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
             state.control_input.cursor =
                 (state.control_input.cursor + 1).min(state.control_input.chars.len())
         }
-        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+        KeyCode::Char('u') if !is_repeat && key.modifiers.contains(KeyModifiers::CONTROL) => {
             state.control_input.clear();
             state.control_selection = 0;
             state.control_feedback = None;
@@ -8831,6 +9393,16 @@ fn format_causal_route(payload: &serde_json::Map<String, Value>, locale: Locale)
     }
 }
 
+fn event_user_source_id(event: &RuntimeEvent) -> String {
+    event
+        .payload
+        .get("client_message_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&event.id)
+        .to_string()
+}
+
 fn event_causal_id(payload: &serde_json::Map<String, Value>) -> Option<&str> {
     payload
         .get("activation_id")
@@ -9066,6 +9638,32 @@ pub(super) fn modal_rect(
     Rect::new(x, y, width, height)
 }
 
+pub(super) fn slice_display_window_with_offset(
+    value: &str,
+    skip_cols: usize,
+    max_width: usize,
+) -> (String, usize) {
+    if max_width == 0 {
+        return (String::new(), 0);
+    }
+    let mut skipped = 0usize;
+    let mut used = 0usize;
+    let mut out = String::new();
+    for ch in value.chars() {
+        let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if skipped < skip_cols {
+            skipped += ch_width;
+            continue;
+        }
+        if used + ch_width > max_width {
+            break;
+        }
+        out.push(ch);
+        used += ch_width;
+    }
+    (out, skipped)
+}
+
 pub(super) fn truncate_display_width(value: &str, max_width: usize) -> String {
     if max_width == 0 {
         return String::new();
@@ -9259,6 +9857,7 @@ mod tests {
             follow_tail: true,
             scroll: 0,
             max_scroll: 0,
+            last_transcript_width: 80,
             spinner: 0,
             pending_approval: None,
             auto_reviewing_approvals: BTreeMap::new(),
@@ -12460,5 +13059,667 @@ mod tests {
                 .all(|cell| cell.bg == Color::Reset));
             state.info_panel = None;
         }
+    }
+
+    #[test]
+    fn tui_event_relevance_ignores_unrelated_sessions_and_contexts() {
+        let state = test_state(Composer::new());
+        let unrelated = RuntimeEvent::new(
+            "e-other".into(),
+            "User".into(),
+            "message".into(),
+            "chat/reply".into(),
+            serde_json::json!({
+                "session_id": "other-session",
+                "context_id": "other-context",
+                "text": "hello",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        assert_eq!(tui_event_relevance(&state, &unrelated), (false, false));
+
+        let same_session = RuntimeEvent::new(
+            "e-same".into(),
+            "User".into(),
+            "message".into(),
+            "chat/reply".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "text": "hi",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        assert_eq!(tui_event_relevance(&state, &same_session), (true, true));
+
+        let same_context = RuntimeEvent::new(
+            "e-ctx".into(),
+            "System".into(),
+            "objective".into(),
+            "objective/updated".into(),
+            serde_json::json!({
+                "context_id": "context-default",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        assert_eq!(tui_event_relevance(&state, &same_context), (false, true));
+    }
+
+    #[tokio::test]
+    async fn switch_tui_session_returns_history_and_submit_prompt_failure_restores_draft() {
+        let database = TempSqliteDb::new().unwrap();
+        let mut config = AppConfig::default();
+        config.llm.model = "model-a".to_string();
+        let runtime = MorphzRuntime::builder(config, Arc::new(OfflineTuiClient))
+            .database_path(database.path().to_str().unwrap())
+            .provider_auth_registry(crate::provider::auth::AuthAdapterRegistry::default())
+            .build()
+            .await
+            .unwrap();
+        runtime
+            .ensure_agent(NewAgent {
+                id: "agent-default".to_string(),
+                title: "Default".to_string(),
+                root_context_id: "context-default".to_string(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .ensure_context(NewCognitiveContext {
+                id: "context-default".to_string(),
+                agent_id: "agent-default".to_string(),
+                title: "Default".to_string(),
+            })
+            .await
+            .unwrap();
+        let mut s1 = runtime
+            .ensure_session(NewSession {
+                id: "s1".to_string(),
+                agent_id: "agent-default".to_string(),
+                context_id: "context-default".to_string(),
+                parent_session_id: None,
+                title: "Session 1".to_string(),
+                mount_kind: SessionMountKind::ExistingContext,
+            })
+            .await
+            .unwrap();
+        let s2 = runtime
+            .ensure_session(NewSession {
+                id: "s2".to_string(),
+                agent_id: "agent-default".to_string(),
+                context_id: "context-default".to_string(),
+                parent_session_id: None,
+                title: "Session 2".to_string(),
+                mount_kind: SessionMountKind::ExistingContext,
+            })
+            .await
+            .unwrap();
+        let receipt = s2.send("hello from s2", "User", None).await.unwrap();
+
+        let mut state = UiState::new(&runtime, &s1);
+        let switched = switch_tui_session(&runtime, &mut s1, &mut state, "s2")
+            .await
+            .unwrap()
+            .expect("switch should return history");
+        assert_eq!(s1.id(), "s2");
+        assert!(switched.iter().any(|item| item.id == receipt.event_id));
+        assert!(transcript_text(&state).contains("hello from s2"));
+
+        // Failing submit_prompt restores draft, preserves pending_harness, does not push ghost user entry, and keeps concurrent busy.
+        let missing_handle = runtime.session("nonexistent-session");
+        state.live_attempts.insert(
+            "a1".to_string(),
+            LiveAttempt::new("act1".to_string(), "dialogue_turn".to_string()),
+        );
+        state.busy = true;
+        let mut pending_harness = Some(crate::harness::ExactHarnessRef {
+            id: "h1".to_string(),
+            version: "1".to_string(),
+        });
+        submit_prompt(
+            &runtime,
+            &missing_handle,
+            &mut state,
+            "lost draft check".to_string(),
+            &mut pending_harness,
+            None,
+        )
+        .await;
+        assert!(pending_harness.is_some());
+        assert_eq!(state.composer.text(), "lost draft check");
+        assert!(state.busy);
+        assert!(!state
+            .entries
+            .iter()
+            .any(|e| e.kind == EntryKind::User && e.body == "lost draft check"));
+    }
+
+    #[test]
+    fn approval_available_scopes_restricts_buttons_and_keys_and_ctrl_c_works_in_modals() {
+        let mut state = test_state(Composer::new());
+        let mut approval = PendingApproval::simple("app-1", "Run rm", "thread");
+        approval.available_scopes = vec![ApprovalScope::Once, ApprovalScope::Thread];
+        state.pending_approval = Some(approval);
+        state.busy = true;
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|frame| state.render(frame)).unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(screen.contains("[1]"));
+        assert!(screen.contains("[t]"));
+        assert!(!screen.contains("[o]"));
+        assert!(!screen.contains("[s]"));
+
+        assert!(matches!(
+            key_action(&mut state, KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE)),
+            UiAction::None
+        ));
+        assert!(matches!(
+            key_action(&mut state, KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE)),
+            UiAction::None
+        ));
+        assert!(matches!(
+            key_action(&mut state, KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE)),
+            UiAction::Approve(TuiApprovalChoice::Thread)
+        ));
+
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(matches!(
+            key_action(&mut state, ctrl_c),
+            UiAction::ExecuteControl(ControlAction::CancelEvaluation)
+        ));
+
+        state.pending_approval = None;
+        state.busy = false;
+        state.show_help = true;
+        assert!(matches!(
+            key_action(&mut state, ctrl_c),
+            UiAction::ExecuteControl(ControlAction::Quit)
+        ));
+        state.show_help = false;
+        state.show_control = true;
+        assert!(matches!(
+            key_action(&mut state, ctrl_c),
+            UiAction::ExecuteControl(ControlAction::Quit)
+        ));
+    }
+
+    #[test]
+    fn live_stream_recovery_external_user_dedup_esc_reset_and_execution_isolation() {
+        let mut state = test_state(Composer::new());
+
+        // Missing Started recovers from TextDelta + ToolCallStarted.
+        state.on_runtime_event(stream_runtime_event(
+            "att-miss",
+            "act-miss",
+            "dialogue_turn",
+            ModelStreamEvent::TextDelta {
+                text: "partial".to_string(),
+            },
+        ));
+        state.on_runtime_event(stream_runtime_event(
+            "att-miss",
+            "act-miss",
+            "dialogue_turn",
+            ModelStreamEvent::ToolCallStarted {
+                index: 0,
+                id: "call-1".to_string(),
+                name: "read".to_string(),
+            },
+        ));
+        assert!(state.busy);
+        assert_eq!(state.live_attempts["att-miss"].text, "partial");
+
+        // execution thread tool_output never overwrites primary status.
+        state.status = "thinking".to_string();
+        state.on_runtime_event(RuntimeEvent::new(
+            "e-exec".into(),
+            "System".into(),
+            "tool_output".into(),
+            "chat/tool_output".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "thread_kind": "execution",
+                "tool_name": "exec",
+                "text": "{}"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert_eq!(state.status, "thinking");
+
+        // Esc cancel arming resets cleanly when turn completes.
+        state.cancel_confirmation_armed = true;
+        state.on_runtime_event(terminal_runtime_event(
+            "chat/reply",
+            "att-miss",
+            "act-miss",
+            "done",
+        ));
+        assert!(!state.busy);
+        assert!(!state.cancel_confirmation_armed);
+
+        // External chat/user_message appears live and deduplicates by client_message_id.
+        let msg = RuntimeEvent::new(
+            "e-u1".into(),
+            "User".into(),
+            "message".into(),
+            "chat/user_message".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "client_message_id": "cm-1",
+                "text": "from dashboard"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        state.on_runtime_event(msg.clone());
+        state.on_runtime_event(msg);
+        assert_eq!(
+            state
+                .entries
+                .iter()
+                .filter(|e| e.kind == EntryKind::User && e.body == "from dashboard")
+                .count(),
+            1
+        );
+        assert!(state.busy);
+    }
+
+    #[test]
+    fn composer_editing_modifier_filtering_scrolling_and_transcript_trim_adjust_scroll() {
+        let mut composer = Composer::new();
+        composer.insert_str("line1\r\nline2\rline3\x07!");
+        assert_eq!(composer.text(), "line1\nline2\nline3!");
+
+        let mut state = test_state(composer);
+        state.on_runtime_event(terminal_runtime_event("chat/reply", "a", "act", "ok"));
+        state.busy = false;
+        assert_eq!(state.composer.row_col().0, 2);
+        key_action(&mut state, KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(state.composer.row_col().0, 1);
+        key_action(&mut state, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(state.composer.row_col().0, 2);
+
+        // ALT and SUPER modified chars do not leak into Composer.
+        let before = state.composer.text();
+        key_action(&mut state, KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+        key_action(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::SUPER),
+        );
+        assert_eq!(state.composer.text(), before);
+
+        // >5 lines and long lines keep cursor inside composer area and horizontally scrolled.
+        state.composer.clear();
+        state
+            .composer
+            .insert_str("l1\nl2\nl3\nl4\nl5\nl6_0123456789012345678901234567890123456789");
+        let mut terminal = Terminal::new(TestBackend::new(40, 16)).unwrap();
+        terminal.draw(|frame| state.render(frame)).unwrap();
+        let pos = terminal.backend().cursor_position();
+        assert!(pos.x < 40);
+        assert!(pos.y < 16);
+
+        // Sessions mouse wheel triggers LoadMoreSessions at list end.
+        state.show_sessions = true;
+        state.sessions = vec![test_session("s1", "One", 0)];
+        state.session_selection = 0;
+        state.session_next_cursor = Some("cursor-2".to_string());
+        assert!(matches!(
+            state.handle_mouse_event(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 10,
+                row: 10,
+                modifiers: KeyModifiers::NONE,
+            }),
+            UiAction::LoadMoreSessions
+        ));
+        state.show_sessions = false;
+
+        // Trimming >500 entries adjusts scroll while follow_tail is false.
+        state.entries.clear();
+        state.follow_tail = false;
+        state.scroll = 300;
+        for i in 0..501 {
+            state.push(EntryKind::System, format!("msg {i}"));
+        }
+        assert_eq!(state.entries.len(), 401);
+        assert!(state.scroll < 300);
+    }
+
+    #[test]
+    fn recent_event_ids_ignores_unrelated_sessions_and_ephemeral_streams() {
+        let mut state = test_state(Composer::new());
+        let mut recent = RecentTuiEventIds::default();
+        let mut cursor = 0u64;
+
+        // Event belonging to another session must neither advance cursor nor poison `recent`.
+        let mut other_session = RuntimeEvent::new(
+            "evt-other".into(),
+            "User".into(),
+            "message".into(),
+            "chat/user_message".into(),
+            serde_json::json!({
+                "session_id": "other-session",
+                "text": "from other"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        other_session.sequence = Some(99);
+        assert!(!accept_live_runtime_event(
+            &mut recent,
+            &state,
+            &mut cursor,
+            &other_session,
+        ));
+        assert_eq!(cursor, 0);
+        assert!(!recent.ids.contains("evt-other"));
+
+        // Ephemeral streaming chunk (`sequence == None`) must not fill/evict `recent`.
+        let stream_chunk = RuntimeEvent::new(
+            "chunk-1".into(),
+            "Runtime".into(),
+            "model_stream".into(),
+            "runtime/model_stream".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "attempt_id": "a1",
+                "activation_id": "act1",
+                "thread_kind": "dialogue_turn",
+                "stream": { "type": "delta", "delta": "hi" }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        assert!(accept_live_runtime_event(
+            &mut recent,
+            &state,
+            &mut cursor,
+            &stream_chunk,
+        ));
+        assert!(!recent.ids.contains("chunk-1"));
+
+        // Durable event for active session advances cursor and deduplicates.
+        let mut durable = terminal_runtime_event("chat/reply", "a1", "act1", "ok");
+        durable.sequence = Some(42);
+        assert!(accept_live_runtime_event(
+            &mut recent,
+            &state,
+            &mut cursor,
+            &durable,
+        ));
+        assert_eq!(cursor, 42);
+        assert!(!accept_live_runtime_event(
+            &mut recent,
+            &state,
+            &mut cursor,
+            &durable,
+        ));
+
+        recent.clear();
+        assert!(recent.ids.is_empty());
+
+        // Switching to `other-session` later can still ingest `evt-other`.
+        state.session_id = "other-session".to_string();
+        assert!(accept_live_runtime_event(
+            &mut recent,
+            &state,
+            &mut cursor,
+            &other_session,
+        ));
+        assert_eq!(cursor, 99);
+
+        // Pagination helper continues only on full page with cursor progress.
+        assert!(durable_delta_has_more(
+            TUI_DURABLE_EVENT_PAGE_LIMIT,
+            10,
+            20,
+            TUI_DURABLE_EVENT_PAGE_LIMIT
+        ));
+        assert!(!durable_delta_has_more(
+            TUI_DURABLE_EVENT_PAGE_LIMIT,
+            20,
+            20,
+            TUI_DURABLE_EVENT_PAGE_LIMIT
+        ));
+        assert!(!durable_delta_has_more(
+            12,
+            10,
+            20,
+            TUI_DURABLE_EVENT_PAGE_LIMIT
+        ));
+    }
+
+    #[test]
+    fn chat_steering_renders_in_history_and_live_with_dedup() {
+        let mut state = test_state(Composer::new());
+        state.begin_request_with_source("local steering", Some("cm-local".to_string()));
+        let mut local_steering = RuntimeEvent::new(
+            "e-steer-local".into(),
+            "User".into(),
+            "message".into(),
+            "chat/steering".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "client_message_id": "cm-local",
+                "text": "local steering"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        local_steering.sequence = Some(1);
+        state.on_runtime_event(local_steering.clone());
+        assert_eq!(
+            state
+                .entries
+                .iter()
+                .filter(|e| e.kind == EntryKind::User && e.body == "local steering")
+                .count(),
+            1
+        );
+
+        let remote_steering = RuntimeEvent::new(
+            "e-steer-remote".into(),
+            "User".into(),
+            "message".into(),
+            "chat/steering".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "client_message_id": "cm-remote",
+                "text": "from web steering"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        state.on_runtime_event(remote_steering.clone());
+        assert_eq!(
+            state
+                .entries
+                .iter()
+                .filter(|e| e.kind == EntryKind::User && e.body == "from web steering")
+                .count(),
+            1
+        );
+
+        let mut restored = test_state(Composer::new());
+        restored.ingest_history(&local_steering);
+        restored.ingest_history(&remote_steering);
+        assert_eq!(restored.entries.len(), 2);
+        assert_eq!(restored.entries[0].kind, EntryKind::User);
+        assert_eq!(restored.entries[1].body, "from web steering");
+    }
+
+    #[test]
+    fn assistant_call_on_execution_thread_does_not_clobber_main_status() {
+        let mut state = test_state(Composer::new());
+        state.locale = Locale::SimplifiedChinese;
+        state.busy = false;
+        state.status = "就绪".to_string();
+
+        let exec_call = RuntimeEvent::new(
+            "call-exec".into(),
+            "Runtime".into(),
+            "agent_call".into(),
+            "chat/assistant_call".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "attempt_id": "exec-att",
+                "activation_id": "exec-act",
+                "thread_kind": "execution",
+                "tool_calls": [{ "name": "shell" }]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        state.on_runtime_event(exec_call);
+        assert!(!state.busy);
+        assert_eq!(state.status, "就绪");
+    }
+
+    #[test]
+    fn key_repeat_does_not_confirm_cancel_approvals_or_toggles_but_allows_editing() {
+        // 1. Esc repeat while armed does not cancel or disarm.
+        let mut state = test_state(Composer::new());
+        state.busy = true;
+        let esc_press = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        let esc_repeat = KeyEvent::new_with_kind(
+            KeyCode::Esc,
+            KeyModifiers::NONE,
+            KeyEventKind::Repeat,
+        );
+        assert!(matches!(key_action(&mut state, esc_press), UiAction::None));
+        assert!(state.cancel_confirmation_armed);
+        assert!(matches!(key_action(&mut state, esc_repeat), UiAction::None));
+        assert!(state.cancel_confirmation_armed);
+        assert!(matches!(
+            key_action(&mut state, esc_press),
+            UiAction::ExecuteControl(ControlAction::CancelEvaluation)
+        ));
+
+        // 2. Approval decisions ignore key repeat.
+        state.pending_approval = Some(PendingApproval::simple("a1", "Run check", "once"));
+        let approve_repeat = KeyEvent::new_with_kind(
+            KeyCode::Char('1'),
+            KeyModifiers::NONE,
+            KeyEventKind::Repeat,
+        );
+        assert!(matches!(key_action(&mut state, approve_repeat), UiAction::None));
+        state.pending_approval = None;
+
+        // 3. View toggle ignores repeat, while Composer char/backspace repeat still works.
+        let ctrl_t_repeat = KeyEvent::new_with_kind(
+            KeyCode::Char('t'),
+            KeyModifiers::CONTROL,
+            KeyEventKind::Repeat,
+        );
+        assert!(matches!(key_action(&mut state, ctrl_t_repeat), UiAction::None));
+        assert_eq!(state.active_view, UiView::Conversation);
+
+        let a_repeat = KeyEvent::new_with_kind(
+            KeyCode::Char('a'),
+            KeyModifiers::NONE,
+            KeyEventKind::Repeat,
+        );
+        key_action(&mut state, a_repeat);
+        key_action(&mut state, a_repeat);
+        assert_eq!(state.composer.text(), "aa");
+    }
+
+    #[test]
+    fn composer_cjk_horizontal_scroll_tab_expansion_and_control_input_scroll() {
+        let mut composer = Composer::new();
+        composer.insert_str("a\tb");
+        assert_eq!(composer.text(), "a    b");
+
+        let mut state = test_state(Composer::new());
+        // At width 14: content margin=1 => box width=12; border(2)+padding(2) => inner.x=3, inner.width=8;
+        // prefix "❯ "=2 => text_cols=6.
+        // "一二三四五六" has cursor_col=12 => scroll_x=7 (odd!) => skips 4 CJK chars (8 cols), leaving "五六" (4 cols).
+        // Cursor sits at x = inner.x(3) + prefix(2) + (12 - 8) = 9, right after "五六".
+        state.composer.insert_str("一二三四五六");
+        let mut narrow = Terminal::new(TestBackend::new(14, 16)).unwrap();
+        narrow.draw(|frame| state.render(frame)).unwrap();
+        let narrow_screen: String = narrow
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(narrow_screen.contains('五'));
+        assert!(narrow_screen.contains('六'));
+        assert!(!narrow_screen.contains('四'));
+        let pos = narrow.backend().cursor_position();
+        assert_eq!(pos.x, 9);
+
+        // Control search input horizontal scroll keeps cursor bounded and visible query shifted.
+        state.open_control();
+        state
+            .control_input
+            .insert_str("abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz");
+        let mut terminal = Terminal::new(TestBackend::new(40, 16)).unwrap();
+        terminal.draw(|frame| state.render(frame)).unwrap();
+        let control_screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(control_screen.contains("xyz"));
+        assert!(!control_screen.contains("abcdef"));
+        let cpos = terminal.backend().cursor_position();
+        assert!(cpos.x < 40);
+    }
+
+    #[test]
+    fn split_cards_left_outline_scrolls_by_wrapped_visual_rows() {
+        let mut state = test_state(Composer::new());
+        let mut objs = Vec::new();
+        for i in 0..8 {
+            let mut obj = test_objective();
+            obj.id = format!("obj-{i}");
+            obj.stated_objective = format!("Objective {i}");
+            obj.wait_condition = Some(ObjectiveWaitCondition::ToolTask {
+                task_id: format!("task_wrapping_id_01234_{i}"),
+            });
+            objs.push(obj);
+        }
+        state.objectives = objs;
+        state.selected_objective_id = Some("obj-7".to_string());
+        state.set_active_view(UiView::Tasks);
+
+        // Total terminal height 20 => chunks[0] height 16 (>= 16) => render_split_cards path.
+        let mut terminal = Terminal::new(TestBackend::new(96, 20)).unwrap();
+        terminal.draw(|frame| state.render(frame)).unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(screen.contains("▌"));
+        assert!(screen.contains("Objective 7"));
     }
 }

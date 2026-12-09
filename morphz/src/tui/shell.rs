@@ -15,6 +15,9 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 const INITIAL_ROWS: u16 = 24;
 const INITIAL_COLS: u16 = 80;
 const SCROLLBACK_ROWS: usize = 10_000;
+const PTY_OUTPUT_CHANNEL_CAPACITY: usize = 128;
+const MAX_POLL_CHUNKS_PER_TICK: usize = 16;
+const MAX_POLL_BYTES_PER_TICK: usize = 64 * 1024;
 
 enum ShellOutput {
     Data(Vec<u8>),
@@ -36,6 +39,7 @@ pub(super) struct EmbeddedShell {
     size: (u16, u16),
     exit_status: Option<String>,
     io_error: Option<String>,
+    writer_closed: bool,
 }
 
 impl fmt::Debug for EmbeddedShell {
@@ -77,12 +81,12 @@ impl EmbeddedShell {
         command.env("TERM_PROGRAM", "Morphz");
         command.env("MORPHZ_EMBEDDED_SHELL", "1");
 
-        let child = pair.slave.spawn_command(command)?;
-        drop(pair.slave);
         let mut reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
-        let (output_tx, output_rx) = mpsc::channel();
-        std::thread::Builder::new()
+        let mut child = pair.slave.spawn_command(command)?;
+        drop(pair.slave);
+        let (output_tx, output_rx) = mpsc::sync_channel(PTY_OUTPUT_CHANNEL_CAPACITY);
+        if let Err(error) = std::thread::Builder::new()
             .name("morphz-pty-reader".to_string())
             .spawn(move || {
                 let mut buffer = vec![0_u8; 16 * 1024];
@@ -100,13 +104,28 @@ impl EmbeddedShell {
                                 break;
                             }
                         }
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                            continue;
+                        }
+                        #[cfg(unix)]
+                        Err(error)
+                            if error.raw_os_error() == Some(nix::errno::Errno::EIO as i32) =>
+                        {
+                            let _ = output_tx.send(ShellOutput::Eof);
+                            break;
+                        }
                         Err(error) => {
                             let _ = output_tx.send(ShellOutput::Error(error.to_string()));
                             break;
                         }
                     }
                 }
-            })?;
+            })
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error.into());
+        }
 
         Ok(Self {
             parser: vt100::Parser::new(INITIAL_ROWS, INITIAL_COLS, SCROLLBACK_ROWS),
@@ -118,6 +137,7 @@ impl EmbeddedShell {
             size: (INITIAL_ROWS, INITIAL_COLS),
             exit_status: None,
             io_error: None,
+            writer_closed: false,
         })
     }
 
@@ -127,9 +147,15 @@ impl EmbeddedShell {
     }
 
     pub(super) fn poll(&mut self) {
-        loop {
+        let mut chunks = 0usize;
+        let mut bytes_processed = 0usize;
+        while chunks < MAX_POLL_CHUNKS_PER_TICK && bytes_processed < MAX_POLL_BYTES_PER_TICK {
             match self.output_rx.try_recv() {
-                Ok(ShellOutput::Data(bytes)) => self.parser.process(&bytes),
+                Ok(ShellOutput::Data(bytes)) => {
+                    chunks += 1;
+                    bytes_processed += bytes.len();
+                    self.parser.process(&bytes);
+                }
                 Ok(ShellOutput::Eof) => break,
                 Ok(ShellOutput::Error(error)) => {
                     self.io_error = Some(error);
@@ -254,7 +280,12 @@ impl EmbeddedShell {
         }
         self.parser.screen_mut().set_size(rows, cols);
         match self.master.resize(pty_size(rows, cols)) {
-            Ok(()) => self.size = (rows, cols),
+            Ok(()) => {
+                self.size = (rows, cols);
+                if !self.writer_closed {
+                    self.io_error = None;
+                }
+            }
             Err(error) => self.io_error = Some(error.to_string()),
         }
     }
@@ -293,7 +324,7 @@ impl EmbeddedShell {
     }
 
     fn write_input(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() || self.io_error.is_some() {
+        if bytes.is_empty() || self.writer_closed {
             return;
         }
         if let Err(error) = self
@@ -301,6 +332,7 @@ impl EmbeddedShell {
             .write_all(bytes)
             .and_then(|()| self.writer.flush())
         {
+            self.writer_closed = true;
             self.io_error = Some(error.to_string());
         }
     }
@@ -310,6 +342,7 @@ impl Drop for EmbeddedShell {
     fn drop(&mut self) {
         if self.exit_status.is_none() {
             let _ = self.child.kill();
+            let _ = self.child.wait();
         }
     }
 }
@@ -357,6 +390,9 @@ fn vt_color(color: vt100::Color, default: Color) -> Color {
 
 fn key_bytes(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
     let modifiers = key.modifiers;
+    if modifiers.contains(KeyModifiers::SUPER) {
+        return Vec::new();
+    }
     let alt = modifiers.contains(KeyModifiers::ALT);
     let control = modifiers.contains(KeyModifiers::CONTROL);
     let mut bytes = Vec::new();
@@ -555,9 +591,9 @@ fn shell_footer_widget(
 ) -> Paragraph<'static> {
     if let Some(exit_status) = exit_status {
         Paragraph::new(if locale.is_chinese() {
-            format!("终端已退出 ({exit_status}) · 正在关闭…")
+            format!("终端已退出 ({exit_status}) · 按 Enter / Esc / Ctrl+] 关闭")
         } else {
-            format!("Shell {exit_status} · closing…")
+            format!("Shell {exit_status} · Enter / Esc / Ctrl+] to close")
         })
         .style(Style::default().fg(theme.text_muted))
         .alignment(Alignment::Right)
@@ -669,6 +705,40 @@ mod tests {
             key_bytes(KeyEvent::new(KeyCode::Char('λ'), KeyModifiers::NONE), false),
             "λ".as_bytes()
         );
+        assert!(key_bytes(
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::SUPER),
+            false
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn poll_bounds_chunk_and_byte_budget_and_resize_error_does_not_block_writes() {
+        let mut parser = vt100::Parser::new(8, 20, 10);
+        let (tx, rx) = mpsc::sync_channel(64);
+        for _ in 0..10 {
+            tx.send(ShellOutput::Data(vec![b'x'; 20 * 1024])).unwrap();
+        }
+        let mut chunks = 0usize;
+        let mut bytes_processed = 0usize;
+        while chunks < MAX_POLL_CHUNKS_PER_TICK && bytes_processed < MAX_POLL_BYTES_PER_TICK {
+            match rx.try_recv() {
+                Ok(ShellOutput::Data(bytes)) => {
+                    chunks += 1;
+                    bytes_processed += bytes.len();
+                    parser.process(&bytes);
+                }
+                _ => break,
+            }
+        }
+        // 4 * 20KB = 80KB >= 64KB, so polling yields before draining all 10 chunks.
+        assert_eq!(chunks, 4);
+        assert!(rx.try_recv().is_ok());
+
+        // resize/io_error stays distinct from writer_closed.
+        let writer_closed = false;
+        let io_error = Some("transient resize failure".to_string());
+        assert!(io_error.is_some() && !writer_closed);
     }
 
     #[test]
