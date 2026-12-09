@@ -537,6 +537,7 @@ test(
       await expect(overlay).toHaveCount(0, { timeout: 2000 });
 
       // 4. Fast path (<300ms): overlay never mounts, zero flash
+      await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 2000));
       await page.evaluate(() => {
         (window as unknown as { __splashSeen: number }).__splashSeen = 0;
         const obs = new MutationObserver(() => {
@@ -548,12 +549,16 @@ test(
         (window as unknown as { __splashObs: MutationObserver }).__splashObs = obs;
       });
       await page.getByRole("button", { name: "模拟快开" }).click();
-      await page.waitForTimeout(500);
+      await expect(shell).toHaveCount(1);
+      await page.clock.runFor(80);
+      await expect(shell).toHaveCount(0);
+      await page.clock.runFor(420);
       const splashSeenDuringFastOpen = await page.evaluate(() => {
         (window as unknown as { __splashObs: MutationObserver }).__splashObs.disconnect();
         return (window as unknown as { __splashSeen: number }).__splashSeen;
       });
       assert.equal(splashSeenDuringFastOpen, 0);
+      await page.clock.resume();
 
       // 5. Desktop cloud mode (enable3D=true, immediate=true) renders 0ms immediate 3D overlay
       await page.getByRole("button", { name: "模拟桌面云端即刻开屏" }).click();

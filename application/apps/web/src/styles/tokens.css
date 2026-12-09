@@ -266,6 +266,12 @@
   --studio-danger: light-dark(#b4232c, #f28b91);
   --studio-on-danger: light-dark(#ffffff, #2e0d10);
 
+  /* The welcome stage stays dark across workspace appearances. */
+  --onboarding-primary-ink: #f4feff;
+  --onboarding-hover-ink: #ffffff;
+  --onboarding-danger-ink: #fda4af;
+  --onboarding-spotlight-glint: #8ef0ff;
+
   /* Default accent: Teal */
   --studio-accent: light-dark(#0f7b88, #56d0de);
   --studio-accent-strong: light-dark(#095c66, #39b4c3);

@@ -1762,7 +1762,7 @@
   }
 
   .welcome-butterfly-overlay button.welcome-action-primary {
-    color: #f4feff;
+    color: var(--onboarding-primary-ink);
     border: 1px solid rgba(132, 236, 248, 0.62);
     background:
       linear-gradient(
@@ -1778,7 +1778,7 @@
   }
 
   .welcome-butterfly-overlay button.welcome-action-primary:hover:not(:disabled) {
-    color: #ffffff;
+    color: var(--onboarding-hover-ink);
     border-color: rgba(158, 244, 255, 0.8);
     background:
       linear-gradient(
@@ -1806,7 +1806,7 @@
   }
 
   .welcome-butterfly-overlay button.welcome-action-secondary:hover:not(:disabled) {
-    color: #ffffff;
+    color: var(--onboarding-hover-ink);
     border-color: rgba(204, 228, 255, 0.36);
     background:
       linear-gradient(
@@ -1825,7 +1825,7 @@
   }
 
   .welcome-butterfly-overlay button.welcome-action-ghost:hover:not(:disabled) {
-    color: #ffffff;
+    color: var(--onboarding-hover-ink);
     border-color: rgba(204, 228, 255, 0.18);
     background: rgba(24, 34, 52, 0.52);
   }
@@ -1866,7 +1866,7 @@
   .welcome-error {
     margin: 0;
     font-size: 12px;
-    color: #fda4af;
+    color: var(--onboarding-danger-ink);
   }
 
   .welcome-footnote {
@@ -1886,7 +1886,8 @@
   .butterfly-tour-spotlight {
     position: fixed;
     border-radius: 14px;
-    border: 1.5px solid color-mix(in oklab, var(--studio-accent) 72%, #8ef0ff);
+    border: 1.5px solid
+      color-mix(in oklab, var(--studio-accent) 72%, var(--onboarding-spotlight-glint));
     box-shadow:
       0 0 0 9999px rgba(8, 12, 20, 0.34),
       0 0 0 4px color-mix(in oklab, var(--studio-accent) 20%, transparent),
