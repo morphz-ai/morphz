@@ -2479,7 +2479,9 @@ fn select_provider_test_target(
                     find_best_candidate(route, snapshot, provider_id)
                         .map(|(rank, priority, account)| (rank, priority, id.as_str(), account))
                 })
-                .min_by(|(r1, p1, id1, _), (r2, p2, id2, _)| (*r1, *p1, *id1).cmp(&(*r2, *p2, *id2)))
+                .min_by(|(r1, p1, id1, _), (r2, p2, id2, _)| {
+                    (*r1, *p1, *id1).cmp(&(*r2, *p2, *id2))
+                })
                 .map(|(_, _, id, account)| (id.to_string(), account))
         });
     selected_route.ok_or_else(|| {
@@ -3287,7 +3289,9 @@ fn select_provider_account_test_route(
                         && snapshot
                             .provider_instances
                             .get(&candidate.provider)
-                            .is_some_and(|provider| provider.accounts.iter().any(|id| id == account_id)))
+                            .is_some_and(|provider| {
+                                provider.accounts.iter().any(|id| id == account_id)
+                            }))
             })
         })
         .map(|(route_id, _)| route_id.clone())
@@ -4958,10 +4962,9 @@ impl ObjectiveMonitorDeliveryState {
             self.terminal_delivery_at.is_some()
                 || now.saturating_duration_since(observed_at) >= grace
         } else {
-            if self
-                .terminal_delivery_at
-                .is_some_and(|delivered_at| now.saturating_duration_since(delivered_at) >= Self::COMMIT_RACE_WINDOW)
-            {
+            if self.terminal_delivery_at.is_some_and(|delivered_at| {
+                now.saturating_duration_since(delivered_at) >= Self::COMMIT_RACE_WINDOW
+            }) {
                 self.terminal_delivery_at = None;
             }
             self.terminal_observed_at = None;
@@ -7966,7 +7969,11 @@ mod tests {
         assert!(!monitor.evaluate(false, t0 + std::time::Duration::from_millis(300), grace));
         // Final turn transitions to stopped without a new delivery yet -> wait grace.
         assert!(!monitor.evaluate(true, t0 + std::time::Duration::from_millis(350), grace));
-        assert!(monitor.evaluate(true, t0 + grace + std::time::Duration::from_millis(350), grace));
+        assert!(monitor.evaluate(
+            true,
+            t0 + grace + std::time::Duration::from_millis(350),
+            grace
+        ));
         // Final arriving milliseconds before DB commit survives the commit-race window and exits immediately.
         let mut race_monitor = super::ObjectiveMonitorDeliveryState::default();
         race_monitor.record_terminal_delivery(t0);
@@ -8076,16 +8083,20 @@ mod tests {
         config.llm.model = "gpt-5".to_string();
 
         let db_path = workspace.path().join("round8-doctor.sqlite");
-        let runtime = MorphzRuntime::builder(config.clone(), Arc::new(OfflineClient) as Arc<dyn Client>)
-            .database_path(db_path.to_string_lossy())
-            .secret_store(Arc::clone(&secret_store))
-            .build()
-            .await
-            .unwrap();
+        let runtime =
+            MorphzRuntime::builder(config.clone(), Arc::new(OfflineClient) as Arc<dyn Client>)
+                .database_path(db_path.to_string_lossy())
+                .secret_store(Arc::clone(&secret_store))
+                .build()
+                .await
+                .unwrap();
         // `acct-oauth` has no token, so `validate_primary_provider` should fail over to `acct-static`.
         let (ok_status, ok_summary) =
             super::doctor_provider_summary_for_runtime(&runtime, &config).await;
-        assert_eq!(ok_status, "ok", "expected failover to acct-static, got {ok_summary}");
+        assert_eq!(
+            ok_status, "ok",
+            "expected failover to acct-static, got {ok_summary}"
+        );
 
         // Disable `acct-static`: now only unauthenticated `acct-oauth` remains -> error!
         runtime

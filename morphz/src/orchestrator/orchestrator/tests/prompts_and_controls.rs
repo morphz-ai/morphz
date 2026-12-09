@@ -2881,9 +2881,13 @@ fn round8_thread_lifecycle_and_cancelled_tool_output_preserve_visibility_and_thr
         updated_at: now,
     };
 
-    let superseded = crate::memory::thread_supersede_event(&plan_thread, "new intent", "reason", "User");
+    let superseded =
+        crate::memory::thread_supersede_event(&plan_thread, "new intent", "reason", "User");
     assert_eq!(
-        superseded.payload.get("thread_kind").and_then(serde_json::Value::as_str),
+        superseded
+            .payload
+            .get("thread_kind")
+            .and_then(serde_json::Value::as_str),
         Some("execution")
     );
     assert_eq!(
@@ -2917,15 +2921,15 @@ fn round8_thread_lifecycle_and_cancelled_tool_output_preserve_visibility_and_thr
         created_at: now,
         delivered_at: None,
     };
-    let barrier = crate::memory::thread_terminal_barrier_event(
-        &child_thread,
-        &outcome,
-        Some(&plan_thread),
-    )
-    .unwrap()
-    .unwrap();
+    let barrier =
+        crate::memory::thread_terminal_barrier_event(&child_thread, &outcome, Some(&plan_thread))
+            .unwrap()
+            .unwrap();
     assert_eq!(
-        barrier.payload.get("thread_kind").and_then(serde_json::Value::as_str),
+        barrier
+            .payload
+            .get("thread_kind")
+            .and_then(serde_json::Value::as_str),
         Some("execution")
     );
     assert_eq!(
@@ -2971,11 +2975,12 @@ fn round8_thread_lifecycle_and_cancelled_tool_output_preserve_visibility_and_thr
         updated_at: now,
         finished_at: None,
     };
-    let cancelled_tool = crate::orchestrator::orchestrator::helpers_and_vm::unstarted_cancelled_tool_output(
-        &job,
-        Some(&plan_thread),
-        "cancelled",
-    );
+    let cancelled_tool =
+        crate::orchestrator::orchestrator::helpers_and_vm::unstarted_cancelled_tool_output(
+            &job,
+            Some(&plan_thread),
+            "cancelled",
+        );
     assert_eq!(
         cancelled_tool
             .payload

@@ -4054,8 +4054,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn round8_disabled_revoked_static_account_never_bypasses_via_recovery_and_blank_env_rejected()
-    {
+    async fn round8_disabled_revoked_static_account_never_bypasses_via_recovery_and_blank_env_rejected(
+    ) {
         use crate::provider::auth::ProviderAuthManager;
         use crate::secret_store::{HostEnvFileSecretBackend, SecretScopeKind, SecretStore};
 
@@ -4137,16 +4137,12 @@ mod tests {
             )
             .unwrap(),
         );
-        let auth_manager =
-            ProviderAuthManager::new(app.auth_accounts.clone(), secrets, store);
+        let auth_manager = ProviderAuthManager::new(app.auth_accounts.clone(), secrets, store);
         std::env::set_var("MORPHZ_ROUND8_BLANK_ENV_TEST", "   \t\n ");
-        let err = RoutedClient::validate_configured_primary_with_runtime(
-            &app,
-            Some(&auth_manager),
-            None,
-        )
-        .unwrap_err()
-        .to_string();
+        let err =
+            RoutedClient::validate_configured_primary_with_runtime(&app, Some(&auth_manager), None)
+                .unwrap_err()
+                .to_string();
         std::env::remove_var("MORPHZ_ROUND8_BLANK_ENV_TEST");
         assert!(
             err.contains("resolved no value"),

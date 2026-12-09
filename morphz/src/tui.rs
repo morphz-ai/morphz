@@ -2044,7 +2044,7 @@ impl UiState {
                 self.retryable_attempt_ids.remove(&attempt_id);
                 self.settled_attempt_ids.insert(attempt_id.clone());
                 self.upsert_reasoning_summary(
-                    attempt_id,
+                    &attempt_id,
                     &attempt.reasoning_summary,
                     &attempt.thread_kind,
                 );
@@ -2085,7 +2085,7 @@ impl UiState {
         for attempt_id in &matching {
             if let Some(attempt) = self.live_attempts.remove(attempt_id) {
                 self.upsert_reasoning_summary(
-                    &attempt_id,
+                    attempt_id,
                     &attempt.reasoning_summary,
                     &attempt.thread_kind,
                 );

@@ -1382,7 +1382,10 @@ mod tests {
         assert_eq!(parser.screen().cursor_position(), (2, 1));
         assert_eq!(parser.screen().fgcolor(), vt100::Color::Idx(196));
         assert!(parser.screen().bold());
-        assert_eq!(parser.screen().cell(2, 6).unwrap().bgcolor(), vt100::Color::Default);
+        assert_eq!(
+            parser.screen().cell(2, 6).unwrap().bgcolor(),
+            vt100::Color::Default
+        );
         // Subsequent erase around old split boundary must not panic.
         parser.process("\x1b[2;7H\x1b[K\x1b[J!".as_bytes());
     }

@@ -1520,7 +1520,7 @@ impl MorphzRuntime {
             Some(self.inner.provider_auth_manager.as_ref()),
             Some(&selectable_enabled),
         ) {
-            Ok(result) => return Ok(result),
+            Ok(result) => Ok(result),
             Err(primary_error) => {
                 if let Ok((_, diag_account_id)) =
                     crate::provider::routing::RoutedClient::validate_configured_primary_with_runtime(
@@ -1553,10 +1553,10 @@ impl MorphzRuntime {
                         return Err(format!("Auth Account '{diag_account_id}' is revoked").into());
                     }
                     if status == Some(crate::memory::ProviderAccountStatus::Refreshing) {
-                        return Err(
-                            format!("Auth Account '{diag_account_id}' is currently refreshing")
-                                .into(),
-                        );
+                        return Err(format!(
+                            "Auth Account '{diag_account_id}' is currently refreshing"
+                        )
+                        .into());
                     }
                 }
                 Err(primary_error)
