@@ -80,7 +80,8 @@
 .startup,
 .connection-screen,
 .selection-actions,
-.reader-selection {
+.reader-selection,
+.ui-tooltip {
   --studio-shell: light-dark(#ececef, #121214);
   --studio-canvas: light-dark(#ffffff, #1b1b1f);
   --studio-surface: light-dark(#f8f8fa, #222227);
@@ -102,13 +103,13 @@
     rgba(255, 255, 255, 0.06)
   );
   --studio-border-strong: light-dark(
-    rgba(24, 24, 27, 0.16),
-    rgba(255, 255, 255, 0.16)
+    rgba(24, 24, 27, 0.14),
+    rgba(255, 255, 255, 0.12)
   );
 
   --studio-shell-native: light-dark(
-    rgba(236, 236, 239, 0.76),
-    rgba(18, 18, 20, 0.78)
+    rgba(236, 236, 239, 0.8),
+    rgba(18, 18, 20, 0.86)
   );
   --studio-surface-raised: light-dark(#ffffff, #28282f);
   --studio-surface-glass: light-dark(
@@ -116,18 +117,18 @@
     rgba(24, 24, 29, 0.78)
   );
   --studio-glass-composer: light-dark(
-    rgba(255, 255, 255, 0.82),
-    rgba(28, 28, 34, 0.8)
+    rgba(255, 255, 255, 0.78),
+    rgba(22, 22, 27, 0.78)
   );
   --studio-surface-menu: light-dark(#ffffff, #242429);
   --studio-popup-solid: light-dark(#ffffff, #242429);
   --studio-surface-dialog: light-dark(
-    rgba(255, 255, 255, 0.84),
-    rgba(26, 26, 31, 0.82)
+    rgba(255, 255, 255, 0.82),
+    rgba(22, 22, 27, 0.82)
   );
   --studio-surface-popover: light-dark(
-    rgba(255, 255, 255, 0.8),
-    rgba(28, 28, 34, 0.8)
+    rgba(255, 255, 255, 0.76),
+    rgba(22, 22, 27, 0.74)
   );
   --studio-control-fill: light-dark(#ffffff, #2b2b31);
   --studio-control-border: light-dark(
@@ -146,9 +147,15 @@
   --studio-backdrop-blur: blur(4px);
   --studio-glass-rim:
     inset 0 1px 0
-      light-dark(rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.14)),
+      light-dark(rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.11)),
     inset 0 -0.5px 0
-      light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.04));
+      light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.45));
+  --studio-popover-sheen: linear-gradient(
+    180deg,
+    light-dark(rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.038)) 0%,
+    light-dark(rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.01)) 32%,
+    transparent 100%
+  );
 
   --studio-elevation-small: 0 1px 2px
     light-dark(rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.24));
@@ -365,11 +372,11 @@
   --nav-hover: var(--studio-hover);
   --nav-selected: light-dark(
     color-mix(in oklab, var(--studio-accent) 12%, rgba(255, 255, 255, 0.78)),
-    color-mix(in oklab, var(--studio-accent) 13%, rgba(255, 255, 255, 0.08))
+    color-mix(in oklab, var(--studio-accent) 12%, rgba(255, 255, 255, 0.055))
   );
   --nav-selected-outline:
     inset 0 1px 0
-      light-dark(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.14)),
+      light-dark(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.08)),
     0 1px 2px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.28));
   --markdown-link-color: color-mix(
     in oklab,
@@ -425,7 +432,8 @@
   :root,
   .app,
   .selection-actions,
-  .reader-selection {
+  .reader-selection,
+  .ui-tooltip {
     --studio-border: CanvasText;
     --studio-hairline: GrayText;
     --studio-border-strong: CanvasText;
@@ -442,7 +450,8 @@
   .startup,
   .connection-screen,
   .selection-actions,
-  .reader-selection {
+  .reader-selection,
+  .ui-tooltip {
     --studio-surface-glass: var(--studio-surface-raised);
     --studio-glass-composer: var(--studio-surface-raised);
     --studio-surface-menu: var(--studio-surface-raised);
@@ -452,6 +461,7 @@
     --studio-popup-blur: none;
     --studio-backdrop-blur: none;
     --studio-glass-rim: none;
+    --studio-popover-sheen: none;
     --studio-top-highlight: none;
     --studio-surface-floating: var(--studio-popup-solid);
     --studio-card-glass: var(--studio-surface);
@@ -474,7 +484,8 @@
   .startup,
   .connection-screen,
   .selection-actions,
-  .reader-selection {
+  .reader-selection,
+  .ui-tooltip {
     --studio-control-border: var(--studio-ink);
     --studio-border: light-dark(#898992, #8e8e98);
     --studio-hairline: var(--studio-border);
@@ -488,6 +499,7 @@
     --studio-popup-blur: none;
     --studio-backdrop-blur: none;
     --studio-glass-rim: none;
+    --studio-popover-sheen: none;
     --studio-top-highlight: none;
     --studio-surface-floating: var(--studio-popup-solid);
     --studio-card-glass: var(--studio-surface);
@@ -510,7 +522,7 @@
 }
 
 :root:is([data-reduced-transparency="true"], [data-native-contrast="more"])
-  :is(.app, .startup, .connection-screen, .selection-actions, .reader-selection) {
+  :is(.app, .startup, .connection-screen, .selection-actions, .reader-selection, .ui-tooltip) {
   --sidebar-fill: var(--sidebar-base);
   --studio-surface-glass: var(--studio-surface-raised);
   --studio-glass-composer: var(--studio-surface-raised);
@@ -521,6 +533,7 @@
   --studio-popup-blur: none;
   --studio-backdrop-blur: none;
   --studio-glass-rim: none;
+  --studio-popover-sheen: none;
   --studio-top-highlight: none;
   --studio-surface-floating: var(--studio-popup-solid);
   --studio-card-glass: var(--studio-surface);
@@ -537,7 +550,7 @@
 }
 
 :root[data-native-contrast="more"]
-  :is(.app, .selection-actions, .reader-selection) {
+  :is(.app, .selection-actions, .reader-selection, .ui-tooltip) {
   --studio-control-border: var(--studio-ink);
   --studio-border: light-dark(#898992, #8e8e98);
   --studio-hairline: var(--studio-border);
@@ -555,7 +568,7 @@
 
 .app.application-browser-workspace,
 :root:has(.application-browser-workspace)
-  :is(.selection-actions, .reader-selection) {
+  :is(.selection-actions, .reader-selection, .ui-tooltip) {
   --studio-glass-composer: var(--studio-surface-raised);
   --studio-surface-dialog: var(--studio-popup-solid);
   --studio-surface-popover: var(--studio-popup-solid);
@@ -564,6 +577,7 @@
   --studio-backdrop-blur: none;
   --studio-material-blur: none;
   --studio-glass-rim: none;
+  --studio-popover-sheen: none;
   --studio-glass-specular-edge: none;
   --studio-ambient-wash: none;
 }

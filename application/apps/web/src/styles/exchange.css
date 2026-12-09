@@ -174,7 +174,8 @@
     padding: 9px 12px 6px;
     border: 1px solid var(--studio-border-strong);
     border-radius: 16px;
-    background: var(--studio-glass-composer);
+    background-color: var(--studio-glass-composer);
+    background-image: var(--studio-popover-sheen);
     -webkit-backdrop-filter: var(--studio-popup-blur);
     backdrop-filter: var(--studio-popup-blur);
     box-shadow: var(--studio-elevation-composer), var(--studio-glass-rim);
@@ -271,7 +272,8 @@
     text-align: left;
     border: 1px solid var(--studio-border-strong);
     border-radius: var(--radius-pill);
-    background: var(--studio-surface-popover);
+    background-color: var(--studio-surface-popover);
+    background-image: var(--studio-popover-sheen);
     color: var(--studio-ink);
     font-size: 12.5px;
     box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
@@ -284,7 +286,7 @@
   }
 
   .app .composer-reopen:hover:not(:disabled) {
-    background: var(--studio-surface-dialog);
+    background-color: var(--studio-surface-dialog);
     border-color: var(--studio-border-strong);
   }
 
@@ -371,7 +373,8 @@
     padding: 4px 8px;
     border-radius: var(--radius-pill);
     border: 1px solid var(--studio-border-strong);
-    background: var(--studio-surface-popover);
+    background-color: var(--studio-surface-popover);
+    background-image: var(--studio-popover-sheen);
     box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
     -webkit-backdrop-filter: var(--studio-popup-blur);
     backdrop-filter: var(--studio-popup-blur);
@@ -452,11 +455,19 @@
   .selection-actions {
     border: 1px solid var(--studio-border-strong);
     border-radius: var(--radius-card);
-    background: var(--studio-surface-popover);
+    background-color: var(--studio-surface-popover);
+    background-image: var(--studio-popover-sheen);
     color: var(--studio-ink);
     box-shadow: var(--studio-elevation-popover), var(--studio-glass-rim);
     -webkit-backdrop-filter: var(--studio-popup-blur);
     backdrop-filter: var(--studio-popup-blur);
+  }
+
+  /* Compact exchange overflow menu hosts buttons audited by exact CSS
+     background-color ancestry contrast; keep its top-edge glass luster
+     in --studio-glass-rim without a gradient background-image layer. */
+  .exchange-view-tools .composer-options {
+    background-image: none;
   }
 
   .composer-options.application-dock-menu {

@@ -3965,11 +3965,16 @@ body:has(dialog[open]) .cognitive-application-frame {
   justify-content: flex-start;
   font-size: 13px;
   border: 0;
+  border-radius: 7px;
   background: none;
   color: var(--ink);
+  transition:
+    background-color var(--motion-feedback) ease,
+    box-shadow var(--motion-feedback) ease;
 }
 .app .composer-options > button:hover {
-  background: var(--soft);
+  background: light-dark(rgba(24, 24, 27, 0.06), rgba(255, 255, 255, 0.07));
+  box-shadow: none;
 }
 .app .composer-options > button:focus-visible {
   outline: 1px solid var(--muted);
@@ -4919,19 +4924,26 @@ summary:focus-visible {
 }
 .profile-menu {
   transform-origin: bottom left;
+  padding: 6px;
   min-width: 220px;
   max-width: calc(100vw - 16px);
 }
 .profile-menu-summary {
   display: grid;
-  gap: 6px;
-  padding: 8px 10px 12px;
-  margin-bottom: 4px;
-  border-bottom: 1px solid var(--hairline);
+  gap: 4px;
+  padding: 8px 10px 9px;
+  margin-bottom: 6px;
+  border-radius: 8px;
+  background: light-dark(rgba(24, 24, 27, 0.035), rgba(255, 255, 255, 0.032));
+  border: 1px solid var(--studio-hairline);
+  box-shadow: none;
 }
 .profile-menu > button > kbd {
   margin-left: auto;
-  padding: 1px 5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--studio-border);
+  background: light-dark(rgba(24, 24, 27, 0.045), rgba(255, 255, 255, 0.05));
   color: var(--muted);
   font: 11px / 1.4 var(--font-mono);
   white-space: nowrap;
@@ -5877,9 +5889,13 @@ summary:focus-visible {
   width: 36px;
   height: 32px;
   padding: 6px;
-  background: var(--paper);
-  border: 1px solid var(--line);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+  border-radius: var(--radius-control);
+  background-color: var(--studio-surface-popover);
+  background-image: var(--studio-popover-sheen);
+  -webkit-backdrop-filter: var(--studio-popup-blur);
+  backdrop-filter: var(--studio-popup-blur);
+  border: 1px solid var(--studio-border-strong);
+  box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
 }
 .application-immersive[data-desktop="mac"] .immersive-return {
   left: 100px;
@@ -6284,10 +6300,10 @@ summary:focus-visible {
   border: 0;
   background: transparent;
   color: inherit;
-  border-radius: 5px;
+  border-radius: 7px;
 }
 .selection-actions button:hover {
-  background: var(--hover);
+  background: light-dark(rgba(24, 24, 27, 0.06), rgba(255, 255, 255, 0.07));
 }
 .execution-scope {
   display: flex;
@@ -6317,9 +6333,13 @@ summary:focus-visible {
   position: sticky;
   top: 0;
   z-index: 3;
-  background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  background-color: var(--studio-surface-popover);
+  background-image: var(--studio-popover-sheen);
+  -webkit-backdrop-filter: var(--studio-popup-blur);
+  backdrop-filter: var(--studio-popup-blur);
+  border: 1px solid var(--studio-border-strong);
+  border-radius: 14px;
+  box-shadow: var(--studio-elevation-floating), var(--studio-glass-rim);
   padding: 8px 10px;
   width: min(760px, calc(100% - 32px));
   margin: 8px auto 16px;
@@ -10471,11 +10491,14 @@ button.needs-input::before,
   width: min(360px, calc(100vw - 16px));
   max-height: min(560px, 75vh);
   overflow: hidden;
-  border: 1px solid var(--studio-popup-line);
-  border-radius: 12px;
-  background: var(--popup-solid, var(--paper));
+  border: 1px solid var(--studio-border-strong);
+  border-radius: var(--radius-card);
+  background-color: var(--studio-surface-popover);
+  background-image: var(--studio-popover-sheen);
+  -webkit-backdrop-filter: var(--studio-popup-blur);
+  backdrop-filter: var(--studio-popup-blur);
   color: var(--ink);
-  box-shadow: var(--elevation-popover);
+  box-shadow: var(--studio-elevation-popover), var(--studio-glass-rim);
   font-size: 13px;
   line-height: 1.5;
   -webkit-app-region: no-drag;
@@ -10851,12 +10874,15 @@ button.needs-input::before,
   align-items: center;
   gap: 6px;
   min-height: 32px;
-  padding: 6px 11px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--paper);
+  padding: 6px 12px;
+  border: 1px solid var(--studio-border-strong);
+  border-radius: var(--radius-pill);
+  background-color: var(--studio-surface-popover);
+  background-image: var(--studio-popover-sheen);
+  -webkit-backdrop-filter: var(--studio-popup-blur);
+  backdrop-filter: var(--studio-popup-blur);
   color: var(--accent-strong);
-  box-shadow: 0 3px 12px var(--shadow);
+  box-shadow: var(--studio-elevation-popover), var(--studio-glass-rim);
   font-size: 13px;
 }
 .app .text-quote-editor {
@@ -10870,12 +10896,18 @@ button.needs-input::before,
   min-height: 0;
   max-height: inherit;
   margin: 0;
-  padding: 6px 8px;
-  border: 1px solid var(--accent);
-  border-radius: 6px;
-  background: var(--paper);
+  padding: 8px 10px;
+  border: 1px solid color-mix(in oklab, var(--studio-accent) 60%, var(--studio-border-strong));
+  border-radius: 10px;
+  background-color: var(--studio-surface-popover);
+  background-image: var(--studio-popover-sheen);
+  -webkit-backdrop-filter: var(--studio-popup-blur);
+  backdrop-filter: var(--studio-popup-blur);
   color: var(--ink);
-  box-shadow: 0 2px 8px var(--shadow);
+  box-shadow:
+    var(--studio-elevation-popover),
+    var(--studio-composer-focus-ring),
+    var(--studio-glass-rim);
   font-size: 13px;
   line-height: 1.5;
   resize: none;
@@ -11066,11 +11098,14 @@ button.needs-input::before,
   padding: 12px;
   overflow: auto;
   overscroll-behavior: contain;
-  border: 1px solid var(--popup-line);
-  border-radius: 10px;
-  background: var(--popup-solid);
+  border: 1px solid var(--studio-border-strong);
+  border-radius: var(--radius-card);
+  background-color: var(--studio-surface-popover);
+  background-image: var(--studio-popover-sheen);
+  -webkit-backdrop-filter: var(--studio-popup-blur);
+  backdrop-filter: var(--studio-popup-blur);
   color: var(--ink);
-  box-shadow: var(--elevation-popover);
+  box-shadow: var(--studio-elevation-popover), var(--studio-glass-rim);
   font-size: 13px;
   line-height: 1.65;
   text-align: left;

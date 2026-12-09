@@ -628,8 +628,8 @@ test("输入与阅读操作共享中性遮字底面，实底回退不改变位�
             ? "rgb(255, 255, 255)"
             : "rgb(36, 36, 41)"
           : appearance === "light"
-            ? "rgba(255, 255, 255, 0.8)"
-            : "rgba(28, 28, 34, 0.8)";
+            ? "rgba(255, 255, 255, 0.76)"
+            : "rgba(22, 22, 27, 0.74)";
         await expect(controls).toHaveCSS("background-color", fill);
         await expect(controls).toHaveCSS(
           "backdrop-filter",

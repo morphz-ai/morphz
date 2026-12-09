@@ -136,7 +136,8 @@
   }
 
   .app .create-dialog {
-    background: var(--studio-surface-dialog);
+    background-color: var(--studio-surface-dialog);
+    background-image: var(--studio-popover-sheen);
     border: 1px solid var(--studio-border-strong);
     border-radius: var(--radius-dialog);
     box-shadow: var(--studio-elevation-modal), var(--studio-glass-rim);
@@ -617,7 +618,8 @@
     overflow: hidden;
     border-radius: var(--radius-dialog);
     border: 1px solid var(--studio-border-strong);
-    background: var(--studio-surface-dialog);
+    background-color: var(--studio-surface-dialog);
+    background-image: var(--studio-popover-sheen);
     box-shadow: var(--studio-elevation-modal), var(--studio-glass-rim);
     -webkit-backdrop-filter: var(--studio-popup-blur);
     backdrop-filter: var(--studio-popup-blur);

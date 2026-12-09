@@ -1247,7 +1247,8 @@
     gap: 18px;
     border: 1px solid var(--studio-border-strong);
     border-radius: 20px;
-    background: var(--studio-surface-dialog);
+    background-color: var(--studio-surface-dialog);
+    background-image: var(--studio-popover-sheen);
     -webkit-backdrop-filter: var(--studio-popup-blur);
     backdrop-filter: var(--studio-popup-blur);
     color: var(--studio-ink);
@@ -1382,7 +1383,8 @@
     height: 84px;
     border-radius: 16px;
     border: 1px solid var(--studio-border-strong);
-    background: var(--studio-glass-composer);
+    background-color: var(--studio-glass-composer);
+    background-image: var(--studio-popover-sheen);
     box-shadow: var(--studio-elevation-composer), var(--studio-glass-rim);
   }
 
