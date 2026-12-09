@@ -12,6 +12,11 @@ import {
 import { invalidateExecutionTargetsCache } from "./ComposerSessionPermissions.js";
 import type { CloudSandboxStatus } from "./desktop.js";
 import {
+  type EdgePairingResult,
+  formatPairingCountdown,
+  resolveEdgePairingCommands,
+} from "./edge-pairing-commands.js";
+import {
   Badge,
   Button,
   Dialog,
@@ -26,17 +31,6 @@ import {
 } from "./components/ui/index.js";
 
 export type { CloudSandboxQuota, CloudSandboxStatus } from "./desktop.js";
-
-type EdgePairingResult = {
-  code: string;
-  expiresAt: string;
-  serverUrl: string;
-  agentId: string;
-  installScriptUrl?: string;
-  installCommand?: string;
-  foregroundCommand?: string;
-  cliCommand?: string;
-};
 
 function friendlyCloudError(cause: unknown, fallback: string): string {
   if (cause instanceof Error && cause.message) {
@@ -100,8 +94,6 @@ async function triggerCloudSandboxAction(
 
 async function requestCloudEdgePairing(options: {
   expires_in_seconds: number;
-  node_name?: string;
-  workspace?: string;
 }): Promise<EdgePairingResult> {
   const cloudBridge = window.morphzDesktop?.cloud;
   if (cloudBridge?.createEdgePairing) {
@@ -112,26 +104,6 @@ async function requestCloudEdgePairing(options: {
     { method: "POST", body: JSON.stringify(options) },
     "生成配对命令失败，请稍后重试。",
   );
-}
-
-function formatCountdown(expiresAt: string, nowMs: number): {
-  expired: boolean;
-  text: string;
-} {
-  const target = Date.parse(expiresAt);
-  if (!Number.isFinite(target)) {
-    return { expired: false, text: "10 分钟内有效" };
-  }
-  const diffSec = Math.max(0, Math.floor((target - nowMs) / 1000));
-  if (diffSec <= 0) {
-    return { expired: true, text: "命令已过期，请点击生成配对命令" };
-  }
-  const min = Math.floor(diffSec / 60);
-  const sec = diffSec % 60;
-  return {
-    expired: false,
-    text: `${min}:${String(sec).padStart(2, "0")} 后过期`,
-  };
 }
 
 export function CloudSandboxPanel({
@@ -341,12 +313,18 @@ function CommandCopyBox({
   command,
   copiedKey,
   copyId,
+  disabled = false,
+  disabledTitle,
+  dimmed = false,
   onCopy,
 }: {
   label: string;
   command: string;
   copiedKey: string | null;
   copyId: string;
+  disabled?: boolean;
+  disabledTitle?: string;
+  dimmed?: boolean;
   onCopy(key: string, text: string): void;
 }) {
   const copied = copiedKey === copyId;
@@ -357,6 +335,8 @@ function CommandCopyBox({
         <Button
           size="sm"
           variant={copied ? "secondary" : "outline"}
+          disabled={disabled}
+          title={disabled ? disabledTitle : undefined}
           onClick={() => onCopy(copyId, command)}
         >
           {copied ? (
@@ -372,7 +352,11 @@ function CommandCopyBox({
           )}
         </Button>
       </div>
-      <pre className="overflow-x-hidden rounded-md border border-border bg-muted/50 px-3 py-2 font-mono text-[11px] leading-relaxed text-foreground select-all whitespace-pre-wrap break-all">
+      <pre
+        className={`overflow-x-hidden rounded-md border border-border bg-muted/50 px-3 py-2 font-mono text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-all ${
+          dimmed ? "opacity-50 select-none" : "select-all"
+        }`}
+      >
         {command}
       </pre>
     </div>
@@ -395,42 +379,42 @@ export function AddExecutionNodeDialog({
   const [nodeName, setNodeName] = useState("");
   const [workspace, setWorkspace] = useState("");
   const [pairing, setPairing] = useState<EdgePairingResult | null>(null);
-  const [generatedParams, setGeneratedParams] = useState<{
-    nodeName: string;
-    workspace: string;
-  } | null>(null);
   const [pairingLoading, setPairingLoading] = useState(false);
   const [pairingError, setPairingError] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const wasOpenRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
 
-  const generatePairing = useCallback(
-    async (overrideName?: string, overrideWorkspace?: string) => {
-      setPairingLoading(true);
-      setPairingError("");
-      try {
-        const body: {
-          expires_in_seconds: number;
-          node_name?: string;
-          workspace?: string;
-        } = { expires_in_seconds: 600 };
-        const cleanName = (overrideName ?? nodeName).trim();
-        const cleanWorkspace = (overrideWorkspace ?? workspace).trim();
-        if (cleanName) body.node_name = cleanName;
-        if (cleanWorkspace) body.workspace = cleanWorkspace;
-        const result = await requestCloudEdgePairing(body);
-        setPairing(result);
-        setGeneratedParams({ nodeName: cleanName, workspace: cleanWorkspace });
-        setNowMs(Date.now());
-      } catch (cause) {
-        setPairingError(friendlyCloudError(cause, "生成配对命令失败。"));
-      } finally {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const generatePairing = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
+    setPairingLoading(true);
+    setPairingError("");
+    try {
+      const result = await requestCloudEdgePairing({
+        expires_in_seconds: 600,
+      });
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
+      setPairing(result);
+      setNowMs(Date.now());
+      setCopiedKey(null);
+    } catch (cause) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
+      setPairingError(friendlyCloudError(cause, "生成配对命令失败。"));
+    } finally {
+      if (mountedRef.current && seq === requestSeqRef.current) {
         setPairingLoading(false);
       }
-    },
-    [nodeName, workspace],
-  );
+    }
+  }, []);
   const generatePairingRef = useRef(generatePairing);
   generatePairingRef.current = generatePairing;
   const pairingRef = useRef(pairing);
@@ -446,9 +430,11 @@ export function AddExecutionNodeDialog({
     if (!wasOpenRef.current) {
       wasOpenRef.current = true;
       setTab(initialTab);
+      const now = Date.now();
+      setNowMs(now);
       const current = pairingRef.current;
       const expired =
-        current?.expiresAt && Date.parse(current.expiresAt) <= Date.now();
+        current?.expiresAt && Date.parse(current.expiresAt) <= now;
       if (
         initialTab === "device" &&
         !pairingLoadingRef.current &&
@@ -459,12 +445,17 @@ export function AddExecutionNodeDialog({
     }
   }, [open, initialTab]);
 
+  const countdown = pairing
+    ? formatPairingCountdown(pairing.expiresAt, nowMs)
+    : null;
+  const isExpired = Boolean(countdown?.expired);
+
   useEffect(() => {
-    if (!open || !pairing?.expiresAt) return;
+    if (!open || !pairing?.expiresAt || isExpired) return;
     // Presentation-only countdown clock; performs no network or DB I/O.
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [open, pairing?.expiresAt]);
+  }, [open, pairing?.expiresAt, isExpired]);
 
   async function handleCopy(key: string, text: string) {
     try {
@@ -480,21 +471,10 @@ export function AddExecutionNodeDialog({
 
   if (!open) return null;
 
-  const countdown = pairing
-    ? formatCountdown(pairing.expiresAt, nowMs)
-    : null;
-  const primaryCommand = pairing?.installCommand || pairing?.cliCommand || "";
-  const paramsChanged = Boolean(
-    pairing &&
-      generatedParams &&
-      (nodeName.trim() !== generatedParams.nodeName ||
-        workspace.trim() !== generatedParams.workspace),
-  );
-  const pairingButtonLabel = pairingLoading
-    ? "生成中…"
-    : paramsChanged
-      ? "更新配对命令"
-      : "生成配对命令";
+  const { installCommand, foregroundCommand, cliCommand } =
+    resolveEdgePairingCommands(pairing, { nodeName, workspace });
+  const primaryCommand = installCommand || cliCommand;
+  const disabledTitle = isExpired ? "配对码已过期，请重新生成" : undefined;
 
   return (
     <Dialog
@@ -525,9 +505,10 @@ export function AddExecutionNodeDialog({
             }`}
             onClick={() => {
               setTab("device");
+              const now = Date.now();
+              setNowMs(now);
               const expired =
-                pairing?.expiresAt &&
-                Date.parse(pairing.expiresAt) <= Date.now();
+                pairing?.expiresAt && Date.parse(pairing.expiresAt) <= now;
               if (!pairingLoading && (!pairing || expired)) {
                 void generatePairing();
               }
@@ -558,87 +539,113 @@ export function AddExecutionNodeDialog({
               在 Mac 或 Linux 电脑的终端运行下方命令，即可将这台电脑接入 Morphz。安装后默认在后台运行并随开机启动。
             </p>
 
-            <form
-              className="space-y-3"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!pairingLoading) void generatePairing();
-              }}
-            >
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <label className="space-y-1 text-xs">
-                  <span className="font-medium text-foreground">
-                    设备名称（可选）
-                  </span>
-                  <Input
-                    value={nodeName}
-                    maxLength={100}
-                    placeholder="默认使用电脑名称"
-                    disabled={pairingLoading}
-                    onChange={(e) => setNodeName(e.target.value)}
-                  />
-                </label>
-                <label className="space-y-1 text-xs">
-                  <span className="font-medium text-foreground">
-                    工作目录（可选）
-                  </span>
-                  <Input
-                    value={workspace}
-                    maxLength={512}
-                    placeholder="默认 ~/.morphz/workspace"
-                    disabled={pairingLoading}
-                    onChange={(e) => setWorkspace(e.target.value)}
-                  />
-                </label>
-              </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-foreground">
+                  设备名称（可选）
+                </span>
+                <Input
+                  value={nodeName}
+                  maxLength={100}
+                  placeholder="默认使用电脑名称"
+                  onChange={(e) => {
+                    setNodeName(e.target.value);
+                    setCopiedKey(null);
+                  }}
+                />
+              </label>
+              <label className="space-y-1 text-xs">
+                <span className="font-medium text-foreground">
+                  工作目录（可选）
+                </span>
+                <Input
+                  value={workspace}
+                  maxLength={512}
+                  placeholder="默认 ~/.morphz/workspace"
+                  onChange={(e) => {
+                    setWorkspace(e.target.value);
+                    setCopiedKey(null);
+                  }}
+                />
+              </label>
+            </div>
 
+            {pairingError && (
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <Button
-                  type="submit"
-                  size="sm"
-                  variant={paramsChanged ? "primary" : "outline"}
-                  disabled={pairingLoading}
-                >
-                  <RefreshCw
-                    size={13}
-                    className={`mr-1 ${pairingLoading ? "animate-spin" : ""}`}
-                    aria-hidden="true"
-                  />
-                  {pairingButtonLabel}
-                </Button>
-                {countdown && (
-                  <span
-                    className={`text-xs ${
-                      countdown.expired
-                        ? "font-medium text-destructive"
-                        : "text-muted-foreground"
-                    }`}
+                <FieldError>{pairingError}</FieldError>
+                {!pairing && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={pairingLoading}
+                    onClick={() => void generatePairing()}
                   >
-                    {countdown.text}
-                  </span>
+                    <RefreshCw
+                      size={13}
+                      className={pairingLoading ? "animate-spin" : undefined}
+                      aria-hidden="true"
+                    />
+                    {pairingLoading ? "生成中…" : "重新生成"}
+                  </Button>
                 )}
               </div>
-
-              {paramsChanged && !pairingLoading && (
-                <p className="text-xs text-muted-foreground">
-                  修改名称或工作目录后，请点击「更新配对命令」应用。
-                </p>
-              )}
-            </form>
-
-            {pairingError && <FieldError>{pairingError}</FieldError>}
-
-            {primaryCommand && (
-              <CommandCopyBox
-                label="终端安装命令"
-                command={primaryCommand}
-                copyId="install"
-                copiedKey={copiedKey}
-                onCopy={(k, t) => void handleCopy(k, t)}
-              />
             )}
 
-            {(pairing?.foregroundCommand || pairing?.cliCommand) && (
+            {pairingLoading && !pairing && (
+              <div className="flex items-center gap-2 rounded-md border border-border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
+                <RefreshCw
+                  size={13}
+                  className="animate-spin shrink-0"
+                  aria-hidden="true"
+                />
+                <span>正在生成配对命令…</span>
+              </div>
+            )}
+
+            {primaryCommand && (
+              <div className="space-y-1.5">
+                <CommandCopyBox
+                  label="终端安装命令"
+                  command={primaryCommand}
+                  copyId="install"
+                  copiedKey={copiedKey}
+                  disabled={pairingLoading || isExpired}
+                  disabledTitle={disabledTitle}
+                  dimmed={isExpired}
+                  onCopy={(k, t) => void handleCopy(k, t)}
+                />
+                {countdown && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <span
+                      className={`text-xs tabular-nums ${
+                        countdown.expired
+                          ? "font-medium text-destructive"
+                          : "text-muted-foreground"
+                      }`}
+                    >
+                      {countdown.text}
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={countdown.expired ? "primary" : "ghost"}
+                      disabled={pairingLoading}
+                      onClick={() => void generatePairing()}
+                    >
+                      <RefreshCw
+                        size={12}
+                        className={pairingLoading ? "animate-spin" : undefined}
+                        aria-hidden="true"
+                      />
+                      {pairingLoading ? "生成中…" : "重新生成"}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(foregroundCommand || cliCommand) && (
               <details className="rounded-md border border-border px-3 py-2 text-xs">
                 <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
                   <Terminal
@@ -649,21 +656,27 @@ export function AddExecutionNodeDialog({
                   其他运行方式
                 </summary>
                 <div className="mt-2.5 space-y-2.5">
-                  {pairing.foregroundCommand && (
+                  {foregroundCommand && (
                     <CommandCopyBox
                       label="仅前台运行（不安装为后台服务）"
-                      command={pairing.foregroundCommand}
+                      command={foregroundCommand}
                       copyId="foreground"
                       copiedKey={copiedKey}
+                      disabled={pairingLoading || isExpired}
+                      disabledTitle={disabledTitle}
+                      dimmed={isExpired}
                       onCopy={(k, t) => void handleCopy(k, t)}
                     />
                   )}
-                  {pairing.cliCommand && (
+                  {cliCommand && (
                     <CommandCopyBox
                       label="已安装 morphz-edge 时直接运行"
-                      command={pairing.cliCommand}
+                      command={cliCommand}
                       copyId="cli"
                       copiedKey={copiedKey}
+                      disabled={pairingLoading || isExpired}
+                      disabledTitle={disabledTitle}
+                      dimmed={isExpired}
                       onCopy={(k, t) => void handleCopy(k, t)}
                     />
                   )}
