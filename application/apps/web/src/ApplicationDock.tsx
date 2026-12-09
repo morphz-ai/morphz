@@ -24,6 +24,7 @@ export function ApplicationDock({
   pinned,
   activeKey,
   compactWithExchange = false,
+  hasDesktopBrowser = true,
   onPinned,
   onLaunch,
   cognitiveChoice,
@@ -35,6 +36,7 @@ export function ApplicationDock({
   pinned?: string[];
   activeKey?: string;
   compactWithExchange?: boolean;
+  hasDesktopBrowser?: boolean;
   onPinned(keys: string[]): void;
   onLaunch(app: ApplicationCatalogEntry): Promise<void>;
   cognitiveChoice?: {
@@ -170,7 +172,9 @@ export function ApplicationDock({
     };
   }, [mobileDrawer, mobileExpanded, menuOpen]);
   const entries = normalizeApplicationPresentation(applications);
-  const fixed = pinnedPresentationApplications(entries, pinned);
+  const fixed = pinnedPresentationApplications(entries, pinned, {
+    includeBrowser: hasDesktopBrowser,
+  });
   // A project-local catalog can hide pins belonging to another work scene.
   // Editing one visible shortcut must not remove those saved preferences.
   const keys = pinned ?? fixed.map(presentationKey);

@@ -130,6 +130,13 @@ contextBridge.exposeInMainWorld(
           takeOverEdge: () => ipcRenderer.invoke("cloud:take-over-edge"),
           listEdgeNodes: (cursor) =>
             ipcRenderer.invoke("cloud:list-edge-nodes", cursor),
+          getSandboxStatus: () => ipcRenderer.invoke("cloud:sandbox-status"),
+          sandboxAction: (action, body) =>
+            ipcRenderer.invoke("cloud:sandbox-action", action, body),
+          createEdgePairing: (options) =>
+            ipcRenderer.invoke("cloud:create-edge-pairing", options),
+          renameEdgeNode: (nodeId, name) =>
+            ipcRenderer.invoke("cloud:rename-edge-node", nodeId, name),
           revokeEdgeNode: (nodeId, expectedRevision) =>
             ipcRenderer.invoke("cloud:revoke-edge-node", nodeId, expectedRevision),
           listEdgeLocalLeases: () =>

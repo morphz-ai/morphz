@@ -276,7 +276,11 @@ export function subscribeConversation(
         disconnectedPrefixes.set(message.id, message);
     if (!closed) update(current);
   };
-  const receive = (value: ConversationStream, removed: string[] = []) => {
+  const receive = (
+    value: ConversationStream,
+    removed: string[] = [],
+    reset = false,
+  ) => {
     for (const id of removed) disconnectedPrefixes.delete(id);
     for (const message of value.messages)
       for (const [id, prefix] of disconnectedPrefixes)
@@ -294,7 +298,7 @@ export function subscribeConversation(
         : {}),
       ...(value.contextUsages
         ? { contextUsages: value.contextUsages }
-        : current.contextUsages
+        : !reset && current.contextUsages
           ? { contextUsages: current.contextUsages }
           : {}),
     };
@@ -340,41 +344,162 @@ export function subscribeConversation(
       dispose();
     };
   }
-  const stream = new EventSource(
-    `/api/platform/projects/${encodeURIComponent(scope.projectId)}/conversations/${encodeURIComponent(scope.conversationId)}/stream${scope.discussionId ? `?discussionId=${encodeURIComponent(scope.discussionId)}` : ""}`,
-  );
-  stream.onmessage = (event) => {
-    if (closed) return;
-    try {
-      const value = conversationFrameSchema.parse(JSON.parse(event.data));
-      const messages = new Map(
-        (value.reset ? [] : current.messages).map((m) => [m.id, m]),
-      );
-      for (const id of value.removed) messages.delete(id);
-      for (const message of value.messages) messages.set(message.id, message);
-      receive(
-        {
-          connected: value.connected,
-          messages: [...messages.values()],
-          ...(value.discussionActivity
-            ? { discussionActivity: value.discussionActivity }
-            : {}),
-          ...(value.contextUsages
-            ? { contextUsages: value.contextUsages }
-            : current.contextUsages
-              ? { contextUsages: current.contextUsages }
+  return createWebEventSource({
+    url: `/api/platform/projects/${encodeURIComponent(scope.projectId)}/conversations/${encodeURIComponent(scope.conversationId)}/stream${scope.discussionId ? `?discussionId=${encodeURIComponent(scope.discussionId)}` : ""}`,
+    onMessage: (event) => {
+      if (closed) return true;
+      try {
+        const value = conversationFrameSchema.parse(JSON.parse(event.data));
+        const messages = new Map(
+          (value.reset ? [] : current.messages).map((m) => [m.id, m]),
+        );
+        for (const id of value.removed) messages.delete(id);
+        for (const message of value.messages) messages.set(message.id, message);
+        receive(
+          {
+            connected: value.connected,
+            messages: [...messages.values()],
+            ...(value.discussionActivity
+              ? { discussionActivity: value.discussionActivity }
               : {}),
-        },
-        value.removed,
-      );
-    } catch {
-      lost();
+            ...(value.contextUsages
+              ? { contextUsages: value.contextUsages }
+              : !value.reset && current.contextUsages
+                ? { contextUsages: current.contextUsages }
+                : {}),
+          },
+          value.removed,
+          value.reset,
+        );
+        return true;
+      } catch {
+        lost();
+        return false;
+      }
+    },
+    onError: lost,
+    onDispose: () => {
+      closed = true;
+    },
+  });
+}
+
+function createWebEventSource({
+  url,
+  onOpen,
+  onMessage,
+  onError,
+  onDispose,
+  maxClosedRetries = 6,
+}: {
+  url: string;
+  onOpen?: () => void;
+  onMessage: (event: MessageEvent<string>) => boolean | void;
+  onError: () => void;
+  onDispose?: () => void;
+  maxClosedRetries?: number;
+}): () => void {
+  let closed = false;
+  let connected = false;
+  let closedFailures = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let stream: EventSource | null = null;
+
+  const scheduleReconnect = () => {
+    if (closed || retryTimer || closedFailures >= maxClosedRetries) return;
+    const baseMs = Math.min(30_000, 1000 * 2 ** closedFailures);
+    const jitterMs = Math.floor(Math.random() * 500);
+    closedFailures += 1;
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      if (!closed) connect();
+    }, baseMs + jitterMs);
+  };
+
+  const connect = () => {
+    if (closed) return;
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+    stream?.close();
+    const next = new EventSource(url);
+    stream = next;
+    next.onopen = () => {
+      if (closed || stream !== next) return;
+      onOpen?.();
+    };
+    next.onmessage = (event) => {
+      if (closed || stream !== next) return;
+      const accepted = onMessage(event as MessageEvent<string>);
+      if (accepted !== false) {
+        connected = true;
+        closedFailures = 0;
+      }
+    };
+    next.onerror = () => {
+      if (closed || stream !== next) return;
+      connected = false;
+      onError();
+      const closedState =
+        typeof EventSource !== "undefined" && typeof EventSource.CLOSED === "number"
+          ? EventSource.CLOSED
+          : 2;
+      if (next.readyState === closedState) {
+        next.close();
+        if (stream === next) stream = null;
+        scheduleReconnect();
+      }
+    };
+  };
+
+  const wake = () => {
+    if (closed || connected) return;
+    if (
+      typeof document !== "undefined" &&
+      document.visibilityState === "hidden"
+    ) {
+      return;
+    }
+    const closedState =
+      typeof EventSource !== "undefined" && typeof EventSource.CLOSED === "number"
+        ? EventSource.CLOSED
+        : 2;
+    if (!stream || stream.readyState === closedState) {
+      closedFailures = 0;
+      connect();
     }
   };
-  stream.onerror = lost;
+
+  const canListenWindow =
+    typeof window !== "undefined" && typeof window.addEventListener === "function";
+  const canListenDocument =
+    typeof document !== "undefined" &&
+    typeof document.addEventListener === "function";
+  if (canListenWindow) {
+    window.addEventListener("online", wake);
+  }
+  if (canListenDocument) {
+    document.addEventListener("visibilitychange", wake);
+  }
+  connect();
+
   return () => {
     closed = true;
-    stream.close();
+    clearTimeout(retryTimer);
+    stream?.close();
+    stream = null;
+    if (
+      canListenWindow &&
+      typeof window.removeEventListener === "function"
+    ) {
+      window.removeEventListener("online", wake);
+    }
+    if (
+      canListenDocument &&
+      typeof document.removeEventListener === "function"
+    ) {
+      document.removeEventListener("visibilitychange", wake);
+    }
+    onDispose?.();
   };
 }
 
@@ -460,23 +585,26 @@ function subscribeChangeHints<T extends { sequence: number }>(
     };
   }
   if (url === null) return () => {};
-  const stream = new EventSource(url);
-  stream.onopen = () => {
-    sequence = 0;
-    connected = false;
-  };
-  stream.onmessage = (event) => {
-    try {
-      receive(JSON.parse(event.data));
-    } catch {
-      lost();
-    }
-  };
-  stream.onerror = lost;
-  return () => {
-    closed = true;
-    stream.close();
-  };
+  return createWebEventSource({
+    url,
+    onOpen: () => {
+      sequence = 0;
+      connected = false;
+    },
+    onMessage: (event) => {
+      try {
+        receive(JSON.parse(event.data));
+        return true;
+      } catch {
+        lost();
+        return false;
+      }
+    },
+    onError: lost,
+    onDispose: () => {
+      closed = true;
+    },
+  });
 }
 
 const workspaceDomainListeners = new Set<(value: WorkspaceChange) => void>();

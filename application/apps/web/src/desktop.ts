@@ -217,6 +217,29 @@ declare global {
         setEdgeLockWorkspace(locked: boolean): Promise<DesktopCloudState>;
         takeOverEdge(): Promise<DesktopCloudState>;
         listEdgeNodes(cursor?: string): Promise<CloudEdgeNodesPage>;
+        getSandboxStatus(): Promise<CloudSandboxStatus>;
+        sandboxAction(
+          action: "enable" | "wake" | "checkpoint" | "disable",
+          body?: { instance_type?: string; reset?: boolean },
+        ): Promise<CloudSandboxStatus>;
+        createEdgePairing(options?: {
+          expires_in_seconds?: number;
+          node_name?: string;
+          workspace?: string;
+        }): Promise<{
+          code: string;
+          expiresAt: string;
+          serverUrl: string;
+          agentId: string;
+          installScriptUrl?: string;
+          installCommand?: string;
+          foregroundCommand?: string;
+          cliCommand?: string;
+        }>;
+        renameEdgeNode(
+          nodeId: string,
+          name: string | null,
+        ): Promise<{ nodeId: string; name: string | null }>;
         revokeEdgeNode(
           nodeId?: string,
           expectedRevision?: number,
@@ -299,6 +322,22 @@ export type CloudEdgeNodeSummary = {
   last_seen_at?: string | null;
   created_at?: string | null;
   revoked_at?: string | null;
+};
+
+export type CloudSandboxQuota = {
+  sandboxEnabled: boolean;
+  maxSandboxes: number;
+  allowedSandboxInstanceTypes: string[];
+};
+
+export type CloudSandboxStatus = {
+  available: boolean;
+  enabled: boolean;
+  running: boolean;
+  nodeId: string | null;
+  instanceType?: string | null;
+  lastError?: string | null;
+  quota?: CloudSandboxQuota;
 };
 
 export type CloudEdgeNodesPage = {

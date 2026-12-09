@@ -191,3 +191,19 @@ test("固定入口按用户顺序去重，未知/未授权/失效版本不降级
   assert.deepEqual(pinnedApplications([], [browser]), []);
   assert.deepEqual(pinnedApplications(apps, ["morphz.browser"]), []);
 });
+
+test("Web 环境无原生浏览器时默认固定栏排除内置浏览器，但保留显式选择与桌面端默认", () => {
+  const apps = [browserApplication, readerApplication, scriptStudioApplication];
+  assert.deepEqual(
+    pinnedApplications(apps, undefined, { includeBrowser: false }).map(
+      applicationKey,
+    ),
+    [applicationKey(scriptStudioApplication)],
+  );
+  assert.deepEqual(
+    pinnedApplications(apps, undefined, { includeBrowser: true }).map(
+      applicationKey,
+    ),
+    [scriptStudioApplication, browserApplication].map(applicationKey),
+  );
+});

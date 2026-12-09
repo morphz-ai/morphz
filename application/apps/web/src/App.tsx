@@ -58,6 +58,7 @@ import {
   type TerminalContext,
 } from "./features/terminal/terminal-context.js";
 import { ComposerExecutionSettings } from "./ComposerExecutionSettings.js";
+import { AddExecutionNodeDialog } from "./AddExecutionNodeDialog.js";
 import { ComposerContextCapacity } from "./ComposerContextCapacity.js";
 import { ConnectionDetails } from "./ConnectionDetails.js";
 import { SettingsDialog, type SettingsSection } from "./SettingsDialog.js";
@@ -342,6 +343,51 @@ function WorkspaceConnection({
   const [inviteCode, setInviteCode] = useState("");
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudError, setCloudError] = useState("");
+  const isColdStartError =
+    client.errorCode === "runtime_parking" ||
+    client.errorCode === "cloud_runtime_unavailable" ||
+    client.errorCode === "edge_runtime_sleeping";
+  const [coldStartRetryCycle, setColdStartRetryCycle] = useState(0);
+  const [coldStartRetryExhausted, setColdStartRetryExhausted] = useState(false);
+  const refreshRef = useRef(client.refresh);
+  refreshRef.current = client.refresh;
+
+  useEffect(() => {
+    if (!isColdStartError || client.online || client.authenticationRequired) {
+      setColdStartRetryExhausted(false);
+      return;
+    }
+    let cancelled = false;
+    let attempt = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    setColdStartRetryExhausted(false);
+    const schedule = () => {
+      if (cancelled) return;
+      if (attempt >= 3) {
+        setColdStartRetryExhausted(true);
+        return;
+      }
+      const delayMs = 2000 * 2 ** attempt;
+      attempt += 1;
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        void refreshRef.current().then((ok) => {
+          if (cancelled) return;
+          if (!ok) schedule();
+        });
+      }, delayMs);
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [
+    isColdStartError,
+    client.online,
+    client.authenticationRequired,
+    coldStartRetryCycle,
+  ]);
 
   useEffect(() => {
     if (!cloudBridge) return;
@@ -447,14 +493,20 @@ function WorkspaceConnection({
         <BrandMark />
         <h1>Morphz</h1>
         <p className="connection-status">
-          {!client.error && (
+          {(!client.error || (isColdStartError && !coldStartRetryExhausted)) && (
             <LoaderCircle
               className="connection-spinner"
               size={16}
               aria-hidden="true"
             />
           )}
-          <span>{client.error || "正在打开工作空间…"}</span>
+          <span>
+            {isColdStartError
+              ? coldStartRetryExhausted
+                ? client.error || "云端工作空间唤醒超时，请点击重试。"
+                : "正在唤醒云端工作空间，请稍候…"
+              : client.error || "正在打开工作空间…"}
+          </span>
         </p>
         {cloudError && (
           <p className="text-xs text-destructive" role="alert">
@@ -466,7 +518,12 @@ function WorkspaceConnection({
             <Button
               variant="secondary"
               disabled={cloudBusy}
-              onClick={() => void client.refresh()}
+              onClick={() => {
+                setColdStartRetryExhausted(false);
+                void refreshRef.current().then((ok) => {
+                  if (!ok) setColdStartRetryCycle((count) => count + 1);
+                });
+              }}
             >
               重试
             </Button>
@@ -617,6 +674,199 @@ function WorkspaceLogin({
   const [token, setToken] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const cloudBridge =
+    typeof window !== "undefined" ? window.morphzDesktop?.cloud : undefined;
+  const [cloudState, setCloudState] = useState<DesktopCloudState | null>(null);
+
+  useEffect(() => {
+    if (!cloudBridge) return;
+    let active = true;
+    void cloudBridge
+      .state()
+      .then((next) => {
+        if (active) setCloudState(next);
+      })
+      .catch(() => {});
+    const off = cloudBridge.onState((next) => {
+      if (active) setCloudState(next);
+    });
+    return () => {
+      active = false;
+      off();
+    };
+  }, [cloudBridge]);
+
+  const isHostedAppPath =
+    typeof window !== "undefined" &&
+    (window.location.pathname === "/app" ||
+      window.location.pathname.startsWith("/app/"));
+  const isHostedCloudWeb =
+    typeof window !== "undefined" &&
+    !window.morphzDesktop &&
+    (isHostedAppPath ||
+      window.location.hostname === "morphz.ai" ||
+      window.location.hostname === "my.morphz.ai");
+  if (cloudBridge && cloudState?.mode === "cloud") {
+    return (
+      <main className="connection-screen">
+        <BrandMark />
+        <h1>云端登录状态已过期</h1>
+        <p className="connection-status">
+          {cloudState.loginFlow
+            ? `请在打开的浏览器窗口中完成 GitHub 授权${cloudState.loginFlow.userCode ? `（验证码 ${cloudState.loginFlow.userCode}）` : ""}…`
+            : "请重新完成云端账号登录，或先切换回本机工作空间。"}
+        </p>
+        {(error || cloudState.error || client.error) && (
+          <p className="text-xs text-destructive" role="alert">
+            {error || cloudState.error || client.error}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {!cloudState.loginFlow ? (
+            <Button
+              type="button"
+              variant="primary"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError("");
+                try {
+                  setCloudState(await cloudBridge.startLogin());
+                } catch (cause) {
+                  setError(
+                    cause instanceof Error
+                      ? cause.message
+                      : "发起云端登录失败。",
+                  );
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              重新登录云端账号
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  setCloudState(await cloudBridge.cancelLogin());
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              取消登录
+            </Button>
+          )}
+          {!cloudState.lockedToArgs && (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError("");
+                try {
+                  setCloudState(await cloudBridge.switchMode("local"));
+                } catch (cause) {
+                  setError(
+                    cause instanceof Error
+                      ? cause.message
+                      : "切换回本机工作空间失败。",
+                  );
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              切换回本机工作空间
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              setError("");
+              try {
+                const ok = await client.refresh();
+                if (!ok) {
+                  setError(
+                    client.error || "重新连接失败，请重新登录云端账号。",
+                  );
+                }
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {busy ? "正在重连…" : "重新连接"}
+          </Button>
+        </div>
+      </main>
+    );
+  }
+  if (isHostedCloudWeb) {
+    const loginHref = isHostedAppPath
+      ? `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`
+      : "/login";
+    return (
+      <main className="connection-screen">
+        <BrandMark />
+        <h1>云端登录状态已过期</h1>
+        <p className="connection-status">
+          请重新完成云端账号登录以继续访问工作空间，未发送的草稿已保留在本地。
+        </p>
+        {(error || client.error) && (
+          <p className="text-xs text-destructive" role="alert">
+            {error || client.error}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <Button
+            type="button"
+            variant="primary"
+            disabled={busy}
+            onClick={() => window.location.assign(loginHref)}
+          >
+            重新登录云端账号
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              setError("");
+              try {
+                const ok = await client.refresh();
+                if (!ok) {
+                  setError(
+                    client.error || "重新连接失败，请点击左侧按钮重新登录。",
+                  );
+                }
+              } catch (cause) {
+                setError(
+                  cause instanceof Error
+                    ? cause.message
+                    : "重新连接失败，请点击左侧按钮重新登录。",
+                );
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {busy ? "正在重连…" : "重新连接"}
+          </Button>
+        </div>
+      </main>
+    );
+  }
   return (
     <main className="connection-screen">
       <BrandMark />
@@ -688,11 +938,13 @@ function WorkspaceApp({
   const inputDictation = useExchangeDictationState();
   const { dictationControls, speechRecording, setSpeechRecording } =
     inputDictation;
+  const [dismissedNoModelBanner, setDismissedNoModelBanner] = useState(false);
   const [privateNotice, setPrivateNotice] = useState(""),
     [connectionOpen, setConnectionOpen] = useState(false),
     [settingsSection, setSettingsSection] = useState<SettingsSection | null>(
       null,
     ),
+    [addNodeDialogOpen, setAddNodeDialogOpen] = useState(false),
     [cloudState, setCloudState] = useState<DesktopCloudState | null>(null),
     [inputErrors, setInputErrors] = useState<Record<string, string>>({});
   useEffect(() => {
@@ -1128,6 +1380,7 @@ function WorkspaceApp({
       searchOpen ||
       connectionOpen ||
       settingsSection !== null ||
+      addNodeDialogOpen ||
       !!creating ||
       !!cognitiveChoice ||
       nativeExportDialog ||
@@ -2982,6 +3235,13 @@ function WorkspaceApp({
   const websiteLogoutTarget = websiteContext
     ? hostedWebsiteLogoutTarget(websiteContext)
     : undefined;
+  const isCloudWorkspaceSurface = Boolean(
+    client.boot?.capabilities.cloudWorkspaceProjection ||
+      cloudState?.mode === "cloud",
+  );
+  const openAddExecutionNode = isCloudWorkspaceSurface
+    ? () => setAddNodeDialogOpen(true)
+    : undefined;
   const profileMenu = {
     name: identityLabel,
     avatarSrc: profile.media.human?.original,
@@ -3003,15 +3263,27 @@ function WorkspaceApp({
       ? () => window.location.assign(websiteHomeHref)
       : undefined,
     onCloudWorkspace:
-      typeof window !== "undefined" && window.morphzDesktop?.cloud
+      typeof window !== "undefined" &&
+      (window.morphzDesktop?.cloud ||
+        client.boot?.capabilities.cloudWorkspaceProjection)
         ? () => setSettingsSection("cloud")
         : undefined,
-    cloudLabel: cloudState?.hasSession ? "云端账号" : "登录云端账号",
-    cloudBadge: cloudState?.hasSession
-      ? cloudState.mode === "cloud"
-        ? "云端"
-        : "本机"
-      : undefined,
+    cloudLabel:
+      typeof window !== "undefined" && window.morphzDesktop?.cloud
+        ? cloudState?.hasSession
+          ? "云端账号"
+          : "登录云端账号"
+        : "云端执行节点",
+    cloudBadge:
+      typeof window !== "undefined" && window.morphzDesktop?.cloud
+        ? cloudState?.hasSession
+          ? cloudState.mode === "cloud"
+            ? "云端"
+            : "本机"
+          : undefined
+        : client.boot?.capabilities.cloudWorkspaceProjection
+          ? "云端"
+          : undefined,
     onLogout: client.boot!.capabilities.teamAuthentication
       ? () => void client.logout().catch((e) => setNotice(e.message))
       : websiteLogoutTarget
@@ -3930,6 +4202,10 @@ function WorkspaceApp({
                       >
                         <ApplicationDock
                           compactWithExchange={!dialogueCanvas && inputVisible}
+                          hasDesktopBrowser={
+                            typeof window !== "undefined" &&
+                            Boolean(window.morphzDesktop?.browser)
+                          }
                           applications={applicationDirectory.quickEntries}
                           cognitiveChoice={{
                             scopeKey: cognitiveChoiceScopeKey,
@@ -4140,6 +4416,39 @@ function WorkspaceApp({
                           </Button>
                         </div>
                       )}
+                      {isCloudWorkspaceSurface &&
+                        client.online &&
+                        client.boot &&
+                        !client.boot.runtime.model &&
+                        client.boot.capabilities.modelSettings &&
+                        !dismissedNoModelBanner && (
+                          <div
+                            className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground mb-1.5"
+                            role="status"
+                          >
+                            <span>
+                              当前云端工作空间尚未配置默认模型，配置后即可开始对话。
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => setSettingsSection("models")}
+                              >
+                                配置模型
+                              </Button>
+                              <Button
+                                unstyled
+                                className="icon-button"
+                                aria-label="关闭模型配置提示"
+                                onClick={() => setDismissedNoModelBanner(true)}
+                              >
+                                <X />
+                              </Button>
+                            </div>
+                          </div>
+                        )}
                       <div className="composer-writing">
                         <Textarea
                           unstyled
@@ -4577,17 +4886,22 @@ function WorkspaceApp({
                                     choice,
                                   ),
                               }}
-                              capture={{
-                                title: `截图输入（按住 ${/Mac/.test(navigator.platform) ? "Option" : "Alt"} 点击隐藏 Morphz）`,
-                                disabled:
-                                  cognitiveInputBlocked ||
-                                  sending ||
-                                  !!draft.pendingSupplement ||
-                                  !!uploadingDrafts[contextKey] ||
-                                  !client.online ||
-                                  (draft.attachments?.length ?? 0) >= 8,
-                                onSelect: inputTools.openCapture,
-                              }}
+                              capture={
+                                typeof window !== "undefined" &&
+                                window.morphzDesktop?.capture
+                                  ? {
+                                      title: `截图输入（按住 ${/Mac/.test(navigator.platform) ? "Option" : "Alt"} 点击隐藏 Morphz）`,
+                                      disabled:
+                                        cognitiveInputBlocked ||
+                                        sending ||
+                                        !!draft.pendingSupplement ||
+                                        !!uploadingDrafts[contextKey] ||
+                                        !client.online ||
+                                        (draft.attachments?.length ?? 0) >= 8,
+                                      onSelect: inputTools.openCapture,
+                                    }
+                                  : undefined
+                              }
                               key={`attachments:${contextKey}`}
                               inputRef={input}
                               previewTarget={attachmentSlot}
@@ -4656,6 +4970,8 @@ function WorkspaceApp({
                         settings={
                           <ComposerExecutionSettings
                             sessionIdentity={client.boot!.csrfToken}
+                            cloudWorkspace={isCloudWorkspaceSurface}
+                            onAddExecutionNode={openAddExecutionNode}
                             current={client.boot!.runtime.model}
                             model={
                               sessionEvaluation.enabled
@@ -5041,9 +5357,14 @@ function WorkspaceApp({
           initialSection={settingsSection}
           prefs={prefs}
           onPreference={prefer}
+          onAddExecutionNode={openAddExecutionNode}
           onClose={() => setSettingsSection(null)}
         />
       )}
+      <AddExecutionNodeDialog
+        open={addNodeDialogOpen}
+        onClose={() => setAddNodeDialogOpen(false)}
+      />
       {speech &&
         (speech.modal || dictationSlot) &&
         speech.key === contextKey && (

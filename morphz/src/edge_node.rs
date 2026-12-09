@@ -7,6 +7,7 @@
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -65,6 +66,60 @@ impl std::fmt::Display for EdgeRuntimeSleeping {
     }
 }
 impl Error for EdgeRuntimeSleeping {}
+
+#[derive(Debug, Clone)]
+pub struct EdgeNodeRevoked {
+    pub detail: String,
+}
+impl std::fmt::Display for EdgeNodeRevoked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Edge Node registration was revoked or removed: {}",
+            self.detail
+        )
+    }
+}
+impl Error for EdgeNodeRevoked {}
+
+#[derive(Debug, Clone)]
+pub struct EdgeAuthUnauthorized {
+    pub detail: String,
+}
+impl std::fmt::Display for EdgeAuthUnauthorized {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Edge Node authorization rejected (HTTP 401): {}",
+            self.detail
+        )
+    }
+}
+impl Error for EdgeAuthUnauthorized {}
+
+#[derive(Debug, Clone)]
+struct EdgeRetryableGatewayError {
+    status: StatusCode,
+    detail: String,
+}
+impl std::fmt::Display for EdgeRetryableGatewayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Edge Gateway returned HTTP {}: {}",
+            self.status, self.detail
+        )
+    }
+}
+impl Error for EdgeRetryableGatewayError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EdgeCredentialCheck {
+    Valid,
+    Sleeping(String),
+    Revoked(String),
+    NetworkError(String),
+}
 
 fn is_runtime_sleep_response(status: StatusCode, bytes: &[u8]) -> bool {
     if status != StatusCode::SERVICE_UNAVAILABLE || bytes.len() > 1024 {
@@ -279,9 +334,7 @@ pub struct EdgeNodeCredentials {
 
 impl EdgeNodeCredentials {
     pub fn default_path() -> Result<PathBuf, EdgeNodeError> {
-        let home = crate::config::morphz_home_dir()
-            .ok_or("cannot determine Morphz user configuration directory; Edge Node credentials cannot be saved")?;
-        Ok(home.join("edge").join("credentials.json"))
+        Ok(crate::edge_app::standalone_edge_state_dir()?.join("credentials.json"))
     }
 
     pub fn load(path: &Path) -> Result<Self, EdgeNodeError> {
@@ -374,10 +427,34 @@ impl EdgeGatewayClient {
             base_url,
             http: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(15))
+                .timeout(Duration::from_secs(30))
+                .tcp_keepalive(Some(Duration::from_secs(30)))
+                .pool_idle_timeout(Some(Duration::from_secs(60)))
                 .build()?,
             connection: Arc::new(tokio::sync::RwLock::new(None)),
             connection_refresh: Arc::new(tokio::sync::Mutex::new(())),
         })
+    }
+
+    pub async fn clear_connection(&self) {
+        *self.connection.write().await = None;
+    }
+
+    pub async fn verify_credentials(&self, credentials: &EdgeNodeCredentials) -> EdgeCredentialCheck {
+        match self.perform_connect(credentials).await {
+            Ok(_) => EdgeCredentialCheck::Valid,
+            Err(error) => {
+                if error.downcast_ref::<EdgeRuntimeSleeping>().is_some() {
+                    EdgeCredentialCheck::Sleeping(error.to_string())
+                } else if let Some(revoked) = error.downcast_ref::<EdgeNodeRevoked>() {
+                    EdgeCredentialCheck::Revoked(revoked.detail.clone())
+                } else if let Some(auth) = error.downcast_ref::<EdgeAuthUnauthorized>() {
+                    EdgeCredentialCheck::Revoked(auth.detail.clone())
+                } else {
+                    EdgeCredentialCheck::NetworkError(error.to_string())
+                }
+            }
+        }
     }
 
     pub async fn pair(
@@ -399,17 +476,13 @@ impl EdgeGatewayClient {
             metadata: advertisement.metadata.clone(),
             targets: advertisement.targets.clone(),
         };
-        self.send_json(
-            self.authorized(
-                self.http.post(self.url(&format!(
-                    "/api/edge/nodes/{}/heartbeat",
-                    credentials.node_id
-                ))),
-                credentials,
-            )
-            .await?
-            .json(&command),
-        )
+        let url = self.url(&format!(
+            "/api/edge/nodes/{}/heartbeat",
+            credentials.node_id
+        ));
+        self.send_authorized_json(credentials, true, || {
+            self.http.post(&url).json(&command)
+        })
         .await
     }
 
@@ -447,31 +520,45 @@ impl EdgeGatewayClient {
         credentials: &EdgeNodeCredentials,
         config: &EdgeWorkerConfig,
     ) -> Result<Option<EdgeCommandRecord>, EdgeNodeError> {
-        let response = self
-            .authorized(
-                self.http.post(self.url(&format!(
-                    "/api/edge/nodes/{}/jobs/claim?wait_seconds={}",
-                    credentials.node_id,
-                    config.claim_wait_seconds.min(25)
-                ))),
-                credentials,
-            )
-            .await?
-            .json(&ClaimEdgeCommand {
-                worker_id: config.worker_id.clone(),
-                lease_seconds: config.lease_seconds,
-            })
-            .send()
-            .await?;
-        if response.status() == StatusCode::NO_CONTENT {
-            return Ok(None);
+        let wait_seconds = config.claim_wait_seconds.min(25);
+        let url = self.url(&format!(
+            "/api/edge/nodes/{}/jobs/claim?wait_seconds={}",
+            credentials.node_id, wait_seconds
+        ));
+        let payload = ClaimEdgeCommand {
+            worker_id: config.worker_id.clone(),
+            lease_seconds: config.lease_seconds,
+        };
+        let timeout = Duration::from_secs(wait_seconds.saturating_add(25));
+        for attempt in 0..2 {
+            let response = self
+                .authorized(self.http.post(&url), credentials)
+                .await?
+                .timeout(timeout)
+                .json(&payload)
+                .send()
+                .await?;
+            if response.status() == StatusCode::NO_CONTENT {
+                return Ok(None);
+            }
+            match decode_response_with_scope::<serde_json::Value>(response, true).await {
+                Ok(value) => {
+                    return Ok(value
+                        .get("job")
+                        .cloned()
+                        .map(serde_json::from_value)
+                        .transpose()?);
+                }
+                Err(error)
+                    if attempt == 0 && error.downcast_ref::<EdgeAuthUnauthorized>().is_some() =>
+                {
+                    self.clear_connection().await;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
         }
-        let value: serde_json::Value = decode_response(response).await?;
-        Ok(value
-            .get("job")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()?)
+        unreachable!("loop returns on second attempt")
     }
 
     pub async fn heartbeat_command(
@@ -518,24 +605,50 @@ impl EdgeGatewayClient {
             .claim_token
             .as_deref()
             .ok_or("claimed Edge Command is missing claim_token")?;
-        self.send_json(
-            self.authorized(
-                self.http.post(self.url(&format!(
-                    "/api/edge/nodes/{}/jobs/{}/finish",
-                    credentials.node_id, command.job_id
-                ))),
-                credentials,
-            )
-            .await?
-            .json(&FinishEdgeCommand {
-                expected_revision: command.revision,
-                claim_token: claim_token.to_string(),
-                status,
-                output,
-                error,
-            }),
-        )
-        .await
+        let url = self.url(&format!(
+            "/api/edge/nodes/{}/jobs/{}/finish",
+            credentials.node_id, command.job_id
+        ));
+        let payload = FinishEdgeCommand {
+            expected_revision: command.revision,
+            claim_token: claim_token.to_string(),
+            status,
+            output,
+            error,
+        };
+        let mut refreshed_auth = false;
+        let mut retry_attempts = 0_u32;
+        let max_retry_attempts = 3_u32;
+        loop {
+            match self
+                .send_json_once(
+                    self.authorized(self.http.post(&url), credentials)
+                        .await?
+                        .json(&payload),
+                    false,
+                )
+                .await
+            {
+                Ok(record) => return Ok(record),
+                Err(err) => {
+                    if !refreshed_auth && err.downcast_ref::<EdgeAuthUnauthorized>().is_some() {
+                        refreshed_auth = true;
+                        self.clear_connection().await;
+                        continue;
+                    }
+                    retry_attempts += 1;
+                    let retryable = err.downcast_ref::<EdgeRuntimeSleeping>().is_some()
+                        || err.downcast_ref::<EdgeRetryableGatewayError>().is_some()
+                        || err.downcast_ref::<reqwest::Error>().is_some();
+                    if retryable && retry_attempts < max_retry_attempts {
+                        let delay_secs = 1_u64 << (retry_attempts - 1);
+                        tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+        }
     }
 
     pub async fn escalate_command_approval(
@@ -789,6 +902,7 @@ impl EdgeGatewayClient {
                     credentials,
                 )
                 .await?
+                .timeout(Duration::from_secs(300))
                 .header("x-morphz-claim-token", claim_token)
                 .send()
                 .await;
@@ -926,6 +1040,7 @@ impl EdgeGatewayClient {
                         credentials,
                     )
                     .await?
+                    .timeout(Duration::from_secs(300))
                     .header("x-morphz-claim-token", claim_token)
                     .header("x-morphz-artifact-offset", status.offset)
                     .header("x-morphz-artifact-total-size", size_bytes)
@@ -975,49 +1090,101 @@ impl EdgeGatewayClient {
                 return Ok(connection.token.clone());
             }
         }
+        let connection = self.perform_connect(credentials).await?;
+        let token = connection.token.clone();
+        *self.connection.write().await = Some(connection);
+        Ok(token)
+    }
+
+    async fn perform_connect(
+        &self,
+        credentials: &EdgeNodeCredentials,
+    ) -> Result<ExecutionNodeConnection, EdgeNodeError> {
         let challenge: ExecutionNodeIdentityChallenge = self
-            .send_json(self.http.post(self.url(&format!(
-                "/api/edge/nodes/{}/challenge",
-                credentials.node_id
-            ))))
+            .send_json_once(
+                self.http.post(self.url(&format!(
+                    "/api/edge/nodes/{}/challenge",
+                    credentials.node_id
+                ))),
+                true,
+            )
             .await?;
         let private_key = decode_hex(&credentials.device_private_key_pkcs8)?;
         let key_pair = Ed25519KeyPair::from_pkcs8(&private_key)
             .map_err(|_| "Edge device private key is corrupted or invalid")?;
         if encode_hex(key_pair.public_key().as_ref()) != credentials.device_public_key {
-            return Err("Edge device private key does not match the paired public key".into());
+            return Err(Box::new(EdgeNodeRevoked {
+                detail: "Edge device private key does not match the paired public key".to_string(),
+            }));
         }
         let proof = execution_node_connection_proof_message(
             &credentials.node_id,
             &challenge.challenge_id,
             &challenge.nonce,
         );
-        let connection: ExecutionNodeConnection = self
-            .send_json(
-                self.http
-                    .post(self.url(&format!("/api/edge/nodes/{}/connect", credentials.node_id)))
-                    .json(&ConnectExecutionNodeCommand {
-                        challenge_id: challenge.challenge_id,
-                        nonce: challenge.nonce,
-                        signature: encode_hex(key_pair.sign(&proof).as_ref()),
-                    }),
-            )
-            .await?;
-        let token = connection.token.clone();
-        *self.connection.write().await = Some(connection);
-        Ok(token)
+        self.send_json_once(
+            self.http
+                .post(self.url(&format!("/api/edge/nodes/{}/connect", credentials.node_id)))
+                .json(&ConnectExecutionNodeCommand {
+                    challenge_id: challenge.challenge_id,
+                    nonce: challenge.nonce,
+                    signature: encode_hex(key_pair.sign(&proof).as_ref()),
+                }),
+            true,
+        )
+        .await
     }
 
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.base_url, path)
     }
 
+    async fn send_authorized_json<T, F>(
+        &self,
+        credentials: &EdgeNodeCredentials,
+        is_node_lifecycle: bool,
+        build: F,
+    ) -> Result<T, EdgeNodeError>
+    where
+        T: DeserializeOwned,
+        F: Fn() -> reqwest::RequestBuilder,
+    {
+        for attempt in 0..2 {
+            let request = self.authorized(build(), credentials).await?;
+            match self.send_json_once(request, is_node_lifecycle).await {
+                Ok(value) => return Ok(value),
+                Err(error)
+                    if attempt == 0 && error.downcast_ref::<EdgeAuthUnauthorized>().is_some() =>
+                {
+                    self.clear_connection().await;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        unreachable!("loop returns on second attempt")
+    }
+
+    async fn send_json_once<T: DeserializeOwned>(
+        &self,
+        request: reqwest::RequestBuilder,
+        is_node_lifecycle: bool,
+    ) -> Result<T, EdgeNodeError> {
+        let response = request.send().await?;
+        let decoded = decode_response_with_scope(response, is_node_lifecycle).await;
+        if let Err(ref error) = decoded {
+            if error.downcast_ref::<EdgeAuthUnauthorized>().is_some() {
+                self.clear_connection().await;
+            }
+        }
+        decoded
+    }
+
     async fn send_json<T: DeserializeOwned>(
         &self,
         request: reqwest::RequestBuilder,
     ) -> Result<T, EdgeNodeError> {
-        let response = request.send().await?;
-        decode_response(response).await
+        self.send_json_once(request, false).await
     }
 }
 
@@ -1119,8 +1286,39 @@ fn edge_hex_nibble(value: u8) -> Option<u8> {
     }
 }
 
+#[cfg(test)]
 async fn decode_response<T: DeserializeOwned>(
     response: reqwest::Response,
+) -> Result<T, EdgeNodeError> {
+    decode_response_with_scope(response, false).await
+}
+
+fn is_revoked_node_response(
+    status: StatusCode,
+    error_code: Option<&str>,
+    detail: &str,
+    is_node_lifecycle: bool,
+) -> bool {
+    if matches!(
+        error_code,
+        Some("edge_node_route_not_found" | "edge_node_revoked")
+    ) {
+        return true;
+    }
+    let lower = detail.to_ascii_lowercase();
+    if detail.contains("已撤销")
+        || detail.contains("不存在或已撤销")
+        || lower.contains("node revoked")
+        || lower.contains("execution node not found")
+    {
+        return true;
+    }
+    is_node_lifecycle && (status == StatusCode::NOT_FOUND || status == StatusCode::FORBIDDEN)
+}
+
+async fn decode_response_with_scope<T: DeserializeOwned>(
+    response: reqwest::Response,
+    is_node_lifecycle: bool,
 ) -> Result<T, EdgeNodeError> {
     let status = response.status();
     let bytes = response.bytes().await?;
@@ -1128,8 +1326,13 @@ async fn decode_response<T: DeserializeOwned>(
         if is_runtime_sleep_response(status, &bytes) {
             return Err(Box::new(EdgeRuntimeSleeping));
         }
-        let detail = serde_json::from_slice::<serde_json::Value>(&bytes)
-            .ok()
+        let parsed = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+        let error_code = parsed
+            .as_ref()
+            .and_then(|value| value.get("error"))
+            .and_then(serde_json::Value::as_str);
+        let detail = parsed
+            .as_ref()
             .and_then(|value| {
                 value
                     .get("message")
@@ -1138,6 +1341,18 @@ async fn decode_response<T: DeserializeOwned>(
                     .map(str::to_string)
             })
             .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned());
+        if status == StatusCode::UNAUTHORIZED {
+            return Err(Box::new(EdgeAuthUnauthorized { detail }));
+        }
+        if is_revoked_node_response(status, error_code, &detail, is_node_lifecycle) {
+            return Err(Box::new(EdgeNodeRevoked { detail }));
+        }
+        if matches!(
+            status,
+            StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
+        ) {
+            return Err(Box::new(EdgeRetryableGatewayError { status, detail }));
+        }
         return Err(format!("Edge Gateway returned HTTP {status}: {detail}").into());
     }
     Ok(serde_json::from_slice(&bytes)?)
@@ -1153,6 +1368,7 @@ pub struct EdgeNodeWorker {
     runtime: MorphzRuntime,
     config: EdgeWorkerConfig,
     local_leases: EdgeLocalCapabilityLeaseStore,
+    state_marker: Arc<AtomicU8>,
 }
 
 #[derive(Debug, Clone)]
@@ -1439,6 +1655,14 @@ impl EdgeNodeWorker {
             runtime,
             config,
             local_leases,
+            state_marker: Arc::new(AtomicU8::new(0)),
+        }
+    }
+
+    fn report_worker_state(&self, next: u8, label: &str) {
+        let prev = self.state_marker.swap(next, Ordering::SeqCst);
+        if prev != next {
+            eprintln!("MORPHZ_EDGE_STATE={label}");
         }
     }
 
@@ -1452,6 +1676,7 @@ impl EdgeNodeWorker {
     /// long-poll returned without work and is not an error.
     pub async fn poll_once(&self) -> Result<bool, EdgeNodeError> {
         self.advertise().await?;
+        self.report_worker_state(1, "online");
         let Some(mut command) = self.gateway.claim(&self.credentials, &self.config).await? else {
             return Ok(false);
         };
@@ -2303,19 +2528,36 @@ impl EdgeNodeWorker {
             match result {
                 Ok(_) => failures = 0,
                 Err(error) => {
+                    if let Some(revoked) = error.downcast_ref::<EdgeNodeRevoked>() {
+                        eprintln!(
+                            "MORPHZ_EDGE_REVOKED:node_id={} {}",
+                            self.credentials.node_id, revoked.detail
+                        );
+                        tracing::error!(
+                            event_code = "edge.node.revoked",
+                            detail = %revoked.detail,
+                            "Edge Node registration was revoked on the server; stopping worker"
+                        );
+                        return Err(error);
+                    }
                     let delay = if error.downcast_ref::<EdgeRuntimeSleeping>().is_some() {
                         // Not a heartbeat ACK and not a successful claim. Quiet,
                         // bounded polling reconnects promptly after user/timer work.
                         failures = 0;
+                        self.report_worker_state(2, "sleeping");
                         2
                     } else {
                         failures = failures.saturating_add(1);
                         let delay = 1_u64.checked_shl(failures.min(6)).unwrap_or(60).min(60);
+                        self.report_worker_state(3, "retrying");
                         tracing::warn!(event_code = "edge.connection_or_execution.retrying", %error, delay_seconds = delay, "Edge Node connection or execution failed; retrying with backoff");
                         delay
                     };
+                    let base_ms = delay.saturating_mul(1000);
+                    let jitter_ms =
+                        u64::from(Utc::now().timestamp_subsec_nanos() % 250).saturating_mul(delay);
                     tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
+                        _ = tokio::time::sleep(Duration::from_millis(base_ms.saturating_add(jitter_ms))) => {}
                         changed = shutdown.changed() => {
                             if changed.is_err() || *shutdown.borrow() {
                                 return Ok(());
@@ -2703,6 +2945,204 @@ mod tests {
             StatusCode::SERVICE_UNAVAILABLE,
             br#"{"error":"runtime_parking","retryable":true}"#
         ));
+    }
+
+    #[tokio::test]
+    async fn node_revoked_404_stops_worker_and_401_clears_cached_token_with_retry() {
+        let identity = generate_device_identity().unwrap();
+        let credentials = EdgeNodeCredentials {
+            server_url: "http://127.0.0.1".to_string(),
+            node_id: "node-resilience-test".to_string(),
+            device_key_fingerprint: identity.fingerprint,
+            device_public_key: identity.public_key,
+            device_private_key_pkcs8: identity.private_key_pkcs8,
+        };
+
+        let challenge_calls = Arc::new(AtomicUsize::new(0));
+        let heartbeat_calls = Arc::new(AtomicUsize::new(0));
+        let finish_calls = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/api/edge/nodes/:id/challenge",
+                post({
+                    let challenge_calls = challenge_calls.clone();
+                    move || {
+                        let challenge_calls = challenge_calls.clone();
+                        async move {
+                            let n = challenge_calls.fetch_add(1, Ordering::SeqCst);
+                            if n >= 2 {
+                                return (
+                                    StatusCode::NOT_FOUND,
+                                    Json(serde_json::json!({
+                                        "error": "edge_node_route_not_found",
+                                        "message": "node revoked"
+                                    })),
+                                )
+                                    .into_response();
+                            }
+                            Json(serde_json::json!({
+                                "challenge_id": format!("chl-{n}"),
+                                "nonce": "nonce-1",
+                                "expires_at": Utc::now() + chrono::Duration::minutes(5)
+                            }))
+                            .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/edge/nodes/:id/connect",
+                post(|| async move {
+                    Json(serde_json::json!({
+                        "token": "fresh-tok",
+                        "expires_at": Utc::now() + chrono::Duration::minutes(15)
+                    }))
+                }),
+            )
+            .route(
+                "/api/edge/nodes/:id/heartbeat",
+                post({
+                    let heartbeat_calls = heartbeat_calls.clone();
+                    move || {
+                        let heartbeat_calls = heartbeat_calls.clone();
+                        async move {
+                            let n = heartbeat_calls.fetch_add(1, Ordering::SeqCst);
+                            if n == 0 {
+                                return (
+                                    StatusCode::UNAUTHORIZED,
+                                    Json(serde_json::json!({
+                                        "error": "unauthorized",
+                                        "message": "expired connection token"
+                                    })),
+                                )
+                                    .into_response();
+                            }
+                            let now = Utc::now();
+                            Json(ExecutionNodeRecord {
+                                id: "node-resilience-test".to_string(),
+                                revision: 1,
+                                owner_principal_id: "principal-1".to_string(),
+                                name: "test".to_string(),
+                                status: crate::memory::ExecutionNodeStatus::Online,
+                                device_key_fingerprint: "fp".to_string(),
+                                device_public_key: "pub".to_string(),
+                                protocol_version: 1,
+                                platform: None,
+                                capabilities: Vec::new(),
+                                metadata: serde_json::json!({}),
+                                created_at: now,
+                                updated_at: now,
+                                last_seen_at: Some(now),
+                            })
+                            .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/edge/nodes/:id/jobs/:job_id/finish",
+                post({
+                    let finish_calls = finish_calls.clone();
+                    move || {
+                        let finish_calls = finish_calls.clone();
+                        async move {
+                            let n = finish_calls.fetch_add(1, Ordering::SeqCst);
+                            if n == 0 {
+                                return (
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    Json(serde_json::json!({
+                                        "error": "upstream_unavailable",
+                                        "message": "transient 503"
+                                    })),
+                                )
+                                    .into_response();
+                            }
+                            let now = Utc::now();
+                            Json(EdgeCommandRecord {
+                                job_id: "job-1".to_string(),
+                                revision: 2,
+                                target_id: "target-1".to_string(),
+                                provider_node_id: "node-resilience-test".to_string(),
+                                tool_name: "read".to_string(),
+                                arguments: "{}".to_string(),
+                                route: serde_json::json!({}),
+                                status: EdgeCommandStatus::Succeeded,
+                                claimed_by: Some("w-1".to_string()),
+                                claim_token: Some("claim-1".to_string()),
+                                lease_expires_at: None,
+                                heartbeat_at: Some(now),
+                                side_effect_started_at: None,
+                                progress: None,
+                                output: Some("ok".to_string()),
+                                error: None,
+                                created_at: now,
+                                updated_at: now,
+                                finished_at: Some(now),
+                            })
+                            .into_response()
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let creds = EdgeNodeCredentials {
+            server_url: format!("http://{addr}"),
+            ..credentials
+        };
+        let client = EdgeGatewayClient::new(&creds.server_url).unwrap();
+        let ad = EdgeNodeAdvertisement {
+            platform: None,
+            capabilities: Vec::new(),
+            metadata: serde_json::json!({}),
+            targets: Vec::new(),
+        };
+
+        // Heartbeat gets 401 on attempt 0 -> clears cached token -> re-challenges -> succeeds on attempt 1.
+        let record = client.heartbeat_node(&creds, &ad).await.unwrap();
+        assert_eq!(record.id, "node-resilience-test");
+        assert_eq!(challenge_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(heartbeat_calls.load(Ordering::SeqCst), 2);
+
+        // finish_command gets 503 on attempt 0 -> retries -> succeeds on attempt 1.
+        let now = Utc::now();
+        let cmd = EdgeCommandRecord {
+            job_id: "job-1".to_string(),
+            revision: 1,
+            target_id: "target-1".to_string(),
+            provider_node_id: "node-resilience-test".to_string(),
+            tool_name: "read".to_string(),
+            arguments: "{}".to_string(),
+            route: serde_json::json!({}),
+            status: EdgeCommandStatus::Claimed,
+            claimed_by: Some("w-1".to_string()),
+            claim_token: Some("claim-1".to_string()),
+            lease_expires_at: None,
+            heartbeat_at: Some(now),
+            side_effect_started_at: None,
+            progress: None,
+            output: None,
+            error: None,
+            created_at: now,
+            updated_at: now,
+            finished_at: None,
+        };
+        let finished = client
+            .finish_command(&creds, &cmd, EdgeCommandStatus::Succeeded, Some("ok".to_string()), None)
+            .await
+            .unwrap();
+        assert_eq!(finished.status, EdgeCommandStatus::Succeeded);
+        assert_eq!(finish_calls.load(Ordering::SeqCst), 2);
+
+        // Revoked 404 challenge classifies as EdgeCredentialCheck::Revoked and EdgeNodeRevoked.
+        client.clear_connection().await;
+        let check = client.verify_credentials(&creds).await;
+        assert!(matches!(check, EdgeCredentialCheck::Revoked(_)), "got {check:?}");
+
+        server.abort();
     }
 
     #[test]

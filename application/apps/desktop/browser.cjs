@@ -154,7 +154,7 @@ class DesktopBrowser {
         return;
       this.application?.unobserve(id);
       disconnected();
-    }, 5000);
+    }, 11000);
     try {
       if (!this.application?.observeBrowser)
         throw new Error("浏览器动作通知尚未接入，请更新宿主。");

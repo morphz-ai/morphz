@@ -588,9 +588,8 @@
     }
     .settings-navigation {
       flex-direction: row;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
+      flex-wrap: wrap;
+      overflow-x: visible;
       padding: 0 0 8px;
       border-right: 0;
       border-bottom: 1px solid var(--studio-hairline);
@@ -611,9 +610,8 @@
     }
     .settings-navigation {
       flex-direction: row;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
+      flex-wrap: wrap;
+      overflow-x: visible;
       padding: 0 0 8px;
       border-right: 0;
       border-bottom: 1px solid var(--studio-hairline);

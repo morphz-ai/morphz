@@ -131,6 +131,15 @@ class CloudSessionManager {
     this.lastError = null;
     this.token = null;
     this._configMigrated = false;
+    this._restoreCloudOnLogin = false;
+    this._refresh401Promise = null;
+    this._last401RefreshAt = 0;
+    this.nowImpl = options.now ?? (() => Date.now());
+    this.refreshCooldownMs =
+      typeof options.refreshCooldownMs === "number" &&
+      options.refreshCooldownMs >= 0
+        ? options.refreshCooldownMs
+        : 5000;
 
     this.persisted = this._loadConfig();
     if (!options.cloudApiOrigin && this.persisted.cloudApiOrigin) {
@@ -219,9 +228,10 @@ class CloudSessionManager {
         isAbsolute(edgeRaw.credentialPath)
           ? edgeRaw.credentialPath
           : null;
+      const desiredCloud = parsed.mode === "cloud";
       const config = {
         schemaVersion: 1,
-        mode: parsed.mode === "cloud" ? "cloud" : "local",
+        mode: desiredCloud ? "cloud" : "local",
         cloudApiOrigin,
         workspaceOrigin,
         tokenStorage:
@@ -245,9 +255,17 @@ class CloudSessionManager {
         },
       };
       this.token = this._decryptToken(config);
+      if (this.token && this._isTokenExpired(config.expiresAt)) {
+        this.token = null;
+        this.lastError = "云端登录状态已过期，请重新登录。";
+      }
       if (!this.token) {
         config.tokenStorage = null;
         config.encryptedToken = null;
+        if (desiredCloud) {
+          config.mode = "local";
+          this._restoreCloudOnLogin = true;
+        }
       }
       return config;
     } catch {
@@ -347,11 +365,25 @@ class CloudSessionManager {
     return this.persisted.mode;
   }
 
+  _isTokenExpired(expiresAt = this.persisted?.expiresAt) {
+    if (typeof expiresAt !== "string" || !expiresAt.trim()) return false;
+    const ms = Date.parse(expiresAt);
+    if (!Number.isFinite(ms)) return false;
+    return ms <= this.nowImpl();
+  }
+
+  consumeRestoreCloudOnLogin() {
+    const val = this._restoreCloudOnLogin;
+    this._restoreCloudOnLogin = false;
+    return val;
+  }
+
   shouldBootCloud() {
     return (
       !this.lockedToArgs &&
       this.persisted.mode === "cloud" &&
-      Boolean(this.token)
+      Boolean(this.token) &&
+      !this._isTokenExpired()
     );
   }
 
@@ -399,6 +431,7 @@ class CloudSessionManager {
       throw new Error("请先登录云端账号后再切换到云端工作空间。");
     }
     this.persisted.mode = mode;
+    this._restoreCloudOnLogin = false;
     this.lastError = null;
     this._saveConfig();
     return this._emit(edgeState);
@@ -442,10 +475,14 @@ class CloudSessionManager {
     return async (input, init = {}) => {
       const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       let targetOrigin = "";
+      let pathname = "";
       try {
-        targetOrigin = new URL(rawUrl).origin;
+        const parsedUrl = new URL(rawUrl);
+        targetOrigin = parsedUrl.origin;
+        pathname = parsedUrl.pathname;
       } catch {
         targetOrigin = "";
+        pathname = "";
       }
       const token = this.token;
       const shouldAttach =
@@ -459,11 +496,55 @@ class CloudSessionManager {
       if (!headers.has("authorization")) {
         headers.set("authorization", `Bearer ${token}`);
       }
-      return baseFetch(input, {
+      const res = await baseFetch(input, {
         ...init,
         headers,
       });
+      if (res.status === 401 && pathname !== "/api/cloud/account") {
+        void this._trigger401Refresh();
+      }
+      return res;
     };
+  }
+
+  _trigger401Refresh() {
+    if (!this.token) return Promise.resolve(null);
+    if (this._refresh401Promise) return this._refresh401Promise;
+    const now = this.nowImpl();
+    if (
+      this._last401RefreshAt > 0 &&
+      now - this._last401RefreshAt < this.refreshCooldownMs
+    ) {
+      return Promise.resolve(null);
+    }
+    this._last401RefreshAt = now;
+    this._refresh401Promise = this.refreshAccount(this.getEdgeState?.() ?? null)
+      .catch(() => null)
+      .finally(() => {
+        this._refresh401Promise = null;
+      });
+    return this._refresh401Promise;
+  }
+
+  handleSystemResume() {
+    if (this.persisted.mode !== "cloud" || !this.token) {
+      return Promise.resolve(null);
+    }
+    if (this._isTokenExpired()) {
+      this.token = null;
+      this.persisted.account = null;
+      this.persisted.expiresAt = null;
+      this.lastError = "云端登录状态已过期，请重新登录。";
+      this._saveConfig();
+      return Promise.resolve(this._emit(this.getEdgeState?.() ?? null));
+    }
+    if (this._refresh401Promise) return this._refresh401Promise;
+    this._refresh401Promise = this.refreshAccount(this.getEdgeState?.() ?? null)
+      .catch(() => null)
+      .finally(() => {
+        this._refresh401Promise = null;
+      });
+    return this._refresh401Promise;
   }
 
   async refreshAccount(edgeState = null) {
@@ -472,12 +553,16 @@ class CloudSessionManager {
       this._saveConfig();
       return this._emit(edgeState);
     }
+    const sentToken = this.token;
     const authedFetch = this.createAuthedFetch();
     const res = await authedFetch(`${this.workspaceOrigin}/api/cloud/account`, {
       method: "GET",
       credentials: "omit",
       redirect: "error",
     });
+    if (this.token !== sentToken) {
+      return this.getState(edgeState);
+    }
     if (res.status === 401) {
       this.token = null;
       this.persisted.account = null;
@@ -495,6 +580,9 @@ class CloudSessionManager {
       throw new Error(msg);
     }
     const data = await res.json();
+    if (this.token !== sentToken) {
+      return this.getState(edgeState);
+    }
     const user = data?.user ?? {};
     const githubId = Number(user.githubId);
     const githubLogin =
@@ -629,6 +717,8 @@ class CloudSessionManager {
         }
         if (polled?.status === "complete" && typeof polled.token === "string") {
           this.token = polled.token;
+          this._refresh401Promise = null;
+          this._last401RefreshAt = 0;
           this.persisted.expiresAt =
             typeof polled.expiresAt === "string" ? polled.expiresAt : null;
           if (polled.user) {
@@ -732,6 +822,9 @@ class CloudSessionManager {
       }
     }
     this.token = null;
+    this._refresh401Promise = null;
+    this._last401RefreshAt = 0;
+    this._restoreCloudOnLogin = false;
     this.persisted.account = null;
     this.persisted.expiresAt = null;
     this.lastError = null;

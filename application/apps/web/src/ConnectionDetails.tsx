@@ -35,6 +35,9 @@ export function ConnectionDetails({
     >
       {models ? (
         <ModelSettings
+          isCloudWorkspace={Boolean(
+            client.boot?.capabilities.cloudWorkspaceProjection,
+          )}
           onChanged={() => void client.refresh()}
           onBusy={setModelBusy}
           exitLocked={modelBusy}
@@ -275,7 +278,17 @@ export function ConnectionSettings({
         (details.state !== "connected" ||
           ["not-configured", "unavailable"].includes(details.modelState)) && (
           <p className="muted">
-            请联系此工作空间的管理员检查连接和模型配置，然后重新检查。
+            {Boolean(client.boot?.capabilities.cloudWorkspaceProjection)
+              ? details.state !== "connected"
+                ? "当前云端工作空间尚未完成连接，请点击上方“重新检查”或稍候再试。"
+                : details.modelState === "not-configured"
+                  ? details.modelSettingsAvailable
+                    ? "当前云端工作空间尚未配置默认模型，点击下方“设置模型”即可添加模型账号并选择默认模型。"
+                    : "当前云端工作空间尚未配置默认模型，请先完成模型配置。"
+                  : details.modelSettingsAvailable
+                    ? "当前默认模型暂不可用，可点击“重新检查”或在下方“设置模型”中切换模型。"
+                    : "当前默认模型暂不可用，请点击上方“重新检查”或稍候再试。"
+              : "请联系此工作空间的管理员检查连接和模型配置，然后重新检查。"}
           </p>
         )}
       {error && <FieldError className="mt-2">{error}</FieldError>}

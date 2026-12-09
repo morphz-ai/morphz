@@ -108,3 +108,47 @@ test("native file open rechecks the trusted frame and connection after filesyste
   });
   await assert.rejects(changed({}, process.cwd()), /连接已变化/);
 });
+
+test("cloud mode allowedRoots permits workspace files and blocks paths or symlinks outside workspace", async (context) => {
+  const workspaceRoot = await mkdtemp(join(tmpdir(), "morphz-cloud-root-"));
+  const outsideRoot = await mkdtemp(join(tmpdir(), "morphz-cloud-outside-"));
+  context.after(() =>
+    Promise.all([
+      rm(workspaceRoot, { recursive: true, force: true }),
+      rm(outsideRoot, { recursive: true, force: true }),
+    ]),
+  );
+
+  const innerFile = join(workspaceRoot, "notes.txt");
+  const outsideFile = join(outsideRoot, "secret.txt");
+  const escapingLink = join(workspaceRoot, "escape-link.txt");
+  await writeFile(innerFile, "ok");
+  await writeFile(outsideFile, "secret");
+  await symlink(outsideFile, escapingLink);
+
+  const opened: string[] = [];
+  const open = createLocalFileOpener({
+    requireMain: () => {},
+    isLocal: () => true,
+    allowedRoots: () => [workspaceRoot],
+    shell: {
+      openPath: async (target: string) => {
+        opened.push(target);
+        return "";
+      },
+      showItemInFolder: () => assert.fail("plain .txt must open instead of reveal"),
+    },
+  });
+
+  await open({}, innerFile);
+  assert.equal(opened.length, 1);
+
+  await assert.rejects(
+    open({}, outsideFile),
+    /云端模式下仅允许打开当前本机执行节点工作目录内的文件/,
+  );
+  await assert.rejects(
+    open({}, escapingLink),
+    /云端模式下仅允许打开当前本机执行节点工作目录内的文件/,
+  );
+});

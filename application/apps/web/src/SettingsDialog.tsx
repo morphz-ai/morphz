@@ -44,6 +44,7 @@ export function SettingsDialog({
   onPreference,
   onClose,
   profile,
+  onAddExecutionNode,
 }: {
   client: WorkspaceClient;
   initialSection?: SettingsSection;
@@ -51,6 +52,7 @@ export function SettingsDialog({
   onPreference: (update: Partial<InterfacePreferences>) => void;
   onClose: () => void;
   profile?: ProfileController;
+  onAddExecutionNode?: () => void;
 }) {
   const sections = [
     ...(profile
@@ -189,6 +191,9 @@ export function SettingsDialog({
             <section hidden={active !== "models"} aria-label="模型与账号">
               <ModelSettings
                 embedded
+                isCloudWorkspace={Boolean(
+                  client.boot?.capabilities.cloudWorkspaceProjection,
+                )}
                 onChanged={() => void client.refresh()}
                 onBusy={setModelBusy}
                 exitLocked={busy}
@@ -347,7 +352,11 @@ export function SettingsDialog({
               client.boot?.capabilities.cloudWorkspaceProjection) &&
             visited.includes("cloud") && (
               <div hidden={active !== "cloud"}>
-                <CloudWorkspaceSettings client={client} onBusy={setCloudBusy} />
+                <CloudWorkspaceSettings
+                  client={client}
+                  onBusy={setCloudBusy}
+                  onAddExecutionNode={onAddExecutionNode}
+                />
               </div>
             )}
         </div>

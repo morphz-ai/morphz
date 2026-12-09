@@ -621,7 +621,18 @@ export function BrowserHost({
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            if (!desktop || opening) return;
+            if (opening) return;
+            if (!desktop) {
+              try {
+                setError("");
+                const href = openExternalWebTab(url);
+                urlDirty.current = false;
+                setURL(href);
+              } catch (err) {
+                setError(err instanceof Error ? err.message : "地址无效。");
+              }
+              return;
+            }
             try {
               setError("");
               if (page) {
@@ -694,7 +705,7 @@ export function BrowserHost({
               className="browser-go"
               aria-label="打开网址"
               title="前往"
-              disabled={!desktop || opening || !url.trim()}
+              disabled={opening || !url.trim()}
             >
               <ArrowRight />
             </Button>
@@ -718,7 +729,10 @@ export function BrowserHost({
               : undefined
           }
           onOpen={async (address) => {
-            if (!desktop) throw new Error("请在桌面应用中打开网页。");
+            if (!desktop) {
+              openExternalWebTab(address);
+              return;
+            }
             setError("");
             const seq = ++navSeq.current;
             const submittedRevision = urlEditRevision.current;
@@ -785,23 +799,25 @@ export function BrowserHost({
             <ExternalLink />
           </Button>
         )}
-        <Button
-          unstyled
-          className="browser-assistance"
-          aria-label={page?.granted ? "我来接管" : "允许 Agent 协助"}
-          aria-pressed={!!page?.granted}
-          data-active={page?.granted ? "true" : undefined}
-          disabled={!page}
-          title={
-            page?.granted
-              ? "Morphz 协助已开启 · 点击切回手动接管"
-              : "开启后允许读取、填写；点击操作仍需逐次确认"
-          }
-          onClick={() => void control(page?.granted ? "takeover" : "grant")}
-        >
-          {page?.granted ? <Hand /> : <ShieldCheck />}
-          <span>{page?.granted ? "我来接管" : "允许 Agent 协助"}</span>
-        </Button>
+        {desktop && (
+          <Button
+            unstyled
+            className="browser-assistance"
+            aria-label={page?.granted ? "我来接管" : "允许 Agent 协助"}
+            aria-pressed={!!page?.granted}
+            data-active={page?.granted ? "true" : undefined}
+            disabled={!page}
+            title={
+              page?.granted
+                ? "Morphz 协助已开启 · 点击切回手动接管"
+                : "开启后允许读取、填写；点击操作仍需逐次确认"
+            }
+            onClick={() => void control(page?.granted ? "takeover" : "grant")}
+          >
+            {page?.granted ? <Hand /> : <ShieldCheck />}
+            <span>{page?.granted ? "我来接管" : "允许 Agent 协助"}</span>
+          </Button>
+        )}
         {onInput && (
           <Button
             unstyled
@@ -823,10 +839,12 @@ export function BrowserHost({
                 ? artifact.content.url
                 : "输入网址，开始浏览"}
           </p>
-          <p className="muted">
-            网站使用独立的浏览器配置。登录由你完成；开启协助后，Agent
-            可读取和填写页面，点击需逐次确认。
-          </p>
+          {desktop && (
+            <p className="muted">
+              网站使用独立的浏览器配置。登录由你完成；开启协助后，Agent
+              可读取和填写页面，点击需逐次确认。
+            </p>
+          )}
           {artifact &&
             (desktop ? (
               <Button
@@ -843,22 +861,32 @@ export function BrowserHost({
               </Button>
             ) : (
               <div className="browser-start-fallback">
-                <a
-                  className="secondary-action"
-                  href={
+                {(() => {
+                  const safeHref =
                     artifact.content.kind === "website"
-                      ? artifact.content.url
-                      : "#"
-                  }
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  在新标签页打开
-                </a>
+                      ? safeExternalWebHref(artifact.content.url)
+                      : null;
+                  return safeHref ? (
+                    <a
+                      className="secondary-action"
+                      href={safeHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      在新标签页打开
+                    </a>
+                  ) : (
+                    <p>该网站链接协议不受支持或包含不安全凭据，无法打开。</p>
+                  );
+                })()}
                 <p>网页内置浏览需要桌面应用。</p>
               </div>
             ))}
-          {!desktop && !artifact && <p>网页操作需要桌面应用。</p>}
+          {!desktop && !artifact && (
+            <p>
+              内嵌浏览器与智能体协助需在桌面应用中使用；网页版可直接输入网址或点击收藏在新标签页打开。
+            </p>
+          )}
           {!artifact && startBookmarks.length > 0 && (
             <div className="browser-start-bookmarks" aria-label="常用收藏">
               <div className="browser-start-bookmarks-label">常用收藏</div>
@@ -868,9 +896,22 @@ export function BrowserHost({
                     key={b.id}
                     unstyled
                     className="browser-start-bookmark"
-                    disabled={!desktop || opening}
+                    disabled={opening}
                     title={b.url}
-                    onClick={() => void start(b.url)}
+                    onClick={() => {
+                      if (!desktop) {
+                        try {
+                          setError("");
+                          openExternalWebTab(b.url);
+                        } catch (err) {
+                          setError(
+                            err instanceof Error ? err.message : "地址无效。",
+                          );
+                        }
+                        return;
+                      }
+                      void start(b.url);
+                    }}
                   >
                     <strong>{b.title}</strong>
                     <small>{b.url}</small>
@@ -965,6 +1006,37 @@ export function BrowserHost({
       )}
     </section>
   );
+}
+
+function parseExternalWebUrl(rawUrl: string): URL {
+  const normalized = normalizeAddress(rawUrl);
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    throw new Error("请输入有效的 http 或 https 网址。");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("仅支持打开 http 或 https 网页链接。");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("不支持包含账号密码凭据的网页链接。");
+  }
+  return parsed;
+}
+
+function safeExternalWebHref(rawUrl: string): string | null {
+  try {
+    return parseExternalWebUrl(rawUrl).href;
+  } catch {
+    return null;
+  }
+}
+
+function openExternalWebTab(rawUrl: string) {
+  const parsed = parseExternalWebUrl(rawUrl);
+  window.open(parsed.href, "_blank", "noopener,noreferrer");
+  return parsed.href;
 }
 
 function normalizeAddress(value: string) {

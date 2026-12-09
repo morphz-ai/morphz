@@ -713,7 +713,7 @@ export class RemoteApplicationConnection {
     this.streams.set(id, controller);
     // Bound only the initial handshake. A healthy established stream has no
     // periodic query or timeout masquerading as page polling.
-    const handshake = setTimeout(() => controller.abort(), 4000);
+    const handshake = setTimeout(() => controller.abort(), 10000);
     const finish = () => {
       clearTimeout(handshake);
       if (this.streams.get(id) === controller) {

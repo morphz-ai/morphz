@@ -64,6 +64,11 @@ class CloudEdgeManager {
     this.extraBinaryCandidates = Array.isArray(options.binaryCandidates)
       ? options.binaryCandidates
       : null;
+    this.restartBackoffBaseMs =
+      typeof options.restartBackoffBaseMs === "number" &&
+      options.restartBackoffBaseMs >= 0
+        ? options.restartBackoffBaseMs
+        : 2000;
 
     const cfg = this.session.getEdgeConfig();
     this.edgeState = {
@@ -83,7 +88,19 @@ class CloudEdgeManager {
 
     this.managedChild = null;
     this.stoppingChild = null;
+    this._stoppedChildren = new WeakSet();
+    this._cancelPendingReadiness = null;
+    this._restartTimer = null;
+    this._restartAttempts = 0;
+    this._disposed = false;
     this.opQueue = Promise.resolve();
+  }
+
+  _clearRestartTimer() {
+    if (this._restartTimer) {
+      clearTimeout(this._restartTimer);
+      this._restartTimer = null;
+    }
   }
 
   getEdgeState() {
@@ -317,24 +334,6 @@ class CloudEdgeManager {
     const workspaceAgentId = state.account?.workspaceAgentId ?? "default";
     const authedFetch = this.session.createAuthedFetch(this.fetchImpl);
 
-    const nodesRes = await authedFetch(
-      `${workspaceOrigin}/api/cloud/edge/nodes`,
-      { method: "GET", credentials: "omit", redirect: "error" },
-    );
-    if (!nodesRes.ok) {
-      const payload = await nodesRes.json().catch(() => ({}));
-      throw new Error(
-        payload?.error?.message || `读取云端执行节点列表失败（HTTP ${nodesRes.status}）`,
-      );
-    }
-    const nodesData = await nodesRes.json();
-    const serverUrl = normalizeServerUrl(nodesData.serverUrl);
-    const activeNodeIds = new Set(
-      (Array.isArray(nodesData.nodes) ? nodesData.nodes : [])
-        .filter((node) => node && !node.revoked_at && node.status !== "revoked")
-        .map((node) => String(node.id)),
-    );
-
     const defaultCredPath = join(this._edgeDir(), "credentials.json");
     const scopedCredPath = this._scopedCredentialPath(workspaceOrigin, workspaceAgentId);
     const candidates = this._listCandidateCredentialFiles(
@@ -342,10 +341,70 @@ class CloudEdgeManager {
       defaultCredPath,
       scopedCredPath,
     );
+    const candidateNodeIds = new Set();
+    for (const candidatePath of candidates) {
+      const parsed = this._readValidCredential(candidatePath);
+      if (parsed?.nodeId) {
+        candidateNodeIds.add(parsed.nodeId);
+      }
+    }
+
+    const MAX_CREDENTIAL_LOOKUP_PAGES = 5;
+    let serverUrl = "";
+    let sandboxNodeId = null;
+    const activeNodeIds = new Set();
+    let nextCursor = "";
+    let matchedLocal = false;
+
+    for (let page = 0; page < MAX_CREDENTIAL_LOOKUP_PAGES; page += 1) {
+      const url = nextCursor
+        ? `${workspaceOrigin}/api/cloud/edge/nodes?limit=50&active_only=true&cursor=${encodeURIComponent(nextCursor)}`
+        : `${workspaceOrigin}/api/cloud/edge/nodes?limit=50&active_only=true`;
+      const nodesRes = await authedFetch(url, {
+        method: "GET",
+        credentials: "omit",
+        redirect: "error",
+      });
+      if (!nodesRes.ok) {
+        const payload = await nodesRes.json().catch(() => ({}));
+        throw new Error(
+          payload?.error?.message || `读取云端执行节点列表失败（HTTP ${nodesRes.status}）`,
+        );
+      }
+      const nodesData = await nodesRes.json();
+      if (page === 0) {
+        serverUrl = normalizeServerUrl(nodesData.serverUrl);
+        sandboxNodeId = nodesData.sandboxNodeId ? String(nodesData.sandboxNodeId) : null;
+      }
+      for (const node of Array.isArray(nodesData.nodes) ? nodesData.nodes : []) {
+        if (node && !node.revoked_at && node.status !== "revoked") {
+          activeNodeIds.add(String(node.id));
+        }
+      }
+      matchedLocal = [...candidateNodeIds].some(
+        (id) => id !== sandboxNodeId && activeNodeIds.has(id),
+      );
+      nextCursor =
+        typeof nodesData.nextCursor === "string" && nodesData.nextCursor.trim()
+          ? nodesData.nextCursor.trim()
+          : "";
+      if (candidateNodeIds.size === 0 || matchedLocal || !nextCursor) {
+        break;
+      }
+    }
+
+    if (candidateNodeIds.size > 0 && !matchedLocal && nextCursor) {
+      throw new Error(
+        "当前工作空间活跃节点超过分页查询上限，未能确认本机凭据状态，请先清理多余节点后重试。",
+      );
+    }
 
     for (const candidatePath of candidates) {
       const parsed = this._readValidCredential(candidatePath);
       if (!parsed) continue;
+      if (sandboxNodeId && parsed.nodeId === sandboxNodeId) {
+        continue;
+      }
       if (
         parsed.serverUrl === serverUrl &&
         activeNodeIds.has(parsed.nodeId)
@@ -366,7 +425,7 @@ class CloudEdgeManager {
       const parsed = this._readValidCredential(candidatePath);
       if (!parsed) continue;
       if (!activeNodeIds.has(parsed.nodeId)) continue;
-      if (nodesData.sandboxNodeId && parsed.nodeId === String(nodesData.sandboxNodeId)) {
+      if (sandboxNodeId && parsed.nodeId === sandboxNodeId) {
         continue;
       }
       const lockStatus = await this.inspectLockStatus(edgeBin, candidatePath).catch(() => null);
@@ -442,8 +501,11 @@ class CloudEdgeManager {
   }
 
   async _stopManagedChild() {
+    this._cancelPendingReadiness?.();
+    this._clearRestartTimer();
     const child = this.managedChild;
     if (!child) return;
+    this._stoppedChildren.add(child);
     this.stoppingChild = child;
     this.managedChild = null;
     await new Promise((resolve) => {
@@ -469,11 +531,16 @@ class CloudEdgeManager {
           child.kill("SIGKILL");
         } catch {}
       }, 3000);
+      killTimer.unref?.();
       const giveUpTimer = setTimeout(done, 4500);
+      giveUpTimer.unref?.();
     });
   }
 
   async stopManaged() {
+    this._cancelPendingReadiness?.();
+    this._clearRestartTimer();
+    this._restartAttempts = 0;
     return this._enqueue(async () => {
       await this._stopManagedChild();
       const cfg = this.session.getEdgeConfig();
@@ -491,7 +558,108 @@ class CloudEdgeManager {
     });
   }
 
+  _handleRevokedCredential(credPath, revokedNodeId) {
+    let removedCred = false;
+    if (typeof revokedNodeId === "string" && revokedNodeId.trim() && credPath) {
+      try {
+        const info = lstatSync(credPath, { throwIfNoEntry: false });
+        const parsed = info && info.isFile() && !info.isSymbolicLink()
+          ? this._readValidCredential(credPath)
+          : null;
+        if (parsed && parsed.nodeId === revokedNodeId.trim()) {
+          rmSync(credPath, { force: true });
+          removedCred = true;
+        }
+      } catch {}
+    }
+    try {
+      const cfg = this.session.getEdgeConfig();
+      const patch = { enabled: false };
+      if (removedCred || cfg.credentialPath === credPath) {
+        patch.credentialPath = null;
+      }
+      this.session.updateEdgeConfig(patch, this.getEdgeState());
+    } catch {}
+    this._updateEdgeState({
+      enabled: false,
+      state: "error",
+      nodeId: null,
+      targetId: null,
+      credentialPath: null,
+      holderPid: null,
+      holderOwner: null,
+      holderWorkspace: null,
+      error: "此电脑节点已在云端移除，请重新开启连接或重新配对。",
+    });
+  }
+
+  _scheduleManagedRestart() {
+    if (this._disposed || this._restartTimer) return false;
+    const cloudState = this.session.getState();
+    const edgeCfg = this.session.getEdgeConfig();
+    if (
+      cloudState.mode !== "cloud" ||
+      !cloudState.hasSession ||
+      cloudState.account?.inviteRequired ||
+      !edgeCfg.enabled ||
+      this._restartAttempts >= 5
+    ) {
+      return false;
+    }
+    const delayMs = Math.min(
+      30_000,
+      this.restartBackoffBaseMs * 2 ** this._restartAttempts,
+    );
+    this._restartAttempts += 1;
+    this._restartTimer = setTimeout(() => {
+      this._restartTimer = null;
+      if (this._disposed) return;
+      void this.reconcile().catch(() => {});
+    }, delayMs);
+    this._restartTimer.unref?.();
+    return true;
+  }
+
+  _processStderrLine(line, child, credPath, cfg, onRevoked, onAlreadyRunning) {
+    if (!line) return;
+    if (/is already running/u.test(line)) {
+      onAlreadyRunning?.();
+    }
+    const stateMatch = /MORPHZ_EDGE_STATE=(online|sleeping|retrying)/u.exec(line);
+    if (stateMatch) {
+      const nextState = stateMatch[1];
+      if (nextState === "online") {
+        this._restartAttempts = 0;
+        this._clearRestartTimer();
+        if (this.managedChild === child && !this._stoppedChildren.has(child)) {
+          this._updateEdgeState({
+            state: "managed_online",
+            holderPid: child.pid ?? null,
+            holderOwner: "desktop",
+            holderWorkspace: cfg.workspaceDir,
+            error: null,
+          });
+        }
+      } else if (nextState === "sleeping" || nextState === "retrying") {
+        if (this.managedChild === child && !this._stoppedChildren.has(child)) {
+          this._updateEdgeState({
+            state: "managed_online",
+            holderPid: child.pid ?? null,
+            holderOwner: "desktop",
+            holderWorkspace: cfg.workspaceDir,
+            error: null,
+          });
+        }
+      }
+    }
+    const revokedMatch = /MORPHZ_EDGE_REVOKED:\s*node_id=([^\s]+)/u.exec(line);
+    if (revokedMatch) {
+      onRevoked?.(revokedMatch[1]);
+    }
+  }
+
   async _spawnManaged(edgeBin, credPath, expectedNodeId) {
+    this._clearRestartTimer();
     const cfg = this.session.getEdgeConfig();
     mkdirSync(cfg.workspaceDir, { recursive: true });
     const args = [
@@ -514,14 +682,29 @@ class CloudEdgeManager {
 
     let stdoutBuffer = "";
     let stderrBuffer = "";
+    let stderrLineBuffer = "";
+    let revokedByCloud = false;
+    let alreadyRunningDetected = false;
+
+    const triggerRevoked = (revokedId) => {
+      if (revokedByCloud || this._stoppedChildren.has(child)) return;
+      revokedByCloud = true;
+      this._clearRestartTimer();
+      this._handleRevokedCredential(credPath, revokedId);
+    };
 
     child.stdout?.on("data", (chunk) => {
       stdoutBuffer += String(chunk);
       const lines = stdoutBuffer.split(/\r?\n/u);
       stdoutBuffer = lines.pop() ?? "";
+      if (stdoutBuffer.length > 8192) {
+        stdoutBuffer = stdoutBuffer.slice(-8192);
+      }
       for (const line of lines) {
         const match = /Morphz Edge (\S+) is online; target=(\S+)/u.exec(line);
-        if (match && this.managedChild === child) {
+        if (match && this.managedChild === child && !this._stoppedChildren.has(child)) {
+          this._restartAttempts = 0;
+          this._clearRestartTimer();
           this._updateEdgeState({
             state: "managed_online",
             nodeId: match[1],
@@ -538,23 +721,55 @@ class CloudEdgeManager {
     });
 
     child.stderr?.on("data", (chunk) => {
-      if (stderrBuffer.length < 4096) {
-        stderrBuffer += String(chunk);
+      const text = String(chunk);
+      stderrBuffer = (stderrBuffer + text).slice(-8192);
+      stderrLineBuffer += text;
+      const lines = stderrLineBuffer.split(/\r?\n/u);
+      stderrLineBuffer = lines.pop() ?? "";
+      if (stderrLineBuffer.length > 8192) {
+        stderrLineBuffer = stderrLineBuffer.slice(-8192);
+      }
+      for (const line of lines) {
+        this._processStderrLine(
+          line,
+          child,
+          credPath,
+          cfg,
+          triggerRevoked,
+          () => {
+            alreadyRunningDetected = true;
+          },
+        );
       }
     });
 
     const readiness = await new Promise((resolve) => {
       let settled = false;
+      let finalized = false;
+      let exitCodeSeen = null;
+      let exitSignalSeen = null;
+      let exitDrainTimer = null;
+
       const finish = (outcome) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (this._cancelPendingReadiness === cancelReadiness) {
+          this._cancelPendingReadiness = null;
+        }
         resolve(outcome);
       };
+      const cancelReadiness = () => {
+        child.stdout?.off?.("data", onData);
+        finish({ ok: false, reason: "stopped" });
+      };
+      this._cancelPendingReadiness = cancelReadiness;
+
       const onData = (chunk) => {
         const text = String(chunk);
         const match = /Morphz Edge (\S+) is online; target=(\S+)/u.exec(text);
         if (match) {
+          this._restartAttempts = 0;
           finish({
             ok: true,
             nodeId: match[1],
@@ -562,51 +777,113 @@ class CloudEdgeManager {
           });
         }
       };
-      child.stdout?.on("data", onData);
-      child.once("error", (error) => {
-        finish({ ok: false, reason: "error", message: error.message });
-      });
-      child.once("exit", (code, signal) => {
+
+      const finalizeExit = () => {
+        if (finalized) return;
+        finalized = true;
+        if (exitDrainTimer) {
+          clearTimeout(exitDrainTimer);
+          exitDrainTimer = null;
+        }
         child.stdout?.off?.("data", onData);
-        if (this.stoppingChild === child) {
+        if (stderrLineBuffer) {
+          this._processStderrLine(
+            stderrLineBuffer,
+            child,
+            credPath,
+            cfg,
+            triggerRevoked,
+            () => {
+              alreadyRunningDetected = true;
+            },
+          );
+          stderrLineBuffer = "";
+        }
+        const wasStopped =
+          this._stoppedChildren.has(child) ||
+          this.stoppingChild === child ||
+          this._disposed;
+        const wasCurrentManaged = this.managedChild === child;
+        if (wasCurrentManaged) {
+          this.managedChild = null;
+        }
+        if (wasStopped) {
           finish({ ok: false, reason: "stopped" });
           return;
         }
-        if (this.managedChild === child) {
-          this.managedChild = null;
-        }
-        if (/is already running/u.test(stderrBuffer)) {
+        if (alreadyRunningDetected || /is already running/u.test(stderrBuffer)) {
+          if (settled && wasCurrentManaged) {
+            void this.reconcile().catch(() => {});
+          }
           finish({ ok: false, reason: "already_running" });
+          return;
+        }
+        if (revokedByCloud) {
+          finish({
+            ok: false,
+            reason: "revoked",
+            message: "此电脑节点已在云端移除，请重新开启连接或重新配对。",
+          });
+          return;
+        }
+        if (!wasCurrentManaged) {
+          finish({ ok: false, reason: "stopped" });
+          return;
+        }
+        const tailMsg = stderrBuffer.trim().split(/\r?\n/u).slice(-1)[0];
+        const baseMsg =
+          tailMsg ||
+          `本机执行节点意外停止（code=${exitCodeSeen ?? "null"}, signal=${exitSignalSeen ?? "null"}）`;
+        if (settled) {
+          const scheduled = this._scheduleManagedRestart();
+          const msg = scheduled
+            ? baseMsg
+            : `${baseMsg}（已达到自动重连上限，请检查网络后重新开启）`;
+          this._updateEdgeState({
+            state: "error",
+            holderPid: null,
+            holderOwner: null,
+            error: msg,
+          });
           return;
         }
         finish({
           ok: false,
           reason: "exit",
           message:
-            stderrBuffer.trim().split(/\r?\n/u).slice(-1)[0] ||
-            `morphz-edge 已退出（code=${code ?? "null"}, signal=${signal ?? "null"}）`,
+            tailMsg ||
+            `morphz-edge 已退出（code=${exitCodeSeen ?? "null"}, signal=${exitSignalSeen ?? "null"}）`,
         });
+      };
+
+      child.stdout?.on("data", onData);
+      child.once("error", (error) => {
+        child.stdout?.off?.("data", onData);
+        if (this.managedChild === child) {
+          this.managedChild = null;
+        }
+        finish({ ok: false, reason: "error", message: error.message });
+      });
+      child.once("exit", (code, signal) => {
+        exitCodeSeen = code;
+        exitSignalSeen = signal;
+        if (typeof child.stderr?.read === "function") {
+          if (!exitDrainTimer && !finalized) {
+            exitDrainTimer = setTimeout(finalizeExit, 25);
+            exitDrainTimer.unref?.();
+          }
+        } else {
+          finalizeExit();
+        }
+      });
+      child.once?.("close", () => {
+        finalizeExit();
       });
       const timer = setTimeout(() => {
         child.stdout?.off?.("data", onData);
         finish({ ok: true, pending: true });
       }, 4000);
-    });
-
-    child.once?.("exit", (code, signal) => {
-      if (this.stoppingChild === child) return;
-      if (this.managedChild === child) {
-        this.managedChild = null;
-        const msg =
-          stderrBuffer.trim().split(/\r?\n/u).slice(-1)[0] ||
-          `本机执行节点意外停止（code=${code ?? "null"}, signal=${signal ?? "null"}）`;
-        this._updateEdgeState({
-          state: "error",
-          holderPid: null,
-          holderOwner: null,
-          error: msg,
-        });
-      }
+      timer.unref?.();
     });
 
     if (readiness.ok) {
@@ -616,6 +893,22 @@ class CloudEdgeManager {
           state: "managed_online",
           nodeId: readiness.nodeId ?? expectedNodeId,
           targetId: readiness.targetId ?? `target-${expectedNodeId}-workspace`,
+          workspaceDir: cfg.workspaceDir,
+          lockWorkspace: cfg.lockWorkspace,
+          credentialPath: credPath,
+          binaryPath: edgeBin,
+          holderPid: child.pid ?? null,
+          holderOwner: "desktop",
+          holderWorkspace: cfg.workspaceDir,
+          error: null,
+        });
+      }
+      if (this.managedChild === child && !this._stoppedChildren.has(child) && !this._disposed) {
+        return this._updateEdgeState({
+          enabled: true,
+          state: "managed_online",
+          nodeId: expectedNodeId,
+          targetId: this.edgeState.targetId ?? `target-${expectedNodeId}-workspace`,
           workspaceDir: cfg.workspaceDir,
           lockWorkspace: cfg.lockWorkspace,
           credentialPath: credPath,
@@ -648,12 +941,16 @@ class CloudEdgeManager {
       }
     }
 
-    if (readiness.reason !== "stopped") {
+    if (readiness.reason !== "stopped" && readiness.reason !== "revoked") {
+      let msg = readiness.message || "启动本机执行节点失败。";
+      if (readiness.reason === "exit" && !this._scheduleManagedRestart()) {
+        msg = `${msg}（已达到自动重连上限，请检查网络后重新开启）`;
+      }
       this._updateEdgeState({
         state: "error",
         holderPid: null,
         holderOwner: null,
-        error: readiness.message || "启动本机执行节点失败。",
+        error: msg,
       });
     }
     return this.getEdgeState();
@@ -733,15 +1030,31 @@ class CloudEdgeManager {
       }
       return await this._spawnManaged(edgeBin, credentialPath, nodeId);
     } catch (error) {
+      let msg =
+        error instanceof Error ? error.message : "本机执行节点状态同步失败。";
+      if (
+        !this._disposed &&
+        cloudState.mode === "cloud" &&
+        cloudState.hasSession &&
+        !cloudState.account?.inviteRequired &&
+        edgeCfg.enabled &&
+        !this._scheduleManagedRestart()
+      ) {
+        msg = `${msg}（已达到自动重连上限，请检查网络后重新开启）`;
+      }
       return this._updateEdgeState({
         state: "error",
-        error: error instanceof Error ? error.message : "本机执行节点状态同步失败。",
+        error: msg,
       });
     }
   }
 
   async setEnabled(enabled) {
     return this._enqueue(async () => {
+      if (enabled) {
+        this._restartAttempts = 0;
+      }
+      this._clearRestartTimer();
       this.session.updateEdgeConfig({ enabled: Boolean(enabled) }, this.getEdgeState());
       return this._reconcileInternal();
     });
@@ -971,7 +1284,7 @@ class CloudEdgeManager {
             const lockStatus = edgeBin
               ? await this.inspectLockStatus(edgeBin, candidatePath).catch(() => null)
               : null;
-            if (!lockStatus?.running && existsSync(candidatePath)) {
+            if (lockStatus && !lockStatus.running && existsSync(candidatePath)) {
               try {
                 rmSync(candidatePath, { force: true });
               } catch {}
@@ -1023,7 +1336,124 @@ class CloudEdgeManager {
     });
   }
 
+  async _cloudJsonRequest(path, init, fallbackError) {
+    const state = this.session.getState();
+    if (state.mode !== "cloud" || !state.hasSession) {
+      throw new Error("请先登录并切换到云端工作空间。");
+    }
+    const authedFetch = this.session.createAuthedFetch(this.fetchImpl);
+    const res = await authedFetch(`${state.workspaceOrigin}${path}`, {
+      credentials: "omit",
+      redirect: "error",
+      ...init,
+      headers: {
+        "content-type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(
+        payload?.error?.message ||
+          payload?.message ||
+          `${fallbackError}（HTTP ${res.status}）`,
+      );
+    }
+    return payload;
+  }
+
+  async getCloudSandboxStatus() {
+    return this._cloudJsonRequest(
+      "/api/cloud/sandbox",
+      { method: "GET" },
+      "读取云端沙盒状态失败",
+    );
+  }
+
+  async runCloudSandboxAction(action, body) {
+    if (!["enable", "wake", "checkpoint", "disable"].includes(action)) {
+      throw new Error("不支持的云端沙盒操作。");
+    }
+    return this._cloudJsonRequest(
+      `/api/cloud/sandbox/${action}`,
+      {
+        method: "POST",
+        body: JSON.stringify(body && typeof body === "object" ? body : {}),
+      },
+      "执行云端沙盒操作失败",
+    );
+  }
+
+  async createCloudEdgePairing(options) {
+    const payload = {};
+    if (
+      typeof options?.expires_in_seconds === "number" &&
+      Number.isInteger(options.expires_in_seconds)
+    ) {
+      payload.expires_in_seconds = options.expires_in_seconds;
+    }
+    if (typeof options?.node_name === "string" && options.node_name.trim()) {
+      payload.node_name = options.node_name.trim();
+    }
+    if (typeof options?.workspace === "string" && options.workspace.trim()) {
+      payload.workspace = options.workspace.trim();
+    }
+    return this._cloudJsonRequest(
+      "/api/cloud/edge-pairing",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      "生成节点配对命令失败",
+    );
+  }
+
+  async renameCloudEdgeNode(nodeId, name) {
+    const cleanId = typeof nodeId === "string" ? nodeId.trim() : "";
+    if (!/^[a-zA-Z0-9._-]{1,200}$/u.test(cleanId)) {
+      throw new Error("执行节点标识无效。");
+    }
+    if (name !== null && typeof name !== "string") {
+      throw new Error("节点名称必须为字符串或空值。");
+    }
+    return this._cloudJsonRequest(
+      `/api/cloud/edge/nodes/${encodeURIComponent(cleanId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ name }),
+      },
+      "重命名执行节点失败",
+    );
+  }
+
+  handleSystemResume() {
+    if (this._disposed) return Promise.resolve(this.getEdgeState());
+    this._restartAttempts = 0;
+    this._clearRestartTimer();
+    const cloudState = this.session.getState();
+    const edgeCfg = this.session.getEdgeConfig();
+    if (
+      cloudState.mode !== "cloud" ||
+      !cloudState.hasSession ||
+      cloudState.account?.inviteRequired ||
+      !edgeCfg.enabled
+    ) {
+      return Promise.resolve(this.getEdgeState());
+    }
+    const childAlive =
+      Boolean(this.managedChild) &&
+      this.managedChild.exitCode == null &&
+      !this.managedChild.killed;
+    if (childAlive && this.edgeState.state !== "error") {
+      return Promise.resolve(this.getEdgeState());
+    }
+    return this.reconcile();
+  }
+
   async shutdown() {
+    this._disposed = true;
+    this._cancelPendingReadiness?.();
+    this._clearRestartTimer();
     await this._enqueue(async () => {
       if (this.edgeState.state === "attached_external" && !this.managedChild) {
         // Never terminate an external CLI/service Edge process on Desktop quit.

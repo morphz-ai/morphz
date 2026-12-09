@@ -18,6 +18,7 @@ const {
   shell,
   protocol,
   nativeImage,
+  powerMonitor,
   clipboard,
   ClipboardItem,
   safeStorage,
@@ -388,6 +389,22 @@ else {
         },
       });
 
+      const onPowerResume = async () => {
+        if (connection?.mode !== "cloud") return;
+        await cloudSession?.handleSystemResume?.();
+        await cloudEdgeManager?.handleSystemResume?.();
+      };
+      const offCloudEdgeSession = cloudSession.subscribe((snapshot) => {
+        if (!snapshot.hasSession) {
+          void cloudEdgeManager?.reconcile().catch(() => {});
+        }
+      });
+      powerMonitor?.on?.("resume", onPowerResume);
+      app.once?.("before-quit", () => {
+        powerMonitor?.removeListener?.("resume", onPowerResume);
+        offCloudEdgeSession?.();
+      });
+
       const openLocalHost = async (directory) => {
         const { createReadingOcrEngine } = require("./reader-ocr.cjs");
         const ocrResources = embeddedResources(
@@ -522,7 +539,7 @@ else {
       cloudSession.onLoginCompleted = async (snapshot) => {
         if (
           !lockedToRemoteCenter &&
-          connection?.mode === "cloud" &&
+          (connection?.mode === "cloud" || cloudSession.consumeRestoreCloudOnLogin()) &&
           !snapshot.account?.inviteRequired
         ) {
           await activateMode("cloud", { reload: true });
@@ -682,6 +699,15 @@ else {
             (!!host && connection?.mode === "local") ||
             (connection?.mode === "cloud" &&
               Boolean(cloudEdgeManager?.isConnectedLocal())),
+          allowedRoots: () => {
+            if (connection?.mode !== "cloud") return null;
+            const edge = cloudEdgeManager?.getEdgeState();
+            const ws =
+              edge?.state === "attached_external"
+                ? edge.holderWorkspace
+                : edge?.workspaceDir;
+            return typeof ws === "string" && ws.trim() ? [ws.trim()] : [];
+          },
         }),
       );
       ipcMain.handle("cloud:state", (event) => {
@@ -753,6 +779,22 @@ else {
       ipcMain.handle("cloud:list-edge-nodes", async (event, cursor) => {
         requireMain(event);
         return cloudEdgeManager.listCloudEdgeNodes({ cursor });
+      });
+      ipcMain.handle("cloud:sandbox-status", async (event) => {
+        requireMain(event);
+        return cloudEdgeManager.getCloudSandboxStatus();
+      });
+      ipcMain.handle("cloud:sandbox-action", async (event, action, body) => {
+        requireMain(event);
+        return cloudEdgeManager.runCloudSandboxAction(action, body);
+      });
+      ipcMain.handle("cloud:create-edge-pairing", async (event, options) => {
+        requireMain(event);
+        return cloudEdgeManager.createCloudEdgePairing(options);
+      });
+      ipcMain.handle("cloud:rename-edge-node", async (event, nodeId, name) => {
+        requireMain(event);
+        return cloudEdgeManager.renameCloudEdgeNode(nodeId, name);
       });
       ipcMain.handle(
         "cloud:revoke-edge-node",

@@ -15,7 +15,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 
 use crate::config::{AppConfig, StorageBackend};
 use crate::edge_node::{
-    generate_device_identity, EdgeGatewayClient, EdgeLocalCapabilityLease,
+    generate_device_identity, EdgeCredentialCheck, EdgeGatewayClient, EdgeLocalCapabilityLease,
     EdgeLocalCapabilityLeaseStore, EdgeNodeCredentials, EdgeNodeError, EdgeNodeWorker,
     EdgeWorkerConfig,
 };
@@ -33,6 +33,7 @@ pub struct PairEdgeNodeOptions {
     pub node_id: Option<String>,
     pub node_name: String,
     pub credential_path: PathBuf,
+    pub force: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -46,10 +47,12 @@ pub struct BootstrapEdgeNodeOptions {
     pub server_url: String,
     pub pairing_code: String,
     pub node_name: String,
+    pub target_name: Option<String>,
     pub workspace: PathBuf,
     pub workers: usize,
     pub full_access: bool,
     pub lock_workspace: bool,
+    pub re_pair: bool,
     pub credential_path: PathBuf,
     pub receipt_path: PathBuf,
 }
@@ -61,12 +64,27 @@ pub struct EdgeBootstrapReceipt {
     pub installed_at: chrono::DateTime<Utc>,
     pub node_id: String,
     pub server_url: String,
+    #[serde(default)]
+    pub target_name: Option<String>,
     pub workspace: PathBuf,
     pub workers: usize,
     pub full_access: bool,
     #[serde(default)]
     pub lock_workspace: bool,
     pub credential_path: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VerifyEdgeCredentialsResult {
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migrated_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -317,6 +335,25 @@ pub struct RunningEdgeNode {
 }
 
 impl RunningEdgeNode {
+    pub async fn wait_until_stopped(&mut self) -> Result<(), EdgeNodeError> {
+        while let Some(result) = self.workers.join_next().await {
+            match result {
+                Ok(Ok(())) => continue,
+                Ok(Err(error)) => {
+                    let _ = self.shutdown_tx.send(true);
+                    while self.workers.join_next().await.is_some() {}
+                    return Err(error);
+                }
+                Err(join_err) => {
+                    let _ = self.shutdown_tx.send(true);
+                    while self.workers.join_next().await.is_some() {}
+                    return Err(join_err.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn shutdown(mut self) -> Result<(), EdgeNodeError> {
         let _ = self.shutdown_tx.send(true);
         while let Some(result) = self.workers.join_next().await {
@@ -333,10 +370,48 @@ impl Drop for RunningEdgeNode {
     }
 }
 
+pub fn default_edge_node_name() -> String {
+    for env_key in ["HOSTNAME", "COMPUTERNAME"] {
+        if let Ok(value) = std::env::var(env_key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return trimmed.trim_end_matches(".local").to_string();
+            }
+        }
+    }
+    if let Ok(output) = std::process::Command::new("hostname").arg("-s").output() {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !text.is_empty() {
+                return text;
+            }
+        }
+    }
+    if let Ok(text) = std::fs::read_to_string("/etc/hostname") {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return trimmed
+                .split('.')
+                .next()
+                .unwrap_or(trimmed)
+                .trim()
+                .to_string();
+        }
+    }
+    "Morphz Edge Node".to_string()
+}
+
 pub async fn pair_edge_node(
     runtime: &MorphzRuntime,
     options: PairEdgeNodeOptions,
 ) -> Result<PairedEdgeNode, EdgeNodeError> {
+    if options.credential_path.exists() && !options.force {
+        return Err(format!(
+            "this computer already has an Edge identity at '{}'; pass --force to replace it or remove it explicitly before pairing a different Agent",
+            options.credential_path.display()
+        )
+        .into());
+    }
     let identity = generate_device_identity()?;
     let gateway = EdgeGatewayClient::new(&options.server_url)?;
     let paired = gateway
@@ -353,7 +428,7 @@ pub async fn pair_edge_node(
         })
         .await?;
     EdgeNodeCredentials {
-        server_url: options.server_url.trim_end_matches('/').to_string(),
+        server_url: options.server_url.trim().trim_end_matches('/').to_string(),
         node_id: paired.node.id.clone(),
         device_key_fingerprint: identity.fingerprint,
         device_public_key: identity.public_key,
@@ -370,19 +445,21 @@ pub async fn bootstrap_edge_node(
     runtime: &MorphzRuntime,
     options: BootstrapEdgeNodeOptions,
 ) -> Result<EdgeBootstrapReceipt, EdgeNodeError> {
-    if options.credential_path.exists() {
-        return Err(format!(
-            "this computer already has an Edge identity at '{}'; revoke or remove it explicitly before pairing a different Agent",
-            options.credential_path.display()
-        )
-        .into());
-    }
-    if options.receipt_path.exists() {
-        return Err(format!(
-            "this computer already has an Edge bootstrap receipt at '{}'; the one-time bootstrap will not overwrite it",
-            options.receipt_path.display()
-        )
-        .into());
+    if !options.re_pair {
+        if options.credential_path.exists() {
+            return Err(format!(
+                "this computer already has an Edge identity at '{}'; revoke or remove it explicitly before pairing a different Agent",
+                options.credential_path.display()
+            )
+            .into());
+        }
+        if options.receipt_path.exists() {
+            return Err(format!(
+                "this computer already has an Edge bootstrap receipt at '{}'; the one-time bootstrap will not overwrite it",
+                options.receipt_path.display()
+            )
+            .into());
+        }
     }
     let workspace = std::fs::canonicalize(&options.workspace).map_err(|error| {
         format!(
@@ -398,7 +475,14 @@ pub async fn bootstrap_edge_node(
         .into());
     }
     let _guard = EdgeBootstrapGuard::acquire(&options.receipt_path)?;
-    let server_url = options.server_url.trim_end_matches('/').to_string();
+    let server_url = options.server_url.trim().trim_end_matches('/').to_string();
+    let target_name = options
+        .target_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| options.node_name.clone());
     let paired = pair_edge_node(
         runtime,
         PairEdgeNodeOptions {
@@ -407,6 +491,7 @@ pub async fn bootstrap_edge_node(
             node_id: None,
             node_name: options.node_name,
             credential_path: options.credential_path.clone(),
+            force: options.re_pair,
         },
     )
     .await?;
@@ -416,6 +501,7 @@ pub async fn bootstrap_edge_node(
         installed_at: Utc::now(),
         node_id: paired.node.id,
         server_url,
+        target_name: Some(target_name),
         workspace,
         workers: options.workers.max(1),
         full_access: options.full_access,
@@ -424,6 +510,137 @@ pub async fn bootstrap_edge_node(
     };
     save_edge_bootstrap_receipt(&options.receipt_path, &receipt)?;
     Ok(receipt)
+}
+
+pub fn init_edge_bootstrap_receipt(
+    credential_path: &Path,
+    receipt_path: &Path,
+    workspace: &Path,
+    target_name: Option<String>,
+    workers: usize,
+    full_access: bool,
+    lock_workspace: bool,
+) -> Result<EdgeBootstrapReceipt, EdgeNodeError> {
+    let credentials = EdgeNodeCredentials::load(credential_path)?;
+    let canonical_workspace = std::fs::canonicalize(workspace).map_err(|error| {
+        format!(
+            "Edge workspace '{}' is not accessible: {error}",
+            workspace.display()
+        )
+    })?;
+    if !canonical_workspace.is_dir() {
+        return Err(format!(
+            "Edge workspace '{}' is not a directory",
+            canonical_workspace.display()
+        )
+        .into());
+    }
+    let target_name = target_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(default_edge_node_name);
+    let receipt = EdgeBootstrapReceipt {
+        schema_version: 1,
+        client_version: crate::build_info::VERSION.to_string(),
+        installed_at: Utc::now(),
+        node_id: credentials.node_id,
+        server_url: credentials.server_url,
+        target_name: Some(target_name),
+        workspace: canonical_workspace,
+        workers: workers.max(1),
+        full_access,
+        lock_workspace,
+        credential_path: credential_path.to_path_buf(),
+    };
+    save_edge_bootstrap_receipt(receipt_path, &receipt)?;
+    Ok(receipt)
+}
+
+fn normalize_edge_server_url(raw: &str) -> String {
+    raw.trim().trim_end_matches('/').to_string()
+}
+
+fn migrate_legacy_cloud_server_url(raw: &str) -> Option<String> {
+    let normalized = normalize_edge_server_url(raw);
+    for prefix in ["https://cloud.morphz.ai", "http://cloud.morphz.ai"] {
+        if normalized == prefix {
+            return Some("https://morphz.cloud".to_string());
+        }
+        if let Some(rest) = normalized.strip_prefix(prefix) {
+            if rest.starts_with('/') {
+                return Some(format!("https://morphz.cloud{rest}"));
+            }
+        }
+    }
+    None
+}
+
+pub async fn verify_edge_credentials(
+    credential_path: &Path,
+    expected_server_url: Option<&str>,
+    migrate_url: bool,
+) -> Result<VerifyEdgeCredentialsResult, EdgeNodeError> {
+    if !credential_path.exists() {
+        return Ok(VerifyEdgeCredentialsResult {
+            status: "missing".to_string(),
+            node_id: None,
+            server_url: None,
+            migrated_from: None,
+            detail: Some(format!(
+                "Edge credential file not found at '{}'",
+                credential_path.display()
+            )),
+        });
+    }
+    let mut credentials = EdgeNodeCredentials::load(credential_path)?;
+    let mut migrated_from: Option<String> = None;
+    let normalized_current = normalize_edge_server_url(&credentials.server_url);
+    if normalized_current != credentials.server_url {
+        credentials.server_url = normalized_current.clone();
+    }
+    if migrate_url {
+        if let Some(migrated) = migrate_legacy_cloud_server_url(&credentials.server_url) {
+            let allow_migration = expected_server_url
+                .map(normalize_edge_server_url)
+                .is_none_or(|expected| expected == migrated);
+            if allow_migration {
+                migrated_from = Some(credentials.server_url.clone());
+                credentials.server_url = migrated;
+                credentials.save(credential_path)?;
+            }
+        }
+    }
+    if let Some(expected) = expected_server_url
+        .map(normalize_edge_server_url)
+        .filter(|value| !value.is_empty())
+    {
+        if expected != credentials.server_url {
+            return Ok(VerifyEdgeCredentialsResult {
+                status: "server_mismatch".to_string(),
+                node_id: Some(credentials.node_id),
+                server_url: Some(credentials.server_url),
+                migrated_from,
+                detail: Some(format!("Credential belongs to another server ({expected})")),
+            });
+        }
+    }
+
+    let gateway = EdgeGatewayClient::new(&credentials.server_url)?;
+    let (status, detail) = match gateway.verify_credentials(&credentials).await {
+        EdgeCredentialCheck::Valid => ("valid".to_string(), None),
+        EdgeCredentialCheck::Sleeping(detail) => ("sleeping".to_string(), Some(detail)),
+        EdgeCredentialCheck::Revoked(detail) => ("revoked".to_string(), Some(detail)),
+        EdgeCredentialCheck::NetworkError(detail) => ("network_error".to_string(), Some(detail)),
+    };
+    Ok(VerifyEdgeCredentialsResult {
+        status,
+        node_id: Some(credentials.node_id),
+        server_url: Some(credentials.server_url),
+        migrated_from,
+        detail,
+    })
 }
 
 pub fn default_edge_bootstrap_receipt_path() -> Result<PathBuf, EdgeNodeError> {
@@ -876,6 +1093,7 @@ mod tests {
             installed_at: Utc::now(),
             node_id: "node-a".to_string(),
             server_url: "https://edge.example".to_string(),
+            target_name: Some("node-a".to_string()),
             workspace: directory.path().to_path_buf(),
             workers: 4,
             full_access: false,
@@ -916,10 +1134,12 @@ mod tests {
                 server_url: format!("http://{address}/"),
                 pairing_code: "pair_one_time_secret".to_string(),
                 node_name: "Bootstrap test node".to_string(),
+                target_name: Some("Bootstrap test target".to_string()),
                 workspace: workspace.clone(),
                 workers: 3,
                 full_access: false,
                 lock_workspace: false,
+                re_pair: false,
                 credential_path: credential_path.clone(),
                 receipt_path: receipt_path.clone(),
             },
@@ -941,10 +1161,12 @@ mod tests {
                 server_url: format!("http://{address}"),
                 pairing_code: "pair_replay_must_not_be_sent".to_string(),
                 node_name: "Replay".to_string(),
+                target_name: None,
                 workspace: receipt.workspace,
                 workers: 1,
                 full_access: false,
                 lock_workspace: false,
+                re_pair: false,
                 credential_path,
                 receipt_path: directory.path().join("bootstrap-receipt.json"),
             },
@@ -1076,5 +1298,110 @@ mod tests {
         assert!(released.paired);
         assert!(!released.running);
         assert!(released.holder.is_none());
+    }
+
+    #[tokio::test]
+    async fn verify_edge_credentials_handles_missing_mismatch_migration_and_remote_states() {
+        let directory = tempfile::tempdir().unwrap();
+        let cred_path = directory.path().join("credentials.json");
+
+        let missing = verify_edge_credentials(&cred_path, None, true).await.unwrap();
+        assert_eq!(missing.status, "missing");
+
+        let identity = generate_device_identity().unwrap();
+        let legacy_creds = EdgeNodeCredentials {
+            server_url: "https://cloud.morphz.ai/edge".to_string(),
+            node_id: "node-migrate-test".to_string(),
+            device_key_fingerprint: identity.fingerprint.clone(),
+            device_public_key: identity.public_key.clone(),
+            device_private_key_pkcs8: identity.private_key_pkcs8.clone(),
+        };
+        legacy_creds.save(&cred_path).unwrap();
+
+        let mismatch = verify_edge_credentials(&cred_path, Some("https://other.example/edge"), true)
+            .await
+            .unwrap();
+        assert_eq!(mismatch.status, "server_mismatch");
+
+        let mode = Arc::new(Mutex::new("valid".to_string()));
+        let app = Router::new()
+            .route(
+                "/api/edge/nodes/:id/challenge",
+                post({
+                    let mode = mode.clone();
+                    move || {
+                        let mode = mode.clone();
+                        async move {
+                            let state = mode.lock().await.clone();
+                            match state.as_str() {
+                                "revoked" => (
+                                    axum::http::StatusCode::NOT_FOUND,
+                                    Json(serde_json::json!({ "error": "edge_node_route_not_found", "message": "not found" })),
+                                )
+                                    .into_response(),
+                                "sleeping" => (
+                                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                                    Json(serde_json::json!({
+                                        "retryable": true,
+                                        "error": "edge_runtime_sleeping",
+                                        "admission": "not_accepted"
+                                    })),
+                                )
+                                    .into_response(),
+                                _ => Json(serde_json::json!({
+                                    "challenge_id": "chl-1",
+                                    "nonce": "nonce-1",
+                                    "expires_at": Utc::now() + chrono::Duration::minutes(1)
+                                }))
+                                .into_response(),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/edge/nodes/:id/connect",
+                post(|| async move {
+                    Json(serde_json::json!({
+                        "token": "edge-conn-tok",
+                        "expires_at": Utc::now() + chrono::Duration::minutes(15)
+                    }))
+                }),
+            );
+        use axum::response::IntoResponse as _;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        // Verify legacy URL migration from cloud.morphz.ai -> morphz.cloud
+        let migrated_check = verify_edge_credentials(&cred_path, Some("https://morphz.cloud/edge"), true)
+            .await
+            .unwrap();
+        assert_eq!(migrated_check.migrated_from.as_deref(), Some("https://cloud.morphz.ai/edge"));
+        assert_eq!(migrated_check.server_url.as_deref(), Some("https://morphz.cloud/edge"));
+        let saved_after_migration = EdgeNodeCredentials::load(&cred_path).unwrap();
+        assert_eq!(saved_after_migration.server_url, "https://morphz.cloud/edge");
+
+        // Point credentials to the local test server to verify valid / sleeping / revoked states.
+        let local_creds = EdgeNodeCredentials {
+            server_url: format!("http://{address}"),
+            ..saved_after_migration
+        };
+        local_creds.save(&cred_path).unwrap();
+
+        let valid = verify_edge_credentials(&cred_path, Some(&format!("http://{address}/")), false)
+            .await
+            .unwrap();
+        assert_eq!(valid.status, "valid");
+
+        *mode.lock().await = "sleeping".to_string();
+        let sleeping = verify_edge_credentials(&cred_path, None, false).await.unwrap();
+        assert_eq!(sleeping.status, "sleeping");
+
+        *mode.lock().await = "revoked".to_string();
+        let revoked = verify_edge_credentials(&cred_path, None, false).await.unwrap();
+        assert_eq!(revoked.status, "revoked");
+
+        server.abort();
     }
 }

@@ -1603,6 +1603,7 @@ async fn pair_edge_node(runtime: &MorphzRuntime, invocation: &Invocation) -> Res
             node_id: option_value(invocation, "node-id").map(str::to_string),
             node_name,
             credential_path: path,
+            force: false,
         },
     )
     .await?;

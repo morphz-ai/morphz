@@ -42,6 +42,7 @@ export function ModelSettings({
   closeButton,
   exitLocked,
   embedded = false,
+  isCloudWorkspace = false,
 }: {
   onChanged: () => void;
   onBusy: (busy: boolean) => void;
@@ -50,6 +51,7 @@ export function ModelSettings({
   closeButton: RefObject<HTMLButtonElement | null>;
   exitLocked: boolean;
   embedded?: boolean;
+  isCloudWorkspace?: boolean;
 }) {
   const [snapshot, setSnapshot] = useState<ModelSettingsSnapshot | null>(null);
   const [view, setView] = useState<
@@ -106,10 +108,11 @@ export function ModelSettings({
   activeLogin.current = login;
   const account = snapshot?.accounts.find((a) => a.id === accountId);
   const isRemoteHost =
-    typeof window !== "undefined" &&
-    !["127.0.0.1", "localhost", "::1", "[::1]"].includes(
-      window.location.hostname,
-    );
+    Boolean(isCloudWorkspace) ||
+    (typeof window !== "undefined" &&
+      !["127.0.0.1", "localhost", "::1", "[::1]"].includes(
+        window.location.hostname,
+      ));
   function changed() {
     window.dispatchEvent(new Event("morphz:models-changed"));
     callbacks.current.onChanged();

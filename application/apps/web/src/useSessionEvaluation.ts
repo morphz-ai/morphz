@@ -70,7 +70,7 @@ export function useSessionEvaluation({
           const actual = sessionEvaluationSnapshotSchema.parse(
             await applicationCall("session-evaluation.read", scope, {
               identityGeneration,
-              signal: AbortSignal.timeout(15_000),
+              signal: AbortSignal.timeout(25_000),
             }),
           );
           assertScope();
@@ -94,7 +94,7 @@ export function useSessionEvaluation({
             await applicationCall(
               "session-evaluation.update",
               { ...scope, defaults, expectedFingerprint: snapshot.fingerprint },
-              { identityGeneration, signal: AbortSignal.timeout(15_000) },
+              { identityGeneration, signal: AbortSignal.timeout(25_000) },
             ),
           );
         },

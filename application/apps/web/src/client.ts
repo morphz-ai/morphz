@@ -940,6 +940,7 @@ export function useWorkspace() {
     >("connecting"),
     [online, setOnline] = useState(false),
     [error, setError] = useState(""),
+    [errorCode, setErrorCode] = useState(""),
     [historyError, setHistoryError] = useState<{
       projectId: string;
       conversationId: string;
@@ -1303,14 +1304,17 @@ export function useWorkspace() {
           requestedScope,
           savedInputIds: savedInputs.map((input) => input.commandId),
         });
+        if (version !== epoch.current) return false;
         if (
           current.current &&
           catalogCache.current?.version === navigation.catalogVersion &&
           navigationCacheKey.current === navigationKey
         ) {
           platform.current = source;
+          setAuthenticationRequired(false);
           setOnline(true);
           setError("");
+          setErrorCode("");
           return true;
         }
         const readCatalogCache = catalogCache.current;
@@ -1435,8 +1439,10 @@ export function useWorkspace() {
                 setTaskCounts(shell.catalog.taskCounts);
                 setContentCatalogVersion(navigation.catalogVersion);
                 setBoot(shellSnapshot);
+                setAuthenticationRequired(false);
                 setOnline(true);
                 setError("");
+                setErrorCode("");
               }
             : undefined,
         );
@@ -1711,8 +1717,10 @@ export function useWorkspace() {
             ? { ...resolvedScope, message: runtime.error! }
             : null,
         );
+        setAuthenticationRequired(false);
         setOnline(true);
         setError("");
+        setErrorCode("");
         return true;
       } catch (e) {
         if (version !== epoch.current) return false;
@@ -1759,6 +1767,7 @@ export function useWorkspace() {
           snapshotText.current = "";
           setOnline(true);
           setError(e.message);
+          setErrorCode(e.code ?? "");
           return false;
         }
         if (
@@ -1774,6 +1783,7 @@ export function useWorkspace() {
           setAuthenticationRequired(true);
         }
         setOnline(false);
+        setErrorCode(e instanceof RequestError ? (e.code ?? "") : "");
         setError(
           e instanceof Error ? e.message : "暂时无法读取应用数据，请重试。",
         );
@@ -2422,6 +2432,7 @@ export function useWorkspace() {
     getSnapshot: () => current.current,
     online,
     error,
+    errorCode,
     workspaceConnection,
     workspaceChangeRevision,
     domainChangeRevisions,

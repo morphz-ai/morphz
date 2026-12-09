@@ -1,15 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  Check,
   Cloud,
   ExternalLink,
   FolderOpen,
   Laptop,
   LogOut,
+  Pencil,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Trash2,
+  X,
 } from "lucide-react";
 import type { WorkspaceClient } from "./client.js";
+import { CloudSandboxPanel } from "./AddExecutionNodeDialog.js";
 import { invalidateExecutionTargetsCache } from "./ComposerSessionPermissions.js";
 import type {
   CloudEdgeNodeSummary,
@@ -65,9 +70,11 @@ function formatNodeTimestamp(value?: string | null): string {
 export function CloudWorkspaceSettings({
   client,
   onBusy,
+  onAddExecutionNode,
 }: {
   client?: WorkspaceClient;
   onBusy?: (busy: boolean) => void;
+  onAddExecutionNode?: () => void;
 }) {
   const cloudBridge = window.morphzDesktop?.cloud;
   const isWebCloudWorkspace =
@@ -88,10 +95,41 @@ export function CloudWorkspaceSettings({
     null,
   );
   const [removingNodeId, setRemovingNodeId] = useState<string | null>(null);
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
+  const [editingNodeName, setEditingNodeName] = useState("");
+  const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null);
+  const [webAccount, setWebAccount] = useState<{
+    githubLogin: string;
+    workspaceAgentId?: string;
+  } | null>(null);
 
   useEffect(() => {
-    onBusy?.(busy || Boolean(removingNodeId));
-  }, [busy, removingNodeId, onBusy]);
+    onBusy?.(busy || Boolean(removingNodeId) || Boolean(renamingNodeId));
+  }, [busy, removingNodeId, renamingNodeId, onBusy]);
+
+  useEffect(() => {
+    if (!isWebCloudWorkspace) return;
+    const controller = new AbortController();
+    void fetch("/api/cloud/account", {
+      method: "GET",
+      credentials: "same-origin",
+      redirect: "error",
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (controller.signal.aborted || !data?.user?.githubLogin) return;
+        setWebAccount({
+          githubLogin: String(data.user.githubLogin),
+          workspaceAgentId:
+            typeof data.workspaceAgentId === "string"
+              ? data.workspaceAgentId
+              : undefined,
+        });
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [isWebCloudWorkspace]);
 
   useEffect(() => () => onBusy?.(false), [onBusy]);
 
@@ -191,6 +229,16 @@ export function CloudWorkspaceSettings({
       return;
     }
     void fetchCloudNodes();
+    const onTargetsChanged = () => {
+      void fetchCloudNodes();
+    };
+    window.addEventListener("morphz:execution-targets-changed", onTargetsChanged);
+    return () => {
+      window.removeEventListener(
+        "morphz:execution-targets-changed",
+        onTargetsChanged,
+      );
+    };
   }, [canListCloudNodes, fetchCloudNodes]);
 
   async function removeCloudNode(node: CloudEdgeNodeSummary) {
@@ -241,28 +289,101 @@ export function CloudWorkspaceSettings({
     }
   }
 
+  async function saveNodeRename(node: CloudEdgeNodeSummary) {
+    const trimmed = editingNodeName.trim();
+    const nextName = trimmed.length > 0 ? trimmed : null;
+    setRenamingNodeId(node.id);
+    setNodesError("");
+    try {
+      let updated: { nodeId: string; name: string | null };
+      if (cloudBridge?.renameEdgeNode) {
+        updated = await cloudBridge.renameEdgeNode(node.id, nextName);
+      } else {
+        const res = await fetch(
+          `/api/cloud/edge/nodes/${encodeURIComponent(node.id)}`,
+          {
+            method: "PATCH",
+            credentials: "same-origin",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ name: nextName }),
+          },
+        );
+        const payload = (await res.json().catch(() => ({}))) as {
+          nodeId?: string;
+          name?: string | null;
+          error?: { message?: string };
+          message?: string;
+        };
+        if (!res.ok) {
+          throw new Error(
+            payload?.error?.message ||
+              payload?.message ||
+              `重命名执行节点失败（HTTP ${res.status}）`,
+          );
+        }
+        updated = { nodeId: payload.nodeId || node.id, name: payload.name ?? null };
+      }
+      setCloudNodes((prev) =>
+        prev
+          ? prev.map((item) =>
+              item.id === node.id
+                ? { ...item, name: updated.name ?? item.id }
+                : item,
+            )
+          : prev,
+      );
+      setEditingNodeId(null);
+      setEditingNodeName("");
+      invalidateExecutionTargetsCache();
+    } catch (cause) {
+      setNodesError(errorMessage(cause, "重命名云端执行节点失败。"));
+    } finally {
+      setRenamingNodeId(null);
+    }
+  }
+
   function renderCloudNodesSection() {
     return (
       <>
         <Separator className="my-3" />
-        <div className="flex items-center justify-between gap-2">
+        <CloudSandboxPanel
+          compact
+          onChanged={() => {
+            void fetchCloudNodes();
+          }}
+        />
+        <Separator className="my-3" />
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="settings-subheading m-0">云端已绑定执行节点</h3>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={busy || nodesLoading || Boolean(removingNodeId)}
-            onClick={() => void fetchCloudNodes()}
-          >
-            <RefreshCw
-              size={14}
-              className={`mr-1 ${nodesLoading ? "animate-spin" : ""}`}
-              aria-hidden="true"
-            />
-            刷新
-          </Button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onAddExecutionNode && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || Boolean(removingNodeId) || Boolean(renamingNodeId)}
+                onClick={onAddExecutionNode}
+              >
+                <Plus size={14} className="mr-1" aria-hidden="true" />
+                {!cloudNodes?.length ? "添加执行节点" : "添加其他电脑"}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy || nodesLoading || Boolean(removingNodeId) || Boolean(renamingNodeId)}
+              onClick={() => void fetchCloudNodes()}
+            >
+              <RefreshCw
+                size={14}
+                className={`mr-1 ${nodesLoading ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              刷新
+            </Button>
+          </div>
         </div>
         <p className="settings-note">
-          查看当前云端工作空间绑定的所有执行设备；可移除重复或已不用的离线节点（同步更新可用执行节点列表）。
+          查看当前云端工作空间绑定的所有执行设备；可重命名或移除重复及长期离线的旧节点（同步更新可用执行节点列表）。
         </p>
         {nodesError && <FieldError className="mt-2">{nodesError}</FieldError>}
         {nodesLoading && !cloudNodes ? (
@@ -282,22 +403,65 @@ export function CloudWorkspaceSettings({
               const lastSeen = formatNodeTimestamp(node.last_seen_at);
               const confirming = confirmRemoveNodeId === node.id;
               const removing = removingNodeId === node.id;
+              const editing = editingNodeId === node.id;
+              const renaming = renamingNodeId === node.id;
               return (
                 <li
                   key={node.id}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-xs"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-medium text-foreground truncate">
-                        {node.name || node.id}
-                      </span>
-                      <Badge variant={isOnline ? "accent" : "outline"}>
-                        {isOnline ? "在线" : "离线"}
-                      </Badge>
-                      {isCurrentLocal && <Badge variant="default">当前电脑</Badge>}
-                      {isManagedSandbox && <Badge variant="outline">托管沙箱</Badge>}
-                    </div>
+                    {editing ? (
+                      <form
+                        className="flex flex-wrap items-center gap-1.5"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void saveNodeRename(node);
+                        }}
+                      >
+                        <Input
+                          aria-label="节点名称"
+                          value={editingNodeName}
+                          maxLength={64}
+                          disabled={renaming}
+                          placeholder={node.id}
+                          className="h-7 max-w-[220px] text-xs"
+                          onChange={(e) => setEditingNodeName(e.target.value)}
+                        />
+                        <Button
+                          type="submit"
+                          size="sm"
+                          variant="secondary"
+                          disabled={renaming}
+                        >
+                          <Check size={13} className="mr-1" aria-hidden="true" />
+                          保存
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={renaming}
+                          onClick={() => {
+                            setEditingNodeId(null);
+                            setEditingNodeName("");
+                          }}
+                        >
+                          <X size={13} aria-hidden="true" />
+                        </Button>
+                      </form>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium text-foreground truncate">
+                          {node.name || node.id}
+                        </span>
+                        <Badge variant={isOnline ? "accent" : "outline"}>
+                          {isOnline ? "在线" : "离线"}
+                        </Badge>
+                        {isCurrentLocal && <Badge variant="default">当前电脑</Badge>}
+                        {isManagedSandbox && <Badge variant="outline">托管沙箱</Badge>}
+                      </div>
+                    )}
                     <div className="font-mono text-[11px] text-muted-foreground break-all">
                       {node.id}
                       {node.platform ? ` · ${node.platform}` : ""}
@@ -307,15 +471,31 @@ export function CloudWorkspaceSettings({
                   {isManagedSandbox ? (
                     <span className="text-muted-foreground shrink-0">云端托管</span>
                   ) : !confirming ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy || Boolean(removingNodeId)}
-                      onClick={() => setConfirmRemoveNodeId(node.id)}
-                    >
-                      <Trash2 size={14} className="mr-1" aria-hidden="true" />
-                      移除
-                    </Button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {!editing && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy || Boolean(removingNodeId) || Boolean(renamingNodeId)}
+                          onClick={() => {
+                            setEditingNodeId(node.id);
+                            setEditingNodeName(node.name || "");
+                          }}
+                        >
+                          <Pencil size={13} className="mr-1" aria-hidden="true" />
+                          重命名
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy || Boolean(removingNodeId) || Boolean(renamingNodeId)}
+                        onClick={() => setConfirmRemoveNodeId(node.id)}
+                      >
+                        <Trash2 size={14} className="mr-1" aria-hidden="true" />
+                        移除
+                      </Button>
+                    </div>
                   ) : (
                     <div className="flex items-center gap-1.5 shrink-0">
                       <Button
@@ -365,9 +545,21 @@ export function CloudWorkspaceSettings({
             <h2>云端执行节点</h2>
             <Badge variant="accent">
               <Cloud size={12} className="mr-1" aria-hidden="true" />
-              云端工作空间
+              {webAccount ? `@${webAccount.githubLogin}` : "云端工作空间"}
             </Badge>
           </header>
+          {webAccount && (
+            <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-sm">
+              <div className="flex flex-col gap-0.5">
+                <strong>@{webAccount.githubLogin}</strong>
+                {webAccount.workspaceAgentId && (
+                  <small className="text-xs text-muted-foreground">
+                    空间标识：{webAccount.workspaceAgentId}
+                  </small>
+                )}
+              </div>
+            </div>
+          )}
           <p className="settings-note">
             查看并管理当前云端个人空间下的所有执行设备，可直接移除重复、换机或长期离线的旧节点。
           </p>
@@ -534,7 +726,7 @@ export function CloudWorkspaceSettings({
               aria-label="内测邀请码"
               value={inviteCode}
               onChange={(event) => setInviteCode(event.target.value)}
-              placeholder="MZ-XXXX-XXXX"
+              placeholder="AI-XXXX-XXXX"
               disabled={busy}
               className="max-w-[220px] font-mono uppercase"
             />
@@ -719,7 +911,7 @@ export function CloudWorkspaceSettings({
             <span>
               锁定工作目录沙箱
               <small>
-                开启后将传参 --lock-workspace，强制仅允许读写工作目录内文件。
+                开启后将强制执行节点仅可读写工作目录内文件，禁止跨目录访问。
               </small>
             </span>
             <Switch
@@ -768,7 +960,13 @@ export function CloudWorkspaceSettings({
                     onClick={() =>
                       void runAction(async () => {
                         const revokedId = edge.nodeId;
-                        await cloudBridge.revokeEdgeNode();
+                        const currentRevision = cloudNodes?.find(
+                          (item) => item.id === revokedId,
+                        )?.revision;
+                        await cloudBridge.revokeEdgeNode(
+                          revokedId ?? undefined,
+                          currentRevision,
+                        );
                         setConfirmRevoke(false);
                         setLeases(null);
                         setLeasesLoaded(false);
