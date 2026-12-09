@@ -598,14 +598,14 @@ test(
       await expect(quickBackdropGroup.getByRole("button", { name: "星空", exact: true })).toHaveAttribute("aria-pressed", "true");
       await expect(quickMenu.getByRole("slider", { name: "蝴蝶大小" })).toHaveCount(0);
 
-      // Select "蝴蝶" inside quick menu: slider appears immediately at "默认 · 100%" without reset button
+      // Select "蝴蝶" inside quick menu: slider appears immediately at "默认" without reset button
       await quickBackdropGroup.getByRole("button", { name: "蝴蝶", exact: true }).click();
       await expect(backdrop).toHaveAttribute("data-variant", "cosmos");
       await expect(backdrop).toHaveAttribute("data-butterfly-scale", "1");
       const quickSlider = quickMenu.getByRole("slider", { name: "蝴蝶大小" });
       await expect(quickSlider).toBeVisible();
-      await expect(quickMenu.locator(".appearance-butterfly-scale output")).toHaveText("默认 · 100%");
-      await expect(quickMenu.getByRole("button", { name: "恢复默认" })).toHaveCount(0);
+      await expect(quickMenu.locator(".appearance-butterfly-scale output")).toHaveText("默认");
+      await expect(quickMenu.getByRole("button", { name: "恢复默认蝴蝶大小" })).toHaveCount(0);
 
       // Adjust butterfly size slider live without remounting the WebGL canvas DOM node
       await page.evaluate(() => {
@@ -614,7 +614,7 @@ test(
       });
       await quickSlider.fill("1.45");
       await expect(quickMenu.locator(".appearance-butterfly-scale output")).toHaveText("145%");
-      await expect(quickMenu.getByRole("button", { name: "恢复默认" })).toBeVisible();
+      await expect(quickMenu.getByRole("button", { name: "恢复默认蝴蝶大小" })).toBeVisible();
       await expect(backdrop).toHaveAttribute("data-butterfly-scale", "1.45");
       const sameCanvasMounted = await page.evaluate(() => {
         return (
@@ -644,20 +644,20 @@ test(
       await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
       await expect(page.locator(".app")).not.toHaveAttribute("data-ambient-backdrop", /.+/);
 
-      // Switch to "蝴蝶": mounts WebGL cosmos variant and synced 145% slider, then one-click reset back to "默认 · 100%"
+      // Switch to "蝴蝶": mounts WebGL cosmos variant and synced 145% slider, then one-click reset back to "默认"
       await backdropGroup.getByRole("button", { name: "蝴蝶", exact: true }).click();
       await expect(backdrop).toHaveCount(1);
       await expect(backdrop).toHaveAttribute("data-variant", "cosmos");
       await expect(backdrop).toHaveAttribute("data-butterfly-scale", "1.45");
       await expect(settingsDialog.getByRole("slider", { name: "蝴蝶大小" })).toBeVisible();
-      const resetButton = settingsDialog.getByRole("button", { name: "恢复默认" });
+      const resetButton = settingsDialog.getByRole("button", { name: "恢复默认蝴蝶大小" });
       await expect(resetButton).toBeVisible();
       await page.evaluate(() => {
         (window as unknown as { __canvasRef2: Element | null }).__canvasRef2 =
           document.querySelector(".cosmic-backdrop-canvas");
       });
       await resetButton.click();
-      await expect(settingsDialog.locator(".appearance-butterfly-scale output")).toHaveText("默认 · 100%");
+      await expect(settingsDialog.locator(".appearance-butterfly-scale output")).toHaveText("默认");
       await expect(backdrop).toHaveAttribute("data-butterfly-scale", "1");
       await expect(resetButton).toHaveCount(0);
       const sameCanvasAfterReset = await page.evaluate(() => {
@@ -666,7 +666,7 @@ test(
           (window as unknown as { __canvasRef2: Element | null }).__canvasRef2
         );
       });
-      assert.equal(sameCanvasAfterReset, true, "clicking 恢复默认 must not remount WebGL canvas");
+      assert.equal(sameCanvasAfterReset, true, "clicking 恢复默认蝴蝶大小 must not remount WebGL canvas");
       await expect(backdrop).toHaveAttribute("data-reduced-motion", "false");
       await expect(backdrop).toHaveAttribute("data-suspended", "false");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);

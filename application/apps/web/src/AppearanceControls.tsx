@@ -1,5 +1,5 @@
-import { useId } from "react";
-import { Palette } from "lucide-react";
+import { type CSSProperties, useId } from "react";
+import { Palette, RotateCcw } from "lucide-react";
 import { ComposerOptions } from "./ComposerOptions.js";
 import { Button, Separator, Slider } from "./components/ui/index.js";
 import {
@@ -27,6 +27,13 @@ export function AppearanceChoices({
   const defaultScaleRatio =
     (BUTTERFLY_SCALE_DEFAULT - BUTTERFLY_SCALE_MIN) /
     (BUTTERFLY_SCALE_MAX - BUTTERFLY_SCALE_MIN);
+  const scaleProgress =
+    ((prefs.butterflyScale - BUTTERFLY_SCALE_MIN) /
+      (BUTTERFLY_SCALE_MAX - BUTTERFLY_SCALE_MIN)) *
+    100;
+  const scaleLabel = isDefaultButterflyScale
+    ? "默认"
+    : `${Math.round(prefs.butterflyScale * 100)}%`;
   const backdropHint = showBackdropHint
     ? prefs.ambientBackdrop === "solid"
       ? "使用纯色背景，不启用半透明毛玻璃效果。"
@@ -106,51 +113,60 @@ export function AppearanceChoices({
         {prefs.ambientBackdrop === "cosmos" && (
           <div className="appearance-butterfly-scale">
             <div className="appearance-butterfly-scale-head">
-              <label htmlFor={sliderId}>蝴蝶大小</label>
+              <label className="section-label" htmlFor={sliderId}>
+                蝴蝶大小
+              </label>
               <span className="appearance-butterfly-scale-meta">
-                <output htmlFor={sliderId}>
-                  {isDefaultButterflyScale
-                    ? "默认 · 100%"
-                    : `${Math.round(prefs.butterflyScale * 100)}%`}
-                </output>
                 {!isDefaultButterflyScale && (
                   <Button
                     unstyled
                     type="button"
                     className="appearance-butterfly-reset"
+                    aria-label="恢复默认蝴蝶大小"
                     title="恢复为与开屏一致的默认大小 (100%)"
                     onClick={() =>
                       onPreference({ butterflyScale: BUTTERFLY_SCALE_DEFAULT })
                     }
                   >
-                    恢复默认
+                    <RotateCcw size={12} aria-hidden="true" />
                   </Button>
                 )}
+                <output
+                  htmlFor={sliderId}
+                  data-custom={!isDefaultButterflyScale || undefined}
+                >
+                  {scaleLabel}
+                </output>
               </span>
             </div>
-            <Slider
-              id={sliderId}
-              aria-label="蝴蝶大小"
-              min={BUTTERFLY_SCALE_MIN}
-              max={BUTTERFLY_SCALE_MAX}
-              step={0.05}
-              value={prefs.butterflyScale}
-              onChange={(event) =>
-                onPreference({
-                  butterflyScale: Number(event.target.value),
-                })
+            <div
+              className="appearance-butterfly-rail"
+              style={
+                {
+                  "--butterfly-range-progress": `${scaleProgress}%`,
+                  "--butterfly-default-ratio": String(defaultScaleRatio),
+                } as CSSProperties
               }
-            />
-            <div className="appearance-butterfly-scale-ticks" aria-hidden="true">
+            >
               <span
-                className="appearance-butterfly-default-mark"
+                className="appearance-butterfly-detent"
                 data-active={isDefaultButterflyScale ? "true" : undefined}
-                style={{
-                  left: `calc(7px + (100% - 14px) * ${defaultScaleRatio})`,
-                }}
-              >
-                默认
-              </span>
+                aria-hidden="true"
+              />
+              <Slider
+                unstyled
+                id={sliderId}
+                aria-label="蝴蝶大小"
+                min={BUTTERFLY_SCALE_MIN}
+                max={BUTTERFLY_SCALE_MAX}
+                step={0.05}
+                value={prefs.butterflyScale}
+                onChange={(event) =>
+                  onPreference({
+                    butterflyScale: Number(event.target.value),
+                  })
+                }
+              />
             </div>
           </div>
         )}
