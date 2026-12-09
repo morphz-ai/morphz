@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import type { ScriptStudio } from "../../apps/web/src/ScriptStudio.js";
 import type { WorkspaceClient } from "../../apps/web/src/client.js";
+import { clearAllWorkspaceCaches } from "../../apps/web/src/cache/workspace-caches.js";
 import { initialWorkspace } from "../../packages/core/src/model.js";
 import {
   emptyScriptBrief,
@@ -618,7 +619,10 @@ export function mountScriptWorkspace(Component: typeof ScriptStudio) {
     versions = new Map();
     addBook("production-A", "TEST 雨夜");
     addBook("production-B", "TEST 回信");
-    if (!keepStorage) localStorage.clear();
+    if (!keepStorage) {
+      localStorage.clear();
+      clearAllWorkspaceCaches();
+    }
     flushSync(() =>
       root.render(
         <StrictMode>

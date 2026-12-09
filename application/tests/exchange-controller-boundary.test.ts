@@ -38,6 +38,7 @@ const suspensionInputs = [
   "searchOpen",
   "connectionOpen",
   "settingsSection!==null",
+  "addNodeDialogOpen",
   "!!creating",
   "!!cognitiveChoice",
   "nativeExportDialog",

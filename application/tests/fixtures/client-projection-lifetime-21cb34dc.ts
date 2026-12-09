@@ -51,6 +51,10 @@ export const cognitiveProjectionClear = originalProjectionClear
     "scriptOverviews.current.clear();\n    setActivityPage(undefined);\n    activityCursorRequested.current = undefined;",
   )
   .replace(
+    "setTaskCounts([]);",
+    "setTaskCounts([]);\n    setTasksLoaded(false);",
+  )
+  .replace(
     "setContentCatalogVersion(0);",
     "setContentCatalogVersion(0);\n    cognitiveManagement.invalidateAccess();",
   );

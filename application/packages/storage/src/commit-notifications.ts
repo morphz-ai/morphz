@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { Client, type ClientConfig } from "pg";
@@ -36,6 +36,7 @@ type PostgresListenHub = {
   waiters: Map<string, Set<() => void>>;
   listened: Set<string>;
   client: PostgresListenClient | null;
+  pendingCommitEchoes: Map<string, "local" | "database">;
   connected: boolean;
   connecting: boolean;
   opQueue: Promise<void>;
@@ -51,12 +52,42 @@ let createPostgresListenClient = (config: ClientConfig): PostgresListenClient =>
   new Client(config);
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
-const notifyOrigin = randomBytes(8).toString("hex");
+const notifyOrigin = randomBytes(32);
+const maxPendingCommitEchoes = 1024;
 
-/** Opaque ephemeral process nonce used to deduplicate in-process pg_notify echoes.
- * Never carries credentials, SQL text, or row data. */
-export function postgresNotifyOrigin(): string {
-  return notifyOrigin;
+/** Scope the ephemeral echo marker to the same local hub that will publish. */
+function postgresNotifyOrigin(connectionIdentity: string): string {
+  return createHmac("sha256", notifyOrigin)
+    .update(connectionIdentity)
+    .digest("hex")
+    .slice(0, 32);
+}
+
+export function postgresCommitToken(source: SqlChangeSource): string {
+  const value = details.get(source);
+  if (value?.driver !== "postgres") throw new Error("Expected PostgreSQL change source");
+  return `${postgresNotifyOrigin(value.connectionIdentity)}:${randomUUID()}`;
+}
+
+/** Accept whichever receipt arrives first, even if COMMIT acknowledgement was
+ * lost. Eviction may allow an extra invalidation, never suppress the only one. */
+function acceptPostgresCommit(
+  hub: PostgresListenHub,
+  channel: string,
+  token: string | undefined,
+  path: "local" | "database",
+): boolean {
+  if (!token?.startsWith(hub.identity + ":") || token.length !== 69) return true;
+  const key = `${channel}:${token}`;
+  const earlier = hub.pendingCommitEchoes.get(key);
+  if (earlier !== undefined) {
+    if (earlier !== path) hub.pendingCommitEchoes.delete(key);
+    return false;
+  }
+  if (hub.pendingCommitEchoes.size >= maxPendingCommitEchoes)
+    hub.pendingCommitEchoes.delete(hub.pendingCommitEchoes.keys().next().value!);
+  hub.pendingCommitEchoes.set(key, path);
+  return true;
 }
 
 export function setPostgresListenClientFactoryForTest(
@@ -107,7 +138,7 @@ export function postgresChangeSource(
 }
 
 /** PostgreSQL channels are already scoped to a database. Never include a role,
- * password, SQL text or row contents in the channel or empty notification. */
+ * password, SQL text or row contents in the channel or notification. */
 export function postgresCommitChannel(schema: string, topic: SqlChangeTopic = "data"): string {
   if (!/^[a-z][a-z0-9_]{0,62}$/.test(schema))
     throw new Error("变化通知的数据库 schema 名称无效。");
@@ -134,14 +165,18 @@ export function publishSqliteCommit(source: SqlChangeSource, topic: SqlChangeTop
 
 /** Notify in-process PostgreSQL observers immediately after COMMIT without
  * waiting on remote pg_notify / LISTEN delivery (e.g. transaction poolers). */
-export function publishPostgresCommit(source: SqlChangeSource, topic: SqlChangeTopic = "data"): void {
+export function publishPostgresCommit(
+  source: SqlChangeSource,
+  topic: SqlChangeTopic = "data",
+  token?: string,
+): void {
   const value = details.get(source);
   if (!value || value.driver !== "postgres") return;
   const hub = postgresHubs.get(value.connectionIdentity);
   if (!hub) return;
   const channel = postgresCommitChannel(value.schema, topic);
   const listeners = hub.channels.get(channel);
-  if (!listeners) return;
+  if (!listeners || !acceptPostgresCommit(hub, channel, token, "local")) return;
   for (const listener of [...listeners]) listener("commit");
 }
 
@@ -202,12 +237,13 @@ export function observeSqlChanges(
   let hub = postgresHubs.get(hubKey);
   if (!hub) {
     hub = {
-      identity: hubKey,
+      identity: postgresNotifyOrigin(hubKey),
       config: { ...value.config },
       channels: new Map(),
       waiters: new Map(),
       listened: new Set(),
       client: null,
+      pendingCommitEchoes: new Map(),
       connected: false,
       connecting: false,
       opQueue: Promise.resolve(),
@@ -281,7 +317,9 @@ export function observeSqlChanges(
     next.on("end", lost);
     next.on("notification", (message: { channel?: string; payload?: string }) => {
       if (activeHub.client !== next || !message?.channel) return;
-      if (message.payload === notifyOrigin) return;
+      if (!activeHub.channels.has(message.channel)) return;
+      if (!acceptPostgresCommit(activeHub, message.channel, message.payload, "database"))
+        return;
       notifyChannel(message.channel, "commit");
     });
     try {

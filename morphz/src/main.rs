@@ -1296,7 +1296,7 @@ fn build_client_for_mode(
                         app_config.llm.clone(),
                     )));
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(error),
             }
         }
         return Ok(Arc::new(OfflineClient));
@@ -3020,7 +3020,7 @@ async fn start_provider_account_login_for(
             }
             let mut stdin_lines = OAuthStdinReader::spawn();
             let mut stdin_open = true;
-            let poll_secs = u64::from(challenge.poll_interval_secs.max(1));
+            let poll_secs = challenge.poll_interval_secs.max(1);
             let mut poll_tick = tokio::time::interval(std::time::Duration::from_secs(poll_secs));
             poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             poll_tick.tick().await;
@@ -3139,7 +3139,7 @@ async fn start_provider_account_login_for(
                     "正在等待设备授权完成（按 Ctrl+C 取消）..."
                 )
             );
-            let mut next_delay = u64::from(challenge.poll_interval_secs.max(1));
+            let mut next_delay = challenge.poll_interval_secs.max(1);
             loop {
                 tokio::select! {
                     biased;
@@ -3162,7 +3162,7 @@ async fn start_provider_account_login_for(
                                 return Ok(());
                             }
                             Ok(OAuthLoginProgress::Pending { retry_after_secs }) => {
-                                next_delay = u64::from(retry_after_secs.max(1));
+                                next_delay = retry_after_secs.max(1);
                             }
                             Err(error) => return Err(error.into()),
                         }

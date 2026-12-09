@@ -783,7 +783,7 @@ test.describe("shared control metrics with simulated coarse pointer", () => {
               .map(Number),
           );
         expect(red).toEqual(
-          appearance === "light" ? [229, 83, 94] : [255, 141, 152],
+          appearance === "light" ? [180, 35, 44] : [242, 139, 145],
         );
       }
     await expect.poll(() => reads.length).toBeGreaterThan(0);

@@ -9827,6 +9827,7 @@ summary:focus-visible {
 }
 .execution-data-view {
   min-width: 0;
+  container: execution-data / inline-size;
   margin-top: 8px;
   font-size: 12px;
   line-height: 1.65;
@@ -9886,6 +9887,12 @@ summary:focus-visible {
   grid-template-columns: minmax(0, 1fr);
   gap: 3px;
   margin-bottom: 14px;
+}
+@container execution-data (max-width: 180px) {
+  .execution-data-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
 }
 .app .execution-details .execution-job pre.execution-value-text {
   max-height: none;

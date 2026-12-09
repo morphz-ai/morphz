@@ -3,7 +3,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { Pool, type PoolClient } from "pg";
 import {
   postgresCommitChannel,
-  postgresNotifyOrigin,
+  postgresCommitToken,
   publishPostgresCommit,
   publishSqliteCommit,
   sqlChangeSchema,
@@ -85,7 +85,7 @@ export type SqlQuery = {
 };
 const mutations = new WeakMap<
   SqlQuery,
-  { changed: boolean; prepared: boolean; published: boolean }
+  { changed: boolean; prepared: boolean; published: boolean; postgresToken?: string }
 >();
 const accessChanges = new WeakSet<SqlQuery>();
 
@@ -109,6 +109,13 @@ export function markSqlCommitNotified(query: SqlQuery): void {
   state.prepared = true;
 }
 
+/** The fast CTE and the ordinary prepare path share one token per transaction. */
+export function postgresSqlCommitToken(query: SqlQuery, source: SqlChangeSource): string {
+  const state = mutations.get(query);
+  if (!state) throw new Error("SQL change source has no transaction");
+  return state.postgresToken ??= postgresCommitToken(source);
+}
+
 export async function prepareSqlCommit(
   query: SqlQuery,
   source: SqlChangeSource,
@@ -116,14 +123,16 @@ export async function prepareSqlCommit(
   const state = mutations.get(query);
   if (!state?.changed || source.driver !== "postgres") return;
   const schema = sqlChangeSchema(source)!;
-  const origin = postgresNotifyOrigin();
+  const token = postgresSqlCommitToken(query, source);
   // NOTIFY becomes visible only if the enclosing transaction actually commits.
   if (!state.prepared && accessChanges.has(query))
-    await query.all("SELECT pg_notify(?, ?),pg_notify(?, ?)", [postgresCommitChannel(schema), origin, postgresCommitChannel(schema, "access"), origin]);
+    await query.all("SELECT pg_notify(?, ?),pg_notify(?, ?)", [
+      postgresCommitChannel(schema), token, postgresCommitChannel(schema, "access"), token,
+    ]);
   else if (!state.prepared)
-    await query.all("SELECT pg_notify(?, ?)", [postgresCommitChannel(schema), origin]);
+    await query.all("SELECT pg_notify(?, ?)", [postgresCommitChannel(schema), token]);
   else if (accessChanges.has(query))
-    await query.all("SELECT pg_notify(?, ?)", [postgresCommitChannel(schema, "access"), origin]);
+    await query.all("SELECT pg_notify(?, ?)", [postgresCommitChannel(schema, "access"), token]);
   state.prepared = true;
 }
 
@@ -133,9 +142,13 @@ export function publishSqlCommit(
 ): void {
   const state = mutations.get(query);
   if (!state?.changed || state.published) return;
-  const publish = source.driver === "sqlite" ? publishSqliteCommit : publishPostgresCommit;
-  publish(source);
-  if (accessChanges.has(query)) publish(source, "access");
+  if (source.driver === "sqlite") {
+    publishSqliteCommit(source);
+    if (accessChanges.has(query)) publishSqliteCommit(source, "access");
+  } else {
+    publishPostgresCommit(source, "data", state.postgresToken);
+    if (accessChanges.has(query)) publishPostgresCommit(source, "access", state.postgresToken);
+  }
   state.published = true;
 }
 

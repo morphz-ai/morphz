@@ -2143,8 +2143,35 @@ function preferencesWithoutCognitiveLocation(stable: Parsed, type: Node) {
 }
 function currentNavigationHost(app: Parsed, stable: Parsed) {
   withRule("navigation-host-owner-seams", () => {
+    const archivedApp = historicalNavigationSource("app");
     const originalApp = parse({
-      Original: historicalNavigationSource("app"),
+      Original: archivedApp,
+    }).get("Original")!;
+    // The whole identity recipe stays frozen. The one added presentation
+    // sibling receives only readiness; it cannot own a client or activation.
+    const startupApp = parse({
+      Original: 'import { StartupSplashOverlay } from "./StartupButterflyStage.js";\n' +
+        changed(archivedApp, `  if (!nextIdentity) return <WorkspaceConnection client={client} />;
+  return (
+    <WorkspaceNavigationHost
+      key={JSON.stringify(nextIdentity)}
+      client={client}
+      identity={nextIdentity}
+    />
+  );`, `  return (
+    <>
+      {!nextIdentity ? (
+        <WorkspaceConnection client={client} />
+      ) : (
+        <WorkspaceNavigationHost
+          key={JSON.stringify(nextIdentity)}
+          client={client}
+          identity={nextIdentity}
+        />
+      )}
+      <StartupSplashOverlay ready={Boolean(client.boot)} />
+    </>
+  );`),
     }).get("Original")!;
     const original = parse({
       Original: historicalNavigationSource("stableNavigationHost"),
@@ -2155,12 +2182,14 @@ function currentNavigationHost(app: Parsed, stable: Parsed) {
       "App",
       "WorkspaceNavigationHost",
       "PrivateNavigationBoundary",
-    ])
+    ]) {
+      const expected = name === "App" ? startupApp : originalApp;
       assert.deepEqual(
         currentRecipe(app, oneFunction(app, name)),
-        currentRecipe(originalApp, oneFunction(originalApp, name)),
+        currentRecipe(expected, oneFunction(expected, name)),
         "identity/lifetime original recipe: " + name,
       );
+    }
     for (const [name, container] of [
       ["NavigationHostLifetime", "WorkspaceNavigationHost"],
       ["NavigationOriginLifetime", "PrivateNavigationBoundary"],
@@ -3913,6 +3942,22 @@ nodeTest(
   "current raw App/Host actual navigation, authority and borrowed owners; no historical inverse",
   () => currentConsumption(),
 );
+nodeTest("the presentation-only startup sibling cannot own or outlive navigation authority", () => {
+  const overlay = "<StartupSplashOverlay ready={Boolean(client.boot)} />";
+  const original = "<WorkspaceLogin client={client} />";
+  for (const app of [
+    changed(rawSources.app, overlay, ""),
+    changed(rawSources.app, overlay, "<StartupSplashOverlay ready={Boolean(client.boot)} client={client} />"),
+    changed(rawSources.app, overlay, "<StartupSplashOverlay ready={Boolean(nextIdentity)} />"),
+    changed(rawSources.app, original, `<>${original}${overlay}</>`),
+    changed(rawSources.app, 'from "./StartupButterflyStage.js"', 'from "./untrusted-splash.js"'),
+  ]) {
+    assert.throws(
+      () => currentConsumption({ ...rawSources, app }),
+      /navigation-host-owner-seams.*identity\/lifetime original recipe: App/s,
+    );
+  }
+});
 nodeTest(
   "remembered reading selection adds only the exact optional local UI preference",
   () => {

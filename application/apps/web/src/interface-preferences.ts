@@ -44,10 +44,12 @@ export function interfacePreferences(value: unknown): InterfacePreferences {
         ? p.textSize
         : "standard",
     motion: p.motion === "reduce" ? "reduce" : "system",
+    // The reading and editing surfaces must not start a GPU scene unless the
+    // user picked one. Keep explicit saved choices across the default change.
     ambientBackdrop:
-      p.ambientBackdrop === "cosmos" || p.ambientBackdrop === "solid"
+      p.ambientBackdrop === "cosmos" || p.ambientBackdrop === "stars"
         ? p.ambientBackdrop
-        : "stars",
+        : "solid",
     butterflyScale,
     sendShortcut: p.sendShortcut === "mod-enter" ? "mod-enter" : "enter",
   };

@@ -680,12 +680,13 @@ function ownership(contents = sources, historical = false) {
     }
     const group = oneCall(app, "useSubjectCollaborationState");
     const media = textCalls(app, workspace, "useEffect").filter((node) =>
-      contains(node, "matchMedia"),
+      contains(node, "setMobileCollaboration"),
     );
     assert.equal(media.length, 1);
     assert.ok(group.end < media[0]!.pos);
     assert.equal(media[0]!.arguments[1]!.getText(), "[]");
     assert.ok(contains(media[0]!, "setMobileCollaboration"));
+    assert.ok(contains(media[0]!, "matchMedia"));
     const named = [
       "subjectInspectorView",
       "subjectCollaborationVisible",

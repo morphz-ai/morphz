@@ -302,7 +302,7 @@ test("中间投递状态不占气泡空间，红色停止图标悬停显示在�
         await expect(actions).toHaveCSS("opacity", "1");
         await expect(control.getByRole("button")).toHaveCSS(
           "color",
-          theme === "dark" ? "rgb(255, 180, 184)" : "rgb(229, 72, 77)",
+          theme === "dark" ? "rgb(242, 139, 145)" : "rgb(180, 35, 44)",
         );
         const copy = (await actions
           .getByRole("button", { name: "复制消息" })

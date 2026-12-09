@@ -12,7 +12,6 @@ import {
   observeSqlChanges,
   postgresChangeSource,
   postgresCommitChannel,
-  postgresNotifyOrigin,
   publishSqliteCommit,
   setPostgresListenClientFactoryForTest,
   sqliteChangeSource,
@@ -22,6 +21,7 @@ import {
   hasSqlChanges,
   postgresQuery,
   prepareSqlCommit,
+  postgresSqlCommitToken,
   publishSqlCommit,
   sqliteQuery,
 } from "../packages/storage/src/sql.js";
@@ -471,6 +471,15 @@ test(
         otherHints.push(hint);
       },
     );
+    const secondUrl = new URL(postgresUrl!);
+    secondUrl.searchParams.set("application_name", `notify-peer-${randomUUID()}`);
+    const peerHints: SqlChangeHint[] = [];
+    const peer = observeSqlChanges(
+      postgresChangeSource({ connectionString: secondUrl.href }, schema),
+      (hint) => {
+        peerHints.push(hint);
+      },
+    );
     let lastListener: { pid: number; listening: boolean } | null = null;
     const listener = async () => {
       const row = (
@@ -489,13 +498,13 @@ test(
         `CREATE SCHEMA "${schema}"; CREATE TABLE "${schema}".items(id INTEGER PRIMARY KEY)`,
       );
       await Promise.race([
-        Promise.all([subscription.ready, other.ready]),
+        Promise.all([subscription.ready, other.ready, peer.ready]),
         pause(1500).then(() => {
           throw new Error("listener incorrectly borrowed occupied max1 pool");
         }),
       ]);
       await pause(30);
-      hints.length = otherHints.length = 0;
+      hints.length = otherHints.length = peerHints.length = 0;
       assert.equal(pool.totalCount, 1);
       const initial = await listener();
       assert.ok(initial);
@@ -523,6 +532,14 @@ test(
       await until(() => hints.length === 1);
       assert.deepEqual(hints, [{ reason: "commit" }]);
       assert.deepEqual(otherHints, []);
+      await until(() => peerHints.length === 1);
+      assert.deepEqual(peerHints, [{ reason: "commit" }]);
+      // Here the real database receipt comes first; the writer's local
+      // acknowledgement must not trigger a second read in either hub.
+      publishSqlCommit(commit, source);
+      await pause(40);
+      assert.deepEqual(hints, [{ reason: "commit" }]);
+      assert.deepEqual(peerHints, [{ reason: "commit" }]);
       hints.length = 0;
       await writer.query("BEGIN");
       const replay = postgresQuery(writer);
@@ -567,6 +584,7 @@ test(
     } finally {
       await subscription.close();
       await other.close();
+      await peer.close();
       await writer.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
       writer.release();
       await pool.end();
@@ -818,10 +836,10 @@ test("Postgres 同进程 pg_notify 回显不重复触发；外部进程通知正
     await q.change("INSERT INTO demo VALUES (?)", ["v1"]);
     await prepareSqlCommit(q, source);
     assert.equal(notifiedPayloads.length, 1);
-    assert.equal(notifiedPayloads[0]!.payload, postgresNotifyOrigin());
+    assert.equal(notifiedPayloads[0]!.payload, postgresSqlCommitToken(q, source));
     publishSqlCommit(q, source);
     await until(() => hints.length === 1);
-    // Delayed remote LISTEN echo with our own origin nonce must be ignored.
+    // Delayed remote LISTEN echo of this transaction must be ignored.
     listeners.get("notification")?.({
       channel: notifiedPayloads[0]!.channel,
       payload: notifiedPayloads[0]!.payload,
@@ -831,6 +849,16 @@ test("Postgres 同进程 pg_notify 回显不重复触发；外部进程通知正
     // Cross-process notification (empty or foreign origin) still delivers.
     listeners.get("notification")?.({ channel, payload: "" });
     await until(() => hints.length === 2);
+    const unacknowledged = postgresQuery(client);
+    await unacknowledged.change("INSERT INTO demo VALUES (?)", ["v2"]);
+    await prepareSqlCommit(unacknowledged, source);
+    assert.notEqual(notifiedPayloads[0]!.payload, notifiedPayloads[1]!.payload);
+    listeners.get("notification")?.(notifiedPayloads[1]);
+    await until(() => hints.length === 3);
+    // The DB may deliver first or the writer may never receive an acknowledgement.
+    publishSqlCommit(unacknowledged, source);
+    await pause(30);
+    assert.equal(hints.length, 3, "late local acknowledgement cannot repeat the database's hint");
   } finally {
     await subscription.close();
     setPostgresListenClientFactoryForTest(undefined);

@@ -1821,7 +1821,12 @@ export function verifyExchangeReferencePreparationConsumption(
           // field/guard exact. This is not derived from the candidate App.
           const value =
             key === "exchangeController"
-              ? original.replace("!!executions ||", "!!cognitiveChoice ||")
+              ? original
+                  .replace("!!executions ||", "!!cognitiveChoice ||")
+                  .replace(
+                    "settingsSection !== null ||",
+                    "settingsSection !== null || addNodeDialogOpen ||",
+                  )
               : original;
           return value.startsWith("function ") ? value : "const " + value + ";";
         })

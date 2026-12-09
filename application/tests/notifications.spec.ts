@@ -135,6 +135,7 @@ test("通知可打开事项，已读与提醒范围刷新后保留", async ({ pa
   await expect(
     settings.getByRole("radio", { name: "不提示", exact: true }),
   ).toBeChecked();
+  await expect(settings.getByRole("button", { name: "关闭设置", exact: true })).toBeEnabled();
   await page.keyboard.press("Escape");
   await page.locator(".notification-trigger").click();
   await dialog.getByRole("button", { name: new RegExp(title) }).click();
@@ -218,21 +219,17 @@ test("通知比例紧凑，提醒范围支持键盘且失败不显示为已保�
       });
     } else await route.fallback();
   });
-  await all.click();
-  await expect(dialog.getByRole("alert")).toHaveText(
-    "通知设置未确认保存，请重试。",
-  );
-  await expect(dialog.getByRole("radio", { name: "不提示" })).toBeChecked();
-  // Foreground reconciliation replaces the old three-second poll. Register
-  // before its explicit wake so a fast authorized read cannot be missed.
+  // A failed command requests one authoritative read after releasing its
+  // mutation fence. A healthy, already connected window need not resync on focus.
   const reconciled = page.waitForResponse(
     (response) =>
       response.url().endsWith("/api/notifications") &&
       response.request().method() === "GET",
     { timeout: 6000 },
   );
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await all.click();
   await reconciled;
+  await expect(dialog.getByRole("radio", { name: "不提示" })).toBeChecked();
   await expect(dialog.getByRole("alert")).toHaveText(
     "通知设置未确认保存，请重试。",
   );

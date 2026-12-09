@@ -4275,8 +4275,9 @@ function WorkspaceApp({
                         <ApplicationDock
                           compactWithExchange={!dialogueCanvas && inputVisible}
                           hasDesktopBrowser={
-                            typeof window !== "undefined" &&
-                            Boolean(window.morphzDesktop?.browser)
+                            !client.boot?.capabilities.cloudWorkspaceProjection ||
+                            (typeof window !== "undefined" &&
+                              Boolean(window.morphzDesktop?.browser))
                           }
                           applications={applicationDirectory.quickEntries}
                           cognitiveChoice={{
@@ -4959,8 +4960,9 @@ function WorkspaceApp({
                                   ),
                               }}
                               capture={
-                                typeof window !== "undefined" &&
-                                window.morphzDesktop?.capture
+                                !client.boot?.capabilities.cloudWorkspaceProjection ||
+                                (typeof window !== "undefined" &&
+                                  window.morphzDesktop?.capture)
                                   ? {
                                       title: `截图输入（按住 ${/Mac/.test(navigator.platform) ? "Option" : "Alt"} 点击隐藏 Morphz）`,
                                       disabled:

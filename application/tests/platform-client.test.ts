@@ -1317,6 +1317,7 @@ test("原界面刷新仅重读变化的应用原件，不重复读取未变版�
       },
     ],
     allNavigationConversations: async () => [],
+    consumePrefilledTasks: () => null,
     allTasks: async () => [],
     taskCounts: async () => [],
     contentCounts: async () => [
@@ -1519,6 +1520,7 @@ test("恢复选中的历史正文时按目录原件读取指定版本，不拿�
       },
     ],
     allNavigationConversations: async () => [],
+    consumePrefilledTasks: () => null,
     allTasks: async () => [],
     taskCounts: async () => [],
     contentCounts: async () => [
@@ -1633,6 +1635,7 @@ test("冷启动只读目录；多个已打开原件使用全局并发上限", as
       },
     ],
     allNavigationConversations: async () => [],
+    consumePrefilledTasks: () => null,
     allTasks: async () => [],
     taskCounts: async () => [],
     contentCounts: async () => [
@@ -1803,6 +1806,7 @@ test("事项列表使用页内当前版本，打开事项时才补齐版本历�
       },
     ],
     allNavigationConversations: async () => [],
+    consumePrefilledTasks: () => null,
     allTasks: async () => {
       taskListReads++;
       return [taskRow];
@@ -1937,6 +1941,7 @@ test("导航只读取当前会话正文，切换项目不拉取其他会话", as
       catalogCalls++;
       return conversations;
     },
+    consumePrefilledTasks: () => null,
     allTasks: async () => {
       catalogCalls++;
       return [];
@@ -2008,6 +2013,7 @@ test("导航只读取当前会话正文，切换项目不拉取其他会话", as
         runtime: { ...disconnectedRuntime, configured: true },
       };
     },
+    consumePrefilledHistory: () => null,
   } as unknown as PlatformClient;
   const runtime = { ...disconnectedRuntime, configured: true };
   const first = await readPlatformWorkspace(
@@ -2355,6 +2361,7 @@ test("剧本目录与打开定位始终只投影元数据，不预读正文和�
       },
     ],
     allNavigationConversations: async () => [],
+    consumePrefilledTasks: () => null,
     allTasks: async () => [],
     taskCounts: async () => [],
     contentCounts: async () => [

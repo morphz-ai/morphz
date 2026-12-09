@@ -1136,9 +1136,19 @@ for (const appearance of ["light", "dark"] as const)
       "aria-describedby",
       (await warning.getAttribute("id")) ?? "",
     );
-    await expect(
-      confirmation.getByRole("button", { name: "确认删除", exact: true }),
-    ).toHaveClass(/\bdanger\b/);
+    const remove = confirmation.getByRole("button", {
+      name: "确认删除",
+      exact: true,
+    });
+    await expect(remove).toHaveClass(/\bbg-destructive\b/);
+    await expect(remove).toHaveCSS(
+      "background-color",
+      appearance === "dark" ? "rgb(242, 139, 145)" : "rgb(180, 35, 44)",
+    );
+    await expect(remove).toHaveCSS(
+      "color",
+      appearance === "dark" ? "rgb(46, 13, 16)" : "rgb(255, 255, 255)",
+    );
     await confirmation.screenshot({
       path: info.outputPath(`goal-confirm-${appearance}-zoom.png`),
     });

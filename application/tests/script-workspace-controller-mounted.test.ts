@@ -799,6 +799,15 @@ mountScriptWorkspace(ScriptStudio);`;
         await each((page) => page.keyboard.press("Tab"));
         await each((page) =>
           expect(
+            page.getByRole("dialog").getByRole("button", {
+              name: "创建",
+              exact: true,
+            }),
+          ).toBeFocused(),
+        );
+        await each((page) => page.keyboard.press("Tab"));
+        await each((page) =>
+          expect(
             page
               .getByRole("dialog")
               .getByRole("button", { name: "关闭", exact: true }),

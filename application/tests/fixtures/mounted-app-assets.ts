@@ -11,6 +11,10 @@ export function mountedAppAssets(): Plugin {
   return {
     name: "mounted-app-assets",
     setup(builder) {
+      builder.initialOptions.loader = {
+        ...builder.initialOptions.loader,
+        ".webp": "file",
+      };
       for (const [query, loader] of [["raw", "text"], ["url", "file"]] as const) {
         const namespace = `mounted-app-${query}`;
         builder.onResolve({ filter: new RegExp(`\\?${query}$`) }, async (args) => {

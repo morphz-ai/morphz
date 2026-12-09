@@ -578,7 +578,7 @@ export function SubjectObjectiveDialog({
           </p>
           <Textarea
             ref={editor}
-            className="subject-objective-editor"
+            className="subject-objective-editor text-[length:var(--ui-detail-body-font-size)] leading-[var(--ui-detail-body-line-height)]"
             aria-label="目标内容"
             value={text}
             disabled={!!busy}

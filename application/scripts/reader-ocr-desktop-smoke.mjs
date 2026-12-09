@@ -204,8 +204,14 @@ try {
   });
   assert.ok(section.ocr.items.length);
   assert.equal(section.book.format, "pdf-ocr");
-  await page.getByText("OCR 识别文本 · 校对与版式", { exact: true }).click();
-  await page.getByText("校对识别文字", { exact: true }).click();
+  const ocrControls = page.locator(".reader-ocr-controls").filter({
+    has: page.getByText("OCR 识别文本 · 校对与版式", { exact: true }),
+  });
+  await expect(ocrControls).toBeVisible();
+  if (!(await ocrControls.evaluate((details) => details.open)))
+    await ocrControls.locator(":scope > summary").click();
+  await expect(ocrControls).toHaveAttribute("open", "");
+  await ocrControls.getByText("校对识别文字", { exact: true }).click();
   await page
     .getByLabel("校对后的文字", { exact: true })
     .fill("DESIGN NOTES — 校对测试");

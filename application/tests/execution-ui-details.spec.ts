@@ -534,14 +534,19 @@ test("步骤两排共用图标中轴并收紧间距，亮暗窄窗和缩放仍�
       expect(metrics.rowGap / zoom!).toBeCloseTo(2, 2);
       const box = (await button.boundingBox())!;
       const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-      expect(
-        await button.evaluate((el, point) => {
-          const hit = document.elementFromPoint(point.x, point.y);
-          return hit === el || (hit !== null && el.contains(hit));
-        }, point),
-      ).toBe(true);
+      const hit = await button.evaluate((el, point) => {
+        const hit = document.elementFromPoint(point.x, point.y);
+        return {
+          matches: hit === el || (hit !== null && el.contains(hit)),
+          element: hit ? `${hit.tagName}.${hit.getAttribute("class")}` : null,
+        };
+      }, point);
+      expect(hit.matches, JSON.stringify({ width, zoom, appearance, point, hit })).toBe(true);
       await page.mouse.click(point.x, point.y);
-      await expect(first.locator(".execution-result pre")).toBeVisible();
+      const receipt = first.locator(".execution-result pre");
+      await expect(receipt).toBeVisible();
+      await expect(receipt).toBeInViewport();
+      await expect(receipt).toContainText("TEST receipt");
       await button.click();
       await expect(first.locator(".execution-result")).toHaveCount(0);
     }
@@ -951,7 +956,7 @@ test("活动顶行的补充和停止使用图标，明暗、窄窗与放大始�
     });
     expect(stopPaint.background).toBe("rgba(0, 0, 0, 0)");
     expect(stopPaint.foreground).toEqual(
-      appearance === "light" ? [229, 83, 94] : [255, 141, 152],
+      appearance === "light" ? [180, 35, 44] : [242, 139, 145],
     );
     expect(stopPaint.foreground[0]! - stopPaint.foreground[1]!).toBeGreaterThan(
       30,
@@ -1277,7 +1282,8 @@ test("窄窗与200%缩放提示不被裁切，移开或滚动撤下提示、按�
     (document.querySelector(".app") as HTMLElement).style.zoom = "2";
   });
   await f.card.scrollIntoViewIfNeeded();
-  await f.card.hover();
+  const body = f.card.getByText("TEST 核对工作界面，不修改原件。", { exact: true });
+  await body.hover();
   const button = f.card.getByRole("button", { name: "补充要求", exact: true });
   await button.hover();
   // Hover first performs the actual target's scroll-into-view. Measure before
@@ -1293,7 +1299,7 @@ test("窄窗与200%缩放提示不被裁切，移开或滚动撤下提示、按�
   expect(await button.boundingBox()).toEqual(before);
   await page.mouse.move(20, 200);
   await expect(tip).toHaveCount(0);
-  await f.card.hover();
+  await body.hover();
   await button.hover();
   await expect(tip).toBeVisible();
   await page.mouse.wheel(0, -120);

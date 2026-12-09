@@ -101,7 +101,6 @@ import {
 import { contentVisits } from "./recent-content.js";
 import {
   composerPopoverCache,
-  contentDirectoryCache,
   modelCatalogCache,
   notificationsCacheState,
   profileStartupCache,
@@ -1159,8 +1158,6 @@ export function useWorkspace() {
   function hydrateStartupCaches(
     source: PlatformClient,
     nextBoot: { centerId: string; principalId: string; csrfToken: string },
-    catalog: import("./platform-workspace-view.js").PlatformWorkspaceCatalog,
-    catalogVersion: number,
   ) {
     // Establish the next cache scope before hydrating any entry, otherwise the
     // post-render syncWorkspaceCacheScope effect sees null -> scope and clears it.
@@ -1204,56 +1201,6 @@ export function useWorkspace() {
             caches.historyScope.conversationId,
           ]),
           caches.sessionEvaluation,
-        );
-      }
-    }
-    if (catalog.headContents.length < 50) {
-      const listedApps = [
-        "morphz.objects",
-        "morphz.reader",
-        "morphz.script-studio",
-      ];
-      const allListed = catalog.headContents.filter((entry) =>
-        listedApps.includes(entry.appId),
-      );
-      const putDirectoryPage = (
-        options:
-          | { appIds: string[]; sort: "updated" }
-          | { projectId: string; appIds: string[]; sort: "updated" },
-        items: typeof allListed,
-      ) => {
-        const scopeKey = JSON.stringify([
-          nextBoot.centerId,
-          nextBoot.principalId,
-          nextBoot.csrfToken,
-          protectedReadGeneration.current,
-          true,
-          false,
-          options,
-        ]);
-        const key = JSON.stringify([scopeKey, catalogVersion]);
-        contentDirectoryCache.set(key, {
-          items,
-          count: items.length,
-          nextCursor: null,
-          searchError: "",
-          matches: [],
-        });
-      };
-      putDirectoryPage({ appIds: listedApps, sort: "updated" }, allListed);
-      let projectPages = 0;
-      for (const project of catalog.projects) {
-        if (
-          project.deletedAt ||
-          project.archivedAt ||
-          (project.kind && !["project", "desk"].includes(project.kind))
-        )
-          continue;
-        if (projectPages >= 12) break;
-        projectPages++;
-        putDirectoryPage(
-          { projectId: project.id, appIds: listedApps, sort: "updated" },
-          allListed.filter((entry) => entry.projectId === project.id),
         );
       }
     }
@@ -1551,12 +1498,7 @@ export function useWorkspace() {
                 });
                 current.current = shellSnapshot;
                 platform.current = source;
-                hydrateStartupCaches(
-                  source,
-                  shellSnapshot,
-                  shell.catalog,
-                  navigation.catalogVersion,
-                );
+                hydrateStartupCaches(source, shellSnapshot);
                 setContentCatalog(shell.catalog.contents);
                 setContentCounts(shell.catalog.contentCounts);
                 setCognitiveAppCatalog(shell.catalog.cognitiveApps);
@@ -1571,12 +1513,10 @@ export function useWorkspace() {
               }
             : undefined,
         );
-        const finalNavigation =
-          !current.current &&
-          !historyUnavailable &&
-          source.canSkipFinalNavigation(resolvedScope)
-            ? navigation
-            : await source.navigationRuntime(signal, requestedScope);
+        const finalNavigation = await source.navigationRuntime(
+          signal,
+          requestedScope,
+        );
         if (finalNavigation.revisions.access !== navigation.revisions.access)
           clearProtectedProjection();
         if (!navigationReadStillCurrent(navigation, finalNavigation))
@@ -1766,12 +1706,7 @@ export function useWorkspace() {
           value: catalog,
         };
         pendingInitialHistoryScope.current = null;
-        hydrateStartupCaches(
-          source,
-          source.boot,
-          catalog,
-          navigation.catalogVersion,
-        );
+        hydrateStartupCaches(source, source.boot);
         setContentCatalog(catalog.contents);
         setContentCounts(catalog.contentCounts);
         setCognitiveAppCatalog(catalog.cognitiveApps);

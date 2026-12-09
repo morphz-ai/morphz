@@ -262,6 +262,7 @@ function ScopedNotificationPreferences({
             expectedRevision: view.revision,
           };
     pendingChoice.current = command;
+    let reconcile = false;
     try {
       const next = schema.parse(
         await current.current.notifications({ action: "settings", ...command }),
@@ -273,6 +274,7 @@ function ScopedNotificationPreferences({
       window.dispatchEvent(new Event("morphz:notifications-cache-updated"));
     } catch (reason) {
       if (!alive.current) return;
+      reconcile = true;
       setView(previousView);
       writeSharedNotifications(current.current, previousView);
       if (reason instanceof RequestError && reason.status === 409) {
@@ -281,7 +283,6 @@ function ScopedNotificationPreferences({
       } else {
         setError("通知设置未确认保存，请重试。");
       }
-      refresh();
     } finally {
       pending.current = false;
       if (alive.current) {
@@ -289,6 +290,9 @@ function ScopedNotificationPreferences({
         onBusy(false);
       }
     }
+    // Release the mutation fence first; a reconciler started inside catch
+    // immediately returns while pending. The command result remains final.
+    if (alive.current && reconcile) refresh();
   }
   return (
     <section className="notification-settings" aria-label="通知偏好">

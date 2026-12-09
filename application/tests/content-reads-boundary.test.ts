@@ -118,6 +118,9 @@ function historyPublication() {
   if (!historyUnavailable) conversationHistory.commitProjection(resolvedScope,history,navigation.historyVersion,navigation.catalogVersion);
   navigationCacheKey.current = historyUnavailable ? "" : navigationKey;
 }
+function historyPublicationWithExactSnapshotVersion() {
+  if (!historyUnavailable) conversationHistory.commitProjection(resolvedScope,history,resolvedHistoryVersion ?? navigation.historyVersion,navigation.catalogVersion);
+}
 const selection = {scope: requestedScope, preferences: {...preferences,contentScope}, recentContentIds,
   confirmedScriptContentIds: [...new Set((readCatalogValue?.contents ?? [])
     .filter((entry) => entry.appId === "morphz.script-studio" && entry.kind === "script" &&
@@ -525,7 +528,10 @@ function violations(input = sources) {
           node.expression.name.text === "commitProjection",
       );
     assert.equal(commits.length, 1, "one authorized history publication");
-    same(commits[0]!.parent.parent, publication[0]);
+    same(
+      commits[0]!.parent.parent,
+      fn(expected, "historyPublicationWithExactSnapshotVersion").body!.statements[0],
+    );
     const projection = variable(client, "savedProjection");
     const readBlock = projection.parent.parent.parent;
     const publicationNodes: Node[] = [];

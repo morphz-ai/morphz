@@ -1125,7 +1125,7 @@ fn service_install(receipt_path: &Path) -> Result<(), AppError> {
             .args(["kickstart", "-k", &service_target])
             .status();
         println!("Installed macOS LaunchAgent: {}", plist_path.display());
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "linux")]
     {
@@ -1149,7 +1149,7 @@ fn service_install(receipt_path: &Path) -> Result<(), AppError> {
         }
         spawn_pidfile_service(&exe, &canonical_receipt)?;
         println!("Started morphz-edge background daemon (pidfile mode).");
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -1183,7 +1183,7 @@ fn service_start() -> Result<(), AppError> {
         }
         run_checked_status("launchctl", &["kickstart", "-k", &service_target])?;
         println!("Started morphz-edge LaunchAgent.");
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "linux")]
     {
@@ -1199,7 +1199,7 @@ fn service_start() -> Result<(), AppError> {
         let exe = morphz_edge_executable()?;
         spawn_pidfile_service(&exe, &receipt_path)?;
         println!("Started morphz-edge background daemon.");
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -1217,7 +1217,7 @@ fn service_stop() -> Result<(), AppError> {
             .status();
         let _ = stop_pidfile_process();
         println!("Stopped morphz-edge service.");
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "linux")]
     {
@@ -1228,7 +1228,7 @@ fn service_stop() -> Result<(), AppError> {
         }
         let _ = stop_pidfile_process();
         println!("Stopped morphz-edge service.");
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -1258,7 +1258,7 @@ fn service_restart() -> Result<(), AppError> {
             .args(["kickstart", "-k", &service_target])
             .status();
         println!("Restarted morphz-edge LaunchAgent.");
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "linux")]
     {
@@ -1274,7 +1274,7 @@ fn service_restart() -> Result<(), AppError> {
         let exe = morphz_edge_executable()?;
         spawn_pidfile_service(&exe, &receipt_path)?;
         println!("Restarted morphz-edge background daemon.");
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -1291,7 +1291,7 @@ fn service_uninstall() -> Result<(), AppError> {
             std::fs::remove_file(&plist_path)?;
         }
         println!("Removed macOS LaunchAgent: {}", plist_path.display());
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "linux")]
     {
@@ -1310,7 +1310,7 @@ fn service_uninstall() -> Result<(), AppError> {
             }
         }
         println!("Removed morphz-edge service configuration.");
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {

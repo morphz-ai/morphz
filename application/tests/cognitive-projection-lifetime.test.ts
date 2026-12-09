@@ -68,6 +68,7 @@ test("cognitive growth cannot erase or reorder the historical projection lifetim
     "setContentCatalog([]);",
     "setContentCounts([]);",
     "setTaskCounts([]);",
+    "setTasksLoaded(false);",
     "setContentCatalogVersion(0);",
   ])
     assert.throws(() =>

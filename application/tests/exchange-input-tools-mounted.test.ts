@@ -255,8 +255,8 @@ test(
         page.getByRole("button", { name: "授权 Agent 读写目录" }),
       ).toBeEnabled();
       await expect
-        .poll(async () => (await report(page)).domain.calls.length)
-        .toBe(2);
+        .poll(async () => (await report(page)).domain.calls)
+        .toEqual(["directories.list"]);
     }
     async function parity(name: string) {
       phase = name;

@@ -2253,7 +2253,7 @@ fn store_host_env_credential_file(
     name: &str,
     secret: &str,
     locale: Locale,
-    restrict_parent_dir: bool,
+    _restrict_parent_dir: bool,
 ) -> Result<PathBuf, SetupError> {
     validate_env_name_with_locale(name, locale)?;
     if secret.is_empty()
@@ -2274,7 +2274,7 @@ fn store_host_env_credential_file(
         .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
     #[cfg(unix)]
-    if restrict_parent_dir {
+    if _restrict_parent_dir {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
     }

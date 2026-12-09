@@ -6,9 +6,10 @@ import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { build } from "vite";
 import {
   chromium,
@@ -81,8 +82,22 @@ function notesResolutionResponseHolds(
     next = undefined;
     gate.events.push({ at: Date.now(), event: "real-request" });
     const end = response.end;
+    const writeHead = response.writeHead;
+    let contentType: unknown;
+    let contentEncoding: unknown;
+    response.writeHead = ((...args: unknown[]) => {
+      const headers = (typeof args[1] === "string" ? args[2] : args[1]) as
+        | OutgoingHttpHeaders
+        | undefined;
+      for (const [name, value] of Object.entries(headers ?? {})) {
+        if (name.toLowerCase() === "content-type") contentType = value;
+        if (name.toLowerCase() === "content-encoding") contentEncoding = value;
+      }
+      return Reflect.apply(writeHead, response, args);
+    }) as typeof response.writeHead;
     const restore = () => {
       response.end = end;
+      response.writeHead = writeHead;
       gate.restore = undefined;
     };
     gate.restore = restore;
@@ -100,18 +115,30 @@ function notesResolutionResponseHolds(
       gate.events.push({ at: Date.now(), event: "real-finish" });
     });
     response.end = ((...args: unknown[]) => {
-      // The production json() writer uses precisely this original string.
-      // Non-success/malformed responses remain real failures, not new fixtures.
+      // The production JSON writer passes through the real wire bytes.
+      // Decode a separate copy for inspection; release the unchanged response.
       restore();
-      if (response.statusCode !== 200 || typeof args[0] !== "string") {
+      const payload = args[0];
+      if (
+        response.statusCode !== 200 ||
+        (typeof payload !== "string" && !Buffer.isBuffer(payload))
+      ) {
         gate.fail(
-          new Error("The actual resolver did not return JSON HTTP200."),
+          new Error(`The actual resolver did not return JSON HTTP200 (status ${response.statusCode}).`),
         );
         return Reflect.apply(end, response, args);
       }
-      const body = args[0];
+      let body: string;
       let source: ReturnType<typeof platformContentSchema.parse>;
       try {
+        assert.match(String(contentType ?? ""), /^application\/json; charset=utf-8$/i);
+        const coding = contentEncoding;
+        assert.ok(coding === undefined || coding === "br" || coding === "gzip");
+        const wire = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+        const decoded =
+          coding === "br" ? brotliDecompressSync(wire) :
+          coding === "gzip" ? gunzipSync(wire) : wire;
+        body = decoded.toString("utf8");
         source = platformContentSchema.parse(JSON.parse(body));
         assert.equal(source.appId, f.target.appId);
         assert.equal(source.instanceId, gate.instanceId);

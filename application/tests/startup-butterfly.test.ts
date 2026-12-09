@@ -177,7 +177,7 @@ function Fixture() {
   const [enable3D, setEnable3D] = useState(true);
   const [immediate, setImmediate] = useState(false);
   const [prefs, setPrefs] = useState(() =>
-    interfacePreferences({ appearance: "dark" }),
+    interfacePreferences({ appearance: "dark", ambientBackdrop: "stars" }),
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [systemReducedMotion, setSystemReducedMotion] = useState(false);
@@ -506,12 +506,27 @@ test(
       );
 
       // 3. Ready crossfade: transitions to exiting (pointer-events: none) then unmounts
+      // Capture paint in the same frame as the phase change; CI may unmount
+      // the splash before a second Protocol round trip under software WebGL.
+      await page.evaluate(() => {
+        const observer = new MutationObserver(() => {
+          const node = document.querySelector(
+            '.startup-splash-overlay[data-phase="exiting"]',
+          );
+          if (!node) return;
+          Reflect.set(window, "__splashExitPointerEvents", getComputedStyle(node).pointerEvents);
+          observer.disconnect();
+        });
+        observer.observe(document.body, {
+          childList: true, subtree: true, attributes: true,
+          attributeFilter: ["data-phase"],
+        });
+      });
       await page.getByRole("button", { name: "数据就绪交叉淡出" }).click();
-      await expect(overlay).toHaveAttribute("data-phase", "exiting", { timeout: 2000 });
-      assert.equal(
-        await overlay.evaluate((el) => getComputedStyle(el).pointerEvents),
-        "none",
-      );
+      await expect.poll(
+        () => page.evaluate(() => Reflect.get(window, "__splashExitPointerEvents")),
+        { timeout: 2000 },
+      ).toBe("none");
       await expect(overlay).toHaveCount(0, { timeout: 2000 });
 
       // 4. Fast path (<300ms): overlay never mounts, zero flash

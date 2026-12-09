@@ -229,7 +229,10 @@ test("browser has an address field before creating an object; attachment draft p
   ).toBeVisible();
   await expect(page.getByRole("textbox", { name: "网站地址" })).toBeVisible();
   await expect(
-    page.getByText("网页操作需要桌面应用。", { exact: true }),
+    page.getByText(
+      "内置浏览器与 Agent 协助仅支持桌面端；在网页版中点击收藏或输入网址将在新标签页打开。",
+      { exact: true },
+    ),
   ).toBeVisible();
   for (const width of [1440, 1024, 760]) {
     await page.setViewportSize({ width, height: 850 });

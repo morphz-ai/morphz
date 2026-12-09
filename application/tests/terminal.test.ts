@@ -268,6 +268,7 @@ test("the actual workspace projection retains a launched Terminal without loadin
       },
     ],
     allNavigationConversations: async () => [],
+    consumePrefilledTasks: () => null,
     allTasks: async () => [],
     taskCounts: async () => [],
     contentCounts: async () => [],

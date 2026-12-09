@@ -18,6 +18,16 @@ import {
 
 const scope = { productionId: "production-one", inputId: "input-one" };
 const targets = ["character-one", "character-two", "outline-one"];
+// These indexes belong to v9, not the v6 fixture being reconstructed.
+const v9Indexes = [
+  "script_outbox_pending_prod",
+  "script_outbox_pending_kind",
+  "script_reviews_open_item",
+  "script_reviews_by_cmd",
+  "script_candidates_prod_status",
+  "script_draft_sources_by_src",
+  "script_receipts_lookup",
+] as const;
 const draft = (title: string, text = "") => ({
   ...emptyScriptDraft(title),
   sources: [],
@@ -682,6 +692,7 @@ test("SQLite 实际 v6 已准备输入升级保留单目标 ID、原回执哈希
     // Turn this isolated fixture into the exact installed v6 physical schema.
     await f.closeStore();
     const db = new DatabaseSync(f.filename);
+    for (const index of v9Indexes) db.exec(`DROP INDEX "${index}"`);
     db.exec(
       "DROP INDEX script_preparations_by_input_target; DROP INDEX script_preparations_by_input_order; ALTER TABLE script_preparations DROP COLUMN task_request; ALTER TABLE script_preparations DROP COLUMN submission_mode;",
     );
@@ -707,7 +718,7 @@ test("SQLite 实际 v6 已准备输入升级保留单目标 ID、原回执哈希
     const check = new DatabaseSync(f.filename, { readOnly: true });
     assert.equal(
       check.prepare("SELECT version FROM script_schema_version").get()?.version,
-      8,
+      9,
     );
     assert.equal(
       check
@@ -769,6 +780,8 @@ test(
 
       // Only this random schema in an explicitly supplied TEST database is
       // reconstructed as v6. Production migration code is never bypassed.
+      for (const index of v9Indexes)
+        await admin.query(`DROP INDEX "${f.schema}"."${index}"`);
       await admin.query(
         `DROP INDEX "${f.schema}".script_preparations_by_input_target`,
       );
@@ -843,7 +856,7 @@ test(
 
       for (let reopen = 0; reopen < 2; reopen++) {
         // Initialize the actual new Store over populated v6, then cold reopen
-        // v8; both paths must return the original receipt and frozen versions.
+        // v9; both paths must return the original receipt and frozen versions.
         await f.reopen();
         assert.deepEqual(await f.store.prepareGeneration(command), before);
         assert.deepEqual(
@@ -888,7 +901,7 @@ test(
               )
             ).rows[0]!.version,
           ),
-          8,
+          9,
         );
         assert.equal(
           (

@@ -353,7 +353,7 @@ test(
           const addressPart = part(await record("browser"), "网站地址");
           assert.equal(
             addressPart.style["font-size"],
-            "12px",
+            configuration.coarse ? "16px" : "12px",
             "feature Browser recipe follows coarse common16",
           );
           if (migration) {

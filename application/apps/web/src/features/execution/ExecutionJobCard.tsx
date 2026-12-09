@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CircleCheck, Code2, Eye, Square } from "lucide-react";
 import type { ExecutionSnapshot } from "../../../../../packages/core/src/execution.js";
 import type { executionSnapshotJobPresentation } from "../../execution-presentation.js";
@@ -39,7 +39,12 @@ export function ExecutionJobCard({
   const [resultExpanded, setResultExpanded] = useState(false);
   const technicalId = useId();
   const resultId = useId();
+  const resultRegion = useRef<HTMLDivElement>(null);
   const resultVisible = resultExpanded && Boolean(children);
+  useLayoutEffect(() => {
+    if (resultVisible)
+      resultRegion.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [resultVisible]);
   const stoppable = ["queued", "waiting_approval", "running"].includes(
     job.status,
   );
@@ -159,6 +164,7 @@ export function ExecutionJobCard({
       )}
       {resultVisible && (
         <div
+          ref={resultRegion}
           className="execution-result"
           id={resultId}
           role="region"

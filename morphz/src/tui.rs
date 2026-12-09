@@ -15338,25 +15338,34 @@ mod tests {
         ));
         state.close_nonapproval_overlays();
 
-        // Bare 'ß' triggers permission toggle only when keyboard enhancement is disabled.
+        // Bare 'ß' is a macOS Option+S fallback only without negotiated
+        // keyboard enhancement. Elsewhere it is ordinary Unicode input.
         let prev_mode = state.permission_mode;
         assert_eq!(prev_mode, PermissionMode::AutoReview);
         state.keyboard_enhancement_enabled = true;
-        let _ = key_action(
+        let enhanced = key_action(
             &mut state,
             KeyEvent::new(KeyCode::Char('ß'), KeyModifiers::NONE),
         );
+        assert!(!matches!(
+            enhanced,
+            UiAction::ExecuteControl(ControlAction::SetPermissionMode(_))
+        ));
         assert_eq!(state.permission_mode, prev_mode);
         state.keyboard_enhancement_enabled = false;
-        assert!(matches!(
-            key_action(
-                &mut state,
-                KeyEvent::new(KeyCode::Char('ß'), KeyModifiers::NONE)
+        let legacy = key_action(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('ß'), KeyModifiers::NONE),
+        );
+        assert_eq!(
+            matches!(
+                legacy,
+                UiAction::ExecuteControl(ControlAction::SetPermissionMode(
+                    PermissionMode::RequestApproval
+                ))
             ),
-            UiAction::ExecuteControl(ControlAction::SetPermissionMode(
-                PermissionMode::RequestApproval
-            ))
-        ));
+            cfg!(target_os = "macos")
+        );
 
         // Ctrl+5 is recognized as shell escape key alongside Ctrl+].
         assert!(is_shell_escape_key(KeyEvent::new(

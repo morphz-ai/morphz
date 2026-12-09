@@ -175,8 +175,12 @@ export function useContentDirectory(
       setResult(pending);
       return;
     }
+    // A query submitted again is a new authorized search. Keep a painted
+    // snapshot while it refreshes, but don't let a past success hide a failure.
     const cached =
-      retry === 0 && scopeIdentity ? contentDirectoryCache.get(key) : undefined;
+      retry === 0 && scopeIdentity && !options.query?.trim()
+        ? contentDirectoryCache.get(key)
+        : undefined;
     if (cached) {
       setResult({
         key,

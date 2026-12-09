@@ -733,15 +733,17 @@ export async function profileActualTransportFixture(
     );
     let advertisedUrl: string | undefined;
     let startupError: unknown;
-    let stdoutLine = "";
-    child.stdout!.setEncoding("utf8");
-    child.stdout!.on("data", (text: string) => {
-      stdoutLine += text;
-      const lines = stdoutLine.split("\n");
-      stdoutLine = lines.pop()!;
+    let diagnosticLine = "";
+    // Runtime diagnostics are written to stderr; stdout is command output.
+    child.stderr!.setEncoding("utf8");
+    child.stderr!.on("data", (text: string) => {
+      diagnosticLine += text;
+      const lines = diagnosticLine.split("\n");
+      diagnosticLine = lines.pop()!;
       try {
         assert.ok(
-          stdoutLine.length <= 65536,
+          diagnosticLine.length <= 65536 &&
+            lines.every((line) => line.length <= 65536),
           "Isolated Runtime startup line is unbounded",
         );
         for (const line of lines) {

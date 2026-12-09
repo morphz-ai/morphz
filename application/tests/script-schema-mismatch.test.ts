@@ -378,9 +378,13 @@ test(
       });
       await studio.close();
       const version = await admin.query(
-        `SELECT version FROM "${schema}".script_schema_version`,
+        `SELECT version,schema_sha256 FROM "${schema}".script_schema_version`,
       );
-      assert.equal(Number(version.rows[0]?.version), 8);
+      assert.equal(Number(version.rows[0]?.version), 9);
+      assert.equal(
+        version.rows[0]?.schema_sha256,
+        schemaHash(scriptStudioSchemaSql),
+      );
       const receipt = await admin.query(
         `SELECT command_id FROM "${schema}".script_command_receipts`,
       );
@@ -391,10 +395,13 @@ test(
       );
       assert.equal(column.rows[0]?.column_name, "command_id");
       const indexes = await admin.query(
-        "SELECT indexname FROM pg_catalog.pg_indexes WHERE schemaname=$1 AND indexname='script_receipts_by_input'",
+        "SELECT indexname FROM pg_catalog.pg_indexes WHERE schemaname=$1 AND indexname IN ('script_receipts_by_input','script_receipts_lookup') ORDER BY indexname",
         [schema],
       );
-      assert.equal(indexes.rows[0]?.indexname, "script_receipts_by_input");
+      assert.deepEqual(indexes.rows, [
+        { indexname: "script_receipts_by_input" },
+        { indexname: "script_receipts_lookup" },
+      ]);
     } finally {
       await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
       await admin.end();

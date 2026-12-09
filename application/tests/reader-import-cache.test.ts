@@ -559,7 +559,9 @@ for (const backend of ["sqlite", "postgres"] as const) {
           "marks_by_user_source",
           "positions_by_user_source",
         ])
-          await query(`DROP INDEX ${idx}`);
+          await query(
+            `DROP INDEX ${admin ? `"${schemas.reader}".` : ""}"${idx}"`,
+          );
         await query(
           "UPDATE reader_schema_version SET version=2,schema_sha256=?",
           [schemaHash(v2Sql)],

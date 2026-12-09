@@ -573,10 +573,9 @@ test("含对话历史与事项的全量 1-RTT 启动：消费 scopeHint、零冗
     assert.equal(workspaceResult.catalog.tasksLoaded, true);
     assert.equal(workspaceResult.catalog.tasks.length, 1);
     assert.equal(workspaceResult.catalog.tasks[0]?.title, "Preloaded startup task");
-    assert.equal(
-      coldClient.canSkipFinalNavigation(workspaceResult.historyScope),
-      true,
-    );
+    const verified = await coldClient.navigationRuntime(undefined, workspaceResult.historyScope);
+    assert.deepEqual(called, ["platform.bootstrap", "runtime.navigation"]);
+    assert.equal(verified.revisions.access, nav.revisions.access);
     const caches = coldClient.consumeStartupCaches();
     assert.ok(caches?.models);
     assert.equal(caches?.models?.current, "deepseek-flash");

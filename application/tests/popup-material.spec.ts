@@ -24,7 +24,7 @@ test("外观模式的选中面不与底槽或悬停混淆，系统模式和键�
   await page.goto("/");
   await openSettings(page, "外观");
   const menu = page.getByRole("region", { name: "外观设置面板", exact: true });
-  const modes = menu.locator(".mode-options");
+  const modes = menu.getByRole("group", { name: "外观模式", exact: true });
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
     for (const name of ["跟随系统", "亮色", "暗色"]) {

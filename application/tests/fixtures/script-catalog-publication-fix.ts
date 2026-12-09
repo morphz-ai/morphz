@@ -161,12 +161,19 @@ const originalInlineConfirmationPosition =
   "        " +
   legacyConfirmationBlock +
   "\n";
-const capturePosition = `          platform.current = source;
+const originalCapturePosition = `          platform.current = source;
           setOnline(true);
           setError("");
           return true;
         }
 `;
+const capturePosition = originalCapturePosition.replace(
+  '          setError("");\n',
+  '          setAuthenticationRequired(false);\n          setError("");\n          setErrorCode("");\n',
+).replace(
+  "          setOnline(true);\n          setAuthenticationRequired(false);\n",
+  "          setAuthenticationRequired(false);\n          setOnline(true);\n",
+);
 const beforeRead =
   "        const {\n          workspace,\n          runtime,\n";
 const commitPosition =

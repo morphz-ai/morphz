@@ -121,6 +121,7 @@ import {
   publishSqlCommit,
   hasSqlChanges,
   markSqlCommitNotified,
+  postgresSqlCommitToken,
   type SqlQuery as Query,
   type SqlRow as Row,
   type SqlScalar as Scalar,
@@ -129,7 +130,6 @@ import {
   sqliteChangeSource,
   postgresChangeSource,
   postgresCommitChannel,
-  postgresNotifyOrigin,
   type SqlChangeSource,
 } from "../../storage/src/commit-notifications.js";
 
@@ -7852,7 +7852,12 @@ export class PlatformStore {
         cognitiveConnections: agg?.cognitive_connections_agg ?? "",
         understanding: agg?.understanding_agg ?? "",
       });
-      const notificationsVersion = digest(agg?.notifications_agg ?? "");
+      // Notification candidates are derived from authorized task heads, not
+      // only from the user's preference and read-acknowledgement tables.
+      const notificationsVersion = digest([
+        agg?.notifications_agg ?? "",
+        agg?.tasks_agg ?? "",
+      ]);
       const avatarsVersion = digest(agg?.avatars_agg ?? "");
       return {
         tenantId: actor.tenantId,
@@ -14129,7 +14134,7 @@ export class PlatformStore {
               existing.view_id,
               now,
               channel,
-              postgresNotifyOrigin(),
+              postgresSqlCommitToken(q, this.sqlChanges),
             ],
           );
           committedRow = {
@@ -14183,7 +14188,7 @@ export class PlatformStore {
               viewId,
               now,
               channel,
-              postgresNotifyOrigin(),
+              postgresSqlCommitToken(q, this.sqlChanges),
             ],
           );
           committedRow = {
@@ -14485,7 +14490,7 @@ export class PlatformStore {
               request.viewId,
               now,
               channel,
-              postgresNotifyOrigin(),
+              postgresSqlCommitToken(q, this.sqlChanges),
             ],
           )
         )[0]!;
