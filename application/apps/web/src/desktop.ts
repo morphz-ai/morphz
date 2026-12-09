@@ -216,6 +216,8 @@ declare global {
           accountId?: string,
         ): Promise<DesktopCloudState>;
         switchAccount?(accountId: string): Promise<DesktopCloudState>;
+        completeWelcome?(choice: "local" | "cloud"): Promise<DesktopCloudState>;
+        setTourCompleted?(completed: boolean): Promise<DesktopCloudState>;
         setEdgeEnabled(
           enabled: boolean,
           accountId?: string,
@@ -316,6 +318,8 @@ export type DesktopCloudState = {
   lockedToArgs: boolean;
   hasSession: boolean;
   activeAccountId?: string | null;
+  welcomeCompleted?: boolean;
+  tourCompleted?: boolean;
   workspaceOrigin: string;
   cloudApiOrigin: string;
   account: DesktopCloudAccountInfo | null;

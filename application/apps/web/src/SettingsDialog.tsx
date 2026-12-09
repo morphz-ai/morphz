@@ -45,6 +45,8 @@ export function SettingsDialog({
   onClose,
   profile,
   onAddExecutionNode,
+  onPreviewWelcome,
+  onStartTour,
 }: {
   client: WorkspaceClient;
   initialSection?: SettingsSection;
@@ -53,6 +55,8 @@ export function SettingsDialog({
   onClose: () => void;
   profile?: ProfileController;
   onAddExecutionNode?: () => void;
+  onPreviewWelcome?: () => void;
+  onStartTour?: () => void;
 }) {
   const sections = [
     ...(profile
@@ -257,6 +261,43 @@ export function SettingsDialog({
                   <option value="reduce">减少动画</option>
                 </Select>
               </label>
+              {(onPreviewWelcome || onStartTour) && (
+                <>
+                  <Separator className="my-3" />
+                  <div className="settings-row">
+                    <span>
+                      新手引导
+                      <small>重新查看首次欢迎页，或再次体验功能引导。</small>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {onPreviewWelcome && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            onClose();
+                            onPreviewWelcome();
+                          }}
+                        >
+                          欢迎页
+                        </Button>
+                      )}
+                      {onStartTour && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            onClose();
+                            onStartTour();
+                          }}
+                        >
+                          功能引导
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
             </section>
           )}
           {visited.includes("input") && (

@@ -371,6 +371,7 @@ else {
         userDataDir: app.getPath("userData"),
         safeStorage,
         lockedToArgs: lockedToRemoteCenter,
+        isFreshInstall: !profileWasPresent,
         openExternal: async (href) => {
           const parsed = new URL(href);
           if (!["https:", "http:"].includes(parsed.protocol))
@@ -612,11 +613,19 @@ else {
                 snapshot.accounts?.find((item) => item.id === loggedInId)?.account
                   ?.inviteRequired ?? snapshot.account?.inviteRequired,
               );
+        const wasWelcomePending =
+          typeof cloudSession.isWelcomePending === "function" &&
+          cloudSession.isWelcomePending();
+        if (!inviteRequired && wasWelcomePending) {
+          cloudSession.completeWelcome("cloud", cloudEdgeManager.getEdgeState());
+        }
         if (
           !lockedToRemoteCenter &&
           loggedInId &&
           !inviteRequired &&
-          (connection?.mode === "cloud" || cloudSession.consumeRestoreCloudOnLogin())
+          (connection?.mode === "cloud" ||
+            wasWelcomePending ||
+            cloudSession.consumeRestoreCloudOnLogin())
         ) {
           await activateMode("cloud", { reload: true, accountId: loggedInId });
         }
@@ -820,6 +829,9 @@ else {
       });
       ipcMain.handle("cloud:redeem-invite", async (event, code, accountId) => {
         requireMain(event);
+        const wasWelcomePending =
+          typeof cloudSession.isWelcomePending === "function" &&
+          cloudSession.isWelcomePending();
         const targetId =
           typeof accountId === "string" && accountId ? accountId : null;
         const next = await cloudSession.redeemInvite(code, targetId);
@@ -828,14 +840,32 @@ else {
           (item) => item.id === resolvedId,
         );
         if (
-          connection?.mode === "cloud" &&
           resolvedId &&
-          resolvedId === activeCloudAccountId &&
-          !resolvedEntry?.account?.inviteRequired
+          !resolvedEntry?.account?.inviteRequired &&
+          ((connection?.mode === "cloud" && resolvedId === activeCloudAccountId) ||
+            wasWelcomePending)
         ) {
+          if (wasWelcomePending) {
+            cloudSession.completeWelcome("cloud", cloudEdgeManager.getEdgeState());
+          }
           await activateMode("cloud", { reload: true, accountId: resolvedId });
         }
         return cloudSession.getState(cloudEdgeManager.getEdgeState());
+      });
+      ipcMain.handle("cloud:complete-welcome", (event, choice) => {
+        requireMain(event);
+        const modeChoice = choice === "cloud" ? "cloud" : "local";
+        return cloudSession.completeWelcome(
+          modeChoice,
+          cloudEdgeManager.getEdgeState(),
+        );
+      });
+      ipcMain.handle("cloud:set-tour-completed", (event, completed) => {
+        requireMain(event);
+        return cloudSession.setTourCompleted(
+          Boolean(completed),
+          cloudEdgeManager.getEdgeState(),
+        );
       });
       ipcMain.handle("cloud:logout", async (event, accountId) => {
         requireMain(event);

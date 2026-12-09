@@ -324,7 +324,7 @@ export function DesktopCloudMenu({
               </div>
               <div className="desktop-cloud-intro">
                 <p className="desktop-cloud-desc">
-                  当前账号需要填写内测邀请码后才可使用云端工作空间。
+                  当前账号需填写邀请码后才能使用云端。
                 </p>
               </div>
               {displayError && <FieldError>{displayError}</FieldError>}

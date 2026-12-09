@@ -5,14 +5,16 @@ export interface StartupButterflyHandle {
   setPaused: (paused: boolean) => void;
   setButterflyScale?: (scale: number) => void;
   setTheme?: (theme: "dark" | "light") => void;
+  setTourTarget?: (screenX: number, screenY: number, perchTilt?: number) => void;
 }
 
 export interface MountStartupButterflyOptions {
   canvas: HTMLCanvasElement;
   container: HTMLElement;
-  mode?: "splash" | "ambient" | "stars";
+  mode?: "splash" | "ambient" | "stars" | "tour";
   butterflyScale?: number;
   theme?: "dark" | "light";
+  initialTourTarget?: { x: number; y: number; perchTilt?: number };
   onFirstFrame?: () => void;
   onWebGLError?: () => void;
 }
@@ -500,6 +502,7 @@ export async function mountStartupButterflyEngine(
 ): Promise<StartupButterflyHandle | null> {
   const { canvas, container, mode = "splash", onFirstFrame, onWebGLError } = options;
   const isStarsOnly = mode === "stars";
+  const isTour = mode === "tour";
   const isAmbient = mode === "ambient" || isStarsOnly;
 
   let disposed = false;
@@ -543,9 +546,12 @@ export async function mountStartupButterflyEngine(
     renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true,
-      alpha: false,
-      powerPreference: isAmbient ? "low-power" : "high-performance",
+      alpha: isTour,
+      powerPreference: isAmbient || isTour ? "low-power" : "high-performance",
     });
+    if (isTour) {
+      renderer.setClearColor(0x000000, 0);
+    }
   } catch {
     onWebGLError?.();
     return null;
@@ -879,6 +885,8 @@ export async function mountStartupButterflyEngine(
       float lead = exp(-max(dn - front, 0.0) * 18.0) * step(front, dn) * live;
       col = mix(col, cyan, lit) + edge * vec3(0.6, 1.0, 1.0) * 1.5 + lead * vec3(0.05, 0.3, 0.45) * 0.6;
       gl_FragColor = vec4(col * uGain, uOpacity);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
     }`;
 
   const mkWingMat = (wingTex: ThreeTypes.Texture) =>
@@ -974,7 +982,10 @@ export async function mountStartupButterflyEngine(
     void main(){ vec3 c = floor(vP * 1500.0); float n = hash(c); if (uK > 0.0 && n < uK * 0.97) discard; if (hash(c + 7.0) > uO) discard;
       vec3 N = normalize(vN); float lam = clamp(dot(N, normalize(uKey)) * 0.5 + 0.5, 0.0, 1.0); float rim = pow(1.0 - clamp(abs(dot(N, normalize(vV))), 0.0, 1.0), 2.0);
       vec3 col = mix(vec3(0.006, 0.005, 0.004), vec3(0.075, 0.052, 0.036), uK * (0.5 + 0.5 * n)) * (0.25 + 0.95 * lam) + rim * vec3(0.09, 0.075, 0.065) * (0.25 + uK);
-      gl_FragColor = vec4(col * uRoot, uO); }`;
+      gl_FragColor = vec4(col * uRoot, uO);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`;
 
   const furMats: ThreeTypes.ShaderMaterial[] = [];
   const furry = (
@@ -1243,12 +1254,25 @@ export async function mountStartupButterflyEngine(
   const spMat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    uniforms: { uPr: { value: pr } },
+    blending: isTour ? THREE.NormalBlending : THREE.AdditiveBlending,
+    uniforms: {
+      uPr: { value: pr },
+      uTour: { value: isTour ? 1 : 0 },
+      uTourColor: {
+        value: new THREE.Vector3(
+          options.theme === "light" ? 0.14 : 0.45,
+          options.theme === "light" ? 0.58 : 0.88,
+          options.theme === "light" ? 0.92 : 1.0,
+        ),
+      },
+    },
     vertexShader: `
       attribute float aAlpha; attribute float aSize; uniform float uPr; varying float vA;
       void main() { vA = aAlpha; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_PointSize = aSize * max(1.25, uPr) * (4.0 / max(-mv.z, 0.3)); gl_Position = projectionMatrix * mv; }`,
-    fragmentShader: `varying float vA; void main() { if (vA <= 0.005) discard; float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard; float a = smoothstep(1.0, 0.0, r); gl_FragColor = vec4(vec3(0.75, 0.95, 1.0) * a * vA * 1.45, 1.0); }`,
+    fragmentShader: `uniform float uTour; uniform vec3 uTourColor; varying float vA;
+      void main() { if (vA <= 0.005) discard; float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard; float a = smoothstep(1.0, 0.0, r);
+        if (uTour > 0.5) { gl_FragColor = vec4(uTourColor, clamp(a * vA * 0.92, 0.0, 0.92)); }
+        else { gl_FragColor = vec4(vec3(0.75, 0.95, 1.0) * a * vA * 1.45, 1.0); } }`,
   });
   const spPts = new THREE.Points(spGeo, spMat);
   spPts.frustumCulled = false;
@@ -1395,8 +1419,8 @@ export async function mountStartupButterflyEngine(
   let lastNow = performance.now();
   let lastRenderNow = 0;
   let fadeElapsed = 0;
-  let t = isAmbient ? T_SETTLE : T_START;
-  let worldTime = isAmbient ? 4.2 : 0.4;
+  let t = isAmbient || isTour ? T_SETTLE : T_START;
+  let worldTime = isAmbient || isTour ? 4.2 : 0.4;
   let energy = 0;
   let flapClock = 0;
   let wasFlying = false;
@@ -1426,8 +1450,25 @@ export async function mountStartupButterflyEngine(
   const darkBgColor = new THREE.Color(0x000000);
   const lightBgColor = new THREE.Color(0xf3f6fa);
   let activeTheme: "dark" | "light" =
-    isAmbient && options.theme === "light" ? "light" : "dark";
+    (isAmbient || isTour) && options.theme === "light" ? "light" : "dark";
   const applyTheme = () => {
+    if (isTour) {
+      const isLight = activeTheme === "light";
+      scene.background = null;
+      dustPts.visible = false;
+      starPts.visible = false;
+      shaft.visible = false;
+      spPts.visible = true;
+      arrPollenPts.visible = false;
+      daylightBackdrop.visible = false;
+      daylightMotes.visible = false;
+      (spMat.uniforms.uTourColor!.value as ThreeTypes.Vector3).set(
+        isLight ? 0.14 : 0.45,
+        isLight ? 0.58 : 0.88,
+        isLight ? 0.92 : 1.0,
+      );
+      return;
+    }
     const isLight = isAmbient && activeTheme === "light";
     scene.background = isLight ? lightBgColor : darkBgColor;
     dustPts.visible = !isLight;
@@ -1439,14 +1480,199 @@ export async function mountStartupButterflyEngine(
   };
   applyTheme();
 
-  let butterflyScale = isAmbient
+  let butterflyScale = isTour
     ? clamp(
-        Number.isFinite(options.butterflyScale) ? options.butterflyScale! : 1,
-        0.35,
+        Number.isFinite(options.butterflyScale)
+          ? options.butterflyScale!
+          : 0.23,
+        0.18,
         1.6,
       )
-    : 1;
+    : isAmbient
+      ? clamp(
+          Number.isFinite(options.butterflyScale) ? options.butterflyScale! : 1,
+          0.35,
+          1.6,
+        )
+      : 1;
   let compScale = heroScale * butterflyScale;
+
+  const tourEndWorld = new THREE.Vector3();
+  const tourDelta = new THREE.Vector3();
+  const tourInstVel = new THREE.Vector3();
+  const tourTargetQuat = new THREE.Quaternion();
+  const axisX = new THREE.Vector3(1, 0, 0);
+  const axisY = new THREE.Vector3(0, 1, 0);
+  const axisZ = new THREE.Vector3(0, 0, 1);
+
+  const tourFlight = {
+    curve: null as ThreeTypes.CubicBezierCurve3 | null,
+    duration: 1.0,
+    elapsed: 0,
+    active: false,
+    distance: 0,
+    isShortHop: false,
+    targetPx: {
+      x:
+        typeof options.initialTourTarget?.x === "number" &&
+        Number.isFinite(options.initialTourTarget.x)
+          ? options.initialTourTarget.x
+          : vw * 0.5,
+      y:
+        typeof options.initialTourTarget?.y === "number" &&
+        Number.isFinite(options.initialTourTarget.y)
+          ? options.initialTourTarget.y
+          : vh * 0.42,
+    },
+    perchTilt:
+      typeof options.initialTourTarget?.perchTilt === "number" &&
+      Number.isFinite(options.initialTourTarget.perchTilt)
+        ? options.initialTourTarget.perchTilt
+        : 0.28,
+    sideSign: 1,
+    legCount: 0,
+    prevPos: new THREE.Vector3(),
+    smoothVel: new THREE.Vector3(),
+  };
+
+  const startTourFlight = (
+    fromWorld: ThreeTypes.Vector3,
+    targetX: number,
+    targetY: number,
+    perchTilt: number,
+    isEntry = false,
+  ) => {
+    const wasActive = tourFlight.active;
+    tourFlight.targetPx = { x: targetX, y: targetY };
+    tourFlight.perchTilt = perchTilt;
+    screenPxToWorld(targetX, targetY, 0.24, tourEndWorld);
+    tourDelta.copy(tourEndWorld).sub(fromWorld);
+    const dist = tourDelta.length();
+    const isShortHop = !isEntry && dist < 0.38;
+    tourFlight.distance = dist;
+    tourFlight.isShortHop = isShortHop;
+
+    const sideSign =
+      Math.abs(tourDelta.x) > 0.1
+        ? tourDelta.x >= 0
+          ? 1
+          : -1
+        : tourFlight.legCount % 2 === 0
+          ? 1
+          : -1;
+    tourFlight.sideSign = sideSign;
+    tourFlight.legCount += 1;
+
+    const p0 = fromWorld.clone();
+    const p3 = tourEndWorld.clone();
+
+    const safeMarginX = 64;
+    const safeMinY = 64;
+    const safeMaxY = Math.max(safeMinY + 40, vh - 64);
+    screenPxToWorld(safeMarginX, safeMaxY, 0.35, safeMinWorld);
+    screenPxToWorld(vw - safeMarginX, safeMinY, 0.35, safeMaxWorld);
+    const clampCtrl = (v: ThreeTypes.Vector3) => {
+      v.x = clamp(v.x, safeMinWorld.x, safeMaxWorld.x);
+      v.y = clamp(v.y, safeMinWorld.y, safeMaxWorld.y);
+      return v;
+    };
+
+    let c1: ThreeTypes.Vector3;
+    let c2: ThreeTypes.Vector3;
+
+    if (isShortHop) {
+      tourFlight.duration = clamp(0.56 + dist * 0.65, 0.56, 0.78);
+      const lift = clamp(dist * 0.32, 0.035, 0.095);
+      const zArc = clamp(dist * 0.42, 0.05, 0.14);
+      c1 = p0
+        .clone()
+        .lerp(p3, 0.33)
+        .add(new THREE.Vector3(0, lift, zArc));
+      c2 = p0
+        .clone()
+        .lerp(p3, 0.68)
+        .add(new THREE.Vector3(0, lift * 0.85, zArc * 0.75));
+    } else {
+      tourFlight.duration = isEntry
+        ? clamp(0.88 + dist * 0.35, 0.92, 1.25)
+        : clamp(0.78 + dist * 0.44, 0.88, 1.48);
+      const xyLen = Math.hypot(tourDelta.x, tourDelta.y) || 1;
+      const perpX = -tourDelta.y / xyLen;
+      const perpY = tourDelta.x / xyLen;
+      const midX = (p0.x + p3.x) * 0.5;
+      const midY = (p0.y + p3.y) * 0.5;
+      const bowSign =
+        perpX * -midX + perpY * (0.05 - midY) >= 0 ? 1 : -1;
+      const bow =
+        (isEntry
+          ? clamp(dist * 0.09, 0.04, 0.14)
+          : clamp(dist * 0.13, 0.05, 0.22)) * bowSign;
+      const zArc = clamp(0.14 + dist * 0.18, 0.16, 0.44);
+      c1 = p0
+        .clone()
+        .lerp(p3, 0.3)
+        .add(
+          new THREE.Vector3(
+            perpX * bow * 0.95,
+            perpY * bow * 0.95 + 0.035,
+            zArc * 0.85,
+          ),
+        );
+      c2 = p0
+        .clone()
+        .lerp(p3, 0.72)
+        .add(
+          new THREE.Vector3(
+            perpX * bow * 0.55,
+            perpY * bow * 0.55 + 0.025,
+            zArc * 0.55,
+          ),
+        );
+      if (!isEntry && wasActive) {
+        c1.addScaledVector(tourFlight.smoothVel, 0.08);
+      }
+    }
+
+    clampCtrl(c1);
+    clampCtrl(c2);
+
+    tourFlight.curve = new THREE.CubicBezierCurve3(p0, c1, c2, p3);
+    tourFlight.prevPos.copy(p0);
+    if (!wasActive) {
+      tourFlight.smoothVel.copy(c1).sub(p0).multiplyScalar(1.2);
+    }
+    tourFlight.elapsed = 0;
+    tourFlight.active = true;
+    relandTimer = 0;
+    wasFlying = true;
+    burstPollen(isShortHop ? 5 : 9, 0.85);
+  };
+
+  if (isTour) {
+    const initX = clamp(tourFlight.targetPx.x, 48, Math.max(48, vw - 48));
+    const initY = clamp(tourFlight.targetPx.y, 48, Math.max(48, vh - 48));
+    const startX = clamp(
+      initX + (initX < vw * 0.5 ? 210 : -210),
+      120,
+      Math.max(120, vw - 120),
+    );
+    const startY = clamp(initY + 115, 130, Math.max(130, vh - 120));
+    screenPxToWorld(startX, startY, 0.52, compPos);
+    startTourFlight(compPos, initX, initY, tourFlight.perchTilt, true);
+    const vx0 = clamp(tourFlight.smoothVel.x, -1.2, 1.2);
+    const initBank = clamp(-vx0 * 0.38, -0.52, 0.52);
+    const initYaw = clamp(vx0 * 0.34, -0.38, 0.38);
+    const mInitFlight = new THREE.Matrix4().lookAt(
+      finalPosBase,
+      compPos,
+      new THREE.Vector3(0, 1, 0),
+    );
+    compQuat
+      .setFromRotationMatrix(mInitFlight)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(axisZ, initBank))
+      .multiply(new THREE.Quaternion().setFromAxisAngle(axisY, initYaw))
+      .multiply(new THREE.Quaternion().setFromAxisAngle(axisX, 0.28));
+  }
 
   const pointer = {
     x: 0,
@@ -1595,6 +1821,186 @@ export async function mountStartupButterflyEngine(
         compScale = heroScale;
         perchCycleT = 0;
       }
+    } else if (isTour) {
+      if (viewOffsetApplied) {
+        camera.clearViewOffset();
+        camera.updateProjectionMatrix();
+        viewOffsetApplied = false;
+      }
+      camera.position.copy(finalPosBase);
+      camera.lookAt(finalLook);
+      camera.updateMatrixWorld();
+
+      if (tourFlight.active && tourFlight.curve) {
+        tourFlight.elapsed += dt;
+        const p = clamp(
+          tourFlight.elapsed / Math.max(0.1, tourFlight.duration),
+          0,
+          1,
+        );
+        const u = clamp(lerp(p3io(p), 1 - Math.pow(1 - p, 2.15), 0.35), 0, 1);
+        tourFlight.curve.getPoint(u, tmpA);
+
+        const flapRate = tourFlight.isShortHop
+          ? lerp(1.38, 1.05, p)
+          : p < 0.22
+            ? 1.44
+            : p < 0.76
+              ? 1.12
+              : lerp(1.28, 0.92, seg(p, 0.76, 1.0));
+        flapClock += dt * flapRate;
+        const aFly = evalCompFlap(flapClock);
+        const ahFly = evalCompFlap(flapClock - 0.036) * 0.92;
+        const brakeMix = seg(p, 0.82, 1.0, p3io);
+        a = lerp(aFly, 0.42, brakeMix);
+        ah = lerp(ahFly, 0.38, brakeMix);
+
+        const airborne = Math.sin(p * Math.PI);
+        const bobScale = tourFlight.isShortHop ? 0.014 : 0.026;
+        const liftBob = -Math.sin(a * 1.7) * bobScale * airborne;
+        const driftScale = tourFlight.isShortHop ? 0.003 : 0.009;
+        compPos.set(
+          tmpA.x +
+            Math.sin(worldTime * 4.8 + tourFlight.sideSign) *
+              driftScale *
+              airborne,
+          tmpA.y +
+            liftBob +
+            Math.cos(worldTime * 3.9) * driftScale * 0.7 * airborne,
+          tmpA.z + Math.sin(a * 1.7) * (bobScale * 0.45) * airborne,
+        );
+
+        tourInstVel
+          .copy(compPos)
+          .sub(tourFlight.prevPos)
+          .divideScalar(Math.max(0.004, dt));
+        const instLen = tourInstVel.length();
+        if (instLen > 3.5) {
+          tourInstVel.multiplyScalar(3.5 / instLen);
+        }
+        tourFlight.smoothVel.lerp(tourInstVel, 1 - Math.exp(-dt * 10));
+        tourFlight.prevPos.copy(compPos);
+
+        const vx = tourFlight.smoothVel.x;
+        const vy = tourFlight.smoothVel.y;
+        const vz = tourFlight.smoothVel.z;
+        const rawBank =
+          -vx * (tourFlight.isShortHop ? 0.36 : 0.44) -
+          Math.sign(vx || tourFlight.sideSign) * Math.max(0, -vy) * 0.14;
+        const bank = clamp(
+          rawBank,
+          tourFlight.isShortHop ? -0.42 : -0.74,
+          tourFlight.isShortHop ? 0.42 : 0.74,
+        );
+        const flyYaw = clamp(vx * 0.38, -0.44, 0.44);
+        const flyPitch = clamp(
+          0.24 +
+            vy * 0.22 -
+            vz * 0.14 +
+            Math.cos(a * 1.6) * 0.07 * airborne,
+          0.04,
+          0.54,
+        );
+
+        m4.lookAt(camera.position, compPos, camera.up);
+        qLook.setFromRotationMatrix(m4);
+        qRoll.setFromAxisAngle(axisZ, bank);
+        qYaw.setFromAxisAngle(axisY, flyYaw);
+        qPitch.setFromAxisAngle(axisX, flyPitch);
+        qFlight.copy(qLook).multiply(qRoll).multiply(qYaw).multiply(qPitch);
+
+        perchEuler.set(
+          0.16,
+          tourFlight.perchTilt * 0.42,
+          tourFlight.perchTilt,
+          "YXZ",
+        );
+        qRoll.setFromEuler(perchEuler);
+        qPerch.copy(qLook).multiply(qRoll);
+
+        tourTargetQuat
+          .copy(qFlight)
+          .slerp(qPerch, seg(p, 0.68, 1.0, p3io));
+        compQuat.slerp(tourTargetQuat, 1 - Math.exp(-dt * 9.5));
+
+        emitRate =
+          (tourFlight.isShortHop ? 8 : 18) *
+          airborne *
+          (1 - brakeMix * 0.75);
+        if (p >= 1) {
+          tourFlight.active = false;
+          tourFlight.smoothVel.set(0, 0, 0);
+          relandTimer = 0.82;
+          perchCycleT = 0;
+          wasFlying = false;
+        }
+      } else {
+        screenPxToWorld(
+          tourFlight.targetPx.x,
+          tourFlight.targetPx.y,
+          0.24,
+          goalWorld,
+        );
+        goalWithWander.set(
+          goalWorld.x + Math.sin(worldTime * 1.2) * 0.004,
+          goalWorld.y + Math.cos(worldTime * 1.55) * 0.005,
+          goalWorld.z,
+        );
+        compPos.lerp(goalWithWander, 1 - Math.exp(-dt * 8.0));
+
+        perchCycleT += dt;
+        let aPerch = perchWingAngle(perchCycleT);
+        let ahPerch = perchWingAngle(perchCycleT - 0.07) * 0.92;
+        if (relandTimer > 0) {
+          relandTimer = Math.max(0, relandTimer - dt);
+          const kr = 1 - relandTimer / 0.82;
+          if (kr < 0.38) {
+            const kf = p3io(kr / 0.38);
+            aPerch = lerp(0.44, 1.04, kf);
+            ahPerch = lerp(0.4, 0.96, kf);
+          } else if (kr < 0.58) {
+            aPerch = 1.04;
+            ahPerch = 0.96;
+          } else {
+            const ko = p3io((kr - 0.58) / 0.42);
+            aPerch = lerp(1.04, perchWingAngle(perchCycleT), ko);
+            ahPerch = lerp(0.96, perchWingAngle(perchCycleT - 0.07) * 0.92, ko);
+          }
+        }
+        a = aPerch;
+        ah = ahPerch;
+
+        m4.lookAt(camera.position, compPos, camera.up);
+        qLook.setFromRotationMatrix(m4);
+        perchEuler.set(
+          0.16 +
+            0.03 * Math.cos((perchCycleT / 6.4) * Math.PI * 2) +
+            pointer.y * 0.025,
+          tourFlight.perchTilt * 0.42 +
+            0.04 * Math.sin((perchCycleT / 6.4) * Math.PI * 2) +
+            pointer.x * 0.035,
+          tourFlight.perchTilt,
+          "YXZ",
+        );
+        qRoll.setFromEuler(perchEuler);
+        qPerch.copy(qLook).multiply(qRoll);
+        compQuat.slerp(qPerch, 1 - Math.exp(-dt * 6.5));
+        emitRate = 0;
+      }
+
+      const marginX = 48;
+      const minY = 48;
+      const maxY = Math.max(minY + 40, vh - 48);
+      screenPxToWorld(marginX, maxY, compPos.z, safeMinWorld);
+      screenPxToWorld(vw - marginX, minY, compPos.z, safeMaxWorld);
+      compPos.x = clamp(compPos.x, safeMinWorld.x, safeMaxWorld.x);
+      compPos.y = clamp(compPos.y, safeMinWorld.y, safeMaxWorld.y);
+
+      bfly.position.copy(compPos);
+      const targetScale = heroScale * butterflyScale;
+      compScale += (targetScale - compScale) * (1 - Math.exp(-dt * 8.5));
+      bfly.scale.setScalar(compScale);
+      bfly.quaternion.copy(compQuat);
     } else {
       if (viewOffsetApplied) {
         camera.clearViewOffset();
@@ -1605,7 +2011,7 @@ export async function mountStartupButterflyEngine(
       camera.lookAt(finalLook);
       camera.updateMatrixWorld();
 
-      // Gentle alive fullscreen figure-8 orbit drifting behind centered hero wordmark / frosted UI
+      // Gentle alive fullscreen figure-8 orbit
       const orbitTime = Math.max(0, worldTime - 4.0);
       const orbitRate = isAmbient ? 0.24 : 0.42;
       const orbitAmpX = isAmbient ? 1.18 : 0.72;
@@ -1618,7 +2024,8 @@ export async function mountStartupButterflyEngine(
       );
 
       const wanderX =
-        Math.sin(worldTime * 0.82) * 0.055 + Math.sin(worldTime * 1.85) * 0.02;
+        Math.sin(worldTime * 0.82) * 0.055 +
+        Math.sin(worldTime * 1.85) * 0.02;
       const wanderY = Math.cos(worldTime * 1.07) * 0.04;
       const wanderZ = Math.sin(worldTime * 0.64) * 0.045;
       goalWithWander.set(
@@ -1629,19 +2036,19 @@ export async function mountStartupButterflyEngine(
 
       toGoal.copy(goalWithWander).sub(compPos);
       const dist = toGoal.length();
-      acc.copy(toGoal).multiplyScalar(5.2);
+      acc.copy(toGoal).multiplyScalar(isTour ? 7.6 : 5.2);
 
       if (dist > 0.16) {
         const xyLen = Math.hypot(toGoal.x, toGoal.y) || 1;
-        const perpX = (-toGoal.y / xyLen) * Math.min(2.1, dist * 1.65);
-        const perpY = (toGoal.x / xyLen) * Math.min(2.1, dist * 1.65);
+        const perpX = (-toGoal.y / xyLen) * Math.min(isTour ? 2.2 : 2.1, dist * 1.65);
+        const perpY = (toGoal.x / xyLen) * Math.min(isTour ? 2.2 : 2.1, dist * 1.65);
         acc.x += perpX;
         acc.y += perpY;
         acc.z += Math.sin(clamp(dist / 1.6, 0, 1) * Math.PI) * 1.25;
       }
 
       compVel.addScaledVector(acc, dt);
-      compVel.multiplyScalar(Math.exp(-dt * 3.45));
+      compVel.multiplyScalar(Math.exp(-dt * (isTour ? 3.8 : 3.45)));
       let speed = compVel.length();
       if (speed > 3.15) {
         compVel.multiplyScalar(3.15 / speed);
@@ -1649,9 +2056,9 @@ export async function mountStartupButterflyEngine(
       }
       compPos.addScaledVector(compVel, dt);
 
-      const marginX = vw >= 640 ? 96 : 64;
-      const minY = 64;
-      const maxY = Math.max(minY + 40, vh - 96);
+      const marginX = isTour ? 64 : vw >= 640 ? 96 : 64;
+      const minY = isTour ? 64 : 64;
+      const maxY = isTour ? Math.max(minY + 40, vh - 64) : Math.max(minY + 40, vh - 96);
       screenPxToWorld(marginX, maxY, compPos.z, safeMinWorld);
       screenPxToWorld(vw - marginX, minY, compPos.z, safeMaxWorld);
       if (compPos.x < safeMinWorld.x) {
@@ -1675,7 +2082,7 @@ export async function mountStartupButterflyEngine(
       const byPx = (0.5 - projVec.y * 0.5) * vh;
       const localPointerX = pointer.clientX - stageLeft;
       const localPointerY = pointer.clientY - stageTop;
-      if (!isAmbient && speed < 0.25 && shyCooldown <= 0 && pointer.clientX > -900) {
+      if (!isAmbient && !isTour && speed < 0.25 && shyCooldown <= 0 && pointer.clientX > -900) {
         const dMouse = Math.hypot(localPointerX - bxPx, localPointerY - byPx);
         if (dMouse < 105) {
           const awaySign = localPointerX >= bxPx ? -1 : 1;
@@ -1806,13 +2213,15 @@ export async function mountStartupButterflyEngine(
             .applyQuaternion(camera.quaternion),
         );
       w.uniforms.uShift!.value = worldTime * 0.05;
-      w.uniforms.uGain!.value = isLightAmbient
+      w.uniforms.uGain!.value = isTour
         ? 0.96
-        : isAmbient
-          ? 0.74
-          : t < T_SETTLE
-            ? 0.92 + 0.22 * sstep(1.9, 2.5, t) * (1 - sstep(2.6, 3.3, t))
-            : 0.92;
+        : isLightAmbient
+          ? 0.96
+          : isAmbient
+            ? 0.74
+            : t < T_SETTLE
+              ? 0.92 + 0.22 * sstep(1.9, 2.5, t) * (1 - sstep(2.6, 3.3, t))
+              : 0.92;
       w.uniforms.uOpacity!.value = 1;
       w.depthWrite = true;
     }
@@ -1840,13 +2249,15 @@ export async function mountStartupButterflyEngine(
       (isAmbient ? 0.78 : 1.0) * sstep(0.05, 0.8, worldTime);
 
     arrPollenMat.uniforms.uTime!.value = Math.min(t, T_SETTLE + 1.5);
-    arrPollenPts.visible = !isAmbient && t < T_SETTLE + 1.5;
+    arrPollenPts.visible = !isAmbient && !isTour && t < T_SETTLE + 1.5;
 
     const effectiveEmitRate = isLightAmbient
       ? 0
-      : isAmbient
-        ? emitRate * 0.42
-        : emitRate;
+      : isTour
+        ? emitRate * 0.75
+        : isAmbient
+          ? emitRate * 0.42
+          : emitRate;
     if (effectiveEmitRate > 0) {
       spAcc += dt * effectiveEmitRate;
       while (spAcc >= 1) {
@@ -1873,7 +2284,10 @@ export async function mountStartupButterflyEngine(
     spAlphaBuf.needsUpdate = true;
     spSizeBuf.needsUpdate = true;
 
-    if (isLightAmbient) {
+    if (isTour) {
+      renderer.toneMappingExposure = 1.0;
+      renderer.render(scene, camera);
+    } else if (isLightAmbient) {
       daylightMat.uniforms.uTime!.value = worldTime;
       daylightMotesMat.uniforms.uTime!.value = worldTime;
       daylightMotesMat.uniforms.uFocus!.value = camera.position.distanceTo(bfly.position);
@@ -1972,9 +2386,36 @@ export async function mountStartupButterflyEngine(
       butterflyScale = clamp(Number.isFinite(scale) ? scale : 1, 0.35, 1.6);
     },
     setTheme(theme: "dark" | "light") {
-      if (!isAmbient) return;
+      if (!isAmbient && !isTour) return;
       activeTheme = theme === "light" ? "light" : "dark";
       applyTheme();
+      if (!isPaused() && !rafId) kick();
+    },
+    setTourTarget(screenX: number, screenY: number, perchTilt?: number) {
+      if (!isTour) return;
+      const nextX = clamp(
+        Number.isFinite(screenX) ? screenX : vw * 0.5,
+        48,
+        Math.max(48, vw - 48),
+      );
+      const nextY = clamp(
+        Number.isFinite(screenY) ? screenY : vh * 0.42,
+        48,
+        Math.max(48, vh - 48),
+      );
+      const nextTilt =
+        typeof perchTilt === "number" && Number.isFinite(perchTilt)
+          ? perchTilt
+          : tourFlight.perchTilt;
+      const movedPx = Math.hypot(
+        nextX - tourFlight.targetPx.x,
+        nextY - tourFlight.targetPx.y,
+      );
+      tourFlight.targetPx = { x: nextX, y: nextY };
+      tourFlight.perchTilt = nextTilt;
+      if (movedPx > 14) {
+        startTourFlight(compPos, nextX, nextY, nextTilt, false);
+      }
       if (!isPaused() && !rafId) kick();
     },
     dispose() {

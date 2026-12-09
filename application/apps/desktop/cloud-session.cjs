@@ -123,6 +123,7 @@ class CloudSessionManager {
     this.openExternal = options.openExternal ?? (async () => {});
     this.delayImpl = options.delay ?? createAbortableDelay;
     this.lockedToArgs = Boolean(options.lockedToArgs);
+    this.isFreshInstall = Boolean(options.isFreshInstall);
     this.homeDir = options.homeDir ?? homedir();
     this.onStateChanged = options.onStateChanged ?? (() => {});
     this.onLoginCompleted = options.onLoginCompleted ?? null;
@@ -203,12 +204,15 @@ class CloudSessionManager {
   }
 
   _defaultConfig() {
+    const firstInstall = this.isFreshInstall && !this.lockedToArgs;
     return {
       schemaVersion: 2,
       mode: "local",
       cloudApiOrigin: this.cloudApiOrigin,
       workspaceOrigin: this.workspaceOrigin,
       activeAccountId: null,
+      welcomeCompleted: !firstInstall,
+      tourCompleted: !firstInstall,
       edge: this._defaultEdgeConfig(),
     };
   }
@@ -418,6 +422,16 @@ class CloudSessionManager {
         cloudApiOrigin,
         workspaceOrigin,
         activeAccountId,
+        welcomeCompleted:
+          loaded.length > 0 || desiredCloud
+            ? true
+            : typeof parsed.welcomeCompleted === "boolean"
+              ? parsed.welcomeCompleted
+              : true,
+        tourCompleted:
+          typeof parsed.tourCompleted === "boolean"
+            ? parsed.tourCompleted
+            : true,
         edge: activeEntry ? { ...activeEntry.edge } : fallbackEdge,
       };
     } catch {
@@ -514,6 +528,8 @@ class CloudSessionManager {
       cloudApiOrigin: this.cloudApiOrigin,
       workspaceOrigin: this.workspaceOrigin,
       activeAccountId: active?.id ?? null,
+      welcomeCompleted: this.persisted.welcomeCompleted !== false,
+      tourCompleted: this.persisted.tourCompleted !== false,
       accounts: serializedAccounts,
       tokenStorage: activeEnc.tokenStorage,
       encryptedToken: activeEnc.encryptedToken,
@@ -579,6 +595,25 @@ class CloudSessionManager {
     const val = this._restoreCloudOnLogin;
     this._restoreCloudOnLogin = false;
     return val;
+  }
+
+  isWelcomePending() {
+    return !this.lockedToArgs && this.persisted.welcomeCompleted === false;
+  }
+
+  completeWelcome(choice = "local", edgeState = null) {
+    if (choice !== "local" && choice !== "cloud") {
+      throw new Error("无效的引导模式选择。");
+    }
+    this.persisted.welcomeCompleted = true;
+    this._saveConfig();
+    return this._emit(edgeState);
+  }
+
+  setTourCompleted(completed = true, edgeState = null) {
+    this.persisted.tourCompleted = Boolean(completed);
+    this._saveConfig();
+    return this._emit(edgeState);
   }
 
   shouldBootCloud() {
@@ -659,6 +694,9 @@ class CloudSessionManager {
       throw new Error("请先登录云端账号后再切换到云端工作空间。");
     }
     this.persisted.mode = mode;
+    if (mode === "cloud") {
+      this.persisted.welcomeCompleted = true;
+    }
     this._restoreCloudOnLogin = false;
     this.lastError = null;
     this._saveConfig();
@@ -701,6 +739,8 @@ class CloudSessionManager {
       lockedToArgs: this.lockedToArgs,
       hasSession: Boolean(active?.token),
       activeAccountId: active?.id ?? null,
+      welcomeCompleted: this.persisted.welcomeCompleted !== false,
+      tourCompleted: this.persisted.tourCompleted !== false,
       workspaceOrigin: this.workspaceOrigin,
       cloudApiOrigin: this.cloudApiOrigin,
       account: active?.account ? { ...active.account } : null,
@@ -1094,6 +1134,10 @@ class CloudSessionManager {
             this._findEntry(entry.id) ??
             entry;
           const inviteRequired = Boolean(refreshedEntry.account?.inviteRequired);
+          if (!inviteRequired) {
+            this.persisted.welcomeCompleted = true;
+            this._saveConfig();
+          }
           if (
             isActiveCloudDifferentAccount &&
             !this.onLoginCompleted &&
