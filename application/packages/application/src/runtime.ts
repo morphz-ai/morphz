@@ -1263,11 +1263,20 @@ export class RuntimeBridge {
       item: (typeof targets.targets)[number] | undefined,
     ): string | null => {
       if (!item) return null;
-      if (item.name && item.name !== "Edge Workspace") return item.name;
-      if (item.provider_node_id) {
-        return edgeNodesById.get(item.provider_node_id)?.name ?? item.name;
+      const edgeNodeName = item.provider_node_id
+        ? (edgeNodesById.get(item.provider_node_id)?.name ?? null)
+        : null;
+      if (edgeNodeName === "Cloud Sandbox") return "Cloud Sandbox";
+      const trimmedItemName = item.name?.trim() || "";
+      if (
+        trimmedItemName &&
+        trimmedItemName !== "Edge Workspace" &&
+        trimmedItemName !== item.provider_node_id &&
+        trimmedItemName !== item.id
+      ) {
+        return trimmedItemName;
       }
-      return item.name;
+      return edgeNodeName ?? (trimmedItemName || item.name);
     };
     const effectiveRawTarget = targets.targets.find(
       (item) => item.id === targets.effective_target_id,

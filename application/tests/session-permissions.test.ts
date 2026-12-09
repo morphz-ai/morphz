@@ -1554,3 +1554,186 @@ test("sessionPermissions 过滤已移除（revoked）的节点目标并在其仍
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("readSessionPermissions 与 updateSessionPermissions 优先解析 Cloud Sandbox 与节点名称，避免暴露容器或节点 ID", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morphz-perms-target-name-"));
+  const store = new WorkspaceStore(join(directory, "transport.sqlite"), {
+    mode: "transport",
+  });
+  const domains = await openApplicationDomainsHost(directory, store);
+  try {
+    const { RuntimeBridge } = await import(
+      "../packages/application/src/runtime.js"
+    );
+    const { Application } = await import(
+      "../packages/application/src/application.js"
+    );
+    const namespace = randomUUID();
+    let defaultTargetId: string | null = "target-node_sb_polluted-workspace";
+    const cloudBridge = new RuntimeBridge(
+      store,
+      { url: "https://runtime.invalid", token: "tok", namespace },
+      undefined,
+      false,
+      {
+        allowCloudOwnerModelSettings: true,
+        request: async (url, init) => {
+          const path = new URL(
+            typeof url === "string"
+              ? url
+              : url instanceof URL
+                ? url.href
+                : url.url,
+          ).pathname;
+          const method = init?.method ?? "GET";
+          const body =
+            typeof init?.body === "string" ? JSON.parse(init.body) : null;
+          const reply = (value: unknown, status = 200) =>
+            new Response(JSON.stringify(value), {
+              status,
+              headers: { "Content-Type": "application/json" },
+            });
+          if (path === "/api/admin/status") {
+            return reply({
+              model: "deepseek-flash",
+              permission_mode: "request_approval",
+              sandbox_mode: "workspace-write",
+              reviewer: "user",
+            });
+          }
+          if (path === "/api/edge/nodes") {
+            return reply({
+              nodes: [
+                {
+                  id: "node_sb_polluted",
+                  name: "Cloud Sandbox",
+                  status: "online",
+                },
+                { id: "node_dev", name: "Studio Mac", status: "online" },
+                { id: "node_custom", name: "Workstation", status: "online" },
+              ],
+            });
+          }
+          if (path.endsWith("/execution-targets")) {
+            return reply({
+              session_id: path.split("/")[3]!,
+              selected_target_id: defaultTargetId,
+              effective_target_id: defaultTargetId,
+              ready: true,
+              reason: "ready",
+              targets: [
+                {
+                  id: "target-node_sb_polluted-workspace",
+                  name: "9f4e2a1b8c7d",
+                  kind: "edge_node",
+                  provider_node_id: "node_sb_polluted",
+                  status: "online",
+                  workspace_root: "/workspace",
+                },
+                {
+                  id: "target-node_dev-workspace",
+                  name: "node_dev",
+                  kind: "edge_node",
+                  provider_node_id: "node_dev",
+                  status: "online",
+                  workspace_root: "/Users/me/project",
+                },
+                {
+                  id: "target-node_custom-workspace",
+                  name: "Custom Target",
+                  kind: "edge_node",
+                  provider_node_id: "node_custom",
+                  status: "online",
+                  workspace_root: "/Users/me/custom",
+                },
+              ],
+            });
+          }
+          if (path.endsWith("/policy") && method === "PATCH") {
+            defaultTargetId = body.default_target_id ?? null;
+            return reply({
+              id: path.split("/")[3]!,
+              context_id: `mw-context-${namespace}`,
+              permission_mode: "request_approval",
+              sandbox_mode: null,
+              default_target_id: defaultTargetId,
+            });
+          }
+          const sessionId = path.split("/")[3]!;
+          return reply({
+            id: sessionId,
+            context_id: `mw-context-${namespace}`,
+            permission_mode: "request_approval",
+            sandbox_mode: null,
+            default_target_id: defaultTargetId,
+          });
+        },
+      },
+    );
+    await cloudBridge.stop();
+    const binding = domains.bindRuntime(cloudBridge);
+    const application = new Application(store, {
+      runtime: cloudBridge,
+      platformWork: domains.work,
+      workspaceChanges: domains.workspaceChanges,
+    });
+    const session = application.session(localAccess);
+    try {
+      const { dialogueId } = await session.ensurePlatformSpaces();
+      const first = await session.readSessionPermissions({
+        projectId: dialogueId,
+        conversationId: dialogueId,
+      });
+      assert.equal(first.workspace.targetId, "target-node_sb_polluted-workspace");
+      assert.equal(first.workspace.targetName, "Cloud Sandbox");
+      assert.deepEqual(
+        first.targets.map((target) => ({
+          id: target.id,
+          name: target.name,
+        })),
+        [
+          {
+            id: "target-node_sb_polluted-workspace",
+            name: "Cloud Sandbox",
+          },
+          {
+            id: "target-node_dev-workspace",
+            name: "Studio Mac",
+          },
+          {
+            id: "target-node_custom-workspace",
+            name: "Custom Target",
+          },
+        ],
+      );
+
+      const switchedToCustom = await session.updateSessionPermissions({
+        projectId: dialogueId,
+        conversationId: dialogueId,
+        defaultTargetId: "target-node_custom-workspace",
+        expectedFingerprint: first.fingerprint!,
+      });
+      assert.equal(switchedToCustom.workspace.targetName, "Custom Target");
+
+      const switchedBackToSandbox = await session.updateSessionPermissions({
+        projectId: dialogueId,
+        conversationId: dialogueId,
+        defaultTargetId: "target-node_sb_polluted-workspace",
+        expectedFingerprint: switchedToCustom.fingerprint!,
+      });
+      assert.equal(switchedBackToSandbox.workspace.targetName, "Cloud Sandbox");
+      assert.equal(
+        switchedBackToSandbox.targets.find(
+          (target) => target.id === "target-node_dev-workspace",
+        )?.name,
+        "Studio Mac",
+      );
+    } finally {
+      await domains.unbindRuntime(binding.authority);
+    }
+  } finally {
+    await domains.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

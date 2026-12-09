@@ -904,9 +904,11 @@ export function ComposerSessionPermissions({
               <code
                 title={workspace.workspaceRoot}
                 aria-description={
-                  workspace.targetName
-                    ? `执行节点：${workspace.targetName}`
-                    : undefined
+                  currentTargetIsCloud
+                    ? "执行节点：云端沙箱"
+                    : workspace.targetName
+                      ? `执行节点：${workspace.targetName}`
+                      : undefined
                 }
               >
                 {workspace.workspaceRoot}

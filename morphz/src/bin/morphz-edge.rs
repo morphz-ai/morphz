@@ -557,12 +557,7 @@ async fn main() -> Result<(), AppError> {
                 RunEdgeNodeOptions {
                     credential_path,
                     target_id: None,
-                    target_name: Some(
-                        receipt
-                            .target_name
-                            .clone()
-                            .unwrap_or_else(default_edge_node_name),
-                    ),
+                    target_name: resolve_service_run_target_name(&receipt),
                     workers: Some(receipt.workers),
                     lock_workspace,
                     owner: Some("service".to_string()),
@@ -627,6 +622,32 @@ fn apply_service_permission_mode(
         config.permissions.approval_policy = ApprovalPolicy::OnRequest;
         config.permissions.reviewer = ReviewerKind::User;
     }
+}
+
+fn resolve_service_run_target_name_with_env(
+    receipt: &EdgeBootstrapReceipt,
+    sandbox_node_name: Option<&str>,
+) -> Option<String> {
+    if let Some(target_name) = receipt
+        .target_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(target_name.to_string());
+    }
+    if let Some(sandbox_name) = sandbox_node_name
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(sandbox_name.to_string());
+    }
+    None
+}
+
+fn resolve_service_run_target_name(receipt: &EdgeBootstrapReceipt) -> Option<String> {
+    let sandbox_node_name = std::env::var("MORPHZ_SANDBOX_NODE_NAME").ok();
+    resolve_service_run_target_name_with_env(receipt, sandbox_node_name.as_deref())
 }
 
 fn print_bootstrap_receipt(receipt: &EdgeBootstrapReceipt, json: bool) -> Result<(), AppError> {
@@ -1501,6 +1522,58 @@ mod tests {
                 .unwrap()
                 .get_one::<usize>("workers"),
             Some(&3)
+        );
+    }
+
+    fn sample_service_receipt(target_name: Option<&str>) -> EdgeBootstrapReceipt {
+        EdgeBootstrapReceipt {
+            schema_version: 1,
+            client_version: "0.1.0".to_string(),
+            installed_at: chrono::Utc::now(),
+            node_id: "node_test_1".to_string(),
+            server_url: "https://morphz.cloud/edge".to_string(),
+            target_name: target_name.map(str::to_string),
+            workspace: PathBuf::from("/workspace"),
+            workers: 2,
+            full_access: false,
+            lock_workspace: false,
+            credential_path: PathBuf::from("/var/lib/morphz-edge/credentials.json"),
+        }
+    }
+
+    #[test]
+    fn resolve_service_run_target_name_prefers_non_empty_receipt_target_name() {
+        let receipt = sample_service_receipt(Some("  Studio Mac  "));
+        assert_eq!(
+            resolve_service_run_target_name_with_env(&receipt, Some("Cloud Sandbox")),
+            Some("Studio Mac".to_string())
+        );
+    }
+
+    #[test]
+    fn resolve_service_run_target_name_uses_sandbox_env_for_legacy_receipt() {
+        let empty = sample_service_receipt(Some("   "));
+        assert_eq!(
+            resolve_service_run_target_name_with_env(&empty, Some("  Cloud Sandbox  ")),
+            Some("Cloud Sandbox".to_string())
+        );
+        let missing = sample_service_receipt(None);
+        assert_eq!(
+            resolve_service_run_target_name_with_env(&missing, Some("Cloud Sandbox")),
+            Some("Cloud Sandbox".to_string())
+        );
+    }
+
+    #[test]
+    fn resolve_service_run_target_name_returns_none_without_receipt_or_sandbox_env() {
+        let missing = sample_service_receipt(None);
+        assert_eq!(
+            resolve_service_run_target_name_with_env(&missing, None),
+            None
+        );
+        assert_eq!(
+            resolve_service_run_target_name_with_env(&missing, Some("  ")),
+            None
         );
     }
 }
