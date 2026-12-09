@@ -283,7 +283,9 @@ test("标注可在原文直接管理：取消高亮、改色、编辑删除批�
       .getByRole("button", { name: "绿色", exact: true })
       .locator("span")
       .boundingBox();
-    expect(swatch!.width).toBe(swatch!.height);
+    // Chromium's transformed bounding box can differ by a floating-point
+    // rounding unit across engines/platforms; still require a square to .001px.
+    expect(swatch!.width).toBeCloseTo(swatch!.height, 3);
     await page.screenshot({
       path: testInfo.outputPath(`highlight-menu-${width}.png`),
     });
