@@ -9,7 +9,7 @@ use crate::provider::{
     builtin_provider_catalog, probe_protocol_client, store_keychain_credential, ProtocolClient,
 };
 use crate::tui::{
-    detect_terminal_appearance, query_terminal_appearance, Theme, USER_MESSAGE_PREFIX,
+    detect_terminal_appearance, query_terminal_appearance, Theme, BRAND_MARK,
 };
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
@@ -761,7 +761,7 @@ fn render_setup_page(frame: &mut Frame<'_>, page: SetupPage<'_>) {
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
-                USER_MESSAGE_PREFIX,
+                BRAND_MARK,
                 Style::default()
                     .fg(theme.brand)
                     .add_modifier(Modifier::BOLD),

@@ -1530,9 +1530,10 @@ impl Default for BackgroundTaskConfig {
     }
 }
 
-/// Terminal presentation preferences. Themes only choose foreground colors;
-/// Morphz never paints a background, so the user's terminal remains in charge
-/// of light/dark appearance.
+/// Terminal presentation preferences. `System` and `NoColor` keep every cell
+/// background transparent (`Color::Reset`), while styled palettes pair a
+/// transparent canvas with subtle tonal surfaces for cards, code, and
+/// selection rows.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum TuiTheme {

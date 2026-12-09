@@ -1,12 +1,14 @@
-use super::Theme;
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
-use ratatui::style::{Modifier, Style};
+use super::{pad_line_to_width, truncate_display_width, Theme};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
 
 pub(super) fn render(markdown: &str, theme: Theme, width: u16) -> Vec<Line<'static>> {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
+    options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_SMART_PUNCTUATION);
     options.insert(Options::ENABLE_GFM);
 
@@ -22,6 +24,31 @@ struct ListState {
     next: Option<u64>,
 }
 
+#[derive(Debug)]
+struct TableState {
+    alignments: Vec<Alignment>,
+    header: Vec<String>,
+    rows: Vec<Vec<String>>,
+    current_row: Vec<String>,
+    current_cell: String,
+    in_head: bool,
+    in_cell: bool,
+}
+
+impl TableState {
+    fn new(alignments: Vec<Alignment>) -> Self {
+        Self {
+            alignments,
+            header: Vec::new(),
+            rows: Vec::new(),
+            current_row: Vec::new(),
+            current_cell: String::new(),
+            in_head: false,
+            in_cell: false,
+        }
+    }
+}
+
 struct Renderer {
     theme: Theme,
     width: u16,
@@ -31,11 +58,14 @@ struct Renderer {
     lists: Vec<ListState>,
     item_first_lines: Vec<bool>,
     quote_depth: usize,
-    heading_depth: usize,
+    heading_level: Option<HeadingLevel>,
     emphasis_depth: usize,
     strong_depth: usize,
     strike_depth: usize,
-    code_block: bool,
+    in_code_block: bool,
+    code_block_lang: Option<String>,
+    code_block_buf: String,
+    table: Option<TableState>,
     link_destinations: Vec<String>,
     image_destinations: Vec<String>,
 }
@@ -51,33 +81,100 @@ impl Renderer {
             lists: Vec::new(),
             item_first_lines: Vec::new(),
             quote_depth: 0,
-            heading_depth: 0,
+            heading_level: None,
             emphasis_depth: 0,
             strong_depth: 0,
             strike_depth: 0,
-            code_block: false,
+            in_code_block: false,
+            code_block_lang: None,
+            code_block_buf: String::new(),
+            table: None,
             link_destinations: Vec::new(),
             image_destinations: Vec::new(),
         }
     }
 
     fn event(&mut self, event: Event<'_>) {
+        if self.in_code_block {
+            match event {
+                Event::End(TagEnd::CodeBlock) => self.end_code_block(),
+                Event::Text(text) | Event::Code(text) => self.code_block_buf.push_str(&text),
+                Event::SoftBreak | Event::HardBreak => self.code_block_buf.push('\n'),
+                _ => {}
+            }
+            return;
+        }
+        if let Some(table) = self.table.as_mut() {
+            match event {
+                Event::Start(tag) => match tag {
+                    Tag::TableHead => {
+                        table.in_head = true;
+                        table.current_row.clear();
+                    }
+                    Tag::TableRow => table.current_row.clear(),
+                    Tag::TableCell => {
+                        table.in_cell = true;
+                        table.current_cell.clear();
+                    }
+                    _ => {}
+                },
+                Event::End(tag) => match tag {
+                    TagEnd::TableHead => {
+                        if !table.current_row.is_empty() {
+                            table.header = std::mem::take(&mut table.current_row);
+                        }
+                        table.in_head = false;
+                    }
+                    TagEnd::TableRow => {
+                        let row = std::mem::take(&mut table.current_row);
+                        if table.in_head && table.header.is_empty() {
+                            table.header = row;
+                        } else {
+                            table.rows.push(row);
+                        }
+                    }
+                    TagEnd::TableCell => {
+                        table.in_cell = false;
+                        table
+                            .current_row
+                            .push(std::mem::take(&mut table.current_cell).trim().to_string());
+                    }
+                    TagEnd::Table => {
+                        if let Some(finished) = self.table.take() {
+                            self.render_table(finished);
+                        }
+                    }
+                    _ => {}
+                },
+                Event::Text(text) | Event::Code(text) if table.in_cell => {
+                    table.current_cell.push_str(&text);
+                }
+                Event::SoftBreak | Event::HardBreak if table.in_cell => {
+                    table.current_cell.push(' ');
+                }
+                _ => {}
+            }
+            return;
+        }
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
             Event::Text(text) => self.push_text(&text, self.text_style()),
-            Event::Code(code) => {
-                self.push_text(&code, Style::default().fg(self.theme.text_secondary))
-            }
+            Event::Code(code) => self.push_text(
+                &code,
+                Style::default()
+                    .fg(self.theme.tool)
+                    .bg(self.theme.surface_code),
+            ),
             Event::InlineMath(math) => self.push_text(
                 &format!("${math}$"),
-                Style::default().fg(self.theme.text_secondary),
+                Style::default().fg(self.theme.brand_soft),
             ),
             Event::DisplayMath(math) => {
                 self.finish_line(false);
                 self.push_text(
                     &format!("$${math}$$"),
-                    Style::default().fg(self.theme.text_secondary),
+                    Style::default().fg(self.theme.brand_soft),
                 );
                 self.finish_line(false);
                 self.blank_line();
@@ -88,7 +185,7 @@ impl Renderer {
             Event::FootnoteReference(label) => self.push_text(
                 &format!("[^{label}]"),
                 Style::default()
-                    .fg(self.theme.text_secondary)
+                    .fg(self.theme.brand_soft)
                     .add_modifier(Modifier::UNDERLINED),
             ),
             // In a chat transcript, the model's line breaks carry presentation
@@ -100,7 +197,7 @@ impl Renderer {
             Event::Rule => {
                 self.finish_line(false);
                 self.push_text(
-                    &"─".repeat(usize::from(self.width.clamp(1, 48))),
+                    &"─".repeat(usize::from(self.width.clamp(1, 64))),
                     Style::default().fg(self.theme.border_subtle),
                 );
                 self.finish_line(false);
@@ -124,9 +221,9 @@ impl Renderer {
                     self.finish_line(false);
                 }
             }
-            Tag::Heading { .. } => {
+            Tag::Heading { level, .. } => {
                 self.finish_line(false);
-                self.heading_depth += 1;
+                self.heading_level = Some(level);
             }
             Tag::BlockQuote(_) => {
                 self.finish_line(false);
@@ -134,18 +231,19 @@ impl Renderer {
             }
             Tag::CodeBlock(kind) => {
                 self.finish_line(false);
-                self.code_block = true;
-                if let CodeBlockKind::Fenced(language) = kind {
-                    if !language.trim().is_empty() {
-                        self.push_text(
-                            language.trim(),
-                            Style::default()
-                                .fg(self.theme.text_muted)
-                                .add_modifier(Modifier::ITALIC),
-                        );
-                        self.finish_line(false);
+                self.in_code_block = true;
+                self.code_block_buf.clear();
+                self.code_block_lang = match kind {
+                    CodeBlockKind::Fenced(language) => {
+                        let trimmed = language.split_whitespace().next().unwrap_or("").trim();
+                        (!trimmed.is_empty()).then(|| trimmed.to_string())
                     }
-                }
+                    CodeBlockKind::Indented => None,
+                };
+            }
+            Tag::Table(alignments) => {
+                self.finish_line(false);
+                self.table = Some(TableState::new(alignments));
             }
             Tag::List(first) => {
                 self.finish_line(false);
@@ -167,7 +265,6 @@ impl Renderer {
             | Tag::DefinitionList
             | Tag::DefinitionListTitle
             | Tag::DefinitionListDefinition
-            | Tag::Table(_)
             | Tag::TableHead
             | Tag::TableRow
             | Tag::TableCell
@@ -185,9 +282,22 @@ impl Renderer {
                     self.blank_line();
                 }
             }
-            TagEnd::Heading(_) => {
-                self.heading_depth = self.heading_depth.saturating_sub(1);
+            TagEnd::Heading(level) => {
+                let heading_w: usize = self
+                    .current
+                    .iter()
+                    .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
+                    .sum();
+                self.heading_level = None;
                 self.finish_line(false);
+                if level == HeadingLevel::H1 {
+                    let rule_len = heading_w.clamp(3, usize::from(self.width.max(3)));
+                    self.push_text(
+                        &"─".repeat(rule_len),
+                        Style::default().fg(self.theme.border_strong),
+                    );
+                    self.finish_line(false);
+                }
                 self.blank_line();
             }
             TagEnd::BlockQuote(_) => {
@@ -195,11 +305,7 @@ impl Renderer {
                 self.quote_depth = self.quote_depth.saturating_sub(1);
                 self.blank_line();
             }
-            TagEnd::CodeBlock => {
-                self.finish_line(false);
-                self.code_block = false;
-                self.blank_line();
-            }
+            TagEnd::CodeBlock => self.end_code_block(),
             TagEnd::List(_) => {
                 self.finish_line(false);
                 self.lists.pop();
@@ -249,6 +355,200 @@ impl Renderer {
         }
     }
 
+    fn end_code_block(&mut self) {
+        self.in_code_block = false;
+        let lang = self.code_block_lang.take();
+        let raw = std::mem::take(&mut self.code_block_buf);
+        let raw = raw.strip_suffix('\n').unwrap_or(&raw);
+        let quote_cols = self.quote_depth * 2;
+        let avail = usize::from(self.width).saturating_sub(quote_cols).max(1);
+        let block_width = avail.min(96);
+
+        let mut header_spans = self.quote_prefix_spans();
+        if let Some(language) = lang.as_deref() {
+            let prefix_label = format!("╭─ {language} ");
+            let label_w = UnicodeWidthStr::width(prefix_label.as_str());
+            let fill = block_width.saturating_sub(label_w);
+            header_spans.push(Span::styled(
+                "╭─ ",
+                Style::default().fg(self.theme.border_subtle),
+            ));
+            header_spans.push(Span::styled(
+                language.to_string(),
+                Style::default()
+                    .fg(self.theme.brand_soft)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            header_spans.push(Span::styled(
+                format!(" {}", "─".repeat(fill)),
+                Style::default().fg(self.theme.border_subtle),
+            ));
+        } else {
+            header_spans.push(Span::styled(
+                format!("╭{}", "─".repeat(block_width.saturating_sub(1))),
+                Style::default().fg(self.theme.border_subtle),
+            ));
+        }
+        self.lines.push(Line::from(header_spans));
+
+        let code_lines: Vec<&str> = if raw.is_empty() {
+            vec![""]
+        } else {
+            raw.split('\n').collect()
+        };
+        for line in code_lines {
+            let (code_spans, row_bg) = highlight_code_line(line, lang.as_deref(), self.theme);
+            let mut row_spans = self.quote_prefix_spans();
+            row_spans.push(Span::styled(
+                "│ ",
+                Style::default()
+                    .fg(self.theme.border_subtle)
+                    .bg(Color::Reset),
+            ));
+            for mut span in code_spans {
+                if row_bg != Color::Reset && span.style.bg.is_none() {
+                    span.style = span.style.bg(row_bg);
+                }
+                row_spans.push(span);
+            }
+            self.lines.push(pad_line_to_width(
+                row_spans,
+                quote_cols + block_width,
+                row_bg,
+            ));
+        }
+
+        let mut footer_spans = self.quote_prefix_spans();
+        footer_spans.push(Span::styled(
+            format!("╰{}", "─".repeat(block_width.saturating_sub(1))),
+            Style::default().fg(self.theme.border_subtle),
+        ));
+        self.lines.push(Line::from(footer_spans));
+        self.blank_line();
+    }
+
+    fn render_table(&mut self, table: TableState) {
+        let col_count = table
+            .header
+            .len()
+            .max(table.rows.iter().map(Vec::len).max().unwrap_or(0))
+            .max(table.alignments.len());
+        if col_count == 0 {
+            return;
+        }
+        let quote_cols = self.quote_depth * 2;
+        let max_table_w = usize::from(self.width).saturating_sub(quote_cols).max(8);
+        let mut widths = vec![3usize; col_count];
+        for (idx, cell) in table.header.iter().enumerate() {
+            widths[idx] = widths[idx].max(UnicodeWidthStr::width(cell.as_str()));
+        }
+        for row in &table.rows {
+            for (idx, cell) in row.iter().enumerate() {
+                widths[idx] = widths[idx].max(UnicodeWidthStr::width(cell.as_str()));
+            }
+        }
+        let chrome_w = col_count * 3 + 1;
+        let avail_cell_w = max_table_w.saturating_sub(chrome_w).max(col_count * 2);
+        let min_col_w = 4.min((avail_cell_w / col_count).max(1));
+        while widths.iter().sum::<usize>() > avail_cell_w {
+            let Some((max_idx, max_val)) = widths
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| **w > min_col_w)
+                .max_by_key(|(_, w)| **w)
+            else {
+                break;
+            };
+            if *max_val <= min_col_w {
+                break;
+            }
+            widths[max_idx] -= 1;
+        }
+
+        let border_line = |left: &str, mid: &str, right: &str| -> String {
+            let segments: Vec<String> = widths.iter().map(|w| "─".repeat(*w + 2)).collect();
+            format!("{left}{}{right}", segments.join(mid))
+        };
+
+        let mut top = self.quote_prefix_spans();
+        top.push(Span::styled(
+            border_line("┌", "┬", "┐"),
+            Style::default().fg(self.theme.border_subtle),
+        ));
+        self.lines.push(Line::from(top));
+
+        if !table.header.is_empty() {
+            self.lines.push(self.format_table_row(
+                &table.header,
+                &widths,
+                &table.alignments,
+                true,
+            ));
+            let mut mid = self.quote_prefix_spans();
+            mid.push(Span::styled(
+                border_line("├", "┼", "┤"),
+                Style::default().fg(self.theme.border_strong),
+            ));
+            self.lines.push(Line::from(mid));
+        }
+
+        for row in &table.rows {
+            self.lines
+                .push(self.format_table_row(row, &widths, &table.alignments, false));
+        }
+
+        let mut bottom = self.quote_prefix_spans();
+        bottom.push(Span::styled(
+            border_line("└", "┴", "┘"),
+            Style::default().fg(self.theme.border_subtle),
+        ));
+        self.lines.push(Line::from(bottom));
+        self.blank_line();
+    }
+
+    fn format_table_row(
+        &self,
+        cells: &[String],
+        widths: &[usize],
+        alignments: &[Alignment],
+        is_header: bool,
+    ) -> Line<'static> {
+        let mut spans = self.quote_prefix_spans();
+        let border_color = if is_header {
+            self.theme.border_strong
+        } else {
+            self.theme.border_subtle
+        };
+        let cell_bg = if is_header {
+            self.theme.surface_elevated
+        } else {
+            Color::Reset
+        };
+        let cell_style = if is_header {
+            Style::default()
+                .fg(self.theme.text_primary)
+                .bg(cell_bg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(self.theme.text_primary)
+        };
+        spans.push(Span::styled("│", Style::default().fg(border_color)));
+        for (idx, width) in widths.iter().enumerate() {
+            let raw = cells.get(idx).map(String::as_str).unwrap_or("");
+            let alignment = alignments.get(idx).copied().unwrap_or(Alignment::None);
+            let padded = align_table_cell(raw, *width, alignment);
+            spans.push(Span::styled(format!(" {padded} "), cell_style));
+            spans.push(Span::styled("│", Style::default().fg(border_color)));
+        }
+        Line::from(spans)
+    }
+
+    fn quote_prefix_spans(&self) -> Vec<Span<'static>> {
+        (0..self.quote_depth)
+            .map(|_| Span::styled("│ ", Style::default().fg(self.theme.brand_soft)))
+            .collect()
+    }
+
     fn start_item(&mut self) {
         self.finish_line(false);
         self.item_first_lines.push(true);
@@ -270,7 +570,7 @@ impl Renderer {
             .unwrap_or_else(|| "• ".to_string());
         self.current.push(Span::styled(
             marker,
-            Style::default().fg(self.theme.text_muted),
+            Style::default().fg(self.theme.brand_soft),
         ));
         self.line_prefixed = true;
     }
@@ -293,12 +593,7 @@ impl Renderer {
             return;
         }
         self.ensure_quote_prefix();
-        if self.code_block {
-            self.current.push(Span::styled(
-                "│ ",
-                Style::default().fg(self.theme.border_subtle),
-            ));
-        } else if self.item_first_lines.last() == Some(&false) {
+        if self.item_first_lines.last() == Some(&false) {
             self.current.push(Span::raw("  ".repeat(self.lists.len())));
         }
         self.line_prefixed = true;
@@ -308,22 +603,31 @@ impl Renderer {
         for _ in 0..self.quote_depth {
             self.current.push(Span::styled(
                 "│ ",
-                Style::default().fg(self.theme.border_subtle),
+                Style::default().fg(self.theme.brand_soft),
             ));
         }
     }
 
     fn text_style(&self) -> Style {
-        let color = if self.code_block || self.quote_depth > 0 {
-            self.theme.text_secondary
-        } else {
-            self.theme.text_primary
+        let color = match self.heading_level {
+            Some(HeadingLevel::H1) => self.theme.brand,
+            Some(HeadingLevel::H2) => self.theme.text_primary,
+            Some(HeadingLevel::H3) => self.theme.brand_soft,
+            Some(_) => self.theme.text_secondary,
+            None if !self.link_destinations.is_empty() => self.theme.brand,
+            None if self.quote_depth > 0 => self.theme.text_secondary,
+            None => self.theme.text_primary,
         };
         let mut modifiers = Modifier::empty();
-        if self.heading_depth > 0 || self.strong_depth > 0 {
+        if self.heading_level.is_some() || self.strong_depth > 0 {
             modifiers |= Modifier::BOLD;
         }
-        if self.emphasis_depth > 0 || self.quote_depth > 0 {
+        if matches!(
+            self.heading_level,
+            Some(HeadingLevel::H4 | HeadingLevel::H5 | HeadingLevel::H6)
+        ) || self.emphasis_depth > 0
+            || self.quote_depth > 0
+        {
             modifiers |= Modifier::ITALIC;
         }
         if self.strike_depth > 0 {
@@ -358,6 +662,12 @@ impl Renderer {
     }
 
     fn finish(mut self) -> Vec<Line<'static>> {
+        if let Some(table) = self.table.take() {
+            self.render_table(table);
+        }
+        if self.in_code_block {
+            self.end_code_block();
+        }
         self.finish_line(false);
         while self
             .lines
@@ -371,6 +681,257 @@ impl Renderer {
         }
         self.lines
     }
+}
+
+fn align_table_cell(raw: &str, width: usize, alignment: Alignment) -> String {
+    let text = truncate_display_width(raw, width);
+    let text_w = UnicodeWidthStr::width(text.as_str());
+    let pad = width.saturating_sub(text_w);
+    match alignment {
+        Alignment::Right => format!("{}{}", " ".repeat(pad), text),
+        Alignment::Center => {
+            let left = pad / 2;
+            let right = pad - left;
+            format!("{}{}{}", " ".repeat(left), text, " ".repeat(right))
+        }
+        Alignment::Left | Alignment::None => format!("{}{}", text, " ".repeat(pad)),
+    }
+}
+
+fn highlight_code_line(
+    line: &str,
+    lang: Option<&str>,
+    theme: Theme,
+) -> (Vec<Span<'static>>, Color) {
+    let lang_lower = lang.map(|l| l.to_ascii_lowercase());
+    if matches!(lang_lower.as_deref(), Some("diff" | "patch")) {
+        if line.starts_with("+++")
+            || line.starts_with("---")
+            || line.starts_with("diff ")
+            || line.starts_with("index ")
+        {
+            return (
+                vec![Span::styled(
+                    line.to_string(),
+                    Style::default()
+                        .fg(theme.text_muted)
+                        .add_modifier(Modifier::BOLD),
+                )],
+                theme.surface_code,
+            );
+        }
+        if line.starts_with("@@") {
+            return (
+                vec![Span::styled(
+                    line.to_string(),
+                    Style::default()
+                        .fg(theme.brand_soft)
+                        .add_modifier(Modifier::BOLD),
+                )],
+                theme.surface_elevated,
+            );
+        }
+        if line.starts_with('+') {
+            return (
+                vec![Span::styled(
+                    line.to_string(),
+                    Style::default().fg(theme.success),
+                )],
+                theme.surface_diff_add,
+            );
+        }
+        if line.starts_with('-') {
+            return (
+                vec![Span::styled(
+                    line.to_string(),
+                    Style::default().fg(theme.error),
+                )],
+                theme.surface_diff_del,
+            );
+        }
+        return (
+            vec![Span::styled(
+                line.to_string(),
+                Style::default().fg(theme.text_secondary),
+            )],
+            theme.surface_code,
+        );
+    }
+
+    let is_config = matches!(
+        lang_lower.as_deref(),
+        Some("json" | "toml" | "yaml" | "yml" | "ini")
+    );
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("//")
+        || trimmed.starts_with('#')
+        || (lang_lower.as_deref() == Some("sql") && trimmed.starts_with("--"))
+    {
+        return (
+            vec![Span::styled(
+                line.to_string(),
+                Style::default()
+                    .fg(theme.text_muted)
+                    .add_modifier(Modifier::ITALIC),
+            )],
+            theme.surface_code,
+        );
+    }
+
+    let mut spans = Vec::new();
+    let mut index = 0usize;
+    let bytes = line.as_bytes();
+    while index < line.len() {
+        let rest = &line[index..];
+        if rest.starts_with("//") {
+            spans.push(Span::styled(
+                rest.to_string(),
+                Style::default()
+                    .fg(theme.text_muted)
+                    .add_modifier(Modifier::ITALIC),
+            ));
+            break;
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if ch == '"' || ch == '\'' {
+            let quote = ch;
+            let mut end = ch.len_utf8();
+            let mut escaped = false;
+            for (offset, next_ch) in rest[end..].char_indices() {
+                end += next_ch.len_utf8();
+                if escaped {
+                    escaped = false;
+                } else if next_ch == '\\' {
+                    escaped = true;
+                } else if next_ch == quote {
+                    let _ = offset;
+                    break;
+                }
+            }
+            let slice = &rest[..end];
+            let after_str = rest[end..].trim_start();
+            let color = if is_config && (after_str.starts_with(':') || after_str.starts_with('='))
+            {
+                theme.brand_soft
+            } else {
+                theme.success
+            };
+            spans.push(Span::styled(slice.to_string(), Style::default().fg(color)));
+            index += end;
+            continue;
+        }
+        if ch.is_ascii_digit() {
+            let end = rest
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.')
+                .unwrap_or(rest.len());
+            spans.push(Span::styled(
+                rest[..end].to_string(),
+                Style::default().fg(theme.warning),
+            ));
+            index += end;
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let end = rest
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(rest.len());
+            let word = &rest[..end];
+            let after_word = rest[end..].trim_start();
+            let style = if is_code_keyword(word) {
+                Style::default().fg(theme.brand)
+            } else if is_config && (after_word.starts_with(':') || after_word.starts_with('=')) {
+                Style::default().fg(theme.brand_soft)
+            } else {
+                Style::default().fg(theme.text_primary)
+            };
+            spans.push(Span::styled(word.to_string(), style));
+            index += end;
+            continue;
+        }
+        if ch == '#' && (index == 0 || bytes[index - 1].is_ascii_whitespace()) {
+            spans.push(Span::styled(
+                rest.to_string(),
+                Style::default()
+                    .fg(theme.text_muted)
+                    .add_modifier(Modifier::ITALIC),
+            ));
+            break;
+        }
+        let end = rest
+            .char_indices()
+            .find(|(offset, c)| {
+                *offset > 0
+                    && (c.is_ascii_alphanumeric()
+                        || matches!(c, '_' | '"' | '\'' | '/' | '#'))
+            })
+            .map(|(offset, _)| offset)
+            .unwrap_or(rest.len());
+        spans.push(Span::styled(
+            rest[..end].to_string(),
+            Style::default().fg(theme.text_secondary),
+        ));
+        index += end;
+    }
+
+    if spans.is_empty() {
+        spans.push(Span::raw(""));
+    }
+    (spans, theme.surface_code)
+}
+
+fn is_code_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "fn" | "let"
+            | "mut"
+            | "pub"
+            | "struct"
+            | "enum"
+            | "impl"
+            | "trait"
+            | "async"
+            | "await"
+            | "return"
+            | "if"
+            | "else"
+            | "match"
+            | "for"
+            | "in"
+            | "while"
+            | "loop"
+            | "use"
+            | "mod"
+            | "const"
+            | "type"
+            | "where"
+            | "self"
+            | "Self"
+            | "function"
+            | "export"
+            | "import"
+            | "from"
+            | "class"
+            | "interface"
+            | "def"
+            | "try"
+            | "except"
+            | "with"
+            | "SELECT"
+            | "FROM"
+            | "WHERE"
+            | "INSERT"
+            | "UPDATE"
+            | "DELETE"
+            | "true"
+            | "false"
+            | "null"
+            | "None"
+            | "Some"
+            | "Ok"
+            | "Err"
+    )
 }
 
 #[cfg(test)]
@@ -457,5 +1018,125 @@ mod tests {
             .find(|span| span.content == "first line")
             .expect("styled first line");
         assert!(first_line.style.add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn renders_aligned_gfm_tables_with_cjk_display_widths() {
+        let theme = Theme::for_appearance(TuiTheme::Cyan, TerminalAppearance::Dark);
+        let lines = render(
+            "| 模块 | 状态 | 耗时 |\n| :--- | :---: | ---: |\n| 终端渲染 | 已完成 | 12ms |\n| Markdown表格 | 进行中 | 140ms |",
+            theme,
+            60,
+        );
+        let output = text(&lines);
+        assert!(output.contains('┌'));
+        assert!(output.contains('├'));
+        assert!(output.contains('└'));
+        assert!(output.contains("模块"));
+        assert!(output.contains("终端渲染"));
+        assert!(output.contains("140ms"));
+
+        let table_widths: Vec<usize> = lines
+            .iter()
+            .map(|line| {
+                let s: String = line.spans.iter().map(|sp| sp.content.as_ref()).collect();
+                UnicodeWidthStr::width(s.as_str())
+            })
+            .collect();
+        assert!(table_widths.iter().all(|w| *w == table_widths[0] && *w <= 60));
+
+        let narrow = render(
+            "| VeryLongColumnHeaderName | AnotherLongHeaderName |\n| --- | --- |\n| 非常长的一段中文说明内容测试截断 | second-value |",
+            theme,
+            32,
+        );
+        for line in &narrow {
+            let s: String = line.spans.iter().map(|sp| sp.content.as_ref()).collect();
+            assert!(UnicodeWidthStr::width(s.as_str()) <= 32);
+        }
+    }
+
+    #[test]
+    fn renders_heading_hierarchy_and_inline_code_surfaces() {
+        let theme = Theme::for_appearance(TuiTheme::Cyan, TerminalAppearance::Dark);
+        let lines = render("# Title\n\n## Section\n\n### Subsection\n\nUse `cargo test`.", theme, 60);
+        let output = text(&lines);
+        assert!(output.contains("Title\n─────"));
+        assert!(output.contains("Section"));
+        assert!(output.contains("Subsection"));
+
+        let h1 = lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.content == "Title")
+            .expect("H1 span");
+        let h2 = lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.content == "Section")
+            .expect("H2 span");
+        let h3 = lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.content == "Subsection")
+            .expect("H3 span");
+        assert_eq!(h1.style.fg, Some(theme.brand));
+        assert_eq!(h2.style.fg, Some(theme.text_primary));
+        assert_eq!(h3.style.fg, Some(theme.brand_soft));
+
+        let inline_code = lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.content == "cargo test")
+            .expect("inline code span");
+        assert_eq!(inline_code.style.fg, Some(theme.tool));
+        assert_eq!(inline_code.style.bg, Some(theme.surface_code));
+
+        let no_color = Theme::for_appearance(TuiTheme::NoColor, TerminalAppearance::Dark);
+        let plain_lines = render("`cargo test`", no_color, 60);
+        let plain_code = plain_lines[0]
+            .spans
+            .iter()
+            .find(|s| s.content == "cargo test")
+            .unwrap();
+        assert_eq!(plain_code.style.bg, Some(Color::Reset));
+    }
+
+    #[test]
+    fn renders_code_blocks_with_language_header_diff_and_keyword_colors() {
+        let theme = Theme::for_appearance(TuiTheme::Cyan, TerminalAppearance::Dark);
+        let rust_lines = render("```rust\n// comment\nfn main() {\n    let msg = \"ok\";\n}\n```", theme, 60);
+        let rust_text = text(&rust_lines);
+        assert!(rust_text.contains("╭─ rust "));
+        assert!(rust_text.contains("╰───"));
+        assert!(!rust_text.contains("╮"));
+        let fn_kw = rust_lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.content == "fn")
+            .expect("fn keyword");
+        assert_eq!(fn_kw.style.fg, Some(theme.brand));
+        let comment = rust_lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.content == "// comment")
+            .expect("comment span");
+        assert_eq!(comment.style.fg, Some(theme.text_muted));
+
+        let diff_lines = render("```diff\n@@ -1,2 +1,2 @@\n-old_line();\n+new_line();\n```", theme, 60);
+        let removed = diff_lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.content == "-old_line();")
+            .expect("removed line");
+        let added = diff_lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.content == "+new_line();")
+            .expect("added line");
+        assert_eq!(removed.style.fg, Some(theme.error));
+        assert_eq!(removed.style.bg, Some(theme.surface_diff_del));
+        assert_eq!(added.style.fg, Some(theme.success));
+        assert_eq!(added.style.bg, Some(theme.surface_diff_add));
     }
 }

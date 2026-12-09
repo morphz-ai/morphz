@@ -7,18 +7,21 @@
 mod markdown;
 mod shell;
 
-use crate::approval::ApprovalDecision;
+use crate::approval::{ApprovalAction, ApprovalDecision, CapabilityDelta};
 use crate::config::TuiTheme;
 use crate::event::Event as RuntimeEvent;
 use crate::i18n::Locale;
 use crate::llm::{ModelStreamEvent, ReasoningEffort};
 use crate::memory::{
-    CapabilityLeaseScope, DelegationRecord, DelegationStatus, MessageDispatchMode, ObjectiveRecord,
-    ObjectiveStatus, ObjectiveWaitCondition, SessionRecord, SessionStatus, SessionUpdate,
+    ApprovalDecisionAuthority, ApprovalPageRequest, CapabilityLeaseScope, DelegationRecord,
+    DelegationStatus, MessageDispatchMode, ObjectiveRecord, ObjectiveStatus,
+    ObjectiveWaitCondition, SessionRecord, SessionStatus, SessionUpdate,
 };
 use crate::orchestrator::context::ContextView;
 use crate::permission::{PermissionMode, SandboxMode};
-use crate::runtime::{InferenceModelOption, MorphzRuntime, RuntimeError, SessionHandle};
+use crate::runtime::{
+    InferenceModelOption, MorphzRuntime, RuntimeError, SessionApprovalView, SessionHandle,
+};
 use crate::sdk::{MorphzSdk, SendMessageCommand};
 use crate::sexpr::SExpr;
 use crate::sexpr_vm_contract::{MORPHZ_MACHINE_NAME_EN, MORPHZ_MACHINE_NAME_ZH};
@@ -26,9 +29,10 @@ use crate::tool::{get_tasks_map, BackgroundTaskStatus};
 use chrono::Utc;
 use crossterm::cursor::Show;
 use crossterm::event::{
-    poll as poll_input_event, read as read_input_event, DisableBracketedPaste,
-    EnableBracketedPaste, Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    poll as poll_input_event, read as read_input_event, DisableBracketedPaste, DisableMouseCapture,
+    EnableBracketedPaste, EnableMouseCapture, Event, EventStream, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, KeyboardEnhancementFlags, MouseEvent, MouseEventKind,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -40,7 +44,10 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+    Wrap,
+};
 use ratatui::{Frame, Terminal};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -49,32 +56,30 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 type TuiError = Box<dyn std::error::Error + Send + Sync>;
 
-pub(crate) const USER_MESSAGE_PREFIX: &str = "❨ᴍ❩ ";
+pub(crate) const BRAND_MARK: &str = "◆";
+pub(crate) const USER_MESSAGE_PREFIX: &str = "┃ ";
 const COMPOSER_PREFIX: &str = "❯ ";
+const MAX_CONTENT_WIDTH: u16 = 116;
+const THEME_CYCLE_KEY_LABEL: &str = if cfg!(target_os = "macos") {
+    "Opt+T"
+} else {
+    "Alt+T"
+};
+const PARALLEL_ENTER_KEY_LABEL: &str = if cfg!(target_os = "macos") {
+    "Opt+Enter"
+} else {
+    "Alt+Enter"
+};
+const FOLLOWUP_ENTER_KEY_LABEL: &str = if cfg!(target_os = "macos") {
+    "Ctrl/Cmd+Enter"
+} else {
+    "Ctrl+Enter"
+};
 const THEME_COLOR_MORPH_TICKS: usize = 8;
 const COGNITIVE_PULSE_TICKS_PER_FRAME: usize = 2;
-const COGNITIVE_PULSE_FRAMES: [&str; 14] = [
-    "·", "·", "∙", "∙", "•", "•", "●", "●", "●", "•", "•", "∙", "∙", "·",
-];
+const COGNITIVE_SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const REASONING_PREVIEW_LINES: usize = 2;
 const TUI_RECENT_EVENT_ID_CAPACITY: usize = 16_384;
-const MORPHZ_WORDMARK: [&str; 6] = [
-    r"███╗   ███╗ ██████╗ ██████╗ ██████╗ ██╗  ██╗ ███████╗",
-    r"████╗ ████║██╔═══██╗██╔══██╗██╔══██╗██║  ██║ ╚══███╔╝",
-    r"██╔████╔██║██║   ██║██████╔╝██████╔╝███████║   ███╔╝",
-    r"██║╚██╔╝██║██║   ██║██╔══██╗██╔═══╝ ██╔══██║  ███╔╝",
-    r"██║ ╚═╝ ██║╚██████╔╝██║  ██║██║     ██║  ██║ ███████╗",
-    r"╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═╝╚═╝     ╚═╝  ╚═╝ ╚══════╝",
-];
-const MORPHZ_COMPACT_WORDMARK: [&str; 6] = [
-    r" __  __                  _",
-    r"|  \/  | ___  _ __ _ __ | |__  ____",
-    r"| |\/| |/ _ \| '__| '_ \| '_ \|_  /",
-    r"| |  | | (_) | |  | |_) | | | |/ /_",
-    r"|_|  |_|\___/|_|  | .__/|_| |_/____|",
-    r"                  |_|",
-];
-const MORPHZ_WORDMARK_SLANT: [usize; 6] = [2, 2, 1, 1, 0, 0];
 
 fn interpolate_color(start: Color, end: Color, step: usize, last_step: usize) -> Color {
     let (Color::Rgb(start_r, start_g, start_b), Color::Rgb(end_r, end_g, end_b)) = (start, end)
@@ -256,89 +261,112 @@ fn system_appearance() -> Option<TerminalAppearance> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Theme {
     pub(crate) border_subtle: Color,
-    border_strong: Color,
-    text_primary: Color,
-    text_secondary: Color,
+    pub(crate) border_strong: Color,
+    pub(crate) text_primary: Color,
+    pub(crate) text_secondary: Color,
     pub(crate) text_muted: Color,
     pub(crate) brand: Color,
+    pub(crate) brand_soft: Color,
     motion_palette: [Color; 3],
-    wordmark_start: Color,
-    wordmark_end: Color,
-    focus: Color,
-    user: Color,
-    tool: Color,
+    pub(crate) focus: Color,
+    pub(crate) tool: Color,
     pub(crate) success: Color,
     pub(crate) warning: Color,
     pub(crate) error: Color,
+    pub(crate) surface_subtle: Color,
+    pub(crate) surface_elevated: Color,
+    pub(crate) surface_code: Color,
+    pub(crate) surface_selection: Color,
+    pub(crate) surface_diff_add: Color,
+    pub(crate) surface_diff_del: Color,
+    pub(crate) keycap_bg: Color,
 }
 
 impl Theme {
+    pub(crate) fn uses_surfaces(&self) -> bool {
+        self.surface_subtle != Color::Reset
+    }
+
     pub(crate) fn for_appearance(kind: TuiTheme, appearance: TerminalAppearance) -> Self {
         let terminal_native = Self {
             // Named ANSI colors are resolved by the user's terminal theme.
-            // Morphz deliberately never paints a background.
+            // System and NoColor keep all surfaces transparent.
             border_subtle: Color::DarkGray,
             border_strong: Color::Gray,
             text_primary: Color::Reset,
             text_secondary: Color::Reset,
             text_muted: Color::DarkGray,
             brand: Color::Reset,
-            motion_palette: [Color::Magenta, Color::Cyan, Color::Red],
-            wordmark_start: Color::Reset,
-            wordmark_end: Color::Reset,
+            brand_soft: Color::Cyan,
+            motion_palette: [Color::Cyan, Color::Reset, Color::DarkGray],
             focus: Color::Reset,
-            user: Color::Reset,
             tool: Color::Cyan,
             success: Color::Green,
             warning: Color::Yellow,
             error: Color::Red,
+            surface_subtle: Color::Reset,
+            surface_elevated: Color::Reset,
+            surface_code: Color::Reset,
+            surface_selection: Color::Reset,
+            surface_diff_add: Color::Reset,
+            surface_diff_del: Color::Reset,
+            keycap_bg: Color::Reset,
         };
         // Text uses the terminal's default foreground so it remains readable
         // even when a terminal theme differs from the OS appearance. The
-        // remaining semantic tokens mirror the Dashboard's dark palette and
-        // a contrast-correct light counterpart.
+        // neutral graphite-slate surfaces and accents mirror Morphz Studio.
         let dashboard = match appearance {
             TerminalAppearance::Dark => Self {
-                border_subtle: Color::Rgb(42, 46, 61),
-                border_strong: Color::Rgb(58, 64, 85),
+                border_subtle: Color::Rgb(50, 52, 60),
+                border_strong: Color::Rgb(78, 82, 94),
                 text_primary: Color::Reset,
-                text_secondary: Color::Rgb(200, 198, 208),
-                text_muted: Color::Rgb(154, 158, 176),
+                text_secondary: Color::Rgb(198, 200, 208),
+                text_muted: Color::Rgb(138, 142, 154),
                 brand: Color::Rgb(165, 140, 255),
+                brand_soft: Color::Rgb(186, 168, 246),
                 motion_palette: [
                     Color::Rgb(165, 140, 255),
-                    Color::Rgb(86, 208, 222),
-                    Color::Rgb(240, 138, 126),
+                    Color::Rgb(208, 194, 255),
+                    Color::Rgb(116, 94, 198),
                 ],
-                wordmark_start: Color::Rgb(124, 91, 240),
-                wordmark_end: Color::Rgb(220, 210, 255),
                 focus: Color::Rgb(165, 140, 255),
-                user: Color::Rgb(212, 200, 255),
-                tool: Color::Rgb(106, 212, 223),
-                success: Color::Rgb(92, 224, 153),
-                warning: Color::Rgb(240, 193, 100),
-                error: Color::Rgb(255, 138, 146),
+                tool: Color::Rgb(110, 198, 210),
+                success: Color::Rgb(106, 212, 142),
+                warning: Color::Rgb(240, 184, 109),
+                error: Color::Rgb(244, 126, 134),
+                surface_subtle: Color::Rgb(30, 31, 36),
+                surface_elevated: Color::Rgb(35, 37, 43),
+                surface_code: Color::Rgb(27, 29, 34),
+                surface_selection: Color::Rgb(42, 38, 58),
+                surface_diff_add: Color::Rgb(26, 42, 33),
+                surface_diff_del: Color::Rgb(48, 28, 32),
+                keycap_bg: Color::Rgb(42, 44, 52),
             },
             TerminalAppearance::Light => Self {
-                border_subtle: Color::Rgb(213, 211, 220),
-                border_strong: Color::Rgb(166, 162, 177),
+                border_subtle: Color::Rgb(214, 216, 222),
+                border_strong: Color::Rgb(164, 168, 178),
                 text_primary: Color::Reset,
-                text_secondary: Color::Rgb(75, 72, 84),
-                text_muted: Color::Rgb(108, 104, 119),
+                text_secondary: Color::Rgb(74, 74, 82),
+                text_muted: Color::Rgb(116, 118, 128),
                 brand: Color::Rgb(103, 72, 194),
+                brand_soft: Color::Rgb(124, 96, 204),
                 motion_palette: [
                     Color::Rgb(103, 72, 194),
-                    Color::Rgb(8, 124, 138),
-                    Color::Rgb(184, 71, 61),
+                    Color::Rgb(138, 110, 222),
+                    Color::Rgb(80, 56, 154),
                 ],
-                wordmark_start: Color::Rgb(63, 28, 151),
-                wordmark_end: Color::Rgb(118, 79, 198),
                 focus: Color::Rgb(103, 72, 194),
-                user: Color::Rgb(84, 54, 166),
-                tool: Color::Rgb(8, 124, 138),
-                success: Color::Rgb(24, 121, 78),
-                warning: Color::Rgb(143, 95, 0),
-                error: Color::Rgb(196, 51, 63),
+                tool: Color::Rgb(15, 123, 136),
+                success: Color::Rgb(24, 125, 61),
+                warning: Color::Rgb(148, 86, 18),
+                error: Color::Rgb(192, 54, 66),
+                surface_subtle: Color::Rgb(243, 244, 247),
+                surface_elevated: Color::Rgb(248, 248, 251),
+                surface_code: Color::Rgb(239, 241, 245),
+                surface_selection: Color::Rgb(235, 232, 248),
+                surface_diff_add: Color::Rgb(228, 246, 234),
+                surface_diff_del: Color::Rgb(250, 232, 234),
+                keycap_bg: Color::Rgb(232, 234, 240),
             },
         };
         match kind {
@@ -349,84 +377,78 @@ impl Theme {
             TuiTheme::Cyan => match appearance {
                 TerminalAppearance::Dark => Self {
                     brand: Color::Rgb(86, 208, 222),
+                    brand_soft: Color::Rgb(126, 212, 222),
                     motion_palette: [
                         Color::Rgb(86, 208, 222),
-                        Color::Rgb(240, 138, 126),
-                        Color::Rgb(165, 140, 255),
+                        Color::Rgb(156, 234, 242),
+                        Color::Rgb(48, 146, 160),
                     ],
-                    wordmark_start: Color::Rgb(38, 180, 199),
-                    wordmark_end: Color::Rgb(185, 246, 250),
                     focus: Color::Rgb(86, 208, 222),
-                    user: Color::Rgb(168, 238, 245),
+                    surface_selection: Color::Rgb(32, 49, 54),
                     ..dashboard
                 },
                 TerminalAppearance::Light => Self {
                     brand: Color::Rgb(8, 124, 138),
+                    brand_soft: Color::Rgb(26, 138, 150),
                     motion_palette: [
                         Color::Rgb(8, 124, 138),
-                        Color::Rgb(184, 71, 61),
-                        Color::Rgb(103, 72, 194),
+                        Color::Rgb(34, 158, 172),
+                        Color::Rgb(62, 124, 134),
                     ],
-                    wordmark_start: Color::Rgb(0, 74, 84),
-                    wordmark_end: Color::Rgb(8, 124, 138),
                     focus: Color::Rgb(8, 124, 138),
-                    user: Color::Rgb(0, 101, 113),
+                    surface_selection: Color::Rgb(226, 241, 244),
                     ..dashboard
                 },
             },
             TuiTheme::Coral => match appearance {
                 TerminalAppearance::Dark => Self {
                     brand: Color::Rgb(240, 138, 126),
+                    brand_soft: Color::Rgb(242, 164, 154),
                     motion_palette: [
                         Color::Rgb(240, 138, 126),
-                        Color::Rgb(165, 140, 255),
-                        Color::Rgb(86, 208, 222),
+                        Color::Rgb(255, 186, 178),
+                        Color::Rgb(184, 96, 88),
                     ],
-                    wordmark_start: Color::Rgb(220, 93, 82),
-                    wordmark_end: Color::Rgb(255, 211, 205),
                     focus: Color::Rgb(240, 138, 126),
-                    user: Color::Rgb(255, 196, 189),
+                    surface_selection: Color::Rgb(54, 38, 40),
                     ..dashboard
                 },
                 TerminalAppearance::Light => Self {
                     brand: Color::Rgb(184, 71, 61),
+                    brand_soft: Color::Rgb(196, 94, 84),
                     motion_palette: [
                         Color::Rgb(184, 71, 61),
-                        Color::Rgb(103, 72, 194),
-                        Color::Rgb(8, 124, 138),
+                        Color::Rgb(212, 102, 92),
+                        Color::Rgb(144, 54, 46),
                     ],
-                    wordmark_start: Color::Rgb(126, 37, 31),
-                    wordmark_end: Color::Rgb(184, 71, 61),
                     focus: Color::Rgb(184, 71, 61),
-                    user: Color::Rgb(153, 51, 44),
+                    surface_selection: Color::Rgb(248, 234, 232),
                     ..dashboard
                 },
             },
             TuiTheme::Mono => match appearance {
                 TerminalAppearance::Dark => Self {
                     brand: Color::Rgb(210, 211, 218),
+                    brand_soft: Color::Rgb(182, 184, 194),
                     motion_palette: [
                         Color::Rgb(210, 211, 218),
-                        Color::Rgb(255, 255, 255),
-                        Color::Rgb(156, 159, 170),
+                        Color::Rgb(244, 244, 248),
+                        Color::Rgb(138, 140, 152),
                     ],
-                    wordmark_start: Color::Rgb(156, 159, 170),
-                    wordmark_end: Color::Rgb(255, 255, 255),
                     focus: Color::Rgb(210, 211, 218),
-                    user: Color::Rgb(255, 255, 255),
+                    surface_selection: Color::Rgb(44, 46, 52),
                     ..dashboard
                 },
                 TerminalAppearance::Light => Self {
                     brand: Color::Rgb(57, 55, 64),
+                    brand_soft: Color::Rgb(90, 88, 98),
                     motion_palette: [
                         Color::Rgb(57, 55, 64),
-                        Color::Rgb(35, 33, 40),
-                        Color::Rgb(108, 104, 119),
+                        Color::Rgb(24, 24, 28),
+                        Color::Rgb(114, 112, 124),
                     ],
-                    wordmark_start: Color::Rgb(35, 33, 40),
-                    wordmark_end: Color::Rgb(93, 89, 101),
                     focus: Color::Rgb(57, 55, 64),
-                    user: Color::Rgb(35, 33, 40),
+                    surface_selection: Color::Rgb(234, 235, 240),
                     ..dashboard
                 },
             },
@@ -434,6 +456,7 @@ impl Theme {
                 border_subtle: Color::Reset,
                 border_strong: Color::Reset,
                 text_muted: Color::Reset,
+                brand_soft: Color::Reset,
                 motion_palette: [Color::Reset; 3],
                 tool: Color::Reset,
                 success: Color::Reset,
@@ -697,11 +720,223 @@ impl Composer {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct PendingApproval {
     id: String,
     text: String,
     requested_scope: String,
+    tool_label: Option<String>,
+    command_preview: Option<String>,
+    capabilities: Vec<String>,
+    escalated_note: Option<String>,
+    error_notice: Option<String>,
+}
+
+impl PendingApproval {
+    #[cfg(test)]
+    fn simple(
+        id: impl Into<String>,
+        text: impl Into<String>,
+        requested_scope: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+            requested_scope: requested_scope.into(),
+            tool_label: None,
+            command_preview: None,
+            capabilities: Vec::new(),
+            escalated_note: None,
+            error_notice: None,
+        }
+    }
+
+    fn from_payload(payload: &serde_json::Map<String, Value>, locale: Locale) -> Self {
+        let id = payload
+            .get("approval_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let justification = payload
+            .get("justification")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToString::to_string);
+        let text = justification.unwrap_or_else(|| {
+            let raw = payload
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| {
+                    locale.text(
+                        "This permission request needs your decision",
+                        "这项权限请求需要你做出决定",
+                    )
+                });
+            strip_approval_request_prefix(raw, &id)
+        });
+        let requested_scope = payload
+            .get("approval_scope")
+            .and_then(Value::as_str)
+            .unwrap_or("thread")
+            .to_string();
+        let tool_label = payload
+            .get("tool_name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .map(|name| tool_title(name, locale).to_string());
+        let command_preview = payload.get("action").and_then(|action| {
+            action
+                .get("command")
+                .and_then(Value::as_str)
+                .map(compact_command_preview)
+                .filter(|preview| !preview.is_empty())
+                .or_else(|| {
+                    let operation = action.get("operation").and_then(Value::as_str);
+                    let target = action.get("target").and_then(Value::as_str);
+                    match (operation, target) {
+                        (Some(op), Some(target)) => {
+                            Some(truncate_display_width(&format!("{op} · {target}"), 64))
+                        }
+                        (Some(op), None) => Some(truncate_display_width(op, 64)),
+                        _ => None,
+                    }
+                })
+        });
+        let capabilities = payload
+            .get("requested")
+            .and_then(|value| serde_json::from_value::<CapabilityDelta>(value.clone()).ok())
+            .map(|delta| format_capability_delta_summary(&delta, locale))
+            .unwrap_or_default();
+        Self {
+            id,
+            text,
+            requested_scope,
+            tool_label,
+            command_preview,
+            capabilities,
+            escalated_note: None,
+            error_notice: None,
+        }
+    }
+
+    fn from_session_view(view: &SessionApprovalView, locale: Locale) -> Self {
+        let text = {
+            let trimmed = view.justification.trim();
+            if trimmed.is_empty() {
+                locale
+                    .text(
+                        "This permission request needs your decision",
+                        "这项权限请求需要你做出决定",
+                    )
+                    .to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let (tool_label, command_preview) = match &view.action {
+            ApprovalAction::Shell { command, .. } => {
+                let preview = compact_command_preview(command);
+                (
+                    Some(tool_title("exec", locale).to_string()),
+                    (!preview.is_empty()).then_some(preview),
+                )
+            }
+            ApprovalAction::ToolOperation {
+                tool,
+                operation,
+                target,
+            } => {
+                let preview = match target {
+                    Some(path) => {
+                        truncate_display_width(&format!("{operation} · {}", path.display()), 64)
+                    }
+                    None => truncate_display_width(operation, 64),
+                };
+                (Some(tool_title(tool, locale).to_string()), Some(preview))
+            }
+        };
+        Self {
+            id: view.id.clone(),
+            text,
+            requested_scope: view.requested_scope.as_str().to_string(),
+            tool_label,
+            command_preview,
+            capabilities: format_capability_delta_summary(&view.requested, locale),
+            escalated_note: None,
+            error_notice: None,
+        }
+    }
+}
+
+fn strip_approval_request_prefix(raw: &str, approval_id: &str) -> String {
+    let trimmed = raw.trim();
+    if !approval_id.is_empty() {
+        let exact = format!("Approval request {approval_id} is awaiting a decision:");
+        if let Some(rest) = trimmed.strip_prefix(&exact) {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                return rest.to_string();
+            }
+        }
+    }
+    if let Some(after_prefix) = trimmed.strip_prefix("Approval request ") {
+        if let Some((_, rest)) = after_prefix.split_once("is awaiting a decision:") {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                return rest.to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn compact_command_preview(command: &str) -> String {
+    let non_empty: Vec<&str> = command
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let Some(first) = non_empty.first() else {
+        return String::new();
+    };
+    let preview = truncate_display_width(first, 60);
+    if non_empty.len() > 1 && !preview.ends_with('…') {
+        format!("{preview} …")
+    } else {
+        preview
+    }
+}
+
+fn format_capability_delta_summary(delta: &CapabilityDelta, locale: Locale) -> Vec<String> {
+    let mut items = Vec::new();
+    for root in &delta.write_roots {
+        items.push(if locale.is_chinese() {
+            format!("写入 {}", root.display())
+        } else {
+            format!("write {}", root.display())
+        });
+    }
+    for root in &delta.read_roots {
+        items.push(if locale.is_chinese() {
+            format!("读取 {}", root.display())
+        } else {
+            format!("read {}", root.display())
+        });
+    }
+    if delta.network {
+        items.push(locale.text("network", "访问网络").to_string());
+    }
+    for env_key in &delta.secret_env {
+        items.push(if locale.is_chinese() {
+            format!("环境变量 {env_key}")
+        } else {
+            format!("env {env_key}")
+        });
+    }
+    items
 }
 
 #[derive(Debug)]
@@ -739,6 +974,7 @@ struct UiState {
     max_scroll: u16,
     spinner: usize,
     pending_approval: Option<PendingApproval>,
+    auto_reviewing_approvals: BTreeMap<String, PendingApproval>,
     show_help: bool,
     show_tool_details: bool,
     show_reasoning_details: bool,
@@ -811,6 +1047,7 @@ impl UiState {
             max_scroll: 0,
             spinner: 0,
             pending_approval: None,
+            auto_reviewing_approvals: BTreeMap::new(),
             show_help: false,
             show_tool_details: false,
             show_reasoning_details: false,
@@ -1052,7 +1289,7 @@ impl UiState {
                     "Advance to the next terminal theme without creating a dialogue Event.",
                     "切换到下一个终端主题，不创建对话 Event。",
                 ),
-                Some("Alt+T"),
+                Some(THEME_CYCLE_KEY_LABEL),
             ),
         ];
 
@@ -1172,7 +1409,7 @@ impl UiState {
                 } else {
                     self.tr(description_en, description_zh)
                 },
-                Some("Alt+S"),
+                Some("Shift+Tab"),
             ));
         }
         let supported_efforts = self
@@ -1569,6 +1806,63 @@ impl UiState {
         self.scroll = self.max_scroll;
     }
 
+    fn handle_mouse_event(&mut self, mouse: MouseEvent) {
+        let up = match mouse.kind {
+            MouseEventKind::ScrollUp => true,
+            MouseEventKind::ScrollDown => false,
+            _ => return,
+        };
+        if self.pending_approval.is_some() || self.show_help {
+            return;
+        }
+        if self.show_control {
+            if up {
+                self.control_selection = self.control_selection.saturating_sub(1);
+            } else {
+                let len = self.filtered_control_items().len();
+                self.control_selection = (self.control_selection + 1).min(len.saturating_sub(1));
+            }
+            self.reconcile_control_selection();
+            return;
+        }
+        if self.info_panel.is_some() {
+            if up {
+                self.info_scroll = self.info_scroll.saturating_sub(3);
+            } else {
+                self.info_scroll = self.info_scroll.saturating_add(3);
+            }
+            return;
+        }
+        if self.show_sessions {
+            self.move_session_selection(if up { -1 } else { 1 });
+            return;
+        }
+        if self.show_objectives {
+            if up {
+                self.objective_scroll = self.objective_scroll.saturating_sub(3);
+            } else {
+                self.objective_scroll = self.objective_scroll.saturating_add(3);
+            }
+            return;
+        }
+        match self.active_view {
+            UiView::Conversation => {
+                if up {
+                    self.scroll_transcript_up(3);
+                } else {
+                    self.scroll_transcript_down(3);
+                }
+            }
+            UiView::Tasks | UiView::Mind => {
+                if up {
+                    self.view_scroll = self.view_scroll.saturating_sub(3);
+                } else {
+                    self.view_scroll = self.view_scroll.saturating_add(3);
+                }
+            }
+        }
+    }
+
     fn ingest_history(&mut self, event: &RuntimeEvent) {
         if event.payload.get("session_id").and_then(Value::as_str) != Some(&self.session_id) {
             return;
@@ -1647,6 +1941,7 @@ impl UiState {
                     if let Some(activity) = format_tool_result(&event.payload, self.locale) {
                         self.push_tool(activity.compact, activity.detail);
                     }
+                    self.busy = true;
                 }
                 self.status = self.tr("processing results", "正在处理结果").to_string();
             }
@@ -1690,7 +1985,19 @@ impl UiState {
                     != Some(true) =>
             {
                 self.resolve_exact_live_attempt(&event);
-                self.refresh_busy_from_live_attempts();
+                let has_tool_calls = event
+                    .payload
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .is_some_and(|calls| !calls.is_empty());
+                if has_tool_calls {
+                    self.busy = true;
+                    if self.status != self.tr("running tools", "正在执行工具") {
+                        self.status = self.tr("running tools", "正在执行工具").to_string();
+                    }
+                } else {
+                    self.refresh_busy_from_live_attempts();
+                }
             }
             "runtime/model_reasoning_summary" => self.ingest_reasoning_summary(&event),
             "chat/reply" => {
@@ -1796,35 +2103,133 @@ impl UiState {
                 .to_string();
             }
             "runtime/approval_requested" => {
+                let approval = PendingApproval::from_payload(&event.payload, self.locale);
+                let is_pending_auto = match event.payload.get("status").and_then(Value::as_str) {
+                    Some("pending_auto") => true,
+                    Some("pending_human") => false,
+                    _ => self.permission_mode == PermissionMode::AutoReview,
+                };
+                self.busy = true;
+                if is_pending_auto {
+                    self.auto_reviewing_approvals
+                        .insert(approval.id.clone(), approval);
+                    self.status = self
+                        .tr("auto-reviewing permission", "正在自动审批权限")
+                        .to_string();
+                } else {
+                    self.pending_approval = Some(approval);
+                    self.status = self.tr("approval required", "等待审批").to_string();
+                }
+            }
+            "runtime/approval_escalated" => {
                 let id = event
                     .payload
                     .get("approval_id")
                     .and_then(Value::as_str)
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                let escalated_note = self
+                    .tr(
+                        "Automatic review could not decide; human approval is required.",
+                        "自动审批无法完成判断，需要你手动确认。",
+                    )
                     .to_string();
-                let text = event
+                let mut promoted = self.auto_reviewing_approvals.remove(id);
+                if promoted.is_none() {
+                    if let Some(existing) = self.pending_approval.take() {
+                        if existing.id == id || existing.id.is_empty() || id.is_empty() {
+                            promoted = Some(existing);
+                        } else {
+                            self.pending_approval = Some(existing);
+                        }
+                    }
+                }
+                let mut pending = promoted
+                    .unwrap_or_else(|| PendingApproval::from_payload(&event.payload, self.locale));
+                pending.escalated_note = Some(escalated_note);
+                self.pending_approval = Some(pending);
+                self.busy = true;
+                self.status = self
+                    .tr("human approval required", "需要人工审批")
+                    .to_string();
+            }
+            "runtime/approval_decision" => {
+                let id = event
                     .payload
-                    .get("text")
+                    .get("approval_id")
                     .and_then(Value::as_str)
-                    .unwrap_or_else(|| {
-                        self.tr(
-                            "This permission request needs your decision",
-                            "这项权限请求需要你做出决定",
-                        )
-                    })
-                    .to_string();
-                let requested_scope = event
+                    .unwrap_or_default();
+                let status = event
                     .payload
-                    .get("approval_scope")
+                    .get("status")
                     .and_then(Value::as_str)
-                    .unwrap_or("thread")
-                    .to_string();
-                self.pending_approval = Some(PendingApproval {
-                    id,
-                    text,
-                    requested_scope,
+                    .unwrap_or_default();
+                let was_auto = self.auto_reviewing_approvals.remove(id).is_some();
+                let matches_pending = self.pending_approval.as_ref().is_some_and(|pending| {
+                    pending.id == id || pending.id.is_empty() || id.is_empty()
                 });
-                self.status = self.tr("approval required", "等待审批").to_string();
+                if matches_pending {
+                    self.pending_approval = None;
+                    let note = match status {
+                        "allowed" => self.tr("Permission request approved.", "权限请求已通过。"),
+                        "denied" => self.tr("Permission request denied.", "权限请求已被拒绝。"),
+                        "cancelled" | "expired" => {
+                            self.tr("Permission request closed.", "权限请求已关闭。")
+                        }
+                        _ => self.tr("Permission request resolved.", "权限请求已处理。"),
+                    };
+                    self.push(EntryKind::System, note);
+                    if status == "allowed" {
+                        self.busy = true;
+                        self.status = self
+                            .tr("approval allowed · continuing", "审批已通过 · 继续执行")
+                            .to_string();
+                    } else {
+                        self.refresh_busy_from_live_attempts();
+                        self.status = if self.busy {
+                            self.tr("running", "执行中")
+                        } else {
+                            self.tr("ready", "就绪")
+                        }
+                        .to_string();
+                    }
+                } else if was_auto {
+                    match status {
+                        "allowed" => {
+                            self.busy = true;
+                            self.status = self
+                                .tr(
+                                    "auto-review approved · continuing",
+                                    "自动审批已通过 · 继续执行",
+                                )
+                                .to_string();
+                        }
+                        "denied" => {
+                            self.push(
+                                EntryKind::System,
+                                self.tr(
+                                    "Auto-review denied the permission request.",
+                                    "自动审批已拒绝该权限请求。",
+                                ),
+                            );
+                            self.refresh_busy_from_live_attempts();
+                            self.status = if self.busy {
+                                self.tr("running", "执行中")
+                            } else {
+                                self.tr("ready", "就绪")
+                            }
+                            .to_string();
+                        }
+                        _ => {
+                            self.refresh_busy_from_live_attempts();
+                            self.status = if self.busy {
+                                self.tr("running", "执行中")
+                            } else {
+                                self.tr("ready", "就绪")
+                            }
+                            .to_string();
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -2000,22 +2405,46 @@ impl UiState {
             self.render_footer(frame, chunks[2]);
         }
         if self.show_help {
-            self.render_help(frame, centered_rect(88, 96, size));
+            self.render_help(frame, modal_rect(size, 88, 22, 90, 92));
         }
         if self.show_objectives {
-            self.render_objectives(frame, centered_rect(84, 78, size));
+            self.render_objectives(frame, modal_rect(size, 84, 24, 86, 80));
         }
         if self.show_sessions {
-            self.render_sessions(frame, centered_rect(88, 82, size));
+            self.render_sessions(frame, modal_rect(size, 76, 22, 86, 78));
         }
         if self.info_panel.is_some() {
-            self.render_info_panel(frame, centered_rect(88, 84, size));
+            self.render_info_panel(frame, modal_rect(size, 94, 28, 88, 84));
         }
         if self.show_control {
-            self.render_control(frame, centered_rect(88, 82, size));
+            self.render_control(frame, modal_rect(size, 76, 22, 86, 76));
         }
-        if self.pending_approval.is_some() {
-            self.render_approval(frame, centered_rect(78, 62, size));
+        if let Some(approval) = self.pending_approval.as_ref() {
+            let approx_inner_w = usize::from(size.width.saturating_sub(6).min(74)).max(24);
+            let text_lines: u16 = approval
+                .text
+                .lines()
+                .map(|line| {
+                    let w = UnicodeWidthStr::width(line).max(1);
+                    w.div_ceil(approx_inner_w) as u16
+                })
+                .sum::<u16>()
+                .max(1);
+            let mut extra_lines = 0u16;
+            if approval.escalated_note.is_some() {
+                extra_lines += 2;
+            }
+            if approval.tool_label.is_some() || approval.command_preview.is_some() {
+                extra_lines += 1;
+            }
+            if !approval.capabilities.is_empty() {
+                extra_lines += 1;
+            }
+            if approval.error_notice.is_some() {
+                extra_lines += 2;
+            }
+            let desired_h = text_lines.saturating_add(7 + extra_lines).clamp(10, 22);
+            self.render_approval(frame, modal_rect(size, 78, desired_h, 86, 78));
         }
     }
 
@@ -2116,8 +2545,16 @@ impl UiState {
                     self.theme.text_muted,
                 ));
                 for item in view.active_activations.iter().take(MAX_ITEMS_PER_SECTION) {
-                    lines.push(Line::from(vec![
-                        Span::styled("  ◒  ", Style::default().fg(self.theme.tool)),
+                    let mut spans = vec![Span::raw("  ")];
+                    if matches!(item.status.as_str(), "running" | "active") {
+                        spans.extend(self.cognitive_activity_spans(true));
+                    } else {
+                        spans.push(Span::styled(
+                            "● ",
+                            Style::default().fg(task_status_color(item.status.as_str(), &self.theme)),
+                        ));
+                    }
+                    spans.extend([
                         Span::styled(
                             localized_runtime_status(self.locale, item.status.as_str()),
                             Style::default()
@@ -2128,19 +2565,20 @@ impl UiState {
                             if self.locale.is_chinese() {
                                 format!(
                                     "  {} · 会话/{}",
-                                    item.trigger_kind,
+                                    localized_trigger_kind(self.locale, &item.trigger_kind),
                                     short_id(&item.session_id)
                                 )
                             } else {
                                 format!(
                                     "  {} · session/{}",
-                                    item.trigger_kind,
+                                    localized_trigger_kind(self.locale, &item.trigger_kind),
                                     short_id(&item.session_id)
                                 )
                             },
                             Style::default().fg(self.theme.text_muted),
                         ),
-                    ]));
+                    ]);
+                    lines.push(Line::from(spans));
                 }
                 push_more_hint(
                     &mut lines,
@@ -2432,7 +2870,7 @@ impl UiState {
         ));
         for task in background {
             lines.push(Line::from(vec![
-                Span::styled("  ◒ ", Style::default().fg(self.theme.warning)),
+                Span::styled("  ● ", Style::default().fg(self.theme.warning)),
                 Span::styled(
                     localized_runtime_status(self.locale, &task.status),
                     Style::default()
@@ -2735,14 +3173,32 @@ impl UiState {
     }
 
     fn render_view_lines(&mut self, frame: &mut Frame<'_>, area: Rect, lines: Vec<Line<'static>>) {
-        let inner = inset_rect(area, content_horizontal_margin(area.width), 1);
+        let centered = centered_content_rect(area, MAX_CONTENT_WIDTH);
+        let inner = inset_rect(centered, 0, 1);
         let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
         let visual_lines = paragraph.line_count(inner.width);
+        let viewport = usize::from(inner.height);
         let max_scroll = visual_lines
-            .saturating_sub(inner.height as usize)
+            .saturating_sub(viewport)
             .min(u16::MAX as usize) as u16;
         self.view_scroll = self.view_scroll.min(max_scroll);
         frame.render_widget(paragraph.scroll((self.view_scroll, 0)), inner);
+        if max_scroll > 0 && inner.width > 0 && inner.height > 0 {
+            let scrollbar_x = if inner.right() < area.right() {
+                inner.right()
+            } else {
+                inner.right().saturating_sub(1)
+            };
+            render_slim_scrollbar(
+                frame,
+                Rect::new(scrollbar_x, inner.y, 1, inner.height),
+                self.view_scroll,
+                max_scroll,
+                viewport,
+                false,
+                &self.theme,
+            );
+        }
     }
 
     fn evaluation_panel_lines(&self, detailed: bool) -> Vec<Line<'static>> {
@@ -2761,30 +3217,60 @@ impl UiState {
         view.active_activations
             .iter()
             .flat_map(|item| {
-                let mut lines = vec![Line::from(vec![
-                    Span::styled("◒ ", Style::default().fg(self.theme.tool)),
+                let mut headline = Vec::new();
+                if matches!(item.status.as_str(), "running" | "active") {
+                    headline.extend(self.cognitive_activity_spans(true));
+                } else {
+                    headline.push(Span::styled(
+                        "● ",
+                        Style::default().fg(task_status_color(item.status.as_str(), &self.theme)),
+                    ));
+                }
+                headline.extend([
                     Span::styled(
-                        localized_runtime_status(self.locale, item.status.as_str()),
+                        localized_trigger_kind(self.locale, &item.trigger_kind),
                         Style::default()
-                            .fg(task_status_color(item.status.as_str(), &self.theme))
+                            .fg(self.theme.text_primary)
                             .add_modifier(Modifier::BOLD),
                     ),
+                    Span::raw("  "),
                     Span::styled(
-                        format!("  {}", item.trigger_kind),
-                        Style::default().fg(self.theme.text_primary),
-                    ),
-                ])];
-                if detailed {
-                    lines.push(Line::from(Span::styled(
                         format!(
-                            "  {} · {}/{}",
-                            short_id(&item.id),
-                            self.tr("session", "会话"),
-                            short_id(&item.session_id),
+                            " {} ",
+                            localized_runtime_status(self.locale, item.status.as_str())
                         ),
-                        Style::default().fg(self.theme.text_muted),
-                    )));
-                }
+                        Style::default()
+                            .fg(task_status_color(item.status.as_str(), &self.theme))
+                            .bg(self.theme.keycap_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]);
+                let mut lines = vec![Line::from(headline)];
+                let meta = if self.locale.is_chinese() {
+                    format!(
+                        "  触发源 {}  ·  会话 {}",
+                        item.trigger_kind,
+                        short_id(&item.session_id)
+                    )
+                } else {
+                    format!(
+                        "  trigger {}  ·  session {}",
+                        item.trigger_kind,
+                        short_id(&item.session_id)
+                    )
+                };
+                lines.push(Line::from(Span::styled(
+                    if detailed {
+                        format!(
+                            "{meta}  ·  {} {}",
+                            self.tr("activation", "激活"),
+                            short_id(&item.id)
+                        )
+                    } else {
+                        meta
+                    },
+                    Style::default().fg(self.theme.text_muted),
+                )));
                 lines
             })
             .collect()
@@ -2915,7 +3401,7 @@ impl UiState {
                 let mut lines = vec![Line::from(vec![
                     Span::styled(
                         if group.status.as_str() == "open" {
-                            "◒ "
+                            "◆ "
                         } else {
                             "● "
                         },
@@ -2962,7 +3448,7 @@ impl UiState {
             .collect()
     }
 
-    fn task_outline_lines(&self) -> Vec<Line<'static>> {
+    fn task_outline_lines(&self, row_width: usize) -> Vec<Line<'static>> {
         let objectives = self
             .objectives
             .iter()
@@ -3003,9 +3489,15 @@ impl UiState {
                 self.theme.text_muted,
             ));
         }
-        for objective in objectives {
+        let max_title = row_width.saturating_sub(11).max(12);
+        for objective in &objectives {
             let selected = self.selected_objective_id.as_deref() == Some(objective.id.as_str());
-            lines.push(Line::from(vec![
+            let row_bg = if selected {
+                self.theme.surface_selection
+            } else {
+                Color::Reset
+            };
+            let spans = vec![
                 Span::styled(
                     if selected { "▌ " } else { "  " },
                     Style::default().fg(if selected {
@@ -3021,7 +3513,10 @@ impl UiState {
                 Span::styled(
                     format!(
                         " {}  r{}",
-                        truncate(&objective.stated_objective.replace('\n', " "), 42),
+                        truncate_display_width(
+                            &objective.stated_objective.replace('\n', " "),
+                            max_title,
+                        ),
                         objective.revision
                     ),
                     Style::default()
@@ -3032,7 +3527,8 @@ impl UiState {
                             Modifier::empty()
                         }),
                 ),
-            ]));
+            ];
+            lines.push(pad_line_to_width(spans, row_width, row_bg));
             if let Some(wait) = objective.wait_condition.as_ref() {
                 lines.push(Line::from(Span::styled(
                     format!("      ◷ {}", format_objective_wait(wait, self.locale)),
@@ -3048,21 +3544,64 @@ impl UiState {
             self.theme.success,
             self.theme.text_muted,
         ));
-        for activation in activations.iter().take(5) {
-            lines.push(Line::from(vec![
-                Span::styled("  ◒ ", Style::default().fg(self.theme.tool)),
+        let has_active_objectives = !objectives.is_empty();
+        for (index, activation) in activations.iter().take(5).enumerate() {
+            let highlighted = !has_active_objectives && index == 0;
+            let row_bg = if highlighted {
+                self.theme.surface_selection
+            } else {
+                Color::Reset
+            };
+            let mut spans = vec![Span::styled(
+                if highlighted { "▌ " } else { "  " },
+                Style::default().fg(if highlighted {
+                    self.theme.focus
+                } else {
+                    self.theme.border_subtle
+                }),
+            )];
+            if matches!(activation.status.as_str(), "running" | "active") {
+                spans.extend(self.cognitive_activity_spans(true));
+            } else {
+                spans.push(Span::styled(
+                    "● ",
+                    Style::default().fg(task_status_color(
+                        activation.status.as_str(),
+                        &self.theme,
+                    )),
+                ));
+            }
+            let status_label = localized_runtime_status(self.locale, activation.status.as_str());
+            let trigger_budget = row_width
+                .saturating_sub(6 + UnicodeWidthStr::width(status_label.as_str()))
+                .max(10);
+            spans.extend([
                 Span::styled(
-                    truncate(&activation.trigger_kind, 32),
-                    Style::default().fg(self.theme.text_secondary),
-                ),
-                Span::styled(
-                    format!(
-                        "  {}",
-                        localized_runtime_status(self.locale, activation.status.as_str())
+                    truncate_display_width(
+                        &localized_trigger_kind(self.locale, &activation.trigger_kind),
+                        trigger_budget,
                     ),
-                    Style::default().fg(task_status_color(activation.status.as_str(), &self.theme)),
+                    Style::default()
+                        .fg(if highlighted {
+                            self.theme.text_primary
+                        } else {
+                            self.theme.text_secondary
+                        })
+                        .add_modifier(if highlighted {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
                 ),
-            ]));
+                Span::styled(
+                    format!("  {status_label}"),
+                    Style::default().fg(task_status_color(
+                        activation.status.as_str(),
+                        &self.theme,
+                    )),
+                ),
+            ]);
+            lines.push(pad_line_to_width(spans, row_width, row_bg));
         }
         for task in background.iter().take(4) {
             lines.push(Line::from(vec![
@@ -3181,24 +3720,22 @@ impl UiState {
                     Style::default().fg(self.theme.text_secondary),
                 )));
             }
-        } else {
-            lines.push(empty_state_line(
-                self.tr(
-                    "No active objective is selected",
-                    "当前没有可查看的活跃目标",
-                ),
-                self.theme.text_muted,
-            ));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "─".repeat(44),
+                Style::default().fg(self.theme.border_subtle),
+            )));
+            lines.push(Line::from(""));
         }
 
-        lines.push(Line::from(""));
+        let activity_count = self.runtime_task_counts().0 + self.runtime_task_counts().2;
         lines.push(section_title(
             self.tr("CURRENT ACTIVITY", "当前活动"),
-            self.runtime_task_counts().0 + self.runtime_task_counts().2,
+            activity_count,
             self.theme.success,
             self.theme.text_muted,
         ));
-        lines.extend(self.execution_panel_lines(self.show_task_diagnostics));
+        lines.extend(self.execution_panel_lines(selected.is_none() || self.show_task_diagnostics));
         let groups = self.thread_group_panel_lines(self.show_task_diagnostics);
         if self
             .context_view
@@ -3217,7 +3754,281 @@ impl UiState {
             ));
             lines.extend(groups);
         }
+        if selected.is_none() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                self.tr(
+                    "No active long-running objective · Press D to toggle diagnostics",
+                    "当前无活跃长期目标 · 按 D 切换诊断详情",
+                ),
+                Style::default().fg(self.theme.text_muted),
+            )));
+        }
         lines
+    }
+
+    fn render_secondary_view_header(&self, frame: &mut Frame<'_>, area: Rect) {
+        if area.height < 2 || area.width == 0 {
+            return;
+        }
+        let header_row = Rect::new(area.x, area.y, area.width, 1);
+        let divider_row = Rect::new(area.x, area.y.saturating_add(1), area.width, 1);
+
+        let mut left_spans = vec![Span::styled(
+            format!("{BRAND_MARK} "),
+            Style::default()
+                .fg(self.theme.focus)
+                .add_modifier(Modifier::BOLD),
+        )];
+        match self.active_view {
+            UiView::Tasks => {
+                let (activations, objectives, background, delegations) = self.runtime_task_counts();
+                let thread_groups = self
+                    .context_view
+                    .as_ref()
+                    .map(|view| view.thread_groups.len())
+                    .unwrap_or_default();
+                let running = activations + background + thread_groups;
+                left_spans.extend([
+                    Span::styled(
+                        self.tr("TASKS & EXECUTION", "任务与执行"),
+                        Style::default()
+                            .fg(self.theme.text_primary)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled("  ·  ", Style::default().fg(self.theme.border_strong)),
+                    Span::styled(
+                        format!("{objectives} "),
+                        Style::default().fg(if objectives > 0 {
+                            self.theme.focus
+                        } else {
+                            self.theme.text_muted
+                        }),
+                    ),
+                    Span::styled(
+                        self.tr("objectives", "目标"),
+                        Style::default().fg(self.theme.text_muted),
+                    ),
+                    Span::styled(" · ", Style::default().fg(self.theme.border_strong)),
+                    Span::styled(
+                        format!("{running} "),
+                        Style::default().fg(if running > 0 {
+                            self.theme.success
+                        } else {
+                            self.theme.text_muted
+                        }),
+                    ),
+                    Span::styled(
+                        self.tr("running", "执行"),
+                        Style::default().fg(self.theme.text_muted),
+                    ),
+                    Span::styled(" · ", Style::default().fg(self.theme.border_strong)),
+                    Span::styled(
+                        format!("{delegations} "),
+                        Style::default().fg(if delegations > 0 {
+                            self.theme.tool
+                        } else {
+                            self.theme.text_muted
+                        }),
+                    ),
+                    Span::styled(
+                        self.tr("delegations", "委派"),
+                        Style::default().fg(self.theme.text_muted),
+                    ),
+                ]);
+                if self.show_task_diagnostics {
+                    left_spans.push(Span::raw("  "));
+                    left_spans.push(Span::styled(
+                        self.tr(" Diagnostics ", " 诊断 "),
+                        Style::default()
+                            .fg(self.theme.brand)
+                            .bg(self.theme.keycap_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                }
+            }
+            UiView::Mind => {
+                left_spans.push(Span::styled(
+                    self.tr("SHARED COGNITION", "共享认知"),
+                    Style::default()
+                        .fg(self.theme.text_primary)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                if let Some(view) = self.context_view.as_ref() {
+                    left_spans.extend([
+                        Span::styled("  ·  ", Style::default().fg(self.theme.border_strong)),
+                        Span::styled(
+                            if self.locale.is_chinese() {
+                                format!("{} 帧 · r{} · ", view.state.frames.len(), view.state.version)
+                            } else {
+                                format!(
+                                    "{} frames · r{} · ",
+                                    view.state.frames.len(),
+                                    view.state.version
+                                )
+                            },
+                            Style::default().fg(self.theme.text_muted),
+                        ),
+                        Span::styled(
+                            localized_pressure(self.locale, &view.pressure.level),
+                            Style::default().fg(pressure_color(&view.pressure.level, &self.theme)),
+                        ),
+                    ]);
+                } else {
+                    left_spans.push(Span::styled(
+                        self.tr("  ·  loading", "  ·  加载中"),
+                        Style::default().fg(self.theme.text_muted),
+                    ));
+                }
+            }
+            UiView::Conversation => {}
+        }
+
+        let nav_spans = match self.active_view {
+            UiView::Tasks => vec![
+                Span::styled(
+                    self.tr(" Ctrl+T Tasks ", " Ctrl+T 任务 "),
+                    Style::default()
+                        .fg(self.theme.focus)
+                        .bg(self.theme.keycap_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" · ", Style::default().fg(self.theme.border_strong)),
+                Span::styled(
+                    self.tr("Ctrl+K Mind", "Ctrl+K 认知"),
+                    Style::default().fg(self.theme.text_muted),
+                ),
+                Span::styled(" · ", Style::default().fg(self.theme.border_strong)),
+                Span::styled(
+                    self.tr("Esc Back", "Esc 返回"),
+                    Style::default().fg(self.theme.text_muted),
+                ),
+            ],
+            UiView::Mind => vec![
+                Span::styled(
+                    self.tr("Ctrl+T Tasks", "Ctrl+T 任务"),
+                    Style::default().fg(self.theme.text_muted),
+                ),
+                Span::styled(" · ", Style::default().fg(self.theme.border_strong)),
+                Span::styled(
+                    self.tr(" Ctrl+K Mind ", " Ctrl+K 认知 "),
+                    Style::default()
+                        .fg(self.theme.focus)
+                        .bg(self.theme.keycap_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" · ", Style::default().fg(self.theme.border_strong)),
+                Span::styled(
+                    self.tr("Esc Back", "Esc 返回"),
+                    Style::default().fg(self.theme.text_muted),
+                ),
+            ],
+            UiView::Conversation => Vec::new(),
+        };
+
+        let left_w = spans_display_width(&left_spans);
+        let nav_w = spans_display_width(&nav_spans);
+        if usize::from(area.width) >= left_w + nav_w + 4 && !nav_spans.is_empty() {
+            let cols = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Min(1), Constraint::Length(nav_w as u16)])
+                .split(header_row);
+            frame.render_widget(Paragraph::new(Line::from(left_spans)), cols[0]);
+            frame.render_widget(
+                Paragraph::new(Line::from(nav_spans)).alignment(Alignment::Right),
+                cols[1],
+            );
+        } else {
+            frame.render_widget(Paragraph::new(Line::from(left_spans)), header_row);
+        }
+
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "─".repeat(usize::from(area.width)),
+                Style::default().fg(self.theme.border_subtle),
+            ))),
+            divider_row,
+        );
+    }
+
+    fn render_split_cards(
+        &mut self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        left_title: String,
+        left_lines: Vec<Line<'static>>,
+        right_title: String,
+        right_lines: Vec<Line<'static>>,
+    ) {
+        let panes = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Percentage(37),
+                Constraint::Length(1),
+                Constraint::Min(1),
+            ])
+            .split(area);
+        let left_border = if self.focus == UiFocus::Content {
+            self.theme.border_strong
+        } else {
+            self.theme.border_subtle
+        };
+        let mut left_block = Block::default()
+            .title(Line::from(Span::styled(
+                format!(" {left_title} "),
+                Style::default()
+                    .fg(self.theme.text_secondary)
+                    .add_modifier(Modifier::BOLD),
+            )))
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(left_border))
+            .padding(ratatui::widgets::Padding::new(1, 1, 1, 0));
+        let mut right_block = Block::default()
+            .title(Line::from(Span::styled(
+                format!(" {right_title} "),
+                Style::default()
+                    .fg(self.theme.text_secondary)
+                    .add_modifier(Modifier::BOLD),
+            )))
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(self.theme.border_subtle))
+            .padding(ratatui::widgets::Padding::new(2, 2, 1, 0));
+        if self.theme.uses_surfaces() {
+            left_block = left_block.style(Style::default().bg(self.theme.surface_subtle));
+            right_block = right_block.style(Style::default().bg(self.theme.surface_subtle));
+        }
+        frame.render_widget(
+            Paragraph::new(left_lines)
+                .block(left_block)
+                .wrap(Wrap { trim: false }),
+            panes[0],
+        );
+        let right_inner = right_block.inner(panes[2]);
+        frame.render_widget(right_block, panes[2]);
+        if right_inner.width > 0 && right_inner.height > 0 {
+            let paragraph = Paragraph::new(right_lines).wrap(Wrap { trim: false });
+            let visual_lines = paragraph.line_count(right_inner.width);
+            let viewport = usize::from(right_inner.height);
+            let max_scroll = visual_lines
+                .saturating_sub(viewport)
+                .min(u16::MAX as usize) as u16;
+            self.view_scroll = self.view_scroll.min(max_scroll);
+            frame.render_widget(paragraph.scroll((self.view_scroll, 0)), right_inner);
+            if max_scroll > 0 {
+                let scrollbar_x = right_inner.right().min(panes[2].right().saturating_sub(2));
+                render_slim_scrollbar(
+                    frame,
+                    Rect::new(scrollbar_x, right_inner.y, 1, right_inner.height),
+                    self.view_scroll,
+                    max_scroll,
+                    viewport,
+                    false,
+                    &self.theme,
+                );
+            }
+        }
     }
 
     fn render_tasks_view(&mut self, frame: &mut Frame<'_>, area: Rect) {
@@ -3227,11 +4038,33 @@ impl UiState {
             } else {
                 self.task_overview_lines()
             };
-            self.render_view_lines(frame, area, lines);
+            if area.height >= 6 {
+                let centered = centered_content_rect(area, MAX_CONTENT_WIDTH);
+                let sections = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([Constraint::Length(2), Constraint::Min(1)])
+                    .split(centered);
+                self.render_secondary_view_header(frame, sections[0]);
+                self.render_view_lines(frame, sections[1], lines);
+            } else {
+                self.render_view_lines(frame, area, lines);
+            }
             return;
         }
 
-        let inner = inset_rect(area, content_horizontal_margin(area.width), 0);
+        let inner = centered_content_rect(area, MAX_CONTENT_WIDTH);
+        let sections = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(2), Constraint::Min(1)])
+            .split(inner);
+        self.render_secondary_view_header(frame, sections[0]);
+        let body_area = Rect::new(
+            sections[1].x,
+            sections[1].y.saturating_add(1),
+            sections[1].width,
+            sections[1].height.saturating_sub(1),
+        );
+
         let (activations, objectives, background, delegations) = self.runtime_task_counts();
         let thread_groups = self
             .context_view
@@ -3240,43 +4073,57 @@ impl UiState {
             .unwrap_or_default();
         let total = activations + objectives + background + delegations + thread_groups;
         if total == 0 {
-            self.render_tasks_empty_state(frame, inner);
+            self.render_tasks_empty_state(frame, body_area);
             return;
         }
 
-        let panes = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(37), Constraint::Percentage(63)])
-            .split(inner);
-        frame.render_widget(
-            Paragraph::new(self.task_outline_lines())
-                .block(
-                    Block::default()
-                        .borders(Borders::RIGHT)
-                        .border_style(Style::default().fg(self.theme.border_subtle))
-                        .padding(ratatui::widgets::Padding::horizontal(1)),
-                )
-                .wrap(Wrap { trim: false }),
-            panes[0],
-        );
-        frame.render_widget(
-            Paragraph::new(self.task_detail_lines())
-                .block(Block::default().padding(ratatui::widgets::Padding::horizontal(2)))
-                .wrap(Wrap { trim: false }),
-            panes[1],
+        let outline_width = usize::from(body_area.width * 37 / 100)
+            .saturating_sub(4)
+            .max(16);
+        let left_lines = self.task_outline_lines(outline_width);
+        let right_lines = self.task_detail_lines();
+        let right_title = if self.show_task_diagnostics {
+            self.tr("Detail · Diagnostics", "详情 · 诊断").to_string()
+        } else {
+            self.tr("Detail", "详情").to_string()
+        };
+        self.render_split_cards(
+            frame,
+            body_area,
+            self.tr("Outline", "大纲").to_string(),
+            left_lines,
+            right_title,
+            right_lines,
         );
     }
 
     fn render_tasks_empty_state(&self, frame: &mut Frame<'_>, area: Rect) {
-        frame.render_widget(
-            Paragraph::new(vec![
-                Line::from(Span::styled(
-                    self.tr("TASKS & EXECUTION  0", "任务与执行  0"),
+        let card_area = modal_rect(area, 76, 7, 92, 55);
+        let mut block = Block::default()
+            .title(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(
+                    BRAND_MARK,
                     Style::default()
                         .fg(self.theme.focus)
                         .add_modifier(Modifier::BOLD),
-                )),
-                Line::from(""),
+                ),
+                Span::styled(
+                    format!(" {}  0 ", self.tr("TASKS & EXECUTION", "任务与执行")),
+                    Style::default()
+                        .fg(self.theme.focus)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]))
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(self.theme.border_subtle))
+            .padding(ratatui::widgets::Padding::new(2, 2, 1, 1));
+        if self.theme.uses_surfaces() {
+            block = block.style(Style::default().bg(self.theme.surface_subtle));
+        }
+        frame.render_widget(
+            Paragraph::new(vec![
                 Line::from(Span::styled(
                     self.tr("○  No tasks are running", "○  当前没有进行中的任务"),
                     Style::default().fg(self.theme.text_secondary),
@@ -3289,12 +4136,13 @@ impl UiState {
                     Style::default().fg(self.theme.text_muted),
                 )),
             ])
-            .block(Block::default().padding(ratatui::widgets::Padding::new(2, 2, 1, 0))),
-            area,
+            .wrap(Wrap { trim: false })
+            .block(block),
+            card_area,
         );
     }
 
-    fn mind_outline_lines(&self) -> Vec<Line<'static>> {
+    fn mind_outline_lines(&self, row_width: usize) -> Vec<Line<'static>> {
         let Some(view) = self.context_view.as_ref() else {
             return vec![empty_state_line(
                 self.tr("Shared cognition is loading", "共享认知正在加载"),
@@ -3307,10 +4155,16 @@ impl UiState {
             self.theme.focus,
             self.theme.text_muted,
         )];
+        let max_id = row_width.saturating_sub(11).max(12);
         for context_frame in &view.state.frames {
             let protected = view.state.protected.contains(&context_frame.id);
             let selected = self.selected_frame_id.as_deref() == Some(context_frame.id.as_str());
-            lines.push(Line::from(vec![
+            let row_bg = if selected {
+                self.theme.surface_selection
+            } else {
+                Color::Reset
+            };
+            let spans = vec![
                 Span::styled(
                     if selected { "▌ " } else { "  " },
                     Style::default().fg(if selected {
@@ -3328,7 +4182,7 @@ impl UiState {
                     }),
                 ),
                 Span::styled(
-                    truncate(&context_frame.id, 38),
+                    truncate_display_width(&context_frame.id, max_id),
                     Style::default()
                         .fg(self.theme.text_primary)
                         .add_modifier(if selected {
@@ -3341,7 +4195,8 @@ impl UiState {
                     format!("  r{}", context_frame.revision),
                     Style::default().fg(self.theme.text_muted),
                 ),
-            ]));
+            ];
+            lines.push(pad_line_to_width(spans, row_width, row_bg));
         }
         lines
     }
@@ -3406,6 +4261,11 @@ impl UiState {
                 ),
             ]),
             Line::from(""),
+            Line::from(Span::styled(
+                "─".repeat(44),
+                Style::default().fg(self.theme.border_subtle),
+            )),
+            Line::from(""),
         ];
         lines.extend(sexpr_reader_lines(&context_frame.body, &self.theme));
         if !context_frame.sources.is_empty() {
@@ -3452,6 +4312,15 @@ impl UiState {
                 )));
             }
         }
+        let meter_width = 16usize;
+        let filled = if view.pressure.hard_limit == 0 {
+            0
+        } else {
+            ((view.pressure.estimated_tokens as u128 * meter_width as u128)
+                / view.pressure.hard_limit as u128)
+            .min(meter_width as u128) as usize
+        };
+        let empty = meter_width.saturating_sub(filled);
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
             Span::styled(
@@ -3459,8 +4328,18 @@ impl UiState {
                 Style::default().fg(self.theme.text_muted),
             ),
             Span::styled(
-                localized_pressure(self.locale, &view.pressure.level),
+                "█".repeat(filled),
                 Style::default().fg(pressure_color(&view.pressure.level, &self.theme)),
+            ),
+            Span::styled(
+                "░".repeat(empty),
+                Style::default().fg(self.theme.border_subtle),
+            ),
+            Span::styled(
+                format!("  {}", localized_pressure(self.locale, &view.pressure.level)),
+                Style::default()
+                    .fg(pressure_color(&view.pressure.level, &self.theme))
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 format!(
@@ -3477,7 +4356,17 @@ impl UiState {
     fn render_mind_view(&mut self, frame: &mut Frame<'_>, area: Rect) {
         if area.width < 94 || area.height < 16 {
             let lines = self.mind_lines();
-            self.render_view_lines(frame, area, lines);
+            if area.height >= 6 {
+                let centered = centered_content_rect(area, MAX_CONTENT_WIDTH);
+                let sections = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([Constraint::Length(2), Constraint::Min(1)])
+                    .split(centered);
+                self.render_secondary_view_header(frame, sections[0]);
+                self.render_view_lines(frame, sections[1], lines);
+            } else {
+                self.render_view_lines(frame, area, lines);
+            }
             return;
         }
         let Some(view) = self.context_view.as_ref() else {
@@ -3495,49 +4384,70 @@ impl UiState {
             return;
         };
 
-        let inner = inset_rect(area, content_horizontal_margin(area.width), 0);
+        let inner = centered_content_rect(area, MAX_CONTENT_WIDTH);
+        let sections = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(2), Constraint::Min(1)])
+            .split(inner);
+        self.render_secondary_view_header(frame, sections[0]);
+        let body_area = Rect::new(
+            sections[1].x,
+            sections[1].y.saturating_add(1),
+            sections[1].width,
+            sections[1].height.saturating_sub(1),
+        );
+
         if view.state.frames.is_empty() {
-            self.render_mind_empty_state(frame, inner, view.state.version);
+            self.render_mind_empty_state(frame, body_area, view.state.version);
             return;
         }
 
-        let panes = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(37), Constraint::Percentage(63)])
-            .split(inner);
-        frame.render_widget(
-            Paragraph::new(self.mind_outline_lines())
-                .block(
-                    Block::default()
-                        .borders(Borders::RIGHT)
-                        .border_style(Style::default().fg(self.theme.border_subtle))
-                        .padding(ratatui::widgets::Padding::horizontal(1)),
-                )
-                .wrap(Wrap { trim: false }),
-            panes[0],
-        );
-        frame.render_widget(
-            Paragraph::new(self.mind_detail_lines())
-                .block(Block::default().padding(ratatui::widgets::Padding::horizontal(2)))
-                .wrap(Wrap { trim: false }),
-            panes[1],
+        let outline_width = usize::from(body_area.width * 37 / 100)
+            .saturating_sub(4)
+            .max(16);
+        let left_lines = self.mind_outline_lines(outline_width);
+        let right_lines = self.mind_detail_lines();
+        self.render_split_cards(
+            frame,
+            body_area,
+            self.tr("Frames", "认知帧").to_string(),
+            left_lines,
+            self.tr("Frame Detail", "帧详情").to_string(),
+            right_lines,
         );
     }
 
     fn render_mind_empty_state(&self, frame: &mut Frame<'_>, area: Rect, version: u64) {
-        frame.render_widget(
-            Paragraph::new(vec![
-                Line::from(Span::styled(
+        let card_area = modal_rect(area, 78, 7, 92, 55);
+        let mut block = Block::default()
+            .title(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(
+                    BRAND_MARK,
+                    Style::default()
+                        .fg(self.theme.focus)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
                     if self.locale.is_chinese() {
-                        format!("认知帧  0  ·  r{version}")
+                        format!(" 认知帧  0  ·  r{version} ")
                     } else {
-                        format!("MIND FRAMES  0  ·  r{version}")
+                        format!(" MIND FRAMES  0  ·  r{version} ")
                     },
                     Style::default()
                         .fg(self.theme.focus)
                         .add_modifier(Modifier::BOLD),
-                )),
-                Line::from(""),
+                ),
+            ]))
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(self.theme.border_subtle))
+            .padding(ratatui::widgets::Padding::new(2, 2, 1, 1));
+        if self.theme.uses_surfaces() {
+            block = block.style(Style::default().bg(self.theme.surface_subtle));
+        }
+        frame.render_widget(
+            Paragraph::new(vec![
                 Line::from(Span::styled(
                     self.tr(
                         "○  The shared cognition has not formed any Mind Frames yet",
@@ -3553,132 +4463,94 @@ impl UiState {
                     Style::default().fg(self.theme.text_muted),
                 )),
             ])
-            .block(Block::default().padding(ratatui::widgets::Padding::new(2, 2, 1, 0))),
-            area,
+            .wrap(Wrap { trim: false })
+            .block(block),
+            card_area,
         );
     }
 
+    fn studio_card_row(
+        &self,
+        left: Vec<Span<'static>>,
+        right: Vec<Span<'static>>,
+        card_width: usize,
+    ) -> Line<'static> {
+        let bg = self.theme.surface_subtle;
+        let inner_w = card_width.saturating_sub(4);
+        let left_w = spans_display_width(&left);
+        let right_w = spans_display_width(&right);
+        let mut spans = vec![
+            Span::styled("│", Style::default().fg(self.theme.border_subtle)),
+            Span::styled(" ", Style::default().bg(bg)),
+        ];
+        for mut span in left {
+            if span.style.bg.is_none() && bg != Color::Reset {
+                span.style = span.style.bg(bg);
+            }
+            spans.push(span);
+        }
+        if right_w > 0 && left_w.saturating_add(right_w).saturating_add(2) <= inner_w {
+            let gap = inner_w - left_w - right_w;
+            spans.push(Span::styled(" ".repeat(gap), Style::default().bg(bg)));
+            for mut span in right {
+                if span.style.bg.is_none() && bg != Color::Reset {
+                    span.style = span.style.bg(bg);
+                }
+                spans.push(span);
+            }
+        } else if left_w < inner_w {
+            spans.push(Span::styled(
+                " ".repeat(inner_w - left_w),
+                Style::default().bg(bg),
+            ));
+        }
+        spans.push(Span::styled(" ", Style::default().bg(bg)));
+        spans.push(Span::styled(
+            "│",
+            Style::default().fg(self.theme.border_subtle),
+        ));
+        Line::from(spans)
+    }
+
     fn startup_lines(&self, width: u16) -> Vec<Line<'static>> {
-        let mut lines = vec![Line::from("")];
-        let rule_width = width.saturating_sub(2).min(112) as usize;
-        if width >= 104 {
-            lines.push(Line::from(Span::styled(
-                "─".repeat(rule_width),
-                Style::default().fg(self.theme.border_subtle),
-            )));
-            let wordmark_width = MORPHZ_WORDMARK
-                .iter()
-                .map(|line| UnicodeWidthStr::width(*line))
-                .max()
-                .unwrap_or_default()
-                + 2;
-            let metadata = [
-                vec![Span::styled(
-                    "Morphz",
-                    Style::default()
-                        .fg(self.theme.text_primary)
-                        .add_modifier(Modifier::BOLD),
-                )],
-                vec![Span::styled(
-                    self.tagline(),
-                    Style::default().fg(self.theme.text_muted),
-                )],
-                vec![],
-                vec![
+        let card_width = width as usize;
+        if card_width < 44 {
+            let summary = truncate_display_width(
+                &format!("{} · {}", self.working_directory, self.model),
+                card_width.saturating_sub(2).max(1),
+            );
+            return vec![
+                Line::from(""),
+                Line::from(vec![
                     Span::styled(
-                        self.tr("Directory  ", "目录    "),
-                        Style::default().fg(self.theme.text_muted),
-                    ),
-                    Span::styled(
-                        self.working_directory.clone(),
-                        Style::default().fg(self.theme.text_secondary),
-                    ),
-                ],
-                vec![
-                    Span::styled(
-                        self.tr("Model      ", "模型    "),
-                        Style::default().fg(self.theme.text_muted),
-                    ),
-                    Span::styled(
-                        self.model.clone(),
-                        Style::default().fg(self.theme.text_secondary),
-                    ),
-                ],
-                vec![
-                    Span::styled(
-                        self.tr("Status     ", "状态    "),
-                        Style::default().fg(self.theme.text_muted),
-                    ),
-                    Span::styled("● ", Style::default().fg(self.theme.success)),
-                    Span::styled(
-                        self.tr("Ready", "已就绪"),
-                        Style::default().fg(self.theme.success),
-                    ),
-                ],
-            ];
-            let last_line = MORPHZ_WORDMARK.len().saturating_sub(1);
-            for (index, wordmark) in MORPHZ_WORDMARK.iter().enumerate() {
-                let slant = MORPHZ_WORDMARK_SLANT
-                    .get(index)
-                    .copied()
-                    .unwrap_or_default();
-                let rendered = format!("{}{}", " ".repeat(slant), wordmark);
-                let padding = wordmark_width
-                    .saturating_sub(UnicodeWidthStr::width(rendered.as_str()))
-                    .saturating_add(4);
-                let mut spans = vec![
-                    Span::styled(
-                        rendered,
+                        format!("  {BRAND_MARK} "),
                         Style::default()
-                            .fg(interpolate_color(
-                                self.theme.wordmark_start,
-                                self.theme.wordmark_end,
-                                index,
-                                last_line,
-                            ))
+                            .fg(self.theme.brand)
                             .add_modifier(Modifier::BOLD),
                     ),
-                    Span::raw(" ".repeat(padding)),
-                ];
-                spans.extend(metadata[index].clone());
-                lines.push(Line::from(spans));
-            }
-            lines.push(Line::from(Span::styled(
-                "─".repeat(rule_width),
-                Style::default().fg(self.theme.border_subtle),
-            )));
-            lines.push(Line::from(""));
-            return lines;
+                    Span::styled(
+                        "Morphz",
+                        Style::default()
+                            .fg(self.theme.text_primary)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]),
+                Line::from(Span::styled(
+                    format!("  {summary}"),
+                    Style::default().fg(self.theme.text_muted),
+                )),
+                Line::from(""),
+            ];
         }
 
-        let wordmark: Option<&[&str]> = if width >= 66 {
-            Some(&MORPHZ_WORDMARK)
-        } else if width >= 44 {
-            Some(&MORPHZ_COMPACT_WORDMARK)
-        } else {
-            None
-        };
-        if let Some(wordmark) = wordmark {
-            let last_line = wordmark.len().saturating_sub(1);
-            lines.extend(wordmark.iter().enumerate().map(|(index, line)| {
-                Line::from(Span::styled(
-                    format!(
-                        "  {}{line}",
-                        " ".repeat(MORPHZ_WORDMARK_SLANT.get(index).copied().unwrap_or(0))
-                    ),
-                    Style::default()
-                        .fg(interpolate_color(
-                            self.theme.wordmark_start,
-                            self.theme.wordmark_end,
-                            index,
-                            last_line,
-                        ))
-                        .add_modifier(Modifier::BOLD),
-                ))
-            }));
-        }
-        let mut brand_line = vec![
-            Span::styled("  ◆  ", Style::default().fg(self.theme.brand)),
+        let mut top_spans = vec![
+            Span::styled("╭─ ", Style::default().fg(self.theme.border_subtle)),
+            Span::styled(
+                format!("{BRAND_MARK} "),
+                Style::default()
+                    .fg(self.theme.brand)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(
                 "Morphz",
                 Style::default()
@@ -3686,39 +4558,130 @@ impl UiState {
                     .add_modifier(Modifier::BOLD),
             ),
         ];
-        if width >= 44 {
-            brand_line.extend([
-                Span::styled("  ·  ", Style::default().fg(self.theme.border_subtle)),
-                Span::styled(self.tagline(), Style::default().fg(self.theme.text_muted)),
-            ]);
+        let tagline = self.tagline();
+        let tagline_w = UnicodeWidthStr::width(tagline);
+        if spans_display_width(&top_spans) + 3 + tagline_w + 3 <= card_width {
+            top_spans.push(Span::styled(
+                " · ",
+                Style::default().fg(self.theme.border_strong),
+            ));
+            top_spans.push(Span::styled(
+                tagline.to_string(),
+                Style::default().fg(self.theme.text_muted),
+            ));
         }
-        lines.extend([
-            Line::from(""),
-            Line::from(brand_line),
-            Line::from(""),
-            Line::from(vec![
+        top_spans.push(Span::raw(" "));
+        let fill = card_width
+            .saturating_sub(spans_display_width(&top_spans))
+            .saturating_sub(1);
+        top_spans.push(Span::styled(
+            format!("{}╮", "─".repeat(fill)),
+            Style::default().fg(self.theme.border_subtle),
+        ));
+
+        let inner_w = card_width.saturating_sub(4);
+        let (row_one, row_two) = if card_width >= 68 {
+            let dir_label = self.tr("Directory", "目录");
+            let model_label = self.tr("Model", "模型");
+            let max_right_val = (inner_w / 2)
+                .saturating_sub(UnicodeWidthStr::width(model_label) + 4)
+                .max(8);
+            let model_val = truncate_display_width(&self.model, max_right_val);
+            let right_one = vec![
                 Span::styled(
-                    self.tr("     Directory  ", "     目录      "),
+                    format!("{model_label}  "),
+                    Style::default().fg(self.theme.text_muted),
+                ),
+                Span::styled(model_val, Style::default().fg(self.theme.text_primary)),
+            ];
+            let max_left_val = inner_w
+                .saturating_sub(spans_display_width(&right_one) + 2)
+                .saturating_sub(UnicodeWidthStr::width(dir_label) + 2)
+                .max(8);
+            let dir_val = truncate_display_width(&self.working_directory, max_left_val);
+            let left_one = vec![
+                Span::styled(
+                    format!("{dir_label}  "),
+                    Style::default().fg(self.theme.text_muted),
+                ),
+                Span::styled(dir_val, Style::default().fg(self.theme.text_secondary)),
+            ];
+
+            let session_label = self.tr("Session", "会话");
+            let session_name = self
+                .session_title
+                .as_deref()
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or("main");
+            let ctx_short = short_id(&self.context_id);
+            let hint_pairs = [
+                ("Ctrl+P", self.tr("Control", "控制")),
+                ("?", self.tr("Help", "帮助")),
+            ];
+            let right_two =
+                join_key_hints(&hint_pairs, &self.theme, self.theme.surface_subtle, false, false)
+                    .spans;
+            let right_two_w = spans_display_width(&right_two);
+            let reserved_left = UnicodeWidthStr::width(session_label)
+                + 2
+                + 3
+                + UnicodeWidthStr::width(ctx_short.as_str());
+            let max_session_w = inner_w
+                .saturating_sub(right_two_w + 2 + reserved_left)
+                .max(6);
+            let left_two = vec![
+                Span::styled(
+                    format!("{session_label}  "),
                     Style::default().fg(self.theme.text_muted),
                 ),
                 Span::styled(
-                    self.working_directory.clone(),
+                    truncate_display_width(session_name, max_session_w),
                     Style::default().fg(self.theme.text_secondary),
                 ),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    self.tr("     Model      ", "     模型      "),
+                Span::styled(" · ", Style::default().fg(self.theme.border_strong)),
+                Span::styled(ctx_short, Style::default().fg(self.theme.text_muted)),
+            ];
+            (
+                self.studio_card_row(left_one, right_one, card_width),
+                self.studio_card_row(left_two, right_two, card_width),
+            )
+        } else {
+            let row_one = self.studio_card_row(
+                vec![Span::styled(
+                    truncate_display_width(tagline, inner_w),
                     Style::default().fg(self.theme.text_muted),
-                ),
-                Span::styled(
-                    self.model.clone(),
+                )],
+                Vec::new(),
+                card_width,
+            );
+            let compact_meta = truncate_display_width(
+                &format!("{} · {}", self.working_directory, self.model),
+                inner_w,
+            );
+            let row_two = self.studio_card_row(
+                vec![Span::styled(
+                    compact_meta,
                     Style::default().fg(self.theme.text_secondary),
-                ),
-            ]),
+                )],
+                Vec::new(),
+                card_width,
+            );
+            (row_one, row_two)
+        };
+
+        let bottom = Line::from(Span::styled(
+            format!("╰{}╯", "─".repeat(card_width.saturating_sub(2))),
+            Style::default().fg(self.theme.border_subtle),
+        ));
+
+        vec![
             Line::from(""),
-        ]);
-        lines
+            Line::from(top_spans),
+            row_one,
+            row_two,
+            bottom,
+            Line::from(""),
+        ]
     }
 
     fn motion_color(&self) -> Color {
@@ -3730,46 +4693,91 @@ impl UiState {
     }
 
     fn user_message_marker_spans(&self, animated: bool) -> Vec<Span<'static>> {
-        // The three existing colored themes form one shared motion palette.
-        // The active theme leads the sequence; Mono follows the same motion in
-        // grayscale. The complete mark changes color as one symmetric glyph;
-        // the palette is temporal, never three simultaneous component colors.
         let color = if animated {
             self.motion_color()
         } else {
             self.theme.motion_palette[0]
         };
-        let style = || Style::default().fg(color).add_modifier(Modifier::BOLD);
-        vec![
-            Span::styled("❨", style()),
-            Span::styled("ᴍ", style()),
-            Span::styled("❩ ", style()),
-        ]
+        vec![Span::styled(
+            USER_MESSAGE_PREFIX,
+            Style::default()
+                .fg(color)
+                .bg(self.theme.surface_subtle)
+                .add_modifier(Modifier::BOLD),
+        )]
     }
 
     fn cognitive_activity_spans(&self, trailing_space: bool) -> Vec<Span<'static>> {
-        // A thought condenses inside S-expression brackets instead of a generic
-        // loading wheel rotating. Four dot sizes follow an eased curve with a
-        // short rest at both extremes: 14 frames × 2 ticks × 80 ms ≈ 2.24 s.
-        let pulse = COGNITIVE_PULSE_FRAMES
-            [(self.spinner / COGNITIVE_PULSE_TICKS_PER_FRAME) % COGNITIVE_PULSE_FRAMES.len()];
-        let pulse_modifier = match pulse {
-            "·" => Modifier::DIM,
-            "●" => Modifier::BOLD,
-            _ => Modifier::empty(),
-        };
+        let frame = COGNITIVE_SPINNER_FRAMES
+            [(self.spinner / COGNITIVE_PULSE_TICKS_PER_FRAME) % COGNITIVE_SPINNER_FRAMES.len()];
         let color = self.motion_color();
-        vec![
-            Span::styled("❨", Style::default().fg(color)),
-            Span::styled(
-                pulse,
-                Style::default().fg(color).add_modifier(pulse_modifier),
-            ),
-            Span::styled(
-                if trailing_space { "❩ " } else { "❩" },
-                Style::default().fg(color),
-            ),
-        ]
+        let text = if trailing_space {
+            format!("{frame} ")
+        } else {
+            frame.to_string()
+        };
+        vec![Span::styled(
+            text,
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        )]
+    }
+
+    fn inline_activity_status_text(&self, has_streaming_text: bool) -> String {
+        if self.pending_approval.is_some() {
+            return self
+                .tr("Waiting for approval…", "等待权限审批…")
+                .to_string();
+        }
+        let status = self.status.trim();
+        match status {
+            "queued" | "已排队" => self
+                .tr("Queued…", "已排队，等待执行…")
+                .to_string(),
+            "thinking" | "正在思考" => {
+                if has_streaming_text {
+                    self.tr("Generating response…", "正在生成回复…")
+                        .to_string()
+                } else {
+                    self.tr("Thinking…", "正在思考…").to_string()
+                }
+            }
+            "model reasoning" | "模型正在思考" => self
+                .tr("Reasoning…", "模型正在思考…")
+                .to_string(),
+            "running tools" | "正在执行工具" => self
+                .tr("Running tools…", "正在执行工具…")
+                .to_string(),
+            "processing results" | "正在处理结果" => self
+                .tr("Processing results…", "正在处理结果，继续推理…")
+                .to_string(),
+            "processing response" | "正在处理响应" => self
+                .tr("Processing response…", "正在处理响应…")
+                .to_string(),
+            "running" | "执行中" => self
+                .tr("Working…", "仍在执行中…")
+                .to_string(),
+            "execution evaluating" | "执行正在求值" => self
+                .tr("Evaluating execution…", "执行正在求值…")
+                .to_string(),
+            "" => self.tr("Thinking…", "正在思考…").to_string(),
+            other => {
+                let mut text = if !self.locale.is_chinese() {
+                    let mut chars = other.chars();
+                    match chars.next() {
+                        Some(first) => {
+                            format!("{}{}", first.to_uppercase(), chars.as_str())
+                        }
+                        None => String::new(),
+                    }
+                } else {
+                    other.to_string()
+                };
+                if !text.ends_with('…') {
+                    text.push('…');
+                }
+                text
+            }
+        }
     }
 
     fn transcript_lines(&self, width: u16) -> Vec<Line<'static>> {
@@ -3792,92 +4800,73 @@ impl UiState {
                 lines.push(Line::from(""));
                 continue;
             }
-            let (marker, marker_color, body_color, modifier) = match entry.kind {
-                EntryKind::User => (
-                    USER_MESSAGE_PREFIX,
-                    self.theme.brand,
-                    self.theme.brand,
-                    Modifier::BOLD,
-                ),
-                EntryKind::Progress => (
-                    "✦ ",
-                    self.theme.brand,
-                    self.theme.text_primary,
-                    Modifier::empty(),
-                ),
-                EntryKind::Coordination => (
-                    "↔ ",
-                    self.theme.brand,
-                    self.theme.text_secondary,
-                    Modifier::empty(),
-                ),
-                EntryKind::System => (
-                    "• ",
-                    self.theme.text_muted,
-                    self.theme.text_muted,
-                    Modifier::empty(),
-                ),
-                EntryKind::Error => ("! ", self.theme.error, self.theme.error, Modifier::empty()),
-                EntryKind::Reasoning | EntryKind::Assistant | EntryKind::Tool => unreachable!(),
+            if entry.kind == EntryKind::User {
+                let wrap_width = width.saturating_sub(3).max(1) as usize;
+                let rail_animated = self.busy && latest_user_entry == Some(entry_index);
+                for body_line in entry.body.lines() {
+                    for wrapped in wrap_display_lines(body_line, wrap_width) {
+                        let mut spans = self.user_message_marker_spans(rail_animated);
+                        spans.push(Span::styled(
+                            wrapped,
+                            Style::default().fg(self.theme.text_primary),
+                        ));
+                        lines.push(pad_line_to_width(
+                            spans,
+                            usize::from(width),
+                            self.theme.surface_subtle,
+                        ));
+                    }
+                }
+                lines.push(Line::from(""));
+                continue;
+            }
+            let (marker, marker_color, body_color) = match entry.kind {
+                EntryKind::Progress => ("✦ ", self.theme.brand_soft, self.theme.text_primary),
+                EntryKind::Coordination => {
+                    ("↔ ", self.theme.brand_soft, self.theme.text_secondary)
+                }
+                EntryKind::System => ("· ", self.theme.text_muted, self.theme.text_muted),
+                EntryKind::Error => ("✗ ", self.theme.error, self.theme.error),
+                EntryKind::User
+                | EntryKind::Reasoning
+                | EntryKind::Assistant
+                | EntryKind::Tool => unreachable!(),
             };
             for (index, body_line) in entry.body.lines().enumerate() {
-                let mut spans = if entry.kind == EntryKind::User {
-                    if index == 0 {
-                        self.user_message_marker_spans(
-                            self.busy && latest_user_entry == Some(entry_index),
-                        )
-                    } else {
-                        vec![Span::raw(
-                            " ".repeat(UnicodeWidthStr::width(USER_MESSAGE_PREFIX)),
-                        )]
-                    }
+                let prefix = if index == 0 {
+                    marker.to_string()
                 } else {
-                    let marker = if index == 0 {
-                        marker.to_string()
-                    } else {
-                        " ".repeat(UnicodeWidthStr::width(marker))
-                    };
-                    vec![Span::styled(
-                        marker,
+                    " ".repeat(UnicodeWidthStr::width(marker))
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        prefix,
                         Style::default()
                             .fg(marker_color)
                             .add_modifier(Modifier::BOLD),
-                    )]
-                };
-                spans.push(Span::styled(
-                    body_line.to_string(),
-                    Style::default().fg(body_color).add_modifier(modifier),
-                ));
-                lines.push(Line::from(spans));
+                    ),
+                    Span::styled(body_line.to_string(), Style::default().fg(body_color)),
+                ]));
             }
             lines.push(Line::from(""));
         }
+        let mut has_streaming_text = false;
+        let mut tail_already_has_live_spinner = false;
         for attempt in self
             .live_attempts
             .values()
             .filter(|attempt| attempt.is_conversation())
         {
-            if attempt.reasoning_summary.trim().is_empty()
-                && attempt.text.trim().is_empty()
-                && attempt.tools.is_empty()
-            {
-                let mut spans = self.cognitive_activity_spans(true);
-                spans.push(Span::styled(
-                    self.tr("Thinking…", "正在思考…"),
-                    Style::default()
-                        .fg(self.theme.text_muted)
-                        .add_modifier(Modifier::ITALIC),
-                ));
-                lines.push(Line::from(spans));
-                lines.push(Line::from(""));
-            }
             if !attempt.reasoning_summary.trim().is_empty() && !attempt.reasoning_summary_persisted
             {
                 lines.extend(self.reasoning_summary_lines(&attempt.reasoning_summary, width, true));
+                tail_already_has_live_spinner = true;
             }
             if !attempt.text.trim().is_empty() {
                 lines.extend(self.assistant_message_lines(&attempt.text, width));
                 lines.push(Line::from(""));
+                has_streaming_text = true;
+                tail_already_has_live_spinner = false;
             }
             for tool in attempt.tools.values() {
                 let activity = summarize_tool_call(&tool.name, &tool.arguments, None, self.locale);
@@ -3891,27 +4880,36 @@ impl UiState {
                     &body,
                     (!tool.arguments.is_empty()).then_some(tool.arguments.as_str()),
                 ));
+                tail_already_has_live_spinner = false;
             }
+        }
+        if self.busy && !tail_already_has_live_spinner {
+            let mut spans = self.cognitive_activity_spans(true);
+            spans.push(Span::styled(
+                self.inline_activity_status_text(has_streaming_text),
+                Style::default()
+                    .fg(self.theme.text_secondary)
+                    .add_modifier(Modifier::ITALIC),
+            ));
+            lines.push(Line::from(spans));
+            lines.push(Line::from(""));
         }
         lines
     }
 
     fn assistant_message_lines(&self, body: &str, width: u16) -> Vec<Line<'static>> {
-        let marker_width = UnicodeWidthStr::width("● ");
+        let marker_width = UnicodeWidthStr::width("◆ ");
         markdown::render(body, self.theme, width.saturating_sub(marker_width as u16))
             .into_iter()
             .enumerate()
             .map(|(index, mut line)| {
                 line.spans.insert(
                     0,
-                    Span::styled(
-                        if index == 0 {
-                            "● ".to_string()
-                        } else {
-                            " ".repeat(marker_width)
-                        },
-                        Style::default().fg(self.theme.text_primary),
-                    ),
+                    if index == 0 {
+                        Span::styled("◆ ", Style::default().fg(self.theme.brand))
+                    } else {
+                        Span::raw(" ".repeat(marker_width))
+                    },
                 );
                 line
             })
@@ -3920,11 +4918,7 @@ impl UiState {
 
     fn reasoning_summary_lines(&self, summary: &str, width: u16, live: bool) -> Vec<Line<'static>> {
         let summary = truncate(summary, 4_000);
-        let marker_width = if live {
-            UnicodeWidthStr::width("❨●❩ ")
-        } else {
-            UnicodeWidthStr::width("• ")
-        };
+        let marker_width = 2usize;
         let wrapped = wrap_display_lines(
             &summary,
             width.saturating_sub(marker_width as u16).max(1) as usize,
@@ -3944,7 +4938,7 @@ impl UiState {
                     self.cognitive_activity_spans(true)
                 } else if index == 0 {
                     vec![Span::styled(
-                        "• ",
+                        "◇ ",
                         Style::default().fg(self.theme.text_muted),
                     )]
                 } else {
@@ -3961,7 +4955,7 @@ impl UiState {
             .collect::<Vec<_>>();
         if hidden_count > 0 {
             lines.push(Line::from(vec![
-                Span::raw(" ".repeat(marker_width)),
+                Span::styled("  ⎿ ", Style::default().fg(self.theme.border_strong)),
                 Span::styled(
                     if self.locale.is_chinese() {
                         format!("…（还有 {hidden_count} 行 · 按 Ctrl+R 展开）")
@@ -3979,10 +4973,12 @@ impl UiState {
     fn tool_activity_lines(&self, body: &str, detail: Option<&str>) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
         let mut starts_activity = true;
+        let mut sub_index = 0usize;
         for body_line in body.lines() {
             if body_line.trim().is_empty() {
                 lines.push(Line::from(""));
                 starts_activity = true;
+                sub_index = 0;
                 continue;
             }
             let trimmed = body_line.trim_start();
@@ -3992,67 +4988,153 @@ impl UiState {
                 .or_else(|| trimmed.strip_prefix('!'))
                 .unwrap_or(trimmed)
                 .trim_start();
-            let completed = cleaned.starts_with("Used ")
-                || cleaned.starts_with("已使用 ")
-                || trimmed.starts_with('✓');
             let failed = cleaned.starts_with("Failed ")
                 || cleaned.starts_with("失败 ")
+                || cleaned.contains("失败  ·")
+                || cleaned.ends_with("失败")
                 || trimmed.starts_with('!');
-            let color = if failed {
-                self.theme.error
+            let completed = !failed
+                && (cleaned.starts_with("Used ")
+                    || cleaned.starts_with("已使用 ")
+                    || cleaned.starts_with("已完成")
+                    || trimmed.starts_with('✓'));
+            let skipped = trimmed.starts_with('↷');
+            let (icon, icon_color) = if failed {
+                ("✗ ", self.theme.error)
             } else if completed {
-                self.theme.success
+                ("✓ ", self.theme.success)
+            } else if skipped {
+                ("↷ ", self.theme.text_muted)
             } else {
-                self.theme.tool
+                ("▸ ", self.theme.tool)
             };
             if starts_activity {
-                let (verb, title) = cleaned
+                let (headline, facts) = match cleaned.split_once("  ·  ") {
+                    Some((head, tail)) => (head, Some(tail)),
+                    None => (cleaned, None),
+                };
+                let (verb, title, suffix) = if let Some((v, t)) = headline
                     .split_once(' ')
-                    .filter(|(verb, _)| {
+                    .filter(|(v, _)| {
                         matches!(
-                            *verb,
-                            "Using" | "Used" | "Failed" | "正在使用" | "已使用" | "失败"
+                            *v,
+                            "Using" | "Used" | "Failed" | "正在使用" | "已使用" | "调用" | "失败"
                         )
-                    })
-                    .unwrap_or(("", cleaned));
-                let mut spans = vec![Span::styled("● ", Style::default().fg(color))];
+                    }) {
+                    (format!("{v} "), t, "")
+                } else if let Some(rest) = headline.strip_prefix("已完成") {
+                    ("已完成".to_string(), rest, "")
+                } else if let Some(rest) = headline.strip_suffix("失败") {
+                    (String::new(), rest, "失败")
+                } else {
+                    (String::new(), headline, "")
+                };
+                let title_color = if failed {
+                    self.theme.error
+                } else if completed {
+                    self.theme.text_secondary
+                } else {
+                    self.theme.text_primary
+                };
+                let mut spans = vec![Span::styled(
+                    icon,
+                    Style::default().fg(icon_color).add_modifier(Modifier::BOLD),
+                )];
                 if !verb.is_empty() {
                     spans.push(Span::styled(
-                        format!("{verb} "),
-                        Style::default().fg(self.theme.text_secondary),
+                        verb,
+                        Style::default().fg(self.theme.text_muted),
                     ));
                 }
                 spans.push(Span::styled(
                     title.to_string(),
                     Style::default()
-                        .fg(if failed {
-                            self.theme.error
-                        } else {
-                            self.theme.tool
-                        })
+                        .fg(title_color)
                         .add_modifier(Modifier::BOLD),
                 ));
+                if !suffix.is_empty() {
+                    spans.push(Span::styled(
+                        suffix.to_string(),
+                        Style::default()
+                            .fg(self.theme.error)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                }
+                if let Some(facts) = facts {
+                    spans.push(Span::styled(
+                        "  ·  ",
+                        Style::default().fg(self.theme.border_strong),
+                    ));
+                    spans.push(Span::styled(
+                        facts.to_string(),
+                        Style::default().fg(self.theme.text_muted),
+                    ));
+                }
                 lines.push(Line::from(spans));
                 starts_activity = false;
+                sub_index = 0;
             } else {
-                lines.push(Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled(
+                let mut spans = if sub_index == 0 {
+                    vec![Span::styled(
+                        "  ⎿ ",
+                        Style::default().fg(self.theme.border_strong),
+                    )]
+                } else {
+                    vec![Span::raw("    ")]
+                };
+                let base_color = if sub_index == 0 {
+                    self.theme.text_secondary
+                } else {
+                    self.theme.text_muted
+                };
+                if let Some((before, tag, after)) = cleaned
+                    .find("approval required")
+                    .map(|idx| (&cleaned[..idx], "approval required", &cleaned[idx + 17..]))
+                    .or_else(|| {
+                        cleaned
+                            .find("需要审批")
+                            .map(|idx| (&cleaned[..idx], "需要审批", &cleaned[idx + 12..]))
+                    })
+                {
+                    if !before.is_empty() {
+                        spans.push(Span::styled(
+                            before.to_string(),
+                            Style::default().fg(base_color),
+                        ));
+                    }
+                    spans.push(Span::styled(
+                        tag.to_string(),
+                        Style::default().fg(self.theme.warning),
+                    ));
+                    if !after.is_empty() {
+                        spans.push(Span::styled(
+                            after.to_string(),
+                            Style::default().fg(base_color),
+                        ));
+                    }
+                } else {
+                    spans.push(Span::styled(
                         cleaned.to_string(),
-                        Style::default().fg(self.theme.text_muted),
-                    ),
-                ]));
+                        Style::default().fg(base_color),
+                    ));
+                }
+                lines.push(Line::from(spans));
+                sub_index += 1;
             }
         }
         if self.show_tool_details {
             if let Some(detail) = detail {
+                let detail_style = if self.theme.uses_surfaces() {
+                    Style::default()
+                        .fg(self.theme.text_muted)
+                        .bg(self.theme.surface_code)
+                } else {
+                    Style::default().fg(self.theme.text_muted)
+                };
                 for detail_line in truncate(detail, 1_600).lines() {
                     lines.push(Line::from(vec![
                         Span::styled("  │ ", Style::default().fg(self.theme.border_subtle)),
-                        Span::styled(
-                            detail_line.to_string(),
-                            Style::default().fg(self.theme.text_muted),
-                        ),
+                        Span::styled(detail_line.to_string(), detail_style),
                     ]));
                 }
             }
@@ -4062,8 +5144,7 @@ impl UiState {
     }
 
     fn render_transcript(&mut self, frame: &mut Frame<'_>, area: Rect) {
-        let horizontal_margin = content_horizontal_margin(area.width);
-        let inner = inset_rect(area, horizontal_margin, 0);
+        let inner = centered_content_rect(area, MAX_CONTENT_WIDTH);
         let lines = self.transcript_lines(inner.width);
         let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
         // Use Ratatui's own word-wrapping implementation. Dividing the display
@@ -4081,16 +5162,37 @@ impl UiState {
         }
         let paragraph = paragraph.scroll((self.scroll, 0));
         frame.render_widget(paragraph, inner);
+        if max_scroll > 0 && area.height > 0 && area.width > 0 {
+            let scrollbar_x = if inner.right() < area.right() {
+                inner.right()
+            } else {
+                inner.right().saturating_sub(1)
+            };
+            render_slim_scrollbar(
+                frame,
+                Rect::new(scrollbar_x, area.y, 1, area.height),
+                self.scroll,
+                max_scroll,
+                viewport,
+                self.follow_tail,
+                &self.theme,
+            );
+        }
     }
 
     fn render_composer(&self, frame: &mut Frame<'_>, area: Rect, show_cursor: bool) {
+        let prompt_color = if self.focus == UiFocus::Composer {
+            self.theme.focus
+        } else {
+            self.theme.text_muted
+        };
         let text = self.composer.text();
         let content = if text.is_empty() {
             vec![Line::from(vec![
                 Span::styled(
                     COMPOSER_PREFIX,
                     Style::default()
-                        .fg(self.theme.focus)
+                        .fg(prompt_color)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
@@ -4110,45 +5212,92 @@ impl UiState {
                                 " ".repeat(UnicodeWidthStr::width(COMPOSER_PREFIX))
                             },
                             Style::default()
-                                .fg(self.theme.focus)
+                                .fg(prompt_color)
                                 .add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(
                             line.to_string(),
-                            Style::default()
-                                .fg(self.theme.brand)
-                                .add_modifier(Modifier::BOLD),
+                            Style::default().fg(self.theme.text_primary),
                         ),
                     ])
                 })
                 .collect::<Vec<_>>()
         };
-        let horizontal_margin = content_horizontal_margin(area.width);
-        let box_area = inset_rect(area, horizontal_margin, 0);
-        let composer_block = Block::default()
+        let box_area = centered_content_rect(area, MAX_CONTENT_WIDTH);
+        let (perm_dot_color, perm_text_color, perm_label) = match self.permission_mode {
+            PermissionMode::AutoReview => (
+                self.theme.success,
+                self.theme.text_secondary,
+                self.tr("Auto Approval", "自动审批"),
+            ),
+            PermissionMode::RequestApproval => (
+                self.theme.warning,
+                self.theme.warning,
+                self.tr("Request Approval", "请求审批"),
+            ),
+            PermissionMode::FullAccess => (
+                self.theme.error,
+                self.theme.error,
+                self.tr("Full Access", "完全访问"),
+            ),
+            PermissionMode::Custom => (
+                self.theme.brand,
+                self.theme.text_secondary,
+                self.tr("Custom Permissions", "自定义权限"),
+            ),
+        };
+        let border_color = if self.busy && self.cancel_confirmation_armed {
+            self.theme.warning
+        } else if self.focus == UiFocus::Composer {
+            self.theme.border_strong
+        } else {
+            self.theme.border_subtle
+        };
+        let mut composer_block = Block::default()
             .title_bottom(
-                Line::from(format!(
-                    " {} · Alt+S ",
-                    match self.permission_mode {
-                        PermissionMode::AutoReview => self.tr("Auto Approval", "自动审批"),
-                        PermissionMode::RequestApproval => {
-                            self.tr("Request Approval", "请求审批")
-                        }
-                        PermissionMode::FullAccess => self.tr("Full Access", "完全访问"),
-                        PermissionMode::Custom => self.tr("Custom Permissions", "自定义权限"),
-                    }
-                ))
-                .style(Style::default().fg(self.theme.text_muted))
+                Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled("● ", Style::default().fg(perm_dot_color)),
+                    Span::styled(perm_label, Style::default().fg(perm_text_color)),
+                    Span::styled(" · Shift+Tab ", Style::default().fg(self.theme.text_muted)),
+                ])
                 .right_aligned(),
             )
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(if self.focus == UiFocus::Composer {
-                self.theme.border_strong
-            } else {
-                self.theme.border_subtle
-            }))
+            .border_style(Style::default().fg(border_color))
             .padding(ratatui::widgets::Padding::horizontal(1));
+        if self.focus != UiFocus::Composer {
+            composer_block = composer_block.title_top(Line::from(Span::styled(
+                self.tr(" Composer · Tab ", " 输入框 · Tab "),
+                Style::default().fg(self.theme.text_muted),
+            )));
+        } else if self.busy && box_area.width >= 76 {
+            let busy_dispatch_hint = if self.locale.is_chinese() {
+                format!(" {PARALLEL_ENTER_KEY_LABEL} 并发 · {FOLLOWUP_ENTER_KEY_LABEL} 跟进 ")
+            } else {
+                format!(" {PARALLEL_ENTER_KEY_LABEL} parallel · {FOLLOWUP_ENTER_KEY_LABEL} follow-up ")
+            };
+            composer_block = composer_block.title_bottom(Line::from(Span::styled(
+                busy_dispatch_hint,
+                Style::default().fg(self.theme.text_muted),
+            )));
+        }
+        if self.active_view == UiView::Conversation && !self.follow_tail && self.max_scroll > 0 {
+            composer_block = composer_block.title_top(
+                Line::from(Span::styled(
+                    self.tr(
+                        " ↑ History · Ctrl+End latest ",
+                        " ↑ 查看历史 · Ctrl+End 回到底部 ",
+                    ),
+                    Style::default().fg(self.theme.brand_soft),
+                ))
+                .right_aligned(),
+            );
+        }
+        if self.theme.uses_surfaces() {
+            composer_block = composer_block.style(Style::default().bg(self.theme.surface_subtle));
+        }
         let inner = composer_block.inner(box_area);
         frame.render_widget(composer_block, box_area);
         frame.render_widget(Paragraph::new(content), inner);
@@ -4176,16 +5325,20 @@ impl UiState {
     }
 
     fn render_footer(&self, frame: &mut Frame<'_>, area: Rect) {
-        let horizontal_margin = content_horizontal_margin(area.width);
-        let inner = inset_rect(area, horizontal_margin, 0);
-        let columns = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(58), Constraint::Percentage(42)])
-            .split(inner);
+        let inner = centered_content_rect(area, MAX_CONTENT_WIDTH);
         if self.busy && self.cancel_confirmation_armed {
+            let columns = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Percentage(54), Constraint::Percentage(46)])
+                .split(inner);
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
-                    Span::styled("●  ", Style::default().fg(self.theme.warning)),
+                    Span::styled(
+                        "▲ ",
+                        Style::default()
+                            .fg(self.theme.warning)
+                            .add_modifier(Modifier::BOLD),
+                    ),
                     Span::styled(
                         self.tr("Cancel the current session task?", "取消当前会话任务？"),
                         Style::default()
@@ -4195,57 +5348,88 @@ impl UiState {
                 ])),
                 columns[0],
             );
+            let esc_style = Style::default()
+                .fg(self.theme.warning)
+                .bg(self.theme.keycap_bg)
+                .add_modifier(Modifier::BOLD);
+            let confirm_line = if self.locale.is_chinese() {
+                Line::from(vec![
+                    Span::styled("再按 ", Style::default().fg(self.theme.warning)),
+                    Span::styled("Esc", esc_style),
+                    Span::styled(
+                        " 确认  ·  按其他键继续",
+                        Style::default().fg(self.theme.warning),
+                    ),
+                ])
+            } else {
+                Line::from(vec![
+                    Span::styled("Press ", Style::default().fg(self.theme.warning)),
+                    Span::styled("Esc", esc_style),
+                    Span::styled(
+                        " again to confirm  ·  any other key to continue",
+                        Style::default().fg(self.theme.warning),
+                    ),
+                ])
+            };
             frame.render_widget(
-                Paragraph::new(self.tr(
-                    "Press Esc again to confirm  ·  any other key to continue",
-                    "再按 Esc 确认  ·  按其他键继续",
-                ))
-                .style(Style::default().fg(self.theme.warning))
-                .alignment(Alignment::Right),
+                Paragraph::new(confirm_line).alignment(Alignment::Right),
                 columns[1],
             );
             return;
         }
-        let hints = if area.width < 112 {
-            self.tr("Ctrl+P Control · ? Help", "Ctrl+P 控制 · ? 帮助")
+        let hint_pairs: Vec<(&'static str, &'static str)> = if inner.width < 88 {
+            vec![
+                ("Ctrl+P", self.tr("Control", "控制")),
+                ("?", self.tr("Help", "帮助")),
+            ]
         } else if self.active_view == UiView::Tasks && self.focus == UiFocus::Content {
-            self.tr(
-                "↑↓ · D diagnostics · Tab · Ctrl+P Control",
-                "↑↓ · D 诊断 · Tab · Ctrl+P 控制",
-            )
+            vec![
+                ("↑↓", self.tr("Select", "选择")),
+                ("D", self.tr("Diagnostics", "诊断")),
+                ("Tab", self.tr("Input", "输入")),
+                ("Ctrl+P", self.tr("Control", "控制")),
+            ]
         } else if self.active_view == UiView::Mind && self.focus == UiFocus::Content {
-            self.tr(
-                "↑↓ select · Tab · Ctrl+P Control",
-                "↑↓ 选择 · Tab · Ctrl+P 控制",
-            )
+            vec![
+                ("↑↓", self.tr("Select", "选择")),
+                ("Tab", self.tr("Input", "输入")),
+                ("Ctrl+P", self.tr("Control", "控制")),
+            ]
         } else if self.active_view != UiView::Conversation {
-            self.tr(
-                "Tab content · Ctrl+P Control · ? help",
-                "Tab 内容 · Ctrl+P 控制 · ? 帮助",
-            )
+            vec![
+                ("Tab", self.tr("Content", "内容")),
+                ("Ctrl+P", self.tr("Control", "控制")),
+                ("?", self.tr("Help", "帮助")),
+            ]
         } else {
-            self.tr(
-                "Ctrl+P Control · Ctrl+T Tasks · Ctrl+K Mind",
-                "Ctrl+P 控制 · Ctrl+T 任务 · Ctrl+K 认知",
-            )
+            vec![
+                ("Ctrl+P", self.tr("Control", "控制")),
+                ("Ctrl+T", self.tr("Tasks", "任务")),
+                ("Ctrl+K", self.tr("Mind", "认知")),
+            ]
         };
+        let hints = join_key_hints(&hint_pairs, &self.theme, Color::Reset, false, false);
         let mut state = if self.busy {
             self.cognitive_activity_spans(true)
         } else {
-            vec![Span::styled("● ", Style::default().fg(self.theme.success))]
+            vec![Span::styled("◆ ", Style::default().fg(self.theme.success))]
         };
         state.extend([
             Span::styled(
                 self.status.clone(),
-                Style::default().fg(self.theme.text_secondary),
+                Style::default().fg(if self.busy {
+                    self.theme.brand
+                } else {
+                    self.theme.text_secondary
+                }),
             ),
-            Span::styled("  ·  ", Style::default().fg(self.theme.border_subtle)),
+            Span::styled(" · ", Style::default().fg(self.theme.border_strong)),
             Span::styled(
                 self.model.clone(),
-                Style::default().fg(self.theme.text_muted),
+                Style::default().fg(self.theme.text_primary),
             ),
         ]);
-        if area.width >= 140 {
+        if inner.width >= 94 {
             let (frames, version, tokens, hard_limit) = self
                 .context_view
                 .as_ref()
@@ -4261,13 +5445,13 @@ impl UiState {
             state.push(Span::styled(
                 if self.locale.is_chinese() {
                     format!(
-                        "  ·  {frames} 帧 · {} / {} · r{version}",
+                        " · {frames} 帧 · {} / {} · r{version}",
                         compact_count(tokens),
                         compact_count(hard_limit)
                     )
                 } else {
                     format!(
-                        "  ·  {frames} frames · {} / {} · r{version}",
+                        " · {frames} frames · {} / {} · r{version}",
                         compact_count(tokens),
                         compact_count(hard_limit)
                     )
@@ -4275,137 +5459,284 @@ impl UiState {
                 Style::default().fg(self.theme.text_muted),
             ));
         }
-        if area.width < 92 {
+
+        let left_w = spans_display_width(&state);
+        let right_w = spans_display_width(&hints.spans);
+        let total_w = usize::from(inner.width);
+        if total_w >= left_w + right_w + 18 {
+            let middle_avail = total_w - left_w - right_w - 4;
+            let columns = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Length(left_w as u16 + 2),
+                    Constraint::Min(0),
+                    Constraint::Length(right_w as u16 + 2),
+                ])
+                .split(inner);
             frame.render_widget(Paragraph::new(Line::from(state)), columns[0]);
+            let session_label = self
+                .session_title
+                .as_deref()
+                .filter(|title| !title.trim().is_empty())
+                .map(|title| truncate(title, 22))
+                .unwrap_or_else(|| short_id(&self.session_id));
+            let location = if area.width >= 180 && middle_avail >= 48 {
+                format!(
+                    "{} / {} / {} · {}",
+                    short_id(&self.agent_id),
+                    short_id(&self.context_id),
+                    session_label,
+                    self.working_directory
+                )
+            } else {
+                format!("{} / {}", short_id(&self.context_id), session_label)
+            };
+            let location_budget = usize::from(columns[1].width).saturating_sub(2).max(1);
             frame.render_widget(
-                Paragraph::new(hints)
+                Paragraph::new(truncate_display_width(&location, location_budget))
                     .style(Style::default().fg(self.theme.text_muted))
-                    .alignment(Alignment::Right),
+                    .alignment(Alignment::Center),
                 columns[1],
             );
-            return;
-        }
-
-        let columns = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Percentage(40),
-                Constraint::Percentage(26),
-                Constraint::Percentage(34),
-            ])
-            .split(inner);
-        frame.render_widget(Paragraph::new(Line::from(state)), columns[0]);
-        let session_label = self
-            .session_title
-            .as_deref()
-            .filter(|title| !title.trim().is_empty())
-            .map(|title| truncate(title, 22))
-            .unwrap_or_else(|| short_id(&self.session_id));
-        let location = if area.width >= 180 {
-            format!(
-                "{} / {} / {}  ·  {}",
-                short_id(&self.agent_id),
-                short_id(&self.context_id),
-                session_label,
-                self.working_directory
-            )
+            frame.render_widget(Paragraph::new(hints).alignment(Alignment::Right), columns[2]);
         } else {
-            format!("{} / {}", short_id(&self.context_id), session_label)
-        };
-        frame.render_widget(
-            Paragraph::new(location)
-                .style(Style::default().fg(self.theme.text_muted))
-                .alignment(Alignment::Center),
-            columns[1],
-        );
-        frame.render_widget(
-            Paragraph::new(hints)
-                .style(Style::default().fg(self.theme.text_muted))
-                .alignment(Alignment::Right),
-            columns[2],
-        );
+            let right_col = (right_w as u16).min(inner.width / 2);
+            let columns = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Min(1), Constraint::Length(right_col)])
+                .split(inner);
+            frame.render_widget(Paragraph::new(Line::from(state)), columns[0]);
+            frame.render_widget(Paragraph::new(hints).alignment(Alignment::Right), columns[1]);
+        }
     }
 
     fn render_help(&self, frame: &mut Frame<'_>, area: Rect) {
         frame.render_widget(Clear, area);
-        let help_lines = if self.locale.is_chinese() {
+        let bg = self.theme.surface_elevated;
+        let bottom_hints = join_key_hints(
+            &[
+                ("Esc", self.tr("close", "关闭")),
+                ("?", self.tr("toggle", "切换")),
+            ],
+            &self.theme,
+            bg,
+            true,
+            true,
+        );
+        let block = modal_block(
+            self.tr("Keyboard shortcuts", "键盘快捷键"),
+            None,
+            self.theme.brand,
+            self.theme.border_strong,
+            bottom_hints,
+            &self.theme,
+        );
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+
+        let section = |title: &str, theme: &Theme| -> Line<'static> {
+            Line::from(Span::styled(
+                title.to_string(),
+                Style::default()
+                    .fg(theme.brand)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        };
+        let pair_line = |pairs: &[(&str, &str)], theme: &Theme| -> Line<'static> {
+            let mut spans = vec![Span::raw("  ")];
+            for (idx, (key, label)) in pairs.iter().enumerate() {
+                if idx > 0 {
+                    spans.push(Span::styled(
+                        "  ·  ",
+                        Style::default().fg(theme.border_strong),
+                    ));
+                }
+                spans.extend(key_hint_spans(key, label, theme));
+            }
+            Line::from(spans)
+        };
+        let two_col_line =
+            |left: (&str, &str), right: (&str, &str), col_w: usize, theme: &Theme| -> Line<'static> {
+                let mut spans = vec![Span::raw("  ")];
+                let left_spans = key_hint_spans(left.0, left.1, theme);
+                let left_w = spans_display_width(&left_spans);
+                spans.extend(left_spans);
+                let gap = col_w.saturating_sub(left_w).max(2);
+                spans.push(Span::raw(" ".repeat(gap)));
+                spans.extend(key_hint_spans(right.0, right.1, theme));
+                Line::from(spans)
+            };
+
+        let nav_pairs = if self.locale.is_chinese() {
             vec![
-                Line::from("键盘快捷键"),
-                Line::from("  Enter 默认发送  ·  Option+Enter 并发发送"),
-                Line::from("  Ctrl/Command+Enter 跟进  ·  Shift+Enter/Ctrl+J 换行"),
-                Line::from(""),
-                Line::from("导航与视图"),
-                Line::from("  ? 帮助  ·  Alt+T 主题  ·  Alt+S 权限  ·  Ctrl+G 会话"),
-                Line::from("  Ctrl+T 任务  ·  Ctrl+K 认知帧  ·  Ctrl+P 控制"),
-                Line::from("  Tab 切换焦点  ·  ↑/↓ 选择  ·  Home/End 首项/末项"),
-                Line::from("  D 任务诊断  ·  Ctrl+O 目标  ·  Ctrl+R 推理摘要"),
-                Line::from("  PageUp/PageDown 滚动/跨页  ·  Ctrl+Home/End 对话首尾"),
-                Line::from("  Esc 返回/二次确认取消  ·  Ctrl+C 取消/退出  ·  Ctrl+D 退出"),
-                Line::from(""),
-                Line::from("鼠标拖选使用终端原生选择与复制；Morphz 默认不捕获鼠标。"),
-                Line::from(""),
-                Line::from("控制面"),
-                Line::from("  Ctrl+P 搜索并执行当前可用操作；Composer 中的 / 始终作为消息发送。"),
-                Line::from("  内嵌终端中 Ctrl+P 保持 Shell 历史语义；按 Ctrl+] 返回 Morphz。"),
-                Line::from(""),
-                Line::from("按 Esc 或 ? 关闭。"),
+                ("?", "帮助"),
+                (THEME_CYCLE_KEY_LABEL, "主题"),
+                ("Shift+Tab", "权限"),
+                ("Ctrl+G", "会话"),
+                ("Ctrl+T", "任务"),
+                ("Ctrl+K", "认知帧"),
+                ("Ctrl+P", "控制"),
+                ("Tab", "焦点"),
+                ("↑/↓", "选择"),
+                ("Home/End", "首项/末项"),
+                ("D", "诊断"),
+                ("Ctrl+O", "目标"),
+                ("Ctrl+R", "推理摘要"),
+                ("PgUp/PgDn", "滚动/跨页"),
+                ("Ctrl+Home/End", "对话首尾"),
+                ("Esc", "返回/确认取消"),
+                ("Ctrl+C", "取消/退出"),
+                ("Ctrl+D", "退出"),
             ]
         } else {
             vec![
-                Line::from("Keyboard shortcuts"),
-                Line::from("  Enter default  ·  Option+Enter parallel"),
-                Line::from("  Ctrl/Command+Enter follow-up  ·  Shift+Enter/Ctrl+J newline"),
-                Line::from(""),
-                Line::from("Navigation and views"),
-                Line::from("  ? help  ·  Alt+T theme  ·  Alt+S permissions  ·  Ctrl+G Sessions"),
-                Line::from("  Ctrl+T Tasks  ·  Ctrl+K Mind  ·  Ctrl+P Control"),
-                Line::from("  Tab focus  ·  ↑/↓ select  ·  Home/End first/last"),
-                Line::from("  D diagnostics  ·  Ctrl+O Objectives  ·  Ctrl+R reasoning"),
-                Line::from("  PageUp/PageDown scroll/page  ·  Ctrl+Home/End transcript ends"),
-                Line::from("  Esc back/cancel confirmation  ·  Ctrl+C cancel/quit  ·  Ctrl+D quit"),
-                Line::from(""),
-                Line::from("Mouse drag uses native terminal selection and copy; Morphz does not capture it."),
-                Line::from(""),
-                Line::from("Control plane"),
-                Line::from("  Ctrl+P searches and runs available actions; / in Composer is always message text."),
-                Line::from("  Inside the embedded shell Ctrl+P keeps shell-history semantics; Ctrl+] returns to Morphz."),
-                Line::from(""),
-                Line::from("Press Esc or ? to close."),
+                ("?", "help"),
+                (THEME_CYCLE_KEY_LABEL, "theme"),
+                ("Shift+Tab", "permissions"),
+                ("Ctrl+G", "Sessions"),
+                ("Ctrl+T", "Tasks"),
+                ("Ctrl+K", "Mind"),
+                ("Ctrl+P", "Control"),
+                ("Tab", "focus"),
+                ("↑/↓", "select"),
+                ("Home/End", "first/last"),
+                ("D", "diagnostics"),
+                ("Ctrl+O", "Objectives"),
+                ("Ctrl+R", "reasoning"),
+                ("PgUp/PgDn", "scroll/page"),
+                ("Ctrl+Home/End", "transcript ends"),
+                ("Esc", "back/cancel"),
+                ("Ctrl+C", "cancel/quit"),
+                ("Ctrl+D", "quit"),
             ]
         };
+
+        let mut help_lines = vec![
+            section(self.tr("Input & dispatch", "输入与发送"), &self.theme),
+            pair_line(
+                &[
+                    ("Enter", self.tr("default", "默认发送")),
+                    (PARALLEL_ENTER_KEY_LABEL, self.tr("parallel", "并发发送")),
+                ],
+                &self.theme,
+            ),
+            pair_line(
+                &[
+                    (FOLLOWUP_ENTER_KEY_LABEL, self.tr("follow-up", "跟进")),
+                    ("Shift+Enter / Ctrl+J", self.tr("newline", "换行")),
+                ],
+                &self.theme,
+            ),
+            Line::from(""),
+            section(self.tr("Navigation & views", "导航与视图"), &self.theme),
+        ];
+
+        if inner.width >= 78 {
+            let col_w = usize::from(inner.width.saturating_sub(4)) / 3;
+            for row_items in nav_pairs.chunks(3) {
+                let mut spans = vec![Span::raw("  ")];
+                for (idx, (key, label)) in row_items.iter().enumerate() {
+                    let item_spans = key_hint_spans(key, label, &self.theme);
+                    let item_w = spans_display_width(&item_spans);
+                    spans.extend(item_spans);
+                    if idx + 1 < row_items.len() {
+                        let gap = col_w.saturating_sub(item_w).max(2);
+                        spans.push(Span::raw(" ".repeat(gap)));
+                    }
+                }
+                help_lines.push(Line::from(spans));
+            }
+        } else if inner.width >= 60 {
+            let col_w = usize::from(inner.width.saturating_sub(4)) / 2;
+            for pair in nav_pairs.chunks(2) {
+                if pair.len() == 2 {
+                    help_lines.push(two_col_line(pair[0], pair[1], col_w, &self.theme));
+                } else {
+                    help_lines.push(pair_line(pair, &self.theme));
+                }
+            }
+        } else {
+            for pair in nav_pairs.chunks(2) {
+                help_lines.push(pair_line(pair, &self.theme));
+            }
+        }
+
+        help_lines.extend([
+            Line::from(""),
+            Line::from(Span::styled(
+                self.tr(
+                    "  Mouse wheel scrolls history; hold Option/Shift to drag-select & copy.",
+                    "  触控板/滚轮直接滚动历史与面板；按住 Option/Shift 拖选即可原生复制。",
+                ),
+                Style::default().fg(self.theme.text_muted),
+            )),
+            Line::from(""),
+            section(self.tr("Control plane & shell", "控制面与终端"), &self.theme),
+            Line::from(Span::styled(
+                self.tr(
+                    "  Ctrl+P searches & runs actions; / in Composer is always message text.",
+                    "  Ctrl+P 搜索并执行当前可用操作；Composer 中的 / 始终作为消息发送。",
+                ),
+                Style::default().fg(self.theme.text_secondary),
+            )),
+            Line::from(Span::styled(
+                self.tr(
+                    "  In embedded shell, Ctrl+P keeps shell history; Ctrl+] returns to Morphz.",
+                    "  内嵌终端中 Ctrl+P 保持 Shell 历史语义；按 Ctrl+] 返回 Morphz。",
+                ),
+                Style::default().fg(self.theme.text_secondary),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                self.tr("  Press Esc or ? to close.", "  按 Esc 或 ? 关闭。"),
+                Style::default().fg(self.theme.text_muted),
+            )),
+        ]);
+
         let help = Paragraph::new(help_lines)
-            .block(
-                Block::default()
-                    .title(self.tr(" Keyboard shortcuts ", " 键盘快捷键 "))
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(self.theme.focus))
-                    .padding(ratatui::widgets::Padding::uniform(1)),
-            )
+            .wrap(Wrap { trim: false })
             .style(Style::default().fg(self.theme.text_primary));
-        frame.render_widget(help, area);
+        frame.render_widget(help, inner);
     }
 
-    fn render_objectives(&self, frame: &mut Frame<'_>, area: Rect) {
+    fn render_objectives(&mut self, frame: &mut Frame<'_>, area: Rect) {
         frame.render_widget(Clear, area);
-        let mut lines = vec![Line::from(vec![
-            Span::styled(
-                self.tr("Objectives", "目标"),
-                Style::default()
-                    .fg(self.theme.brand)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                if self.locale.is_chinese() {
-                    format!("  {} 个非终态目标", self.objectives.len())
-                } else {
-                    format!("  {} non-terminal", self.objectives.len())
-                },
-                Style::default().fg(self.theme.text_muted),
-            ),
-        ])];
-        lines.push(Line::from(""));
+        let bg = self.theme.surface_elevated;
+        let badge = Some(if self.locale.is_chinese() {
+            format!("{} 个非终态目标", self.objectives.len())
+        } else {
+            format!("{} non-terminal", self.objectives.len())
+        });
+        let bottom_hints = join_key_hints(
+            &[
+                ("PageUp/PageDown", self.tr("scroll", "滚动")),
+                ("Ctrl+O / Esc", self.tr("close", "收起")),
+            ],
+            &self.theme,
+            bg,
+            true,
+            true,
+        );
+        let block = modal_block(
+            self.tr("Context Objectives", "上下文目标"),
+            badge,
+            self.theme.brand,
+            self.theme.border_strong,
+            bottom_hints,
+            &self.theme,
+        );
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+
+        let mut lines = Vec::new();
         if self.objectives.is_empty() {
+            lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
                 self.tr(
                     "The current context has no active, paused, or blocked objectives.",
@@ -4414,19 +5745,24 @@ impl UiState {
                 Style::default().fg(self.theme.text_muted),
             )));
         } else {
-            for objective in ordered_objectives(&self.objectives, &self.session_id) {
+            let ordered = ordered_objectives(&self.objectives, &self.session_id);
+            let total_objectives = ordered.len();
+            let divider_w = usize::from(inner.width.saturating_sub(2)).min(56).max(16);
+            for (index, objective) in ordered.into_iter().enumerate() {
                 let status = localized_objective_status(self.locale, objective.status);
+                let status_color = objective_status_color(objective.status, &self.theme);
                 lines.push(Line::from(vec![
                     Span::styled(
                         format!("{} ", objective_status_marker(objective.status)),
                         Style::default()
-                            .fg(objective_status_color(objective.status, &self.theme))
+                            .fg(status_color)
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
-                        status,
+                        format!(" {status} "),
                         Style::default()
-                            .fg(objective_status_color(objective.status, &self.theme))
+                            .fg(status_color)
+                            .bg(self.theme.keycap_bg)
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
@@ -4435,19 +5771,26 @@ impl UiState {
                     ),
                 ]));
                 for statement_line in objective.stated_objective.lines() {
-                    lines.push(Line::from(Span::styled(
-                        format!("   {statement_line}"),
-                        Style::default().fg(self.theme.text_primary),
-                    )));
+                    lines.push(Line::from(vec![
+                        Span::styled("│ ", Style::default().fg(status_color)),
+                        Span::styled(
+                            statement_line.to_string(),
+                            Style::default().fg(self.theme.text_primary),
+                        ),
+                    ]));
                 }
                 if let Some(reason) = objective.status_reason.as_deref() {
                     for reason_line in reason.lines() {
                         lines.push(Line::from(vec![
+                            Span::styled("│ ", Style::default().fg(self.theme.border_subtle)),
                             Span::styled(
-                                self.tr("   Reason  ", "   原因  "),
+                                self.tr("Reason  ", "原因  "),
                                 Style::default().fg(self.theme.text_muted),
                             ),
-                            Span::styled(reason_line, Style::default().fg(self.theme.text_primary)),
+                            Span::styled(
+                                reason_line.to_string(),
+                                Style::default().fg(self.theme.text_secondary),
+                            ),
                         ]));
                     }
                 }
@@ -4485,57 +5828,60 @@ impl UiState {
                         self.locale,
                     ));
                 }
-                lines.push(Line::from(Span::styled(
-                    format!("   {}", facts.join("  ·  ")),
-                    Style::default().fg(self.theme.text_muted),
-                )));
+                lines.push(Line::from(vec![
+                    Span::styled("⎿ ", Style::default().fg(self.theme.border_subtle)),
+                    Span::styled(
+                        facts.join("  ·  "),
+                        Style::default().fg(self.theme.text_muted),
+                    ),
+                ]));
                 if let Some(parent) = objective.parent_objective_id.as_deref() {
                     lines.push(Line::from(Span::styled(
                         if self.locale.is_chinese() {
-                            format!("   子目标，父目标为 {}", short_id(parent))
+                            format!("  子目标，父目标为 {}", short_id(parent))
                         } else {
-                            format!("   child of {}", short_id(parent))
+                            format!("  child of {}", short_id(parent))
                         },
                         Style::default().fg(self.theme.text_muted),
                     )));
                 }
-                lines.push(Line::from(""));
+                if index + 1 < total_objectives {
+                    lines.push(Line::from(Span::styled(
+                        "─".repeat(divider_w),
+                        Style::default().fg(self.theme.border_subtle),
+                    )));
+                } else {
+                    lines.push(Line::from(""));
+                }
             }
         }
-        lines.push(Line::from(Span::styled(
-            self.tr(
-                "Ctrl+O / Esc to close  ·  PageUp / PageDown to scroll",
-                "按 Ctrl+O 或 Esc 收起  ·  按 PageUp 或 PageDown 滚动",
-            ),
-            Style::default().fg(self.theme.text_muted),
-        )));
-        let panel = Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .scroll((self.objective_scroll, 0))
-            .block(
-                Block::default()
-                    .title(self.tr(" Context Objectives ", " 上下文目标 "))
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(self.theme.focus))
-                    .padding(ratatui::widgets::Padding::uniform(1)),
-            )
-            .style(Style::default().fg(self.theme.text_primary));
-        frame.render_widget(panel, area);
+        self.objective_scroll =
+            render_scrollable_modal_content(frame, inner, lines, self.objective_scroll, &self.theme);
     }
 
     fn render_control(&self, frame: &mut Frame<'_>, area: Rect) {
         frame.render_widget(Clear, area);
-        let block = Block::default()
-            .title(self.tr(" Control ", " 控制 "))
-            .title_bottom(Line::from(self.tr(
-                " ↑/↓ select  ·  Enter run  ·  Esc close ",
-                " ↑/↓ 选择  ·  Enter 执行  ·  Esc 关闭 ",
-            )))
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(self.theme.focus))
-            .padding(ratatui::widgets::Padding::uniform(1));
+        let items = self.filtered_control_items();
+        let bg = self.theme.surface_elevated;
+        let bottom_hints = join_key_hints(
+            &[
+                ("↑/↓", self.tr("select", "选择")),
+                ("Enter", self.tr("run", "执行")),
+                ("Esc", self.tr("close", "关闭")),
+            ],
+            &self.theme,
+            bg,
+            true,
+            true,
+        );
+        let block = modal_block(
+            self.tr("Control", "控制"),
+            Some(format!("{}", items.len())),
+            self.theme.focus,
+            self.theme.border_strong,
+            bottom_hints,
+            &self.theme,
+        );
         let inner = block.inner(area);
         frame.render_widget(block, area);
         if inner.width == 0 || inner.height == 0 {
@@ -4551,11 +5897,12 @@ impl UiState {
                 Constraint::Length(1),
             ])
             .split(inner);
+        let prompt = self.tr("Control › ", "控制 › ");
         let query = self.control_input.text();
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(
-                    self.tr("Control › ", "控制 › "),
+                    prompt,
                     Style::default()
                         .fg(self.theme.focus)
                         .add_modifier(Modifier::BOLD),
@@ -4578,8 +5925,13 @@ impl UiState {
             rows[1],
         );
 
-        let items = self.filtered_control_items();
         let visible_items = usize::from(rows[2].height / 2).max(1);
+        let has_scroll = items.len() > visible_items && rows[2].width > 4;
+        let row_w = usize::from(if has_scroll {
+            rows[2].width.saturating_sub(2)
+        } else {
+            rows[2].width
+        });
         let scroll = self
             .control_selection
             .saturating_add(1)
@@ -4593,6 +5945,11 @@ impl UiState {
         } else {
             for (index, item) in items.iter().enumerate().skip(scroll).take(visible_items) {
                 let selected = index == self.control_selection;
+                let row_bg = if selected {
+                    self.theme.surface_selection
+                } else {
+                    bg
+                };
                 let primary = if item.enabled {
                     if selected {
                         self.theme.focus
@@ -4602,6 +5959,16 @@ impl UiState {
                 } else {
                     self.theme.text_muted
                 };
+                let shortcut_w = item
+                    .shortcut
+                    .map(|s| UnicodeWidthStr::width(s) + 2)
+                    .unwrap_or(0);
+                let cmd_text = format!("  {}", item.command);
+                let cmd_w = UnicodeWidthStr::width(cmd_text.as_str());
+                let max_label_w = row_w
+                    .saturating_sub(2 + shortcut_w + cmd_w + 1)
+                    .max(8);
+                let label_text = truncate_display_width(&item.label, max_label_w);
                 let mut headline = vec![
                     Span::styled(
                         if selected { "▌ " } else { "  " },
@@ -4612,42 +5979,69 @@ impl UiState {
                         }),
                     ),
                     Span::styled(
-                        item.label.clone(),
+                        label_text,
                         Style::default().fg(primary).add_modifier(if selected {
                             Modifier::BOLD
                         } else {
                             Modifier::empty()
                         }),
                     ),
-                    Span::styled(
-                        format!("  {}", item.command),
-                        Style::default().fg(self.theme.text_muted),
-                    ),
+                    Span::styled(cmd_text, Style::default().fg(self.theme.text_muted)),
                 ];
                 if let Some(shortcut) = item.shortcut {
+                    let left_w = spans_display_width(&headline);
+                    let sc_w = UnicodeWidthStr::width(shortcut);
+                    let gap = row_w.saturating_sub(left_w + sc_w + 1).max(2);
+                    headline.push(Span::raw(" ".repeat(gap)));
                     headline.push(Span::styled(
-                        format!("  {shortcut}"),
-                        Style::default().fg(self.theme.brand),
+                        shortcut.to_string(),
+                        Style::default()
+                            .fg(self.theme.brand)
+                            .bg(self.theme.keycap_bg)
+                            .add_modifier(Modifier::BOLD),
                     ));
                 }
-                lines.push(Line::from(headline));
-                lines.push(Line::from(vec![
-                    Span::raw("    "),
-                    Span::styled(
-                        item.disabled_reason
-                            .as_deref()
-                            .unwrap_or(item.description.as_str())
-                            .to_string(),
-                        Style::default().fg(if item.enabled {
-                            self.theme.text_secondary
-                        } else {
-                            self.theme.warning
-                        }),
-                    ),
-                ]));
+                lines.push(pad_line_to_width(headline, row_w, row_bg));
+
+                let desc = item
+                    .disabled_reason
+                    .as_deref()
+                    .unwrap_or(item.description.as_str());
+                let desc_text = truncate_display_width(desc, row_w.saturating_sub(4).max(8));
+                lines.push(pad_line_to_width(
+                    vec![
+                        Span::raw("  "),
+                        Span::styled(
+                            desc_text,
+                            Style::default().fg(if item.enabled {
+                                self.theme.text_secondary
+                            } else {
+                                self.theme.warning
+                            }),
+                        ),
+                    ],
+                    row_w,
+                    row_bg,
+                ));
             }
         }
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), rows[2]);
+        let list_area = Rect::new(rows[2].x, rows[2].y, row_w as u16, rows[2].height);
+        frame.render_widget(Paragraph::new(lines), list_area);
+        if has_scroll {
+            let max_scroll = items
+                .len()
+                .saturating_sub(visible_items)
+                .min(u16::MAX as usize) as u16;
+            render_slim_scrollbar(
+                frame,
+                Rect::new(rows[2].right().saturating_sub(1), rows[2].y, 1, rows[2].height),
+                scroll.min(u16::MAX as usize) as u16,
+                max_scroll,
+                visible_items,
+                false,
+                &self.theme,
+            );
+        }
         let feedback = self.control_feedback.as_deref().unwrap_or_else(|| {
             self.tr(
                 "Composer draft is preserved; Control actions never enter the dialogue.",
@@ -4669,46 +6063,153 @@ impl UiState {
         frame.set_cursor_position((
             rows[0]
                 .x
-                .saturating_add(UnicodeWidthStr::width(self.tr("Control › ", "控制 › ")) as u16)
+                .saturating_add(UnicodeWidthStr::width(prompt) as u16)
                 .saturating_add(column as u16)
                 .min(rows[0].right().saturating_sub(1)),
             rows[0].y,
         ));
     }
 
-    fn render_info_panel(&self, frame: &mut Frame<'_>, area: Rect) {
+    fn styled_info_panel_lines(&self, body: &str) -> Vec<Line<'static>> {
+        let generic_tool_label = self.tr("Use tool", "调用工具");
+        let mut lines = Vec::new();
+        for raw_line in body.lines() {
+            let trimmed_start = raw_line.trim_start();
+            if raw_line.starts_with("  ") {
+                if let Some(dot_idx) = trimmed_start.find(". ") {
+                    let prefix_num = &trimmed_start[..dot_idx];
+                    if !prefix_num.is_empty() && prefix_num.chars().all(|ch| ch.is_ascii_digit()) {
+                        let tool_name = trimmed_start[dot_idx + 2..].trim();
+                        let leading_spaces = raw_line.len() - trimmed_start.len();
+                        let mut spans = vec![
+                            Span::styled(
+                                format!("{}{}. ", " ".repeat(leading_spaces), prefix_num),
+                                Style::default().fg(self.theme.text_muted),
+                            ),
+                            Span::styled(
+                                tool_name.to_string(),
+                                Style::default()
+                                    .fg(self.theme.brand)
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                        ];
+                        let title = tool_title(tool_name, self.locale);
+                        if title != generic_tool_label {
+                            spans.push(Span::styled(
+                                "  ·  ",
+                                Style::default().fg(self.theme.border_strong),
+                            ));
+                            spans.push(Span::styled(
+                                title.to_string(),
+                                Style::default().fg(self.theme.text_secondary),
+                            ));
+                        }
+                        lines.push(Line::from(spans));
+                        continue;
+                    }
+                }
+                let detail = trimmed_start;
+                let is_meta = detail.starts_with("20")
+                    || detail.starts_with("session/")
+                    || detail.starts_with("会话/");
+                lines.push(Line::from(vec![
+                    Span::styled("  ⎿ ", Style::default().fg(self.theme.border_strong)),
+                    Span::styled(
+                        detail.to_string(),
+                        Style::default().fg(if is_meta {
+                            self.theme.text_muted
+                        } else {
+                            self.theme.text_secondary
+                        }),
+                    ),
+                ]));
+                continue;
+            }
+            if let Some(open_idx) = raw_line.find('[') {
+                if let Some(rel_close) = raw_line[open_idx + 1..].find(']') {
+                    let close_idx = open_idx + 1 + rel_close;
+                    let head = raw_line[..open_idx].trim_end();
+                    let status = raw_line[open_idx + 1..close_idx].trim();
+                    let tail = raw_line[close_idx + 1..].trim();
+                    if !head.is_empty() && !status.is_empty() {
+                        let status_color = info_status_color(status, &self.theme);
+                        let mut spans = vec![
+                            Span::styled(
+                                "● ",
+                                Style::default()
+                                    .fg(status_color)
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                            Span::styled(
+                                head.to_string(),
+                                Style::default()
+                                    .fg(self.theme.text_primary)
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                            Span::raw("  "),
+                            Span::styled(
+                                format!(" {status} "),
+                                Style::default()
+                                    .fg(status_color)
+                                    .bg(self.theme.keycap_bg)
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                        ];
+                        if !tail.is_empty() {
+                            spans.push(Span::styled(
+                                format!("  {tail}"),
+                                Style::default().fg(self.theme.text_muted),
+                            ));
+                        }
+                        lines.push(Line::from(spans));
+                        continue;
+                    }
+                }
+            }
+            lines.push(Line::from(Span::styled(
+                raw_line.to_string(),
+                Style::default().fg(self.theme.text_primary),
+            )));
+        }
+        lines
+    }
+
+    fn render_info_panel(&mut self, frame: &mut Frame<'_>, area: Rect) {
         let Some(panel) = self.info_panel.as_ref() else {
             return;
         };
         frame.render_widget(Clear, area);
+        let bg = self.theme.surface_elevated;
+        let bottom_hints = join_key_hints(
+            &[
+                ("PageUp/PageDown", self.tr("scroll", "滚动")),
+                ("Esc", self.tr("close", "关闭")),
+            ],
+            &self.theme,
+            bg,
+            true,
+            true,
+        );
+        let block = modal_block(
+            panel.title.clone(),
+            None,
+            self.theme.brand,
+            self.theme.border_strong,
+            bottom_hints,
+            &self.theme,
+        );
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
         let content = if panel.formatted_sexpr {
             sexpr_reader_lines(&panel.body, &self.theme)
         } else {
-            panel
-                .body
-                .lines()
-                .map(|line| Line::from(line.to_string()))
-                .collect()
+            self.styled_info_panel_lines(&panel.body)
         };
-        frame.render_widget(
-            Paragraph::new(content)
-                .wrap(Wrap { trim: false })
-                .scroll((self.info_scroll, 0))
-                .block(
-                    Block::default()
-                        .title(format!(" {} ", panel.title))
-                        .title_bottom(Line::from(self.tr(
-                            " PageUp/PageDown scroll  ·  Esc close ",
-                            " PageUp/PageDown 滚动  ·  Esc 关闭 ",
-                        )))
-                        .borders(Borders::ALL)
-                        .border_type(BorderType::Rounded)
-                        .border_style(Style::default().fg(self.theme.focus))
-                        .padding(ratatui::widgets::Padding::uniform(1)),
-                )
-                .style(Style::default().fg(self.theme.text_primary)),
-            area,
-        );
+        self.info_scroll =
+            render_scrollable_modal_content(frame, inner, content, self.info_scroll, &self.theme);
     }
 
     fn render_approval(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -4716,38 +6217,205 @@ impl UiState {
             return;
         };
         frame.render_widget(Clear, area);
+        let bg = self.theme.surface_elevated;
         let requested_scope = match approval.requested_scope.as_str() {
             "once" => self.tr("Once", "一次"),
             "objective" => self.tr("Objective", "目标"),
             "session" => self.tr("Session", "会话"),
             _ => self.tr("Thread", "线程"),
         };
-        let body = format!(
-            "{}\n{}: {}\n\n{}",
-            approval.text,
-            self.tr("Requested scope", "申请范围"),
-            requested_scope,
-            self.tr(
-                "[1] Once  [t] Thread  [o] Objective  [s] Session  [n] Deny",
-                "[1] 一次  [t] 线程  [o] 目标  [s] 会话  [n] 拒绝",
-            )
+        let bottom_hints = join_key_hints(
+            &[
+                ("1/t/o/s", self.tr("approve", "批准")),
+                ("n/Esc", self.tr("deny", "拒绝")),
+            ],
+            &self.theme,
+            bg,
+            true,
+            true,
         );
-        let dialog = Paragraph::new(body)
-            .wrap(Wrap { trim: false })
-            .block(
-                Block::default()
-                    .title(self.tr(" Permission approval ", " 权限审批 "))
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(self.theme.warning))
-                    .padding(ratatui::widgets::Padding::uniform(1)),
-            )
-            .style(Style::default().fg(self.theme.text_primary));
-        frame.render_widget(dialog, area);
+        let block = modal_block(
+            self.tr("Permission approval", "权限审批"),
+            None,
+            self.theme.warning,
+            self.theme.warning,
+            bottom_hints,
+            &self.theme,
+        );
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+
+        let mut lines = Vec::new();
+        if let Some(note) = approval.escalated_note.as_deref() {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    "▲ ",
+                    Style::default()
+                        .fg(self.theme.warning)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(note.to_string(), Style::default().fg(self.theme.warning)),
+            ]));
+            lines.push(Line::from(""));
+        }
+        for text_line in approval.text.lines() {
+            lines.push(Line::from(Span::styled(
+                text_line.to_string(),
+                Style::default().fg(self.theme.text_primary),
+            )));
+        }
+        lines.push(Line::from(""));
+        if approval.tool_label.is_some() || approval.command_preview.is_some() {
+            let mut op_spans = vec![Span::styled(
+                self.tr("Action    ", "操作      "),
+                Style::default().fg(self.theme.text_muted),
+            )];
+            if let Some(tool_label) = approval.tool_label.as_deref() {
+                op_spans.push(Span::styled(
+                    tool_label.to_string(),
+                    Style::default()
+                        .fg(self.theme.brand)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                if approval.command_preview.is_some() {
+                    op_spans.push(Span::styled(
+                        " · ",
+                        Style::default().fg(self.theme.border_strong),
+                    ));
+                }
+            }
+            if let Some(preview) = approval.command_preview.as_deref() {
+                op_spans.push(Span::styled(
+                    preview.to_string(),
+                    Style::default().fg(self.theme.text_secondary),
+                ));
+            }
+            lines.push(Line::from(op_spans));
+        }
+        lines.push(Line::from(vec![
+            Span::styled(
+                self.tr("Requested scope  ", "申请范围  "),
+                Style::default().fg(self.theme.text_muted),
+            ),
+            Span::styled(
+                format!(" {requested_scope} "),
+                Style::default()
+                    .fg(self.theme.warning)
+                    .bg(self.theme.keycap_bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+        if !approval.capabilities.is_empty() {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    self.tr("Access    ", "权限      "),
+                    Style::default().fg(self.theme.text_muted),
+                ),
+                Span::styled(
+                    truncate_display_width(
+                        &approval.capabilities.join(" · "),
+                        usize::from(inner.width.saturating_sub(10)).max(16),
+                    ),
+                    Style::default().fg(self.theme.warning),
+                ),
+            ]));
+        }
+        if let Some(error) = approval.error_notice.as_deref() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(vec![
+                Span::styled(
+                    "✗ ",
+                    Style::default()
+                        .fg(self.theme.error)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(error.to_string(), Style::default().fg(self.theme.error)),
+            ]));
+        }
+        lines.push(Line::from(Span::styled(
+            "─".repeat(usize::from(inner.width)),
+            Style::default().fg(self.theme.border_subtle),
+        )));
+        let choice_span = |key: &str, label: &str, color: Color| -> Vec<Span<'static>> {
+            vec![
+                Span::styled(
+                    format!("[{key}]"),
+                    Style::default()
+                        .fg(color)
+                        .bg(self.theme.keycap_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!(" {label}"), Style::default().fg(self.theme.text_primary)),
+            ]
+        };
+        let mut action_spans = Vec::new();
+        let choices = [
+            ("1", self.tr("Once", "一次"), self.theme.success),
+            ("t", self.tr("Thread", "线程"), self.theme.brand),
+            ("o", self.tr("Objective", "目标"), self.theme.brand),
+            ("s", self.tr("Session", "会话"), self.theme.warning),
+            ("n", self.tr("Deny", "拒绝"), self.theme.error),
+        ];
+        for (idx, (key, label, color)) in choices.iter().enumerate() {
+            if idx > 0 {
+                action_spans.push(Span::raw("  "));
+            }
+            action_spans.extend(choice_span(key, label, *color));
+        }
+        lines.push(Line::from(action_spans));
+
+        frame.render_widget(
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .style(Style::default().fg(self.theme.text_primary)),
+            inner,
+        );
     }
 
     fn render_sessions(&self, frame: &mut Frame<'_>, area: Rect) {
         frame.render_widget(Clear, area);
+        let bg = self.theme.surface_elevated;
+        let bottom_hints = join_key_hints(
+            &[
+                ("↑/↓", self.tr("select", "选择")),
+                ("Enter", self.tr("switch", "切换")),
+                ("Esc", self.tr("close", "关闭")),
+            ],
+            &self.theme,
+            bg,
+            true,
+            true,
+        );
+        let block = modal_block(
+            self.tr("Sessions", "会话"),
+            Some(format!("{}", self.sessions.len())),
+            self.theme.focus,
+            self.theme.border_strong,
+            bottom_hints,
+            &self.theme,
+        );
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+
+        let visible_rows = usize::from(inner.height).max(1);
+        let has_more = self.session_next_cursor.is_some();
+        let estimated_rows = if self.sessions.is_empty() {
+            2
+        } else {
+            self.sessions.len().saturating_mul(2) + usize::from(has_more)
+        };
+        let has_scroll = estimated_rows > visible_rows && inner.width > 4;
+        let row_w = usize::from(if has_scroll {
+            inner.width.saturating_sub(2)
+        } else {
+            inner.width
+        });
         let mut lines = Vec::new();
         if self.sessions.is_empty() {
             lines.extend([
@@ -4758,10 +6426,16 @@ impl UiState {
                 )),
             ]);
         } else {
+            let max_title_w = row_w.saturating_sub(24).max(12);
             for (index, session) in self.sessions.iter().enumerate() {
                 let selected = index == self.session_selection;
                 let current = session.id == self.session_id;
-                lines.push(Line::from(vec![
+                let row_bg = if selected {
+                    self.theme.surface_selection
+                } else {
+                    bg
+                };
+                let mut headline = vec![
                     Span::styled(
                         if selected { "▌ " } else { "  " },
                         Style::default().fg(if selected {
@@ -4779,7 +6453,7 @@ impl UiState {
                         }),
                     ),
                     Span::styled(
-                        truncate(&session.title, 36),
+                        truncate_display_width(&session.title, max_title_w),
                         Style::default()
                             .fg(self.theme.text_primary)
                             .add_modifier(if selected {
@@ -4792,48 +6466,65 @@ impl UiState {
                         format!("  {}", short_id(&session.id)),
                         Style::default().fg(self.theme.text_muted),
                     ),
-                ]));
-                lines.push(Line::from(vec![
-                    Span::raw("      "),
-                    Span::styled(
-                        format!(
-                            "{}  ·  {}  ·  {}",
-                            short_id(&session.context_id),
-                            short_id(&session.agent_id),
-                            crate::local_time::format_utc_for_local(session.last_activity_at)
-                        ),
-                        Style::default().fg(self.theme.text_muted),
+                ];
+                if current {
+                    headline.push(Span::styled(
+                        self.tr("  current", "  当前"),
+                        Style::default().fg(self.theme.success),
+                    ));
+                }
+                lines.push(pad_line_to_width(headline, row_w, row_bg));
+                let meta_text = truncate_display_width(
+                    &format!(
+                        "{}  ·  {}  ·  {}",
+                        short_id(&session.context_id),
+                        short_id(&session.agent_id),
+                        crate::local_time::format_utc_for_local(session.last_activity_at)
                     ),
-                ]));
+                    row_w.saturating_sub(4).max(8),
+                );
+                lines.push(pad_line_to_width(
+                    vec![
+                        Span::raw("    "),
+                        Span::styled(meta_text, Style::default().fg(self.theme.text_muted)),
+                    ],
+                    row_w,
+                    row_bg,
+                ));
+            }
+            if has_more {
+                lines.push(Line::from(Span::styled(
+                    self.tr(
+                        "  ↓ Scroll down to load more sessions…",
+                        "  ↓ 继续向下滚动加载更多会话…",
+                    ),
+                    Style::default().fg(self.theme.brand_soft),
+                )));
             }
         }
-        let title = if self.locale.is_chinese() {
-            format!(" 会话  {} ", self.sessions.len())
-        } else {
-            format!(" Sessions  {} ", self.sessions.len())
-        };
-        let visible_rows = usize::from(area.height.saturating_sub(4)).max(1);
-        let selected_row = self.session_selection.saturating_mul(2);
-        let scroll = selected_row
-            .saturating_add(2)
+        let max_scroll = lines
+            .len()
             .saturating_sub(visible_rows)
             .min(u16::MAX as usize) as u16;
-        let dialog = Paragraph::new(lines)
-            .scroll((scroll, 0))
-            .wrap(Wrap { trim: false })
-            .block(
-                Block::default()
-                    .title(title)
-                    .title_bottom(Line::from(self.tr(
-                        " ↑/↓ select  ·  Enter switch  ·  Esc close ",
-                        " ↑/↓ 选择  ·  Enter 切换  ·  Esc 关闭 ",
-                    )))
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(self.theme.focus))
-                    .padding(ratatui::widgets::Padding::uniform(1)),
+        let selected_row = self.session_selection.saturating_mul(2);
+        let scroll = (selected_row
+            .saturating_add(2 + usize::from(has_more))
+            .saturating_sub(visible_rows)
+            .min(u16::MAX as usize) as u16)
+            .min(max_scroll);
+        let list_area = Rect::new(inner.x, inner.y, row_w as u16, inner.height);
+        frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), list_area);
+        if has_scroll && max_scroll > 0 {
+            render_slim_scrollbar(
+                frame,
+                Rect::new(inner.right().saturating_sub(1), inner.y, 1, inner.height),
+                scroll,
+                max_scroll,
+                visible_rows,
+                false,
+                &self.theme,
             );
-        frame.render_widget(dialog, area);
+        }
     }
 }
 
@@ -4878,10 +6569,15 @@ impl TerminalSession {
         let detected_appearance = query_terminal_appearance();
         let keyboard_enhancement_enabled = supports_keyboard_enhancement().unwrap_or(false);
         drain_terminal_probe_events();
-        // Do not enable Crossterm mouse capture here. Native terminal drag
-        // selection and copy are part of the TUI interaction contract; every
-        // application-level navigation path therefore has a keyboard binding.
-        execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
+        // Capture mouse wheel events so trackpad/scroll wheel scrolls transcript
+        // history, modals, and the embedded shell smoothly. Users can hold
+        // Option/Shift while dragging for native terminal selection and copy.
+        execute!(
+            stdout,
+            EnterAlternateScreen,
+            EnableBracketedPaste,
+            EnableMouseCapture
+        )?;
         if keyboard_enhancement_enabled {
             execute!(
                 stdout,
@@ -4914,6 +6610,7 @@ impl Drop for TerminalSession {
         let _ = execute!(
             self.terminal.backend_mut(),
             Show,
+            DisableMouseCapture,
             DisableBracketedPaste,
             LeaveAlternateScreen
         );
@@ -4961,6 +6658,7 @@ pub async fn run(
     if let Ok(model_options) = runtime.inference_model_options().await {
         state.model_options = model_options;
     }
+    sync_session_pending_approval(&runtime, &mut state).await;
     let mut pending_harness = initial_harness;
     if let Some(prompt) = initial_prompt.filter(|value| !value.trim().is_empty()) {
         submit_prompt(
@@ -5001,7 +6699,7 @@ pub async fn run(
             if shell_visible && state.pending_approval.is_none() {
                 state.render_with_composer_cursor(frame, false);
                 if let Some(shell) = embedded_shell.as_mut() {
-                    shell.render(frame, state.theme);
+                    shell.render(frame, state.theme, state.locale);
                 }
             } else {
                 state.render(frame);
@@ -5072,9 +6770,49 @@ pub async fn run(
                                                 TuiApprovalChoice::Session => state.tr("Permission approved for this Session.", "已为当前会话批准这项权限。"),
                                                 TuiApprovalChoice::Deny => state.tr("Permission request denied.", "权限请求已拒绝。"),
                                             };
+                                            if matches!(choice, TuiApprovalChoice::Deny) {
+                                                state.refresh_busy_from_live_attempts();
+                                                state.status = if state.busy {
+                                                    state.tr("running", "执行中")
+                                                } else {
+                                                    state.tr("ready", "就绪")
+                                                }
+                                                .to_string();
+                                            } else {
+                                                state.busy = true;
+                                                state.status = state
+                                                    .tr("approval allowed · continuing", "审批已通过 · 继续执行")
+                                                    .to_string();
+                                            }
                                             state.push(EntryKind::System, message);
                                         }
-                                        Err(error) => state.push(EntryKind::Error, error),
+                                        Err(error) => {
+                                            if matches!(
+                                                runtime.get_pending_approval(&approval_id).await,
+                                                Ok(None)
+                                            ) {
+                                                state.pending_approval = None;
+                                                state.refresh_busy_from_live_attempts();
+                                                state.status = if state.busy {
+                                                    state.tr("running", "执行中")
+                                                } else {
+                                                    state.tr("ready", "就绪")
+                                                }
+                                                .to_string();
+                                                state.push(
+                                                    EntryKind::System,
+                                                    state.tr(
+                                                        "This permission request was already resolved.",
+                                                        "该权限请求已处理完成，已关闭审批窗口。",
+                                                    ),
+                                                );
+                                            } else {
+                                                if let Some(pending) = state.pending_approval.as_mut() {
+                                                    pending.error_notice = Some(error.clone());
+                                                }
+                                                state.push(EntryKind::Error, error);
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -5188,6 +6926,15 @@ pub async fn run(
                         state.focus = UiFocus::Composer;
                         state.composer.insert_str(&text);
                     }
+                    Event::Mouse(mouse) => {
+                        if shell_visible && state.pending_approval.is_none() {
+                            if let Some(shell) = embedded_shell.as_mut() {
+                                shell.scroll_wheel(mouse.kind);
+                            }
+                        } else {
+                            state.handle_mouse_event(mouse);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -5276,8 +7023,18 @@ async fn ingest_tui_runtime_event(
             | "runtime/model_attempt_state"
             | "runtime/tool_calls_selected"
             | "runtime/session_restored"
+            | "runtime/approval_requested"
+            | "runtime/approval_decision"
+            | "runtime/approval_escalated"
     ) || event.topic.starts_with("objective/");
+    let sync_approval = matches!(
+        event.topic.as_str(),
+        "runtime/approval_requested" | "runtime/approval_escalated"
+    );
     state.on_runtime_event(event);
+    if sync_approval {
+        sync_session_pending_approval(runtime, state).await;
+    }
     if refresh {
         if let Ok(view) = session.inspect_context_view().await {
             state.update_context(&view);
@@ -5720,6 +7477,8 @@ async fn switch_tui_session(
     state.follow_tail = true;
     state.view_scroll = 0;
     state.close_nonapproval_overlays();
+    state.pending_approval = None;
+    state.auto_reviewing_approvals.clear();
     state.cancel_confirmation_armed = false;
     for event in &history {
         state.ingest_history(event);
@@ -5737,8 +7496,43 @@ async fn switch_tui_session(
     }
     .to_string();
     state.set_active_view(UiView::Conversation);
+    sync_session_pending_approval(runtime, state).await;
     *session = target;
     Ok(())
+}
+
+async fn sync_session_pending_approval(runtime: &MorphzRuntime, state: &mut UiState) {
+    let principal_id = MorphzSdk::new(runtime.clone()).default_principal().principal_id;
+    let authority = ApprovalDecisionAuthority {
+        principal_id,
+        session_id: state.session_id.clone(),
+    };
+    let query = ApprovalPageRequest {
+        cursor: None,
+        limit: Some(1),
+    };
+    match runtime.session_pending_approvals_page(&authority, &query).await {
+        Ok(page) => {
+            if let Some(first) = page.approvals.first() {
+                state.auto_reviewing_approvals.remove(&first.id);
+                let previous_escalated = state
+                    .pending_approval
+                    .as_ref()
+                    .filter(|pending| pending.id == first.id)
+                    .and_then(|pending| pending.escalated_note.clone());
+                let mut approval = PendingApproval::from_session_view(first, state.locale);
+                approval.escalated_note = previous_escalated;
+                state.pending_approval = Some(approval);
+                state.busy = true;
+                state.status = state.tr("approval required", "等待审批").to_string();
+            } else {
+                state.pending_approval = None;
+            }
+        }
+        Err(_) => {
+            state.pending_approval = None;
+        }
+    }
 }
 
 async fn submit_prompt(
@@ -5802,11 +7596,15 @@ async fn submit_prompt(
 }
 
 fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d') {
+        return UiAction::ExecuteControl(ControlAction::Quit);
+    }
     if state.pending_approval.is_some() {
         return match key.code {
-            KeyCode::Char('1') | KeyCode::Char('y') | KeyCode::Char('Y') => {
-                UiAction::Approve(TuiApprovalChoice::Once)
-            }
+            KeyCode::Char('1')
+            | KeyCode::Char('１')
+            | KeyCode::Char('y')
+            | KeyCode::Char('Y') => UiAction::Approve(TuiApprovalChoice::Once),
             KeyCode::Char('t') | KeyCode::Char('T') => UiAction::Approve(TuiApprovalChoice::Thread),
             KeyCode::Char('o') | KeyCode::Char('O') => {
                 UiAction::Approve(TuiApprovalChoice::Objective)
@@ -5814,7 +7612,9 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
             KeyCode::Char('s') | KeyCode::Char('S') => {
                 UiAction::Approve(TuiApprovalChoice::Session)
             }
-            KeyCode::Char('n') | KeyCode::Char('N') => UiAction::Approve(TuiApprovalChoice::Deny),
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                UiAction::Approve(TuiApprovalChoice::Deny)
+            }
             _ => UiAction::None,
         };
     }
@@ -6203,15 +8003,40 @@ fn is_shortcuts_key(key: KeyEvent) -> bool {
 }
 
 fn is_theme_cycle_key(key: KeyEvent) -> bool {
-    key.modifiers.contains(KeyModifiers::ALT)
-        && !key.modifiers.contains(KeyModifiers::CONTROL)
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return false;
+    }
+    if key.modifiers.contains(KeyModifiers::ALT)
         && matches!(key.code, KeyCode::Char('t') | KeyCode::Char('T'))
+    {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    if key.code == KeyCode::Char('†') {
+        return true;
+    }
+    false
 }
 
 fn is_permission_cycle_key(key: KeyEvent) -> bool {
-    key.modifiers.contains(KeyModifiers::ALT)
-        && !key.modifiers.contains(KeyModifiers::CONTROL)
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return false;
+    }
+    if key.code == KeyCode::BackTab
+        || (key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT))
+    {
+        return true;
+    }
+    if key.modifiers.contains(KeyModifiers::ALT)
         && matches!(key.code, KeyCode::Char('s') | KeyCode::Char('S'))
+    {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    if key.code == KeyCode::Char('ß') {
+        return true;
+    }
+    false
 }
 
 fn is_session_directory_key(key: KeyEvent) -> bool {
@@ -6301,6 +8126,131 @@ fn background_status_str(status: BackgroundTaskStatus) -> &'static str {
         BackgroundTaskStatus::Succeeded => "succeeded",
         BackgroundTaskStatus::Failed => "failed",
         BackgroundTaskStatus::Killed => "killed",
+    }
+}
+
+fn info_status_color(status: &str, theme: &Theme) -> Color {
+    let lower = status.to_ascii_lowercase();
+    if status.contains("运行")
+        || status.contains("进行")
+        || status.contains("完成")
+        || matches!(
+            lower.as_str(),
+            "running" | "active" | "completed" | "succeeded"
+        )
+    {
+        theme.success
+    } else if status.contains("排队")
+        || status.contains("等待")
+        || status.contains("启动")
+        || status.contains("暂停")
+        || matches!(lower.as_str(), "queued" | "starting" | "waiting" | "paused")
+    {
+        theme.warning
+    } else if status.contains("失败")
+        || status.contains("终止")
+        || status.contains("取消")
+        || matches!(lower.as_str(), "failed" | "killed" | "cancelled")
+    {
+        theme.error
+    } else {
+        theme.brand
+    }
+}
+
+fn render_scrollable_modal_content(
+    frame: &mut Frame<'_>,
+    inner: Rect,
+    lines: Vec<Line<'static>>,
+    requested_scroll: u16,
+    theme: &Theme,
+) -> u16 {
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let viewport = usize::from(inner.height).max(1);
+    let needs_scrollbar = paragraph.line_count(inner.width) > viewport && inner.width > 4;
+    let text_w = if needs_scrollbar {
+        inner.width.saturating_sub(2).max(1)
+    } else {
+        inner.width.max(1)
+    };
+    let visual_lines = paragraph.line_count(text_w);
+    let max_scroll = visual_lines
+        .saturating_sub(viewport)
+        .min(u16::MAX as usize) as u16;
+    let clamped_scroll = requested_scroll.min(max_scroll);
+    frame.render_widget(
+        paragraph
+            .scroll((clamped_scroll, 0))
+            .style(Style::default().fg(theme.text_primary)),
+        Rect::new(inner.x, inner.y, text_w, inner.height),
+    );
+    if needs_scrollbar && max_scroll > 0 {
+        render_slim_scrollbar(
+            frame,
+            Rect::new(inner.right().saturating_sub(1), inner.y, 1, inner.height),
+            clamped_scroll,
+            max_scroll,
+            viewport,
+            false,
+            theme,
+        );
+    }
+    clamped_scroll
+}
+
+fn render_slim_scrollbar(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    position: u16,
+    max_scroll: u16,
+    viewport: usize,
+    follow_tail: bool,
+    theme: &Theme,
+) {
+    if max_scroll == 0 || area.width == 0 || area.height == 0 {
+        return;
+    }
+    let thumb_color = if follow_tail {
+        theme.border_strong
+    } else {
+        theme.brand_soft
+    };
+    let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+        .begin_symbol(None)
+        .end_symbol(None)
+        .track_symbol(Some("│"))
+        .track_style(Style::default().fg(theme.border_subtle))
+        .thumb_symbol("┃")
+        .thumb_style(Style::default().fg(thumb_color));
+    let mut scrollbar_state = ScrollbarState::new(usize::from(max_scroll).saturating_add(1))
+        .viewport_content_length(viewport.max(1))
+        .position(usize::from(position.min(max_scroll)));
+    frame.render_stateful_widget(scrollbar, area, &mut scrollbar_state);
+}
+
+fn localized_trigger_kind(locale: Locale, trigger_kind: &str) -> String {
+    let matched = match trigger_kind {
+        "chat/tool_output" => Some(locale.text("Tool result continuation", "工具结果续接推理")),
+        "chat/user_message" => Some(locale.text("User message turn", "用户消息处理")),
+        "chat/steering" => Some(locale.text("Steering update", "实时引导处理")),
+        "runtime/tool_calls_selected" => {
+            Some(locale.text("Tool call execution", "工具调用执行"))
+        }
+        "runtime/approval_decision" => {
+            Some(locale.text("Resuming after approval", "审批后恢复执行"))
+        }
+        other if other.starts_with("background") => {
+            Some(locale.text("Background task output", "后台任务输出处理"))
+        }
+        other if other.starts_with("objective/") => {
+            Some(locale.text("Objective progression", "目标状态推进"))
+        }
+        _ => None,
+    };
+    if let Some(label) = matched {
+        label.to_string()
+    } else {
+        trigger_kind.replace(['_', '/'], " ")
     }
 }
 
@@ -6798,7 +8748,9 @@ fn format_tool_result(
             });
         }
         if let Some(task_status) = value.get("task_status").and_then(Value::as_str) {
-            facts.push(localized_tool_fact(task_status, locale).to_string());
+            if failed || !matches!(task_status, "completed" | "succeeded" | "success") {
+                facts.push(localized_tool_fact(task_status, locale).to_string());
+            }
         }
         if let Some(output_empty) = value.get("output_empty").and_then(Value::as_bool) {
             if output_empty {
@@ -7074,23 +9026,179 @@ fn short_id(id: &str) -> String {
     }
 }
 
-fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(area);
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(vertical[1])[1]
+fn centered_content_rect(area: Rect, max_width: u16) -> Rect {
+    let inner = inset_rect(area, content_horizontal_margin(area.width), 0);
+    if inner.width <= max_width {
+        return inner;
+    }
+    let offset = (inner.width - max_width) / 2;
+    Rect::new(
+        inner.x.saturating_add(offset),
+        inner.y,
+        max_width,
+        inner.height,
+    )
+}
+
+pub(super) fn modal_rect(
+    area: Rect,
+    max_width: u16,
+    max_height: u16,
+    percent_x: u16,
+    percent_y: u16,
+) -> Rect {
+    let target_w = ((u32::from(area.width) * u32::from(percent_x)) / 100) as u16;
+    let target_h = ((u32::from(area.height) * u32::from(percent_y)) / 100) as u16;
+    let avail_w = area.width.saturating_sub(2).max(1);
+    let avail_h = area.height.saturating_sub(2).max(1);
+    let width = target_w
+        .min(max_width)
+        .min(avail_w)
+        .max(1.min(area.width));
+    let height = target_h
+        .min(max_height)
+        .min(avail_h)
+        .max(1.min(area.height));
+    let x = area.x.saturating_add(area.width.saturating_sub(width) / 2);
+    let y = area
+        .y
+        .saturating_add(area.height.saturating_sub(height) / 2);
+    Rect::new(x, y, width, height)
+}
+
+pub(super) fn truncate_display_width(value: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    if UnicodeWidthStr::width(value) <= max_width {
+        return value.to_string();
+    }
+    if max_width == 1 {
+        return "…".to_string();
+    }
+    let limit = max_width - 1;
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in value.chars() {
+        let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + ch_width > limit {
+            break;
+        }
+        out.push(ch);
+        used += ch_width;
+    }
+    out.push('…');
+    out
+}
+
+pub(super) fn spans_display_width(spans: &[Span<'_>]) -> usize {
+    spans
+        .iter()
+        .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
+        .sum()
+}
+
+pub(super) fn pad_line_to_width(
+    mut spans: Vec<Span<'static>>,
+    target_width: usize,
+    bg: Color,
+) -> Line<'static> {
+    if bg != Color::Reset {
+        for span in &mut spans {
+            if span.style.bg.is_none() {
+                span.style = span.style.bg(bg);
+            }
+        }
+        let current = spans_display_width(&spans);
+        if current < target_width {
+            spans.push(Span::styled(
+                " ".repeat(target_width - current),
+                Style::default().bg(bg),
+            ));
+        }
+    }
+    Line::from(spans)
+}
+
+pub(super) fn key_hint_spans(key: &str, label: &str, theme: &Theme) -> Vec<Span<'static>> {
+    let key_style = Style::default()
+        .fg(theme.text_primary)
+        .bg(theme.keycap_bg)
+        .add_modifier(Modifier::BOLD);
+    if label.is_empty() {
+        return vec![Span::styled(key.to_string(), key_style)];
+    }
+    vec![
+        Span::styled(key.to_string(), key_style),
+        Span::styled(format!(" {label}"), Style::default().fg(theme.text_muted)),
+    ]
+}
+
+pub(super) fn join_key_hints(
+    pairs: &[(&str, &str)],
+    theme: &Theme,
+    bg: Color,
+    leading_space: bool,
+    trailing_space: bool,
+) -> Line<'static> {
+    let mut spans = Vec::new();
+    if leading_space {
+        spans.push(Span::styled(" ", Style::default().bg(bg)));
+    }
+    for (index, (key, label)) in pairs.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(
+                "  ·  ",
+                Style::default().fg(theme.border_strong).bg(bg),
+            ));
+        }
+        spans.extend(key_hint_spans(key, label, theme));
+    }
+    if trailing_space {
+        spans.push(Span::styled(" ", Style::default().bg(bg)));
+    }
+    Line::from(spans)
+}
+
+fn modal_block<'a>(
+    title: impl Into<String>,
+    badge: Option<String>,
+    accent: Color,
+    border_color: Color,
+    bottom_hints: Line<'a>,
+    theme: &Theme,
+) -> Block<'a> {
+    let mut title_spans = vec![
+        Span::raw(" "),
+        Span::styled(
+            BRAND_MARK,
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" {}", title.into()),
+            Style::default()
+                .fg(theme.text_primary)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if let Some(badge) = badge {
+        title_spans.push(Span::styled(
+            format!("  {badge}"),
+            Style::default().fg(theme.text_muted),
+        ));
+    }
+    title_spans.push(Span::raw(" "));
+    let mut block = Block::default()
+        .title(Line::from(title_spans))
+        .title_bottom(bottom_hints)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(border_color))
+        .padding(ratatui::widgets::Padding::horizontal(1));
+    if theme.uses_surfaces() {
+        block = block.style(Style::default().bg(theme.surface_elevated));
+    }
+    block
 }
 
 #[cfg(test)]
@@ -7153,6 +9261,7 @@ mod tests {
             max_scroll: 0,
             spinner: 0,
             pending_approval: None,
+            auto_reviewing_approvals: BTreeMap::new(),
             show_help: false,
             show_tool_details: false,
             show_reasoning_details: false,
@@ -7532,13 +9641,11 @@ mod tests {
             ModelStreamEvent::Started,
         ));
         let first_frame = transcript_text(&state);
-        assert!(first_frame.contains("❨"));
-        assert!(first_frame.contains("·"));
-        assert!(first_frame.contains("❩ "));
+        assert!(first_frame.contains(COGNITIVE_SPINNER_FRAMES[0]));
         assert!(first_frame.contains("Thinking…"));
         state.spinner = 6;
         let next_frame = transcript_text(&state);
-        assert!(next_frame.contains("∙"));
+        assert!(next_frame.contains(COGNITIVE_SPINNER_FRAMES[3]));
         assert!(next_frame.contains("Thinking…"));
         state.on_runtime_event(stream_runtime_event(
             "attempt-chat",
@@ -8339,29 +10446,15 @@ mod tests {
         let mut state = test_state(Composer::new());
         state.set_theme(TuiTheme::Iris);
         let styled = state.transcript_lines(120);
-        let wordmark_start = 2;
-        let wordmark_end = wordmark_start + MORPHZ_WORDMARK.len();
-        let wordmark_colors = styled[wordmark_start..wordmark_end]
-            .iter()
-            .map(|line| line.spans[0].style.fg.expect("wordmark line has color"))
-            .collect::<Vec<_>>();
-        assert_eq!(wordmark_colors.first(), Some(&state.theme.wordmark_start));
-        assert_eq!(wordmark_colors.last(), Some(&state.theme.wordmark_end));
-        assert_ne!(wordmark_colors[1], wordmark_colors[4]);
-        let leading_spaces = styled[wordmark_start..wordmark_end]
-            .iter()
-            .map(|line| {
-                line.spans[0]
-                    .content
-                    .chars()
-                    .take_while(|character| *character == ' ')
-                    .count()
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(leading_spaces, vec![2, 2, 1, 1, 0, 0]);
-        assert!(styled[wordmark_start..wordmark_end]
-            .iter()
-            .all(|line| !line.spans[0].style.add_modifier.contains(Modifier::ITALIC)));
+        assert!(styled.iter().any(|line| {
+            line.spans
+                .iter()
+                .any(|span| span.style.bg == Some(state.theme.surface_subtle))
+        }));
+        for line in &styled {
+            let line_str: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(UnicodeWidthStr::width(line_str.as_str()) <= 120);
+        }
 
         let wide = state
             .transcript_lines(120)
@@ -8369,9 +10462,13 @@ mod tests {
             .flat_map(|line| line.spans.into_iter().map(|span| span.content.into_owned()))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(wide.contains("███╗   ███╗"));
+        assert!(wide.contains("╭─ "));
+        assert!(wide.contains(BRAND_MARK));
         assert!(wide.contains("Morphz"));
         assert!(wide.contains(MORPHZ_MACHINE_NAME_EN));
+        assert!(wide.contains("Directory"));
+        assert!(wide.contains("Session"));
+        assert!(!wide.contains("Status"));
         assert!(!wide.contains("persistent coding agent"));
 
         let medium = state
@@ -8380,8 +10477,9 @@ mod tests {
             .flat_map(|line| line.spans.into_iter().map(|span| span.content.into_owned()))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(medium.contains(r"|  \/  | ___"));
-        assert!(!medium.contains("███╗   ███╗"));
+        assert!(medium.contains("╭─ "));
+        assert!(medium.contains("Morphz"));
+        assert!(medium.contains(MORPHZ_MACHINE_NAME_EN));
 
         let narrow = state
             .transcript_lines(48)
@@ -8389,11 +10487,9 @@ mod tests {
             .flat_map(|line| line.spans.into_iter().map(|span| span.content.into_owned()))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(narrow.contains("◆"));
+        assert!(narrow.contains(BRAND_MARK));
         assert!(narrow.contains("Morphz"));
         assert!(narrow.contains(MORPHZ_MACHINE_NAME_EN));
-        assert!(narrow.contains(r"|  \/  | ___"));
-        assert!(!narrow.contains("███╗   ███╗"));
 
         let tiny = state
             .transcript_lines(32)
@@ -8640,7 +10736,7 @@ mod tests {
         state.set_theme(TuiTheme::Coral);
         state.push(EntryKind::User, "accented input");
         state.push(EntryKind::Assistant, "plain response");
-        assert_eq!(UnicodeWidthStr::width(USER_MESSAGE_PREFIX), 4);
+        assert_eq!(UnicodeWidthStr::width(USER_MESSAGE_PREFIX), 2);
         assert_eq!(UnicodeWidthStr::width(COMPOSER_PREFIX), 2);
 
         let transcript = state.transcript_lines(120);
@@ -8652,27 +10748,21 @@ mod tests {
                     .any(|span| span.content == "accented input")
             })
             .expect("user line is rendered");
-        assert_eq!(user_line.spans[0].content, "❨");
-        assert_eq!(user_line.spans[1].content, "ᴍ");
-        assert_eq!(user_line.spans[2].content, "❩ ");
-        assert_eq!(user_line.spans[3].content, "accented input");
+        assert_eq!(user_line.spans[0].content, "┃ ");
+        assert_eq!(user_line.spans[1].content, "accented input");
         assert_eq!(
             user_line.spans[0].style.fg,
             Some(state.theme.motion_palette[0])
         );
+        assert!(user_line.spans[0]
+            .style
+            .add_modifier
+            .contains(Modifier::BOLD));
+        assert_eq!(user_line.spans[1].style.fg, Some(state.theme.text_primary));
         assert_eq!(
-            user_line.spans[1].style.fg,
-            Some(state.theme.motion_palette[0])
+            user_line.spans[1].style.bg,
+            Some(state.theme.surface_subtle)
         );
-        assert_eq!(
-            user_line.spans[2].style.fg,
-            Some(state.theme.motion_palette[0])
-        );
-        assert_eq!(user_line.spans[3].style.fg, Some(state.theme.brand));
-        assert!(user_line
-            .spans
-            .iter()
-            .all(|span| span.style.add_modifier.contains(Modifier::BOLD)));
         let response_line = transcript
             .iter()
             .find(|line| {
@@ -8681,11 +10771,12 @@ mod tests {
                     .any(|span| span.content == "plain response")
             })
             .expect("assistant response is rendered");
-        assert_eq!(response_line.spans[0].content, "● ");
-        assert!(response_line
-            .spans
-            .iter()
-            .all(|span| span.style.fg == Some(state.theme.text_primary)));
+        assert_eq!(response_line.spans[0].content, "◆ ");
+        assert_eq!(response_line.spans[0].style.fg, Some(state.theme.brand));
+        assert_eq!(
+            response_line.spans[1].style.fg,
+            Some(state.theme.text_primary)
+        );
 
         state.composer.insert_str("draft");
         let mut terminal = Terminal::new(TestBackend::new(60, 3)).unwrap();
@@ -8702,8 +10793,8 @@ mod tests {
             .iter()
             .find(|cell| cell.symbol() == "d")
             .expect("composer text is rendered");
-        assert_eq!(draft_cell.fg, state.theme.brand);
-        assert!(draft_cell.modifier.contains(Modifier::BOLD));
+        assert_eq!(draft_cell.fg, state.theme.text_primary);
+        assert!(!draft_cell.modifier.contains(Modifier::BOLD));
         let marker_cell = terminal
             .backend()
             .buffer()
@@ -8738,11 +10829,12 @@ mod tests {
                     .any(|span| span.content == "live response")
             })
             .expect("streaming assistant response is rendered");
-        assert_eq!(response_line.spans[0].content, "● ");
-        assert!(response_line
-            .spans
-            .iter()
-            .all(|span| span.style.fg == Some(streaming.theme.text_primary)));
+        assert_eq!(response_line.spans[0].content, "◆ ");
+        assert_eq!(response_line.spans[0].style.fg, Some(streaming.theme.brand));
+        assert_eq!(
+            response_line.spans[1].style.fg,
+            Some(streaming.theme.text_primary)
+        );
     }
 
     #[test]
@@ -8763,53 +10855,41 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect::<String>();
         assert_eq!(marker_text, USER_MESSAGE_PREFIX);
-        assert_eq!(UnicodeWidthStr::width(marker_text.as_str()), 4);
+        assert_eq!(UnicodeWidthStr::width(marker_text.as_str()), 2);
 
-        for component in 0..3 {
-            assert_eq!(
-                initial[component].style.fg,
-                Some(state.theme.motion_palette[0])
-            );
-            assert_eq!(
-                midpoint[component].style.fg,
-                Some(interpolate_color(
-                    state.theme.motion_palette[0],
-                    state.theme.motion_palette[1],
-                    THEME_COLOR_MORPH_TICKS / 2,
-                    THEME_COLOR_MORPH_TICKS - 1,
-                ))
-            );
-            assert_eq!(
-                next[component].style.fg,
-                Some(state.theme.motion_palette[1])
-            );
-            assert_eq!(full_cycle[component].style.fg, initial[component].style.fg);
-        }
-        assert_eq!(initial[0].style.fg, initial[2].style.fg);
-        assert_eq!(midpoint[0].style.fg, midpoint[2].style.fg);
-        assert_eq!(next[0].style.fg, next[2].style.fg);
-        assert!(initial
-            .iter()
-            .all(|span| span.style.add_modifier.contains(Modifier::BOLD)));
+        assert_eq!(initial[0].style.fg, Some(state.theme.motion_palette[0]));
+        assert_eq!(
+            midpoint[0].style.fg,
+            Some(interpolate_color(
+                state.theme.motion_palette[0],
+                state.theme.motion_palette[1],
+                THEME_COLOR_MORPH_TICKS / 2,
+                THEME_COLOR_MORPH_TICKS - 1,
+            ))
+        );
+        assert_eq!(next[0].style.fg, Some(state.theme.motion_palette[1]));
+        assert_eq!(full_cycle[0].style.fg, initial[0].style.fg);
+        assert!(initial[0].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(initial[0].style.bg, Some(state.theme.surface_subtle));
 
         let static_marker = state.user_message_marker_spans(false);
-        assert!(static_marker
-            .iter()
-            .all(|span| span.style.fg == Some(state.theme.motion_palette[0])));
+        assert_eq!(
+            static_marker[0].style.fg,
+            Some(state.theme.motion_palette[0])
+        );
 
         state.set_theme(TuiTheme::NoColor);
         state.spinner = 0;
         let no_color = state.user_message_marker_spans(true);
-        assert!(no_color
-            .iter()
-            .all(|span| span.style.fg == Some(Color::Reset)));
+        assert_eq!(no_color[0].style.fg, Some(Color::Reset));
+        assert_eq!(no_color[0].style.bg, Some(Color::Reset));
     }
 
     #[test]
     fn thinking_uses_a_slow_eased_cognitive_pulse_instead_of_a_rotating_circle() {
         let mut state = test_state(Composer::new());
         state.set_theme(TuiTheme::Cyan);
-        let frames = [0, 4, 8, 12, 18, 22, 26, 28]
+        let frames = [0, 2, 4, 6, 8, 10]
             .into_iter()
             .map(|spinner| {
                 state.spinner = spinner;
@@ -8821,43 +10901,42 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        assert_eq!(
-            frames,
-            [
-                "❨·❩ ",
-                "❨∙❩ ",
-                "❨•❩ ",
-                "❨●❩ ",
-                "❨•❩ ",
-                "❨∙❩ ",
-                "❨·❩ ",
-                "❨·❩ "
-            ]
-        );
+        assert_eq!(frames, ["⠋ ", "⠙ ", "⠹ ", "⠸ ", "⠼ ", "⠴ "]);
         assert!(frames
             .iter()
-            .all(|frame| UnicodeWidthStr::width(frame.as_str()) == 4));
+            .all(|frame| UnicodeWidthStr::width(frame.as_str()) == 2));
         assert!(frames
             .iter()
             .all(|frame| !["◐", "◓", "◑", "◒"].iter().any(|old| frame.contains(old))));
 
         state.spinner = 0;
-        let quiet = state.cognitive_activity_spans(true);
-        assert!(quiet[1].style.add_modifier.contains(Modifier::DIM));
-        assert_eq!(quiet[0].style.fg, quiet[1].style.fg);
-        assert_eq!(quiet[0].style.fg, quiet[2].style.fg);
-        state.spinner = 12;
-        let full = state.cognitive_activity_spans(true);
-        assert!(full[1].style.add_modifier.contains(Modifier::BOLD));
-        assert_eq!(full[0].style.fg, full[1].style.fg);
-        assert_eq!(full[0].style.fg, full[2].style.fg);
+        let first = state.cognitive_activity_spans(true);
+        assert_eq!(first[0].style.fg, Some(state.theme.motion_palette[0]));
+        assert!(first[0].style.add_modifier.contains(Modifier::BOLD));
+    }
+
+    fn format_buffer_rows(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
+        let width = usize::from(buffer.area.width);
+        buffer
+            .content()
+            .chunks(width)
+            .map(|row| {
+                row.iter()
+                    .filter(|cell| !cell.skip)
+                    .map(|cell| cell.symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
     }
 
     #[test]
     #[ignore = "manual Ratatui visual snapshot"]
     fn print_modern_shell_snapshot() {
         let mut state = test_state(Composer::new());
-        state.set_theme(TuiTheme::Iris);
+        state.set_theme(TuiTheme::Cyan);
+        state.locale = Locale::SimplifiedChinese;
         state.objectives.push(test_objective());
         state.push(
             EntryKind::User,
@@ -8865,27 +10944,56 @@ mod tests {
         );
         state.push(
             EntryKind::Assistant,
-            "我会先对照三套适配器的事件边界，再运行已有契约测试。工作已经启动，你可以继续给我消息。",
+            "### 契约检查进度\n\n| 适配器 | 流式边界 | 状态 |\n| :--- | :--- | ---: |\n| OpenAI | `TextDelta` / `Completed` | 已通过 |\n| Anthropic | `ContentBlockStop` | 待补充 |\n\n```diff\n@@ -12,2 +12,3 @@\n-old_stream_check();\n+verify_stream_end();\n+assert!(events.is_empty());\n```",
         );
-        state.push_tool("Using Run command\n   cargo test --workspace", "");
+        state.push_tool("已完成执行命令  ·  沙箱执行  ·  退出码 0\n   cargo test -p morphz --lib tui", "");
+        state.push_tool("正在使用 搜索工作区\n   stream_runtime_event  位于  morphz/src", "");
         state.on_runtime_event(stream_runtime_event(
             "attempt-thinking",
             "work-thinking",
             "dialogue_turn",
             ModelStreamEvent::Started,
         ));
-        let width = 160usize;
-        let mut terminal = Terminal::new(TestBackend::new(width as u16, 40)).unwrap();
+        let width = 140usize;
+        let mut terminal = Terminal::new(TestBackend::new(width as u16, 44)).unwrap();
         terminal.draw(|frame| state.render(frame)).unwrap();
-        for row in terminal.backend().buffer().content().chunks(width) {
-            println!(
-                "{}",
-                row.iter()
-                    .map(|cell| cell.symbol())
-                    .collect::<String>()
-                    .trim_end()
-            );
+        for row in format_buffer_rows(terminal.backend().buffer()) {
+            println!("{row}");
         }
+    }
+
+    #[test]
+    #[ignore = "manual Ratatui visual snapshot"]
+    fn print_modals_snapshot() {
+        let width = 120usize;
+        let height = 32usize;
+        let dump = |title: &str, state: &mut UiState| {
+            println!("=== {title} ===");
+            let mut terminal = Terminal::new(TestBackend::new(width as u16, height as u16)).unwrap();
+            terminal.draw(|frame| state.render(frame)).unwrap();
+            for row in format_buffer_rows(terminal.backend().buffer()) {
+                println!("{row}");
+            }
+        };
+
+        let mut control = test_state(Composer::new());
+        control.locale = Locale::SimplifiedChinese;
+        control.open_control();
+        dump("CTRL+P CONTROL", &mut control);
+
+        let mut approval = test_state(Composer::new());
+        approval.locale = Locale::SimplifiedChinese;
+        approval.pending_approval = Some(PendingApproval::simple(
+            "appr-1",
+            "执行命令: cargo test --workspace\n允许访问本地工作区与测试缓存目录",
+            "thread",
+        ));
+        dump("PERMISSION APPROVAL", &mut approval);
+
+        let mut help = test_state(Composer::new());
+        help.locale = Locale::SimplifiedChinese;
+        help.show_help = true;
+        dump("HELP MODAL", &mut help);
     }
 
     #[test]
@@ -8898,18 +11006,13 @@ mod tests {
         objective.stated_objective = "完成 Provider 契约审计并交付稳定性报告".to_string();
         objective.status_reason = Some("等待后台兼容性测试完成".to_string());
         state.objectives.push(objective);
+        state.reconcile_content_selections();
         state.set_active_view(UiView::Tasks);
         let width = 160usize;
         let mut terminal = Terminal::new(TestBackend::new(width as u16, 34)).unwrap();
         terminal.draw(|frame| state.render(frame)).unwrap();
-        for row in terminal.backend().buffer().content().chunks(width) {
-            println!(
-                "{}",
-                row.iter()
-                    .map(|cell| cell.symbol())
-                    .collect::<String>()
-                    .trim_end()
-            );
+        for row in format_buffer_rows(terminal.backend().buffer()) {
+            println!("{row}");
         }
     }
 
@@ -8945,7 +11048,29 @@ mod tests {
             .content()
             .iter()
             .any(|cell| cell.fg == state.theme.focus));
-        assert!(buffer.content().iter().all(|cell| cell.bg == Color::Reset));
+        // Outer canvas corners & blank margin preserve terminal background.
+        assert_eq!(buffer.cell((0, 0)).unwrap().bg, Color::Reset);
+        assert_eq!(buffer.cell((0, 19)).unwrap().bg, Color::Reset);
+        // Welcome card and composer use subtle tonal surfaces in rich themes.
+        assert!(buffer
+            .content()
+            .iter()
+            .any(|cell| cell.bg == state.theme.surface_subtle));
+
+        for theme_kind in [TuiTheme::System, TuiTheme::NoColor] {
+            let mut plain_state = test_state(Composer::new());
+            plain_state.set_theme(theme_kind);
+            let mut plain_terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+            plain_terminal
+                .draw(|frame| plain_state.render(frame))
+                .unwrap();
+            assert!(plain_terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .all(|cell| cell.bg == Color::Reset));
+        }
     }
 
     #[test]
@@ -8982,6 +11107,7 @@ mod tests {
 
     #[test]
     fn themes_change_semantic_accents_without_owning_the_background() {
+        let system = Theme::for_appearance(TuiTheme::System, TerminalAppearance::Dark);
         let mono = Theme::for_appearance(TuiTheme::Mono, TerminalAppearance::Dark);
         let iris = Theme::for_appearance(TuiTheme::Iris, TerminalAppearance::Dark);
         let cyan = Theme::for_appearance(TuiTheme::Cyan, TerminalAppearance::Dark);
@@ -8992,15 +11118,24 @@ mod tests {
         assert_eq!(iris.brand, Color::Rgb(165, 140, 255));
         assert_eq!(cyan.brand, Color::Rgb(86, 208, 222));
         assert_eq!(coral.brand, Color::Rgb(240, 138, 126));
-        assert_eq!(iris.motion_palette, [iris.brand, cyan.brand, coral.brand]);
-        assert_eq!(cyan.motion_palette, [cyan.brand, coral.brand, iris.brand]);
-        assert_eq!(coral.motion_palette, [coral.brand, iris.brand, cyan.brand]);
+        assert_eq!(iris.motion_palette[0], iris.brand);
+        assert_eq!(cyan.motion_palette[0], cyan.brand);
+        assert_eq!(coral.motion_palette[0], coral.brand);
         assert_eq!(mono.motion_palette[0], mono.brand);
-        assert_eq!(cyan.success, Color::Rgb(92, 224, 153));
-        assert_eq!(cyan.warning, Color::Rgb(240, 193, 100));
-        assert_eq!(cyan.error, Color::Rgb(255, 138, 146));
+        assert_eq!(cyan.success, Color::Rgb(106, 212, 142));
+        assert_eq!(cyan.warning, Color::Rgb(240, 184, 109));
+        assert_eq!(cyan.error, Color::Rgb(244, 126, 134));
+        assert!(cyan.uses_surfaces());
+        assert_ne!(cyan.surface_subtle, Color::Reset);
+        assert_ne!(cyan.surface_elevated, Color::Reset);
+        assert!(!system.uses_surfaces());
+        assert_eq!(system.surface_subtle, Color::Reset);
+        assert_eq!(system.surface_elevated, Color::Reset);
+        assert_eq!(system.keycap_bg, Color::Reset);
+        assert!(!no_color.uses_surfaces());
         assert_eq!(no_color.brand, Color::Reset);
         assert_eq!(no_color.success, Color::Reset);
+        assert_eq!(no_color.surface_subtle, Color::Reset);
     }
 
     #[test]
@@ -9013,8 +11148,10 @@ mod tests {
 
         for theme in [light_iris, light_cyan, light_coral, light_mono] {
             assert_eq!(theme.text_primary, Color::Reset);
-            assert_ne!(theme.text_secondary, Color::Rgb(200, 198, 208));
-            assert_ne!(theme.text_muted, Color::Rgb(154, 158, 176));
+            assert_ne!(theme.text_secondary, dark_cyan.text_secondary);
+            assert_ne!(theme.text_muted, dark_cyan.text_muted);
+            assert_ne!(theme.surface_subtle, dark_cyan.surface_subtle);
+            assert_ne!(theme.surface_elevated, dark_cyan.surface_elevated);
         }
         assert_eq!(light_iris.brand, Color::Rgb(103, 72, 194));
         assert_eq!(light_cyan.brand, Color::Rgb(8, 124, 138));
@@ -9207,7 +11344,11 @@ mod tests {
             .content()
             .iter()
             .any(|cell| cell.fg == state.theme.focus));
-        assert!(buffer.content().iter().all(|cell| cell.bg == Color::Reset));
+        assert_eq!(buffer.cell((0, 0)).unwrap().bg, Color::Reset);
+        assert!(buffer
+            .content()
+            .iter()
+            .any(|cell| cell.bg == state.theme.surface_subtle));
     }
 
     #[test]
@@ -9232,7 +11373,11 @@ mod tests {
             .content()
             .iter()
             .any(|cell| cell.fg == state.theme.focus));
-        assert!(buffer.content().iter().all(|cell| cell.bg == Color::Reset));
+        assert_eq!(buffer.cell((0, 0)).unwrap().bg, Color::Reset);
+        assert!(buffer
+            .content()
+            .iter()
+            .any(|cell| cell.bg == state.theme.surface_subtle));
 
         state.locale = Locale::SimplifiedChinese;
         let mut localized_terminal = Terminal::new(TestBackend::new(120, 16)).unwrap();
@@ -9397,7 +11542,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect::<String>();
-        assert!(top_screen.contains("███╗"));
+        assert!(top_screen.contains("◆") && top_screen.contains("Morphz"));
 
         let ctrl_end = KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL);
         assert!(matches!(key_action(&mut state, ctrl_end), UiAction::None));
@@ -9440,5 +11585,880 @@ mod tests {
         assert!(compact_screen.contains("等待:工具任务task-123"));
         assert!(screen.contains("32000 / 256000 tok"));
         assert!(!terminal.backend().cursor_visible());
+    }
+
+    #[test]
+    fn tool_activity_tree_renders_localized_status_icons_and_connectors() {
+        let mut state = test_state(Composer::new());
+        state.locale = Locale::SimplifiedChinese;
+        let running = state.tool_activity_lines(
+            "调用 执行命令\n   cargo test\n   需要审批",
+            None,
+        );
+        assert_eq!(running[0].spans[0].content, "▸ ");
+        assert_eq!(running[0].spans[0].style.fg, Some(state.theme.tool));
+        assert_eq!(running[1].spans[0].content, "  ⎿ ");
+        assert!(running[2]
+            .spans
+            .iter()
+            .any(|span| span.content == "需要审批" && span.style.fg == Some(state.theme.warning)));
+
+        let completed = state.tool_activity_lines("已完成执行命令  ·  沙箱执行  ·  退出码 0", None);
+        assert_eq!(completed[0].spans[0].content, "✓ ");
+        assert_eq!(completed[0].spans[0].style.fg, Some(state.theme.success));
+
+        let failed = state.tool_activity_lines("执行命令失败  ·  退出码 1", None);
+        assert_eq!(failed[0].spans[0].content, "✗ ");
+        assert_eq!(failed[0].spans[0].style.fg, Some(state.theme.error));
+    }
+
+    #[test]
+    fn approval_modal_renders_structured_scope_and_decision_chips() {
+        let mut state = test_state(Composer::new());
+        state.pending_approval = Some(PendingApproval::simple(
+            "approval-1",
+            "Run cargo test --workspace",
+            "objective",
+        ));
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|frame| state.render(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(screen.contains("Permission approval"));
+        assert!(screen.contains("Run cargo test --workspace"));
+        assert!(screen.contains("Objective"));
+        assert!(screen.contains("[1]"));
+        assert!(screen.contains("[n]"));
+        assert!(buffer
+            .content()
+            .iter()
+            .any(|cell| cell.fg == state.theme.warning));
+        assert!(buffer
+            .content()
+            .iter()
+            .any(|cell| cell.fg == state.theme.success));
+        assert!(buffer
+            .content()
+            .iter()
+            .any(|cell| cell.fg == state.theme.error));
+
+        state.locale = Locale::SimplifiedChinese;
+        let mut zh_terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        zh_terminal.draw(|frame| state.render(frame)).unwrap();
+        let zh_screen: String = zh_terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .filter(|cell| !cell.skip)
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        assert!(zh_screen.contains("权限审批"));
+        assert!(zh_screen.contains("申请范围"));
+        assert!(zh_screen.contains("拒绝"));
+    }
+
+    #[test]
+    fn system_and_no_color_themes_never_paint_any_background_across_modals() {
+        for theme_kind in [TuiTheme::System, TuiTheme::NoColor] {
+            let mut state = test_state(Composer::new());
+            state.set_theme(theme_kind);
+            state.push(EntryKind::User, "hello");
+            state.push(EntryKind::Assistant, "```rust\nfn main() {}\n```");
+            state.sessions = vec![test_session("s", "main", 0)];
+
+            let mut terminal = Terminal::new(TestBackend::new(100, 26)).unwrap();
+            let assert_reset_bg = |term: &mut Terminal<TestBackend>, s: &mut UiState| {
+                term.draw(|frame| s.render(frame)).unwrap();
+                assert!(term
+                    .backend()
+                    .buffer()
+                    .content()
+                    .iter()
+                    .all(|cell| cell.bg == Color::Reset));
+            };
+
+            assert_reset_bg(&mut terminal, &mut state);
+
+            state.open_control();
+            assert_reset_bg(&mut terminal, &mut state);
+            state.close_control();
+
+            state.show_help = true;
+            assert_reset_bg(&mut terminal, &mut state);
+            state.show_help = false;
+
+            state.show_sessions = true;
+            assert_reset_bg(&mut terminal, &mut state);
+            state.show_sessions = false;
+
+            state.pending_approval = Some(PendingApproval::simple(
+                "appr-1",
+                "Run command",
+                "once",
+            ));
+            assert_reset_bg(&mut terminal, &mut state);
+        }
+    }
+
+    #[test]
+    fn transcript_shows_live_status_during_and_after_tool_execution_until_reply() {
+        let mut state = test_state(Composer::new());
+        state.locale = Locale::SimplifiedChinese;
+        state.begin_request("运行测试");
+        assert!(transcript_text(&state).contains("已排队，等待执行…"));
+
+        state.on_runtime_event(RuntimeEvent::new(
+            "e-tool-call".into(),
+            "Runtime".into(),
+            "tool_calls_selected".into(),
+            "runtime/tool_calls_selected".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "thread_kind": "dialogue_turn",
+                "calls": [{
+                    "id": "call_1",
+                    "name": "exec",
+                    "arguments": r#"{"command":"cargo test"}"#
+                }]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        let during_tool = transcript_text(&state);
+        assert!(during_tool.contains("调用 "));
+        assert!(during_tool.contains("执行命令"));
+        assert!(during_tool.contains("正在执行工具…"));
+
+        state.on_runtime_event(RuntimeEvent::new(
+            "e-tool-out".into(),
+            "Runtime".into(),
+            "tool_output".into(),
+            "chat/tool_output".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "thread_kind": "dialogue_turn",
+                "tool_name": "exec",
+                "tool_call_id": "call_1",
+                "tool_status": "success",
+                "text": r#"{"execution":"sandboxed","exit_code":0}"#
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        let after_tool = transcript_text(&state);
+        assert!(after_tool.contains("已完成"));
+        assert!(after_tool.contains("执行命令"));
+        assert!(after_tool.contains("正在处理结果，继续推理…"));
+        assert!(state.busy);
+
+        // Background execution thread stream keeps private execution text out of chat
+        // while keeping the safe inline evaluation status visible in the transcript tail.
+        state.on_model_stream(
+            "exec-attempt-1",
+            "act-1",
+            "execution",
+            ModelStreamEvent::Started,
+        );
+        state.on_model_stream(
+            "exec-attempt-1",
+            "act-1",
+            "execution",
+            ModelStreamEvent::TextDelta {
+                text: "hidden execution draft".into(),
+            },
+        );
+        let during_exec_eval = transcript_text(&state);
+        assert!(during_exec_eval.contains("执行正在求值…"));
+        assert!(!during_exec_eval.contains("hidden execution draft"));
+        assert!(state.busy);
+
+        // Completed exec task_status should not duplicate "已完成" alongside "已完成执行命令".
+        let dedup = format_tool_result(
+            &serde_json::json!({
+                "tool_name": "exec",
+                "tool_status": "success",
+                "text": r#"{"task_status":"completed","exit_code":0}"#
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+            Locale::SimplifiedChinese,
+        )
+        .unwrap();
+        assert_eq!(dedup.compact, "已完成执行命令  ·  退出码 0");
+
+        state.on_runtime_event(terminal_runtime_event(
+            "runtime/thread_result",
+            "exec-attempt-1",
+            "act-1",
+            "internal result",
+        ));
+        state.on_runtime_event(terminal_runtime_event(
+            "chat/reply",
+            "attempt-1",
+            "work-1",
+            "测试全部通过。",
+        ));
+        assert!(!state.busy);
+        let done = transcript_text(&state);
+        assert!(done.contains("测试全部通过。"));
+        assert!(!done.contains("正在处理结果，继续推理…"));
+        assert!(!done.contains("执行正在求值…"));
+        assert!(!done.contains("正在执行工具…"));
+
+        // Verify English labels as well.
+        let mut en = test_state(Composer::new());
+        en.locale = Locale::English;
+        en.begin_request("run tests");
+        en.on_runtime_event(RuntimeEvent::new(
+            "e-en-call".into(),
+            "Runtime".into(),
+            "tool_calls_selected".into(),
+            "runtime/tool_calls_selected".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "thread_kind": "dialogue_turn",
+                "calls": [{ "id": "call_1", "name": "exec", "arguments": r#"{"command":"ls"}"# }]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(transcript_text(&en).contains("Running tools…"));
+        en.on_runtime_event(RuntimeEvent::new(
+            "e-en-out".into(),
+            "Runtime".into(),
+            "tool_output".into(),
+            "chat/tool_output".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "thread_kind": "dialogue_turn",
+                "tool_name": "exec",
+                "tool_call_id": "call_1",
+                "tool_status": "success",
+                "text": r#"{"exit_code":0}"#
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(transcript_text(&en).contains("Processing results…"));
+    }
+
+    #[test]
+    fn mouse_wheel_scrolls_transcript_and_active_modals() {
+        let mut state = test_state(Composer::new());
+        state.locale = Locale::SimplifiedChinese;
+        for index in 0..35 {
+            state.push(EntryKind::User, format!("问题 {index}"));
+            state.push(EntryKind::Assistant, format!("回答内容 {index}"));
+        }
+
+        let scroll_event = |kind| MouseEvent {
+            kind,
+            column: 10,
+            row: 10,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let backend = ratatui::backend::TestBackend::new(90, 20);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|frame| state.render(frame)).unwrap();
+        assert!(state.max_scroll > 0);
+        assert!(state.follow_tail);
+        assert_eq!(state.scroll, state.max_scroll);
+
+        let compact = |rows: Vec<String>| -> String {
+            rows.join("\n")
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect()
+        };
+
+        let initial_rows = format_buffer_rows(terminal.backend().buffer());
+        let initial_rendered = initial_rows.join("\n");
+        let compact_initial = compact(initial_rows);
+        assert!(initial_rendered.contains('┃'));
+        assert!(!compact_initial.contains("↑查看历史"));
+
+        state.handle_mouse_event(scroll_event(MouseEventKind::ScrollUp));
+        assert!(!state.follow_tail);
+        assert_eq!(state.scroll, state.max_scroll.saturating_sub(3));
+        let mut history_rows = Vec::new();
+        terminal
+            .draw(|frame| {
+                state.render(frame);
+                history_rows = format_buffer_rows(frame.buffer_mut());
+            })
+            .unwrap();
+        let compact_history = compact(history_rows);
+        assert!(compact_history.contains("↑查看历史"));
+        assert!(compact_history.contains("Ctrl+End回到底部"));
+
+        state.handle_mouse_event(scroll_event(MouseEventKind::ScrollDown));
+        assert!(state.follow_tail);
+        assert_eq!(state.scroll, state.max_scroll);
+
+        let saved_scroll = state.scroll;
+        state.show_control = true;
+        state.control_selection = 0;
+        state.handle_mouse_event(scroll_event(MouseEventKind::ScrollDown));
+        assert_eq!(state.control_selection, 1);
+        assert_eq!(state.scroll, saved_scroll);
+        state.handle_mouse_event(scroll_event(MouseEventKind::ScrollUp));
+        assert_eq!(state.control_selection, 0);
+        state.show_control = false;
+
+        state.info_panel = Some(InfoPanel {
+            title: "测试".into(),
+            body: "详情".into(),
+            formatted_sexpr: false,
+        });
+        state.handle_mouse_event(scroll_event(MouseEventKind::ScrollDown));
+        assert_eq!(state.info_scroll, 3);
+        state.handle_mouse_event(scroll_event(MouseEventKind::ScrollUp));
+        assert_eq!(state.info_scroll, 0);
+        state.info_panel = None;
+
+        state.show_objectives = true;
+        state.handle_mouse_event(scroll_event(MouseEventKind::ScrollDown));
+        assert_eq!(state.objective_scroll, 3);
+        state.handle_mouse_event(scroll_event(MouseEventKind::ScrollUp));
+        assert_eq!(state.objective_scroll, 0);
+        state.show_objectives = false;
+    }
+
+    #[test]
+    fn approval_decision_event_dismisses_pending_approval_and_esc_denies() {
+        let approval_id =
+            "approval_6fb67eca0b5012940b0b43a711f73c7996494eea3be12821f67e322e252d082f";
+        let approval_req_event = || {
+            RuntimeEvent::new(
+                "e-req".into(),
+                "System-ApprovalAuthority".into(),
+                "approval_requested".into(),
+                "runtime/approval_requested".into(),
+                serde_json::json!({
+                    "session_id": "s",
+                    "approval_id": approval_id,
+                    "approval_scope": "once",
+                    "tool_name": "exec",
+                    "action": { "kind": "shell", "command": "cargo test --offline\necho done" },
+                    "requested": { "network": false, "read_roots": [], "write_roots": ["/private/tmp"], "secret_env": [] },
+                    "justification": "需要在临时目录构建隔离复现",
+                    "text": format!("Approval request {approval_id} is awaiting a decision: 需要在临时目录构建隔离复现")
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+        };
+
+        // 1) In AutoReview mode, pending_auto stays non-blocking (no modal popup)
+        //    and silently resumes when auto-review decides allowed.
+        let mut auto_state = test_state(Composer::new());
+        auto_state.locale = Locale::SimplifiedChinese;
+        auto_state.permission_mode = PermissionMode::AutoReview;
+        auto_state.on_runtime_event(approval_req_event());
+        assert!(auto_state.pending_approval.is_none());
+        assert!(auto_state.auto_reviewing_approvals.contains_key(approval_id));
+        assert_eq!(auto_state.status, "正在自动审批权限");
+        assert!(transcript_text(&auto_state).contains("正在自动审批权限…"));
+
+        auto_state.on_runtime_event(RuntimeEvent::new(
+            "e-auto-dec".into(),
+            "System-ApprovalAuthority".into(),
+            "approval_decision".into(),
+            "runtime/approval_decision".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "approval_id": approval_id,
+                "status": "allowed"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(auto_state.pending_approval.is_none());
+        assert!(auto_state.auto_reviewing_approvals.is_empty());
+        assert!(auto_state.busy);
+        assert_eq!(auto_state.status, "自动审批已通过 · 继续执行");
+
+        // 2) If AutoReview escalates to human review, promote to the interactive modal,
+        //    support Esc/Ctrl+D, and auto-dismiss when decided.
+        auto_state.on_runtime_event(approval_req_event());
+        assert!(auto_state.pending_approval.is_none());
+        auto_state.on_runtime_event(RuntimeEvent::new(
+            "e-esc".into(),
+            "System-ApprovalAuthority".into(),
+            "approval_escalation".into(),
+            "runtime/approval_escalated".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "approval_id": approval_id,
+                "status": "pending_human"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        let pending = auto_state.pending_approval.as_ref().unwrap();
+        assert_eq!(pending.text, "需要在临时目录构建隔离复现");
+        assert_eq!(pending.tool_label.as_deref(), Some("执行命令"));
+        assert_eq!(
+            pending.command_preview.as_deref(),
+            Some("cargo test --offline …")
+        );
+        assert_eq!(pending.capabilities, vec!["写入 /private/tmp".to_string()]);
+        assert!(pending.escalated_note.is_some());
+        assert!(matches!(
+            key_action(&mut auto_state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            UiAction::Approve(TuiApprovalChoice::Deny)
+        ));
+        assert!(matches!(
+            key_action(
+                &mut auto_state,
+                KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)
+            ),
+            UiAction::ExecuteControl(ControlAction::Quit)
+        ));
+
+        auto_state.on_runtime_event(RuntimeEvent::new(
+            "e-dec".into(),
+            "System-ApprovalAuthority".into(),
+            "approval_decision".into(),
+            "runtime/approval_decision".into(),
+            serde_json::json!({
+                "session_id": "s",
+                "approval_id": approval_id,
+                "status": "allowed"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        ));
+        assert!(auto_state.pending_approval.is_none());
+        assert!(auto_state.busy);
+        assert_eq!(auto_state.status, "审批已通过 · 继续执行");
+        assert!(transcript_text(&auto_state).contains("权限请求已通过。"));
+
+        // 3) In RequestApproval mode, runtime/approval_requested immediately opens the modal.
+        let mut manual_state = test_state(Composer::new());
+        manual_state.locale = Locale::SimplifiedChinese;
+        manual_state.permission_mode = PermissionMode::RequestApproval;
+        manual_state.on_runtime_event(approval_req_event());
+        assert!(manual_state.pending_approval.is_some());
+        assert_eq!(manual_state.status, "等待审批");
+    }
+
+    #[tokio::test]
+    async fn tasks_and_mind_views_render_studio_header_localized_triggers_and_scroll() {
+        let database = TempSqliteDb::new().unwrap();
+        let config = AppConfig::default();
+        let runtime = MorphzRuntime::builder(config, Arc::new(OfflineTuiClient))
+            .database_path(database.path().to_str().unwrap())
+            .provider_auth_registry(crate::provider::auth::AuthAdapterRegistry::default())
+            .build()
+            .await
+            .unwrap();
+        runtime
+            .ensure_agent(NewAgent {
+                id: "agent-default".to_string(),
+                title: "Default".to_string(),
+                root_context_id: "context-default".to_string(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .ensure_context(NewCognitiveContext {
+                id: "context-default".to_string(),
+                agent_id: "agent-default".to_string(),
+                title: "Default".to_string(),
+            })
+            .await
+            .unwrap();
+        let session = runtime
+            .ensure_session(NewSession {
+                id: "s".to_string(),
+                agent_id: "agent-default".to_string(),
+                context_id: "context-default".to_string(),
+                parent_session_id: None,
+                title: "main".to_string(),
+                mount_kind: SessionMountKind::ExistingContext,
+            })
+            .await
+            .unwrap();
+        let mut view = session.inspect_context_view().await.unwrap();
+        view.active_activations.push(crate::memory::ThreadActivationRecord {
+            id: "act_live_1".to_string(),
+            revision: 1,
+            generation: 1,
+            agent_id: "agent-default".to_string(),
+            context_id: "context-default".to_string(),
+            session_id: "s".to_string(),
+            initiating_principal_id: None,
+            trigger_event_id: "ev_1".to_string(),
+            trigger_sequence: 1,
+            trigger_kind: "chat/tool_output".to_string(),
+            parent_activation_id: None,
+            root_turn_id: "turn_1".to_string(),
+            context_snapshot_version: None,
+            model_alias: None,
+            reasoning_effort: None,
+            status: crate::memory::ThreadActivationStatus::Running,
+            claimed_by: None,
+            lease_expires_at: None,
+            dialogue_lane_released_at: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        });
+        view.state.frames.push(crate::context_state::ContextFrame {
+            id: "frame_alpha".to_string(),
+            body: r#"(frame (subject "Morphz") (goal "Studio TUI"))"#.to_string(),
+            sources: vec!["msg_1".to_string()],
+            provenance: Default::default(),
+            revision: 1,
+            created_version: 1,
+            updated_version: 1,
+        });
+
+        let mut state = test_state(Composer::new());
+        state.locale = Locale::SimplifiedChinese;
+        state.set_theme(TuiTheme::Cyan);
+        state.update_context(&view);
+        state.set_active_view(UiView::Tasks);
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 26)).unwrap();
+        let mut task_rows = Vec::new();
+        terminal
+            .draw(|frame| {
+                state.render(frame);
+                task_rows = format_buffer_rows(frame.buffer_mut());
+            })
+            .unwrap();
+        let compact_tasks: String = task_rows
+            .join("\n")
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        assert!(compact_tasks.contains("任务与执行"));
+        assert!(compact_tasks.contains("大纲"));
+        assert!(compact_tasks.contains("详情"));
+        assert!(compact_tasks.contains("工具结果续接推理"));
+        assert!(!compact_tasks.contains("当前没有可查看的活跃目标"));
+        assert!(!compact_tasks.contains('◒') && !compact_tasks.contains('◓'));
+
+        state.set_active_view(UiView::Mind);
+        let mut mind_rows = Vec::new();
+        terminal
+            .draw(|frame| {
+                state.render(frame);
+                mind_rows = format_buffer_rows(frame.buffer_mut());
+            })
+            .unwrap();
+        let compact_mind: String = mind_rows
+            .join("\n")
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        assert!(compact_mind.contains("共享认知"));
+        assert!(compact_mind.contains("帧详情"));
+        assert!(compact_mind.contains("压力"));
+
+        for theme_kind in [TuiTheme::System, TuiTheme::NoColor] {
+            state.set_theme(theme_kind);
+            let mut plain_terminal = Terminal::new(TestBackend::new(120, 26)).unwrap();
+            state.set_active_view(UiView::Tasks);
+            plain_terminal.draw(|frame| state.render(frame)).unwrap();
+            assert!(plain_terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .all(|cell| cell.bg == Color::Reset));
+            state.set_active_view(UiView::Mind);
+            plain_terminal.draw(|frame| state.render(frame)).unwrap();
+            assert!(plain_terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .all(|cell| cell.bg == Color::Reset));
+        }
+    }
+
+    #[test]
+    fn footer_preserves_breathing_room_between_location_and_hints() {
+        let mut state = test_state(Composer::new());
+        state.locale = Locale::SimplifiedChinese;
+        state.model = "gpt-6.1-sol".to_string();
+        state.status = "执行正在求值".to_string();
+        state.busy = true;
+        state.set_active_view(UiView::Tasks);
+        state.focus = UiFocus::Content;
+
+        let mut terminal = Terminal::new(TestBackend::new(108, 1)).unwrap();
+        let mut footer_rows = Vec::new();
+        terminal
+            .draw(|frame| {
+                state.render_footer(frame, frame.area());
+                footer_rows = format_buffer_rows(frame.buffer_mut());
+            })
+            .unwrap();
+        let row = &footer_rows[0];
+        let hints_idx = row.find("↑↓").expect("hints present");
+        let prefix = &row[..hints_idx];
+        assert!(
+            prefix.ends_with("  "),
+            "expected at least 2 spaces before hints, got footer: {row:?}"
+        );
+    }
+
+    #[test]
+    fn permission_and_theme_shortcuts_support_shift_tab_and_macos_option_keys() {
+        let mut state = test_state(Composer::new());
+        assert!(matches!(
+            key_action(
+                &mut state,
+                KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)
+            ),
+            UiAction::ExecuteControl(ControlAction::SetPermissionMode(
+                PermissionMode::RequestApproval
+            ))
+        ));
+        assert!(matches!(
+            key_action(&mut state, KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT)),
+            UiAction::ExecuteControl(ControlAction::SetPermissionMode(
+                PermissionMode::RequestApproval
+            ))
+        ));
+        assert!(matches!(
+            key_action(
+                &mut state,
+                KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT)
+            ),
+            UiAction::ExecuteControl(ControlAction::SetPermissionMode(
+                PermissionMode::RequestApproval
+            ))
+        ));
+        assert!(state.composer.text().is_empty());
+
+        #[cfg(target_os = "macos")]
+        {
+            assert!(matches!(
+                key_action(
+                    &mut state,
+                    KeyEvent::new(KeyCode::Char('ß'), KeyModifiers::NONE)
+                ),
+                UiAction::ExecuteControl(ControlAction::SetPermissionMode(
+                    PermissionMode::RequestApproval
+                ))
+            ));
+            assert!(matches!(
+                key_action(
+                    &mut state,
+                    KeyEvent::new(KeyCode::Char('†'), KeyModifiers::NONE)
+                ),
+                UiAction::ExecuteControl(ControlAction::CycleTheme)
+            ));
+            assert!(state.composer.text().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn polished_modals_clamp_scroll_show_scrollbars_and_support_narrow_views() {
+        let compact = |rows: Vec<String>| -> String {
+            rows.join("\n")
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect()
+        };
+
+        // 1. Info panel: structured tool/status lines, scroll clamp, and scrollbar.
+        let mut state = test_state(Composer::new());
+        state.locale = Locale::SimplifiedChinese;
+        state.set_theme(TuiTheme::Cyan);
+        let long_body = std::iter::once("  1. read\njob_1  [运行中]\n  cargo test\n  2026-12-10 00:50:00".to_string())
+            .chain((2..=30).map(|idx| format!("  {idx}. custom_tool_{idx}")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        state.show_info_panel("可用工具 · 30", long_body);
+        state.info_scroll = 999;
+
+        let mut terminal = Terminal::new(TestBackend::new(90, 18)).unwrap();
+        let mut info_rows = Vec::new();
+        terminal
+            .draw(|frame| {
+                state.render(frame);
+                info_rows = format_buffer_rows(frame.buffer_mut());
+            })
+            .unwrap();
+        assert!(state.info_scroll < 999);
+        assert!(info_rows.join("\n").contains('┃'));
+        state.info_scroll = 0;
+        terminal
+            .draw(|frame| {
+                state.render(frame);
+                info_rows = format_buffer_rows(frame.buffer_mut());
+            })
+            .unwrap();
+        let info_compact = compact(info_rows);
+        assert!(info_compact.contains("读取文件"));
+        assert!(info_compact.contains("job_1"));
+        assert!(info_compact.contains("运行中"));
+        state.info_panel = None;
+
+        // 2. Objectives modal: pill badges, divider between multiple objectives, and scroll clamp.
+        for idx in 0..8 {
+            let mut obj = test_objective();
+            obj.id = format!("obj-{idx}");
+            obj.stated_objective = format!("完成子任务 {idx} 并验证性能报告与边界测试。");
+            state.objectives.push(obj);
+        }
+        state.show_objectives = true;
+        state.objective_scroll = 999;
+        let mut obj_rows = Vec::new();
+        terminal
+            .draw(|frame| {
+                state.render(frame);
+                obj_rows = format_buffer_rows(frame.buffer_mut());
+            })
+            .unwrap();
+        assert!(state.objective_scroll < 999);
+        let obj_text = obj_rows.join("\n");
+        assert!(obj_text.contains('┃'));
+        assert!(obj_text.contains("────────"));
+        state.show_objectives = false;
+
+        // 3. Control palette and Sessions directory scrollbars + load-more hint.
+        state.open_control();
+        let mut control_rows = Vec::new();
+        terminal
+            .draw(|frame| {
+                state.render(frame);
+                control_rows = format_buffer_rows(frame.buffer_mut());
+            })
+            .unwrap();
+        assert!(control_rows.join("\n").contains('┃'));
+        state.close_control();
+
+        state.set_sessions(
+            (0..15)
+                .map(|idx| test_session(&format!("sess-{idx:02}"), &format!("会话 {idx:02}"), idx))
+                .collect(),
+        );
+        state.session_next_cursor = Some("cursor-next".to_string());
+        state.session_selection = state.sessions.len() - 1;
+        state.show_sessions = true;
+        let mut session_rows = Vec::new();
+        terminal
+            .draw(|frame| {
+                state.render(frame);
+                session_rows = format_buffer_rows(frame.buffer_mut());
+            })
+            .unwrap();
+        assert!(session_rows.join("\n").contains('┃'));
+        assert!(compact(session_rows).contains("继续向下滚动加载更多会话"));
+        state.show_sessions = false;
+
+        // 4. Narrow Tasks & Mind views show the Studio header.
+        let database = TempSqliteDb::new().unwrap();
+        let runtime = MorphzRuntime::builder(AppConfig::default(), Arc::new(OfflineTuiClient))
+            .database_path(database.path().to_str().unwrap())
+            .provider_auth_registry(crate::provider::auth::AuthAdapterRegistry::default())
+            .build()
+            .await
+            .unwrap();
+        runtime
+            .ensure_agent(NewAgent {
+                id: "agent-default".to_string(),
+                title: "Default".to_string(),
+                root_context_id: "context-default".to_string(),
+            })
+            .await
+            .unwrap();
+        runtime
+            .ensure_context(NewCognitiveContext {
+                id: "context-default".to_string(),
+                agent_id: "agent-default".to_string(),
+                title: "Default".to_string(),
+            })
+            .await
+            .unwrap();
+        let session = runtime
+            .ensure_session(NewSession {
+                id: "s".to_string(),
+                agent_id: "agent-default".to_string(),
+                context_id: "context-default".to_string(),
+                parent_session_id: None,
+                title: "main".to_string(),
+                mount_kind: SessionMountKind::ExistingContext,
+            })
+            .await
+            .unwrap();
+        let view = session.inspect_context_view().await.unwrap();
+        state.update_context(&view);
+
+        let mut narrow_terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+        state.set_active_view(UiView::Tasks);
+        let mut narrow_task_rows = Vec::new();
+        narrow_terminal
+            .draw(|frame| {
+                state.render(frame);
+                narrow_task_rows = format_buffer_rows(frame.buffer_mut());
+            })
+            .unwrap();
+        assert!(compact(narrow_task_rows).contains("任务与执行"));
+
+        state.set_active_view(UiView::Mind);
+        let mut narrow_mind_rows = Vec::new();
+        narrow_terminal
+            .draw(|frame| {
+                state.render(frame);
+                narrow_mind_rows = format_buffer_rows(frame.buffer_mut());
+            })
+            .unwrap();
+        assert!(compact(narrow_mind_rows).contains("共享认知"));
+
+        // 5. System & NoColor never paint non-Reset backgrounds across polished modals & narrow views.
+        for theme_kind in [TuiTheme::System, TuiTheme::NoColor] {
+            state.set_theme(theme_kind);
+            let mut plain_term = Terminal::new(TestBackend::new(80, 18)).unwrap();
+            state.set_active_view(UiView::Tasks);
+            plain_term.draw(|frame| state.render(frame)).unwrap();
+            assert!(plain_term
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .all(|cell| cell.bg == Color::Reset));
+
+            state.set_active_view(UiView::Conversation);
+            state.show_objectives = true;
+            plain_term.draw(|frame| state.render(frame)).unwrap();
+            assert!(plain_term
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .all(|cell| cell.bg == Color::Reset));
+            state.show_objectives = false;
+
+            state.show_info_panel("可用工具 · 30", "  1. read\njob_1  [运行中]\n  detail");
+            plain_term.draw(|frame| state.render(frame)).unwrap();
+            assert!(plain_term
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .all(|cell| cell.bg == Color::Reset));
+            state.info_panel = None;
+        }
     }
 }

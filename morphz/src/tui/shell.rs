@@ -1,5 +1,6 @@
-use super::{centered_rect, Theme, TuiError};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use super::{join_key_hints, modal_rect, Theme, TuiError, BRAND_MARK};
+use crate::i18n::Locale;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -169,54 +170,82 @@ impl EmbeddedShell {
         }
     }
 
-    pub(super) fn render(&mut self, frame: &mut Frame<'_>, theme: Theme) {
+    pub(super) fn scroll_wheel(&mut self, kind: MouseEventKind) {
+        let screen = self.parser.screen();
+        let current = screen.scrollback();
+        let next = match kind {
+            MouseEventKind::ScrollUp => current.saturating_add(3),
+            MouseEventKind::ScrollDown => current.saturating_sub(3),
+            _ => return,
+        };
+        self.parser.screen_mut().set_scrollback(next);
+    }
+
+    pub(super) fn render(&mut self, frame: &mut Frame<'_>, theme: Theme, locale: Locale) {
         self.poll();
-        let area = centered_rect(90, 82, frame.area());
+        let area = modal_rect(frame.area(), 116, 34, 90, 82);
         frame.render_widget(Clear, area);
 
-        let title = format!(" Shell · {} ", self.shell_name);
-        let block = Block::default()
-            .title(Line::from(Span::styled(
-                title,
-                Style::default()
-                    .fg(theme.brand)
-                    .add_modifier(Modifier::BOLD),
-            )))
+        let title_label = if locale.is_chinese() {
+            format!(" 内嵌终端 · {} ", self.shell_name)
+        } else {
+            format!(" Shell · {} ", self.shell_name)
+        };
+        let mut block = Block::default()
+            .title(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(
+                    BRAND_MARK,
+                    Style::default()
+                        .fg(theme.brand)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    title_label,
+                    Style::default()
+                        .fg(theme.text_primary)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]))
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(theme.border_strong));
+        if theme.uses_surfaces() {
+            block = block.style(Style::default().bg(theme.surface_elevated));
+        }
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
-        if inner.width == 0 || inner.height < 2 {
+        if inner.width == 0 || inner.height < 3 {
             return;
         }
         let rows = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Min(1), Constraint::Length(1)])
+            .constraints([
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
             .split(inner);
         let terminal_area = rows[0];
         self.resize(terminal_area.height.max(1), terminal_area.width.max(1));
         self.render_screen(frame, terminal_area, theme);
 
-        let status = if let Some(exit_status) = &self.exit_status {
-            format!("Shell {exit_status} · closing…")
-        } else if let Some(error) = &self.io_error {
-            format!("Shell I/O error: {error}")
-        } else if self.parser.screen().scrollback() > 0 {
-            format!(
-                "history {} lines · wheel scroll · Ctrl+] hide",
-                self.parser.screen().scrollback()
-            )
-        } else {
-            "Ctrl+] hide · exit close · mouse wheel history".to_string()
-        };
         frame.render_widget(
-            Paragraph::new(status)
-                .style(Style::default().fg(theme.text_muted))
-                .alignment(Alignment::Right),
+            Paragraph::new("─".repeat(usize::from(rows[1].width)))
+                .style(Style::default().fg(theme.border_subtle)),
             rows[1],
         );
+
+        let exit_text = self.exit_status.as_ref().map(ToString::to_string);
+        let status_widget = shell_footer_widget(
+            exit_text.as_deref(),
+            self.io_error.as_deref(),
+            self.parser.screen().scrollback(),
+            theme,
+            locale,
+        );
+        frame.render_widget(status_widget, rows[2]);
     }
 
     fn resize(&mut self, rows: u16, cols: u16) {
@@ -517,10 +546,103 @@ fn function_key(number: u8, modifiers: KeyModifiers) -> String {
     }
 }
 
+fn shell_footer_widget(
+    exit_status: Option<&str>,
+    io_error: Option<&str>,
+    scrollback: usize,
+    theme: Theme,
+    locale: Locale,
+) -> Paragraph<'static> {
+    if let Some(exit_status) = exit_status {
+        Paragraph::new(if locale.is_chinese() {
+            format!("终端已退出 ({exit_status}) · 正在关闭…")
+        } else {
+            format!("Shell {exit_status} · closing…")
+        })
+        .style(Style::default().fg(theme.text_muted))
+        .alignment(Alignment::Right)
+    } else if let Some(error) = io_error {
+        Paragraph::new(if locale.is_chinese() {
+            format!("终端 I/O 错误：{error}")
+        } else {
+            format!("Shell I/O error: {error}")
+        })
+        .style(Style::default().fg(theme.error))
+        .alignment(Alignment::Right)
+    } else if scrollback > 0 {
+        Paragraph::new(if locale.is_chinese() {
+            format!("↑ 历史缓冲 {scrollback} 行 · 滚轮滚动 · Ctrl+] 返回")
+        } else {
+            format!("↑ history {scrollback} lines · wheel scroll · Ctrl+] hide")
+        })
+        .style(Style::default().fg(theme.brand_soft))
+        .alignment(Alignment::Right)
+    } else {
+        Paragraph::new(join_key_hints(
+            &[
+                ("Ctrl+]", locale.text("hide", "返回")),
+                ("exit", locale.text("close", "关闭")),
+                (
+                    locale.text("wheel", "滚轮"),
+                    locale.text("history", "历史"),
+                ),
+            ],
+            &theme,
+            theme.surface_elevated,
+            false,
+            false,
+        ))
+        .alignment(Alignment::Right)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn shell_footer_messages_are_localized() {
+        let theme = Theme::for_appearance(
+            super::super::TuiTheme::Cyan,
+            super::super::TerminalAppearance::Dark,
+        );
+        let render_text = |exit_status: Option<&str>, io_error: Option<&str>, scrollback: usize| {
+            let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
+            terminal
+                .draw(|frame| {
+                    frame.render_widget(
+                        shell_footer_widget(
+                            exit_status,
+                            io_error,
+                            scrollback,
+                            theme,
+                            Locale::SimplifiedChinese,
+                        ),
+                        frame.area(),
+                    );
+                })
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .filter(|cell| !cell.skip)
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect::<String>()
+        };
+        assert!(render_text(None, None, 0).contains("Ctrl+]返回"));
+        assert!(render_text(None, None, 0).contains("滚轮历史"));
+        assert!(render_text(None, None, 12).contains("↑历史缓冲12行"));
+        assert!(render_text(Some("0"), None, 0).contains("终端已退出(0)"));
+        assert!(render_text(None, Some("broken"), 0).contains("终端I/O错误：broken"));
+    }
 
     #[test]
     fn shell_keys_encode_terminal_control_and_navigation_sequences() {
