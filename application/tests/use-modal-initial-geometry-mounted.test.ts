@@ -76,6 +76,13 @@ window.modalGeometry={
   for(const observer of observers)observer.callback([],observer);
   return report();
  },
+ async rootZoom(zoom){
+  document.documentElement.style.zoom=String(zoom);
+  // Keep the same viewport and hold ResizeObserver as above. Only the real
+  // inline-style mutation may re-anchor the already-open native dialog.
+  await Promise.resolve();
+  return report();
+ },
  close(){flushSync(()=>change(false));return report();},
  unmount(){flushSync(()=>root.unmount());return observers.size;}
 };
@@ -162,6 +169,20 @@ test(
       page.on("pageerror", (error) => errors.push(error.message));
       await page.goto(`http://127.0.0.1:${address.port}/__modal-geometry`);
       await page.waitForFunction(() => !!(window as any).modalGeometry);
+      const liveScale = await page.evaluate(async () => {
+        const fixture = (window as any).modalGeometry;
+        const before = fixture.open(1);
+        const doubled = await fixture.rootZoom(2);
+        const reset = await fixture.rootZoom(1);
+        fixture.close();
+        return { before, doubled, reset };
+      });
+      assert.equal(liveScale.doubled.zoom, 2);
+      assert.equal(liveScale.doubled.maxHeight, "468px");
+      assert.ok(liveScale.doubled.box.left >= 0);
+      assert.ok(liveScale.doubled.box.right <= liveScale.before.viewport.width);
+      assert.equal(liveScale.reset.center, liveScale.before.center);
+      assert.equal(liveScale.reset.maxHeight, liveScale.before.maxHeight);
       for (const scenario of [
         { name: "wide-light", width: 1440, height: 1000, zoom: 1, dark: false },
         { name: "wide-dark", width: 1440, height: 1000, zoom: 1, dark: true },

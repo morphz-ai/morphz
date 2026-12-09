@@ -84,7 +84,107 @@ function replaceExactlyOnce(source: string, current: string, old: string) {
   return source.replace(current, old);
 }
 
+// Live zoom updates and the visible-canvas clamp are independent of native
+// Tab/Escape and focus restoration. Record only the exact reviewed geometry
+// spans so both the historical owner hash and mutant checks remain effective.
+export const modalLiveZoomChanges = [
+  [
+`    let positionedZoom = 0;
+    const readZoom = () => {
+      // Older engines do not expose cumulative CSS zoom on the native node.
+      const native = (element as HTMLElement & { currentCSSZoom?: number })
+        .currentCSSZoom;
+      if (native !== undefined && Number.isFinite(native) && native > 0)
+        return native;
+      let zoom = 1;
+      for (
+        let ancestor: HTMLElement | null = element;
+        ancestor;
+        ancestor = ancestor.parentElement
+      ) {
+        const value = getComputedStyle(ancestor).zoom;
+        const factor = value.endsWith("%")
+          ? Number.parseFloat(value) / 100
+          : Number.parseFloat(value);
+        if (Number.isFinite(factor) && factor > 0) zoom *= factor;
+      }
+      return zoom;
+    };
+`,
+"",
+  ],
+  [
+`      const zoom = readZoom();
+      positionedZoom = zoom;
+`,
+`      const nativeZoom = (element as HTMLElement & { currentCSSZoom?: number })
+        .currentCSSZoom;
+      let zoom = nativeZoom ?? 1;
+      if (nativeZoom === undefined) {
+        for (
+          let ancestor: HTMLElement | null = element;
+          ancestor;
+          ancestor = ancestor.parentElement
+        ) {
+          const value = getComputedStyle(ancestor).zoom;
+          const factor = value.endsWith("%")
+            ? Number.parseFloat(value) / 100
+            : Number.parseFloat(value);
+          if (Number.isFinite(factor) && factor > 0) zoom *= factor;
+        }
+      }
+      if (!Number.isFinite(zoom) || zoom <= 0) zoom = 1;
+`,
+  ],
+  [
+`      const left = Math.max(0, bounds.left);
+      const right = Math.min(window.innerWidth, bounds.right);
+      const canvasWidth = Math.max(0, right - left) / zoom;
+`,
+"",
+  ],
+  [
+`        canvasWidth === 0 ||
+        (minimumWidth > 0 && canvasWidth - 32 < minimumWidth);
+`,
+`        minimumWidth > 0 && bounds.width / zoom - 32 < minimumWidth;
+`,
+  ],
+  [
+`        \`\${useViewport ? viewportWidth / 2 : (left + right) / (2 * zoom)}px\`,
+`,
+`        \`\${useViewport ? viewportWidth / 2 : (bounds.x + bounds.width / 2) / zoom}px\`,
+`,
+  ],
+  [
+`        \`\${Math.max(0, (useViewport ? viewportWidth : canvasWidth) - 32)}px\`,
+`,
+`        \`\${Math.max(0, (useViewport ? viewportWidth : bounds.width / zoom) - 32)}px\`,
+`,
+  ],
+  [
+`    // A live CSS zoom change need not resize the observed layout box or send
+    // a window resize. Scope this observer to the shell's editable zoom roots.
+    const cssZoom = new MutationObserver(() => {
+      if (readZoom() !== positionedZoom) position();
+    });
+    const app = element.closest(".app");
+    for (const root of [document.documentElement, document.body, app])
+      if (root)
+        cssZoom.observe(root, { attributes: true, attributeFilter: ["style"] });
+`,
+"",
+  ],
+  [
+`      cssZoom.disconnect();
+`,
+"",
+  ],
+] as const;
+
 export function beforeReviewedModalChanges(source: string) {
+  for (const [current, old] of modalLiveZoomChanges)
+    source = replaceExactlyOnce(source, current, old);
   source = replaceExactlyOnce(source, ...modalInitialPositionChange);
   for (const [current, old] of modalKeyboardChanges)
     source = replaceExactlyOnce(source, current, old);

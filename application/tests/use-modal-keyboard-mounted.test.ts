@@ -14,6 +14,7 @@ import {
   nestedInspectorModalKeyboardGuard,
   modalKeyboardChanges,
   modalInitialPositionChange,
+  modalLiveZoomChanges,
 } from "./fixtures/modal-keyboard-boundary.js";
 import { mountedFixtureObservation } from "./fixtures/mounted-fixture-observation.js";
 
@@ -24,13 +25,17 @@ const inspectorSource = readFileSync(
 );
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 
-test("modal evolution permits only reviewed event-order and initial-position spans, not altered focus, cleanup or ancestor shortcuts", () => {
+test("modal evolution permits only reviewed event-order and geometry spans, not altered focus, cleanup or ancestor shortcuts", () => {
   const original = beforeReviewedModalChanges(modalSource);
   assert.equal(
     sha(original),
     "8ceb55250ffa2f6130837b3f7d9cf7d401821ed08ae991d8f5d938b99e513592",
   );
-  for (const [current] of [...modalKeyboardChanges, modalInitialPositionChange])
+  for (const [current] of [
+    ...modalKeyboardChanges,
+    modalInitialPositionChange,
+    ...modalLiveZoomChanges,
+  ])
     assert.throws(() =>
       beforeReviewedModalChanges(modalSource.replace(current, "")),
     );
