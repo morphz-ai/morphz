@@ -1474,7 +1474,9 @@ impl MorphzRuntime {
             Err(error) => return Err(error.into()),
         };
         let mut effective_enabled = BTreeMap::new();
-        let mut revoked_accounts = std::collections::BTreeSet::new();
+        let mut selectable_enabled = BTreeMap::new();
+        let mut account_statuses = BTreeMap::new();
+        let mut oauth_metadata_present = std::collections::BTreeSet::new();
         for (account_id, account_config) in &catalog.auth_accounts {
             let state = self
                 .inner
@@ -1482,43 +1484,84 @@ impl MorphzRuntime {
                 .get_provider_account_state(account_id)
                 .await
                 .map_err(|error| -> crate::provider::ProviderError { error.to_string().into() })?;
-            let enabled = state
-                .as_ref()
-                .map(|state| state.status != crate::memory::ProviderAccountStatus::Disabled)
-                .unwrap_or(account_config.enabled);
-            if state
-                .as_ref()
-                .is_some_and(|state| state.status == crate::memory::ProviderAccountStatus::Revoked)
-            {
-                revoked_accounts.insert(account_id.clone());
+            let status = state.as_ref().map(|state| state.status);
+            if let Some(status) = status {
+                account_statuses.insert(account_id.clone(), status);
             }
-            effective_enabled.insert(account_id.clone(), enabled);
-        }
-        let (selected, account_id) =
-            crate::provider::routing::RoutedClient::validate_configured_primary_with_runtime(
-                app_config,
-                Some(self.inner.provider_auth_manager.as_ref()),
-                Some(&effective_enabled),
-            )?;
-        let is_oauth = catalog
-            .auth_accounts
-            .get(&account_id)
-            .is_some_and(|account| account.auth_adapter.ends_with("-oauth"));
-        if is_oauth {
-            let authenticated = !revoked_accounts.contains(&account_id)
+            let enabled_in_policy = status
+                .map(|status| status != crate::memory::ProviderAccountStatus::Disabled)
+                .unwrap_or(account_config.enabled);
+            effective_enabled.insert(account_id.clone(), enabled_in_policy);
+
+            let is_oauth = account_config.auth_adapter.ends_with("-oauth");
+            let has_oauth_meta = is_oauth
                 && self
                     .inner
                     .provider_auth_manager
-                    .account_metadata(&account_id)
+                    .account_metadata(account_id)
                     .is_ok();
-            if !authenticated {
-                return Err(format!(
-                    "OAuth account '{account_id}' is not signed in; run `morphz provider account login {account_id}`"
-                )
-                .into());
+            if has_oauth_meta {
+                oauth_metadata_present.insert(account_id.clone());
+            }
+            let fenced = status.is_some_and(|status| {
+                matches!(
+                    status,
+                    crate::memory::ProviderAccountStatus::Disabled
+                        | crate::memory::ProviderAccountStatus::Revoked
+                        | crate::memory::ProviderAccountStatus::Refreshing
+                ) || (is_oauth && status == crate::memory::ProviderAccountStatus::Invalid)
+            });
+            let selectable = enabled_in_policy && !fenced && (!is_oauth || has_oauth_meta);
+            selectable_enabled.insert(account_id.clone(), selectable);
+        }
+
+        match crate::provider::routing::RoutedClient::validate_configured_primary_with_runtime(
+            app_config,
+            Some(self.inner.provider_auth_manager.as_ref()),
+            Some(&selectable_enabled),
+        ) {
+            Ok(result) => return Ok(result),
+            Err(primary_error) => {
+                if let Ok((_, diag_account_id)) =
+                    crate::provider::routing::RoutedClient::validate_configured_primary_with_runtime(
+                        app_config,
+                        Some(self.inner.provider_auth_manager.as_ref()),
+                        Some(&effective_enabled),
+                    )
+                {
+                    let status = account_statuses.get(&diag_account_id).copied();
+                    let is_oauth = catalog
+                        .auth_accounts
+                        .get(&diag_account_id)
+                        .is_some_and(|account| account.auth_adapter.ends_with("-oauth"));
+                    if is_oauth {
+                        if status == Some(crate::memory::ProviderAccountStatus::Invalid) {
+                            return Err(format!(
+                                "OAuth account '{diag_account_id}' authentication is invalid; run `morphz provider account login {diag_account_id}`"
+                            )
+                            .into());
+                        }
+                        if status == Some(crate::memory::ProviderAccountStatus::Revoked)
+                            || !oauth_metadata_present.contains(&diag_account_id)
+                        {
+                            return Err(format!(
+                                "OAuth account '{diag_account_id}' is not signed in; run `morphz provider account login {diag_account_id}`"
+                            )
+                            .into());
+                        }
+                    } else if status == Some(crate::memory::ProviderAccountStatus::Revoked) {
+                        return Err(format!("Auth Account '{diag_account_id}' is revoked").into());
+                    }
+                    if status == Some(crate::memory::ProviderAccountStatus::Refreshing) {
+                        return Err(
+                            format!("Auth Account '{diag_account_id}' is currently refreshing")
+                                .into(),
+                        );
+                    }
+                }
+                Err(primary_error)
             }
         }
-        Ok((selected, account_id))
     }
 
     /// Authoritative, secret-free Provider control-plane projection shared by

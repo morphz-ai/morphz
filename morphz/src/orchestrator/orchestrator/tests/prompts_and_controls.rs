@@ -2844,3 +2844,144 @@ fn round7_stamp_response_annotation_route_sets_visibility_and_thread_kind() {
         Some("internal")
     );
 }
+
+#[test]
+fn round8_thread_lifecycle_and_cancelled_tool_output_preserve_visibility_and_thread_kind() {
+    let now = chrono::Utc::now();
+    let plan_thread = crate::memory::ThreadRecord {
+        response_annotations: crate::response_annotations::Protocol::Off,
+        model_alias: None,
+        reasoning_effort: None,
+        id: "thread-plan-r8".to_string(),
+        revision: 1,
+        generation: 1,
+        agent_id: "agent-1".to_string(),
+        context_id: "ctx-1".to_string(),
+        session_id: "sess-1".to_string(),
+        initiating_principal_id: None,
+        root_turn_id: "root-1".to_string(),
+        kind: crate::memory::ThreadKind::Execution,
+        lifecycle: crate::memory::ThreadLifecycle::Open,
+        control_state: crate::memory::ThreadControlState::Active,
+        executor_kind: "plan_infer".to_string(),
+        executor_id: Some("plan".to_string()),
+        target_id: None,
+        supervision: crate::memory::ThreadSupervision::legacy(),
+        result_text: None,
+        result_event_id: None,
+        delivery_status: crate::memory::DeliveryStatus::Pending,
+        delivery_event_id: None,
+        created_at: now,
+        updated_at: now,
+    };
+
+    let superseded = crate::memory::thread_supersede_event(&plan_thread, "new intent", "reason", "User");
+    assert_eq!(
+        superseded.payload.get("thread_kind").and_then(serde_json::Value::as_str),
+        Some("execution")
+    );
+    assert_eq!(
+        superseded
+            .payload
+            .get("model_output_visibility")
+            .and_then(serde_json::Value::as_str),
+        Some("internal")
+    );
+
+    let mut child_thread = plan_thread.clone();
+    child_thread.id = "thread-child-r8".to_string();
+    child_thread.supervision.supervisor_kind = crate::memory::ThreadSupervisorKind::Thread;
+    child_thread.supervision.supervisor_id = Some(plan_thread.id.clone());
+    let outcome = crate::memory::ThreadOutcomeRecord {
+        id: "outcome-r8".to_string(),
+        thread_id: child_thread.id.clone(),
+        thread_generation: child_thread.generation,
+        root_turn_id: child_thread.root_turn_id.clone(),
+        activation_id: "act-child-r8".to_string(),
+        session_id: child_thread.session_id.clone(),
+        terminal_kind: crate::memory::ThreadLifecycle::Failed,
+        disposition: "failed".to_string(),
+        summary: Some("child failed".to_string()),
+        result_event_id: "evt-child-r8".to_string(),
+        artifact_refs: Vec::new(),
+        evidence_refs: Vec::new(),
+        check_results: serde_json::json!([]),
+        unresolved_failures: Vec::new(),
+        terminal_event_sequence: None,
+        created_at: now,
+        delivered_at: None,
+    };
+    let barrier = crate::memory::thread_terminal_barrier_event(
+        &child_thread,
+        &outcome,
+        Some(&plan_thread),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        barrier.payload.get("thread_kind").and_then(serde_json::Value::as_str),
+        Some("execution")
+    );
+    assert_eq!(
+        barrier
+            .payload
+            .get("model_output_visibility")
+            .and_then(serde_json::Value::as_str),
+        Some("internal")
+    );
+
+    let job = crate::memory::ExecutionJobRecord {
+        id: "job-r8".to_string(),
+        revision: 1,
+        activation_id: "act-r8".to_string(),
+        thread_id: plan_thread.id.clone(),
+        agent_id: "agent-1".to_string(),
+        context_id: "ctx-1".to_string(),
+        session_id: "sess-1".to_string(),
+        initiating_principal_id: None,
+        target_id: "local".to_string(),
+        tool_call_id: "call-r8".to_string(),
+        tool_name: "exec".to_string(),
+        request: serde_json::json!({}),
+        status: crate::memory::ExecutionJobStatus::Queued,
+        retry_safety: crate::memory::ExecutionRetrySafety::AtMostOnce,
+        claimed_by: None,
+        claim_token: None,
+        lease_expires_at: None,
+        heartbeat_at: None,
+        approval_ref: None,
+        side_effect_started_at: None,
+        cancel_requested_at: None,
+        cancel_reason: None,
+        progress_ref: None,
+        checkpoint_generation: None,
+        checkpoint_due_at: None,
+        result_event_id: None,
+        result_refs: Vec::new(),
+        error: None,
+        exit_code: None,
+        created_at: now,
+        started_at: None,
+        updated_at: now,
+        finished_at: None,
+    };
+    let cancelled_tool = crate::orchestrator::orchestrator::helpers_and_vm::unstarted_cancelled_tool_output(
+        &job,
+        Some(&plan_thread),
+        "cancelled",
+    );
+    assert_eq!(
+        cancelled_tool
+            .payload
+            .get("thread_kind")
+            .and_then(serde_json::Value::as_str),
+        Some("execution")
+    );
+    assert_eq!(
+        cancelled_tool
+            .payload
+            .get("model_output_visibility")
+            .and_then(serde_json::Value::as_str),
+        Some("internal")
+    );
+}

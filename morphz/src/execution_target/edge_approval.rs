@@ -4,8 +4,8 @@ use crate::approval::{ApprovalDecision, ApprovalRequest};
 use crate::approval_authority::stable_approval_identity;
 use crate::event::InMemoryEventBus;
 use crate::memory::{
-    ApprovalMutation, ApprovalStatus, EdgeCommandMutation, EdgeCommandRecord, EdgeCommandStatus,
-    ExecutionJobMutation, ExecutionJobStatus, NewApprovalRequest, RuntimeStore,
+    ApprovalFilter, ApprovalMutation, ApprovalStatus, EdgeCommandMutation, EdgeCommandRecord,
+    EdgeCommandStatus, ExecutionJobMutation, ExecutionJobStatus, NewApprovalRequest, RuntimeStore,
 };
 use crate::orchestrator::orchestrator::{build_capability_lease_offer, CapabilityLeaseOfferScope};
 use crate::permission::{
@@ -232,6 +232,71 @@ impl EdgeApprovalCoordinator {
         Ok(())
     }
 
+    async fn cancel_pending_approvals_for_job(
+        &self,
+        job_id: &str,
+        reason: &str,
+    ) -> Result<(), TargetExecutionError> {
+        let approvals = self
+            .services
+            .approvals
+            .list_approvals(ApprovalFilter {
+                job_id: Some(job_id.to_string()),
+                pending_only: false,
+                limit: Some(4),
+                ..Default::default()
+            })
+            .await?;
+        for approval in approvals {
+            let mut current = approval;
+            for _ in 0..8 {
+                let cancellable = current.status.is_pending()
+                    || (current.status == ApprovalStatus::Allowed
+                        && current.grant_consumed_at.is_none());
+                if !cancellable {
+                    break;
+                }
+                let commit = self
+                    .services
+                    .approvals
+                    .commit_approval_cancellation(&current.id, current.revision, reason)
+                    .await?;
+                match commit.mutation {
+                    ApprovalMutation::Updated(cancelled)
+                    | ApprovalMutation::Existing(cancelled) => {
+                        let decision = ApprovalDecision::Deny {
+                            rationale: cancelled
+                                .cancel_reason
+                                .clone()
+                                .unwrap_or_else(|| reason.to_string()),
+                            risk_tags: vec!["runtime-cancelled".to_string()],
+                        };
+                        let _ = self
+                            .services
+                            .human_approval_hub
+                            .notify_decision(&cancelled.id, decision);
+                        if commit.event_created {
+                            if let Some(event) = commit.event {
+                                let _ = self.bus.dispatch_persisted(event).await;
+                            }
+                        }
+                        break;
+                    }
+                    ApprovalMutation::Conflict {
+                        current: changed, ..
+                    }
+                    | ApprovalMutation::Rejected {
+                        current: changed, ..
+                    } => {
+                        current = changed;
+                    }
+                    ApprovalMutation::NotFound | ApprovalMutation::Created(_) => break,
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn resolve_escalation(
         &self,
         context: &TargetExecutionContext,
@@ -263,6 +328,20 @@ impl EdgeApprovalCoordinator {
             let reason = latest_job.cancel_reason.clone().unwrap_or_else(|| {
                 "Execution Job was cancelled before approval completed".to_string()
             });
+            if latest_job.status == ExecutionJobStatus::WaitingApproval {
+                self.cancel_pending_approvals_for_job(&latest_job.id, &reason)
+                    .await?;
+                if let Ok((original_worker_id, original_claim_token)) =
+                    resolve_escalation_original_claim(&latest_job, &context.job)
+                {
+                    self.restore_claim_if_waiting(
+                        &latest_job.id,
+                        &original_worker_id,
+                        &original_claim_token,
+                    )
+                    .await?;
+                }
+            }
             self.cancel_waiting_command(&command.job_id, command.revision, &reason)
                 .await?;
             return Ok(EdgeEscalationResolution::Cancelled(reason));
@@ -270,6 +349,21 @@ impl EdgeApprovalCoordinator {
 
         let live_profile = self.services.broker.profile();
         if live_profile.full_access() {
+            if latest_job.status == ExecutionJobStatus::WaitingApproval {
+                self.cancel_pending_approvals_for_job(
+                    &latest_job.id,
+                    "superseded by live full_access permission mode",
+                )
+                .await?;
+                let (original_worker_id, original_claim_token) =
+                    resolve_escalation_original_claim(&latest_job, &context.job)?;
+                self.restore_claim_if_waiting(
+                    &latest_job.id,
+                    &original_worker_id,
+                    &original_claim_token,
+                )
+                .await?;
+            }
             self.requeue_waiting_command(
                 &command.job_id,
                 command.revision,
@@ -283,6 +377,18 @@ impl EdgeApprovalCoordinator {
         {
             let reason =
                 "Control-plane permission Profile forbids capability expansion".to_string();
+            if latest_job.status == ExecutionJobStatus::WaitingApproval {
+                self.cancel_pending_approvals_for_job(&latest_job.id, &reason)
+                    .await?;
+                let (original_worker_id, original_claim_token) =
+                    resolve_escalation_original_claim(&latest_job, &context.job)?;
+                self.restore_claim_if_waiting(
+                    &latest_job.id,
+                    &original_worker_id,
+                    &original_claim_token,
+                )
+                .await?;
+            }
             self.cancel_waiting_command(&command.job_id, command.revision, &reason)
                 .await?;
             return Ok(EdgeEscalationResolution::Cancelled(reason));
@@ -325,6 +431,21 @@ impl EdgeApprovalCoordinator {
             )
             .await?
             {
+                if latest_job.status == ExecutionJobStatus::WaitingApproval {
+                    self.cancel_pending_approvals_for_job(
+                        &latest_job.id,
+                        "superseded by covering capability lease",
+                    )
+                    .await?;
+                    let (original_worker_id, original_claim_token) =
+                        resolve_escalation_original_claim(&latest_job, &context.job)?;
+                    self.restore_claim_if_waiting(
+                        &latest_job.id,
+                        &original_worker_id,
+                        &original_claim_token,
+                    )
+                    .await?;
+                }
                 self.requeue_waiting_command(
                     &command.job_id,
                     command.revision,
@@ -359,6 +480,50 @@ impl EdgeApprovalCoordinator {
             &requested,
             &self.services.broker.policy_digest(),
         )?;
+        // Replay guard for an already-consumed single-use grant: when `claim_execution_job_with_grant`
+        // succeeded on an earlier pass before `requeue_waiting_command` failed, do NOT re-park the
+        // Running job back to WaitingApproval (which would strip its grant and lock out recovery).
+        if latest_job.status == ExecutionJobStatus::Running && latest_job.approval_ref.is_some() {
+            if let Some(existing_approval) = self
+                .services
+                .approvals
+                .get_approval(&identity.approval_id)
+                .await?
+            {
+                if existing_approval.status == ApprovalStatus::Allowed
+                    && existing_approval.grant_id == latest_job.approval_ref
+                    && existing_approval.grant_consumed_at.is_some()
+                    && existing_approval.consumed_by_claim_token.as_deref()
+                        == Some(original_claim_token.as_str())
+                {
+                    let grant_id = existing_approval
+                        .grant_id
+                        .clone()
+                        .ok_or("Allowed Edge Approval is missing persisted grant_id")?;
+                    crate::orchestrator::orchestrator::ensure_approved_capability_lease(
+                        &self.services,
+                        &existing_approval,
+                        lease_offer.as_ref(),
+                        objective_scope_id.as_deref(),
+                    )
+                    .await?;
+                    let grant = DurableApprovalGrant {
+                        approval_id: existing_approval.id,
+                        grant_id,
+                        policy_digest: existing_approval.policy_digest,
+                        action: escalation.requirement.action,
+                        requested: escalation.requirement.requested,
+                    };
+                    self.requeue_waiting_command(
+                        &command.job_id,
+                        command.revision,
+                        self.current_authority(&context.job.session_id, Some(grant)),
+                    )
+                    .await?;
+                    return Ok(EdgeEscalationResolution::Requeued);
+                }
+            }
+        }
         let new_approval = NewApprovalRequest {
             id: identity.approval_id,
             job_id: latest_job.id.clone(),
@@ -532,8 +697,8 @@ impl EdgeApprovalCoordinator {
                             if let Some(latest_approval) =
                                 self.services.approvals.get_approval(&approval.id).await?
                             {
-                                if !latest_approval.status.is_pending() {
-                                    approval = latest_approval;
+                                approval = latest_approval;
+                                if !approval.status.is_pending() {
                                     break;
                                 }
                             }
@@ -560,11 +725,11 @@ impl EdgeApprovalCoordinator {
                                 if !cancelled {
                                     match commit.mutation {
                                         ApprovalMutation::Conflict { current, .. }
-                                        | ApprovalMutation::Rejected { current, .. }
-                                            if !current.status.is_pending() =>
-                                        {
+                                        | ApprovalMutation::Rejected { current, .. } => {
                                             approval = current;
-                                            break;
+                                            if !approval.status.is_pending() {
+                                                break;
+                                            }
                                         }
                                         _ => {}
                                     }
@@ -624,6 +789,26 @@ impl EdgeApprovalCoordinator {
             }
 
             if decision.is_some() {
+                if let Some(latest_job) = self.store.get_execution_job(&job.id).await? {
+                    if latest_job.cancel_requested_at.is_some() || latest_job.status.is_terminal() {
+                        let reason = latest_job.cancel_reason.clone().unwrap_or_else(|| {
+                            "Execution Job was cancelled before approval decision was committed"
+                                .to_string()
+                        });
+                        self.cancel_pending_approvals_for_job(&latest_job.id, &reason)
+                            .await?;
+                        self.restore_claim_if_waiting(
+                            &latest_job.id,
+                            &original_worker_id,
+                            &original_claim_token,
+                        )
+                        .await?;
+                        self.cancel_waiting_command(&command.job_id, command.revision, &reason)
+                            .await?;
+                        return Ok(EdgeEscalationResolution::Cancelled(reason));
+                    }
+                    job = latest_job;
+                }
                 if let Some(latest_approval) =
                     self.services.approvals.get_approval(&approval.id).await?
                 {

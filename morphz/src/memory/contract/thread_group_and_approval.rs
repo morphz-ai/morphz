@@ -295,6 +295,7 @@ pub fn thread_group_barrier_event(
                 "root_turn_id".to_string(),
                 JsonValue::String(parent.root_turn_id.clone()),
             );
+            stamp_thread_event_visibility(&mut payload, parent);
             payload.insert(
                 "tool_name".to_string(),
                 JsonValue::String("thread_group".to_string()),
@@ -374,6 +375,22 @@ pub fn thread_group_barrier_event(
     Ok(event)
 }
 
+pub fn stamp_thread_event_visibility(
+    payload: &mut serde_json::Map<String, JsonValue>,
+    thread: &ThreadRecord,
+) {
+    payload.insert(
+        "thread_kind".to_string(),
+        JsonValue::String(thread.kind.as_str().to_string()),
+    );
+    if thread.executor_kind == "plan_infer" {
+        payload.insert(
+            "model_output_visibility".to_string(),
+            JsonValue::String("internal".to_string()),
+        );
+    }
+}
+
 /// Builds the immutable result fact for an operator/runtime cancellation.
 ///
 /// The result fact itself never wakes a supervisor. The same transaction
@@ -391,7 +408,6 @@ pub fn thread_cancellation_event(
         "thread_id": thread.id,
         "root_turn_id": thread.root_turn_id,
         "thread_generation": thread.generation,
-        "thread_kind": thread.kind.as_str(),
         "terminal_kind": ThreadLifecycle::Cancelled.as_str(),
         "disposition": "no_reply",
         "runtime_failure_kind": "thread_cancelled",
@@ -401,12 +417,7 @@ pub fn thread_cancellation_event(
     .as_object()
     .cloned()
     .unwrap_or_default();
-    if thread.executor_kind == "plan_infer" {
-        payload.insert(
-            "model_output_visibility".to_string(),
-            serde_json::json!("internal"),
-        );
-    }
+    stamp_thread_event_visibility(&mut payload, thread);
     crate::event::Event::new(
         format!("thread_cancelled_{}_g{}", thread.id, thread.generation),
         actor.to_string(),
@@ -429,6 +440,26 @@ pub fn thread_supersede_event(
     reason: &str,
     actor: &str,
 ) -> crate::event::Event {
+    let mut payload = serde_json::json!({
+        "agent_id": thread.agent_id,
+        "context_id": thread.context_id,
+        "session_id": thread.session_id,
+        "thread_id": thread.id,
+        "root_turn_id": thread.root_turn_id,
+        "previous_generation": thread.generation,
+        "thread_generation": thread.generation.saturating_add(1),
+        "intent": intent,
+        "reason": reason,
+        "disposition": "continue",
+        "wake_policy": "direct_thread",
+        "text": format!(
+            "The operator superseded the previous generation of this Thread. Stop the old plan and continue under this corrected intent:\n\n{intent}\n\nReason: {reason}"
+        ),
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    stamp_thread_event_visibility(&mut payload, thread);
     crate::event::Event::new(
         format!(
             "thread_superseded_{}_r{}_g{}",
@@ -437,25 +468,7 @@ pub fn thread_supersede_event(
         actor.to_string(),
         "runtime_control".to_string(),
         "runtime/thread_superseded".to_string(),
-        serde_json::json!({
-            "agent_id": thread.agent_id,
-            "context_id": thread.context_id,
-            "session_id": thread.session_id,
-            "thread_id": thread.id,
-            "root_turn_id": thread.root_turn_id,
-            "previous_generation": thread.generation,
-            "thread_generation": thread.generation.saturating_add(1),
-            "intent": intent,
-            "reason": reason,
-            "disposition": "continue",
-            "wake_policy": "direct_thread",
-            "text": format!(
-                "The operator superseded the previous generation of this Thread. Stop the old plan and continue under this corrected intent:\n\n{intent}\n\nReason: {reason}"
-            ),
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default(),
+        payload,
     )
 }
 
@@ -565,10 +578,12 @@ pub fn thread_terminal_barrier_event(
                 "root_turn_id".to_string(),
                 JsonValue::String(parent.root_turn_id.clone()),
             );
+            stamp_thread_event_visibility(&mut payload, parent);
             payload.insert(
                 "tool_name".to_string(),
                 JsonValue::String("thread".to_string()),
             );
+            stamp_thread_event_visibility(&mut payload, parent);
             payload.insert(
                 "tool_status".to_string(),
                 JsonValue::String("error".to_string()),

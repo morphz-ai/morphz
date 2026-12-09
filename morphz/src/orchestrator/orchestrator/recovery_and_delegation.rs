@@ -1188,6 +1188,7 @@ impl Orchestrator {
             )
             .into());
         }
+        crate::memory::stamp_thread_event_visibility(&mut event.payload, &thread);
         if thread.lifecycle.is_terminal() {
             // Cancellation/terminalization fences an attached child result.
             // Keep the immutable result fact without creating a fresh Session
@@ -2159,16 +2160,16 @@ impl Orchestrator {
         let mut result_payload = result_payload.into_iter().collect();
         if let Some(route) = return_route.as_ref() {
             route.apply(&mut result_payload);
-            if let Some(parent) = session_store
-                .get_thread(&route.thread_id)
-                .await?
-                .filter(|parent| !parent.response_annotations.is_off())
-            {
-                result_payload.insert(
-                    "response_annotations".to_string(),
-                    json!(parent.response_annotations),
-                );
-                result_payload.insert("thread_generation".to_string(), json!(parent.generation));
+            if let Some(parent) = session_store.get_thread(&route.thread_id).await? {
+                crate::memory::stamp_thread_event_visibility(&mut result_payload, &parent);
+                if !parent.response_annotations.is_off() {
+                    result_payload.insert(
+                        "response_annotations".to_string(),
+                        json!(parent.response_annotations),
+                    );
+                    result_payload
+                        .insert("thread_generation".to_string(), json!(parent.generation));
+                }
             }
         }
         let result_event = Event::new(

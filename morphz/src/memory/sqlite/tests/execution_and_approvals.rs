@@ -4566,3 +4566,114 @@ async fn round7_park_running_job_for_edge_approval_checks_immutable_match_on_rep
         "expected Conflict on immutable field mismatch while WaitingApproval, got: {conflict:?}"
     );
 }
+
+#[tokio::test]
+async fn round8_park_running_job_for_edge_approval_preserves_consumed_single_use_grant_replay() {
+    let tmp_file = TempSqliteDb::new().unwrap();
+    let store = SqliteStore::new(tmp_file.path().to_str().unwrap())
+        .await
+        .unwrap();
+    let job_input = seed_execution_job_input(
+        &store,
+        "edge-consumed-grant-replay",
+        false,
+        ExecutionRetrySafety::Idempotent,
+    )
+    .await;
+    let job = store.create_execution_job(job_input.clone()).await.unwrap();
+    let claimed = match store
+        .claim_execution_job(
+            &job.id,
+            job.revision,
+            "edge-worker-1",
+            "claim-edge-1",
+            Utc::now() + chrono::Duration::seconds(60),
+            None,
+        )
+        .await
+        .unwrap()
+    {
+        ExecutionJobMutation::Updated(claimed) => claimed,
+        other => panic!("unexpected claim result: {other:?}"),
+    };
+    let approval = new_approval_request(&claimed, ApprovalStatus::PendingHuman);
+    let request_event = approval_request_event(&job_input, &approval);
+
+    let (parked_job, created_approval) = match store
+        .park_running_job_for_edge_approval(
+            &claimed.id,
+            "claim-edge-1",
+            approval.clone(),
+            &request_event,
+        )
+        .await
+        .unwrap()
+    {
+        ExecutionApprovalMutation::Created { job, approval } => (job, approval),
+        other => panic!("unexpected park result: {other:?}"),
+    };
+
+    let mut allowed = created_approval.clone();
+    if let ApprovalMutation::Updated(record) = store
+        .commit_approval_decision(
+            &allowed.id,
+            allowed.revision,
+            ApprovalResolution::Allow {
+                rationale: "allow once".to_string(),
+                risk_tags: Vec::new(),
+            },
+        )
+        .await
+        .unwrap()
+        .mutation
+    {
+        allowed = record;
+    }
+
+    let expected_grant_id = allowed.grant_id.clone().unwrap();
+    let consumed_job = match store
+        .claim_execution_job_with_grant(
+            &parked_job.id,
+            parked_job.revision,
+            &allowed.id,
+            allowed.revision,
+            "edge-worker-1",
+            "claim-edge-1",
+            Utc::now() + chrono::Duration::seconds(60),
+        )
+        .await
+        .unwrap()
+    {
+        ExecutionApprovalMutation::Updated { job, .. } => job,
+        other => panic!("unexpected grant consume result: {other:?}"),
+    };
+    assert_eq!(consumed_job.status, ExecutionJobStatus::Running);
+    assert_eq!(
+        consumed_job.approval_ref.as_deref(),
+        Some(expected_grant_id.as_str())
+    );
+
+    // Simulate replay after `requeue_waiting_command` transient failure:
+    // re-parking the Running job must NOT reset it to waiting_approval or strip its grant/claim_token.
+    let replayed_park = store
+        .park_running_job_for_edge_approval(
+            &consumed_job.id,
+            "claim-edge-1",
+            approval,
+            &request_event,
+        )
+        .await
+        .unwrap();
+    match replayed_park {
+        ExecutionApprovalMutation::Existing { job, approval } => {
+            assert_eq!(job.status, ExecutionJobStatus::Running);
+            assert_eq!(job.claim_token.as_deref(), Some("claim-edge-1"));
+            assert_eq!(
+                job.approval_ref.as_deref(),
+                Some(expected_grant_id.as_str())
+            );
+            assert!(approval.grant_consumed_at.is_some());
+        }
+        other => panic!("expected Existing preserving consumed grant, got: {other:?}"),
+    }
+}

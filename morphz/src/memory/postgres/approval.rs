@@ -1650,6 +1650,27 @@ impl ExecutionApprovalStore for PostgresStore {
                 reason: "Execution Job 不处于可转为等待审批的 running 状态".to_string(),
             });
         }
+        if job.approval_ref.is_some() {
+            if let Some(existing_row) =
+                sqlx::query("SELECT * FROM approval_requests WHERE id = $1 FOR UPDATE")
+                    .bind(&approval.id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+            {
+                let existing = approval_from_row(&existing_row)?;
+                if existing.status == ApprovalStatus::Allowed
+                    && existing.grant_id == job.approval_ref
+                    && existing.grant_consumed_at.is_some()
+                    && existing.consumed_by_claim_token.as_deref() == Some(expected_claim_token)
+                {
+                    tx.commit().await?;
+                    return Ok(ExecutionApprovalMutation::Existing {
+                        job,
+                        approval: existing,
+                    });
+                }
+            }
+        }
         let now = now_text();
         sqlx::query(
             r#"UPDATE approval_requests

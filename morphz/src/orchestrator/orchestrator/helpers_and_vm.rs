@@ -1170,6 +1170,7 @@ pub(in crate::orchestrator::orchestrator) fn recovered_action_group_settled_even
 
 pub(in crate::orchestrator::orchestrator) fn unstarted_cancelled_tool_output(
     job: &ExecutionJobRecord,
+    thread: Option<&crate::memory::ThreadRecord>,
     reason: &str,
 ) -> Event {
     let mut payload = serde_json::Map::from_iter([
@@ -1195,6 +1196,9 @@ pub(in crate::orchestrator::orchestrator) fn unstarted_cancelled_tool_output(
     ]);
     if let Some(principal_id) = &job.initiating_principal_id {
         payload.insert("principal_id".to_string(), json!(principal_id));
+    }
+    if let Some(thread) = thread {
+        crate::memory::stamp_thread_event_visibility(&mut payload, thread);
     }
     stamp_execution_route_facts(
         &mut payload,
