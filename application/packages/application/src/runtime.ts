@@ -990,6 +990,17 @@ function causalThreadEvents(deliveries: StoredDelivery[]): RuntimeEvent[] {
       : [],
   );
 }
+const RUNTIME_RECONNECT_SCHEDULE_MS = [
+  150, 300, 500, 1000, 2000, 3000, 6000, 12000, 24000, 30000,
+] as const;
+
+export function runtimeReconnectDelayMs(attempt: number): number {
+  const index = Math.max(0, Math.floor(Number.isFinite(attempt) ? attempt : 0));
+  return RUNTIME_RECONNECT_SCHEDULE_MS[
+    Math.min(index, RUNTIME_RECONNECT_SCHEDULE_MS.length - 1)
+  ]!;
+}
+
 export class RuntimeBridge {
   private permissionOperations = new Map<string, Promise<unknown>>();
   private permissionReads = new Map<string, Set<Promise<unknown>>>();
@@ -13474,7 +13485,7 @@ export class RuntimeBridge {
             this.retryTimer = undefined;
             void this.reconcile(retryAll ? undefined : retrySessions);
           },
-          Math.min(3000 * 2 ** this.retryAttempts++, 30000),
+          runtimeReconnectDelayMs(this.retryAttempts++),
         );
         this.retryTimer.unref?.();
       } else this.retryAttempts = 0;
