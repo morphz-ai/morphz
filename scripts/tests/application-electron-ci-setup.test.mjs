@@ -15,6 +15,23 @@ const jobs = [
   "cognitive-runtime-contract",
   "runtime-contract",
 ];
+const macPostgres = "uses: ./.github/actions/setup-macos-test-postgres";
+const macChromium = "uses: ./.github/actions/setup-macos-test-chromium";
+
+function verifyIntelTestDependencies(job) {
+  assert.match(job, /^    runs-on: macos-26-intel$/m);
+  const consumer = job.indexOf("npm test");
+  assert.ok(consumer > 0);
+  for (const [action, budget] of [[macPostgres, 8], [macChromium, 12]]) {
+    const setup = job.split("\n      - ").filter(part => part.includes(action));
+    assert.equal(setup.length, 1, action);
+    assert.ok(job.indexOf(action) < consumer, action);
+    assert.match(setup[0], new RegExp(`^        timeout-minutes: ${budget}$`, "m"));
+    assert.doesNotMatch(setup[0], /\bif:|continue-on-error/);
+  }
+  assert.doesNotMatch(job, /brew install postgresql|brew --prefix postgresql/);
+  assert.ok(job.includes('test -x "${MORPHZ_TEST_POSTGRES_BIN_DIR:?}/postgres"'));
+}
 
 function jobSource(source, name) {
   const header = `\n  ${name}:\n`;
@@ -148,6 +165,7 @@ test("Runtime's reusable source diagnostics never select an Electron lane from t
 test("small macOS runner bounds file workers without narrowing the full test inventory", () => {
   const workflow = readFileSync(new URL("../../.github/workflows/application.yml", import.meta.url), "utf8");
   const node = jobSource(workflow, "macos-node");
+  verifyIntelTestDependencies(node);
   assert.match(node, /npm test -- --test-concurrency=1 --test-shard=\$\{\{ matrix.shard \}\}\/4\n/);
   assert.doesNotMatch(node, /npm test -- .*\.test\.ts/);
 });
@@ -155,6 +173,7 @@ test("small macOS runner bounds file workers without narrowing the full test inv
 test("complete macOS inventory leaves bounded room for native validation and cleanup", () => {
   function verifyBudget(source) {
     const desktop = jobSource(source, "desktop");
+    verifyIntelTestDependencies(desktop);
     const minutes = Number(/^    timeout-minutes: (\d+)$/m.exec(desktop)?.[1]);
     assert.equal(minutes, 120, "native acceptance retains the existing job budget");
     const node = jobSource(source, "macos-node");
@@ -249,6 +268,7 @@ test("Intel signature and native Notes regressions keep five complete real passe
   const source = readFileSync(new URL("../../.github/workflows/application-native-regressions.yml", import.meta.url), "utf8");
   function verify(candidate) {
     const job = jobSource(candidate, "macos-intel-publication-regressions");
+    verifyIntelTestDependencies(job);
     assert.match(job, /runs-on: macos-26-intel/);
     assert.match(job, /^    timeout-minutes: 35$/m);
     assert.match(job, /for round in 1 2 3 4 5; do/);
@@ -256,8 +276,6 @@ test("Intel signature and native Notes regressions keep five complete real passe
     assert.match(job, /npm test -- --test-concurrency=1 tests\/desktop-bundle-native\.test\.ts tests\/cognitive-notes-native-production\.test\.ts/);
     assert.ok(job.indexOf("node node_modules/electron/install.js") < job.indexOf("npm test"));
     assert.ok(job.indexOf("scripts/prepare-cognitive-author-dependencies.ts") < job.indexOf("npm test"));
-    assert.ok(job.indexOf("npx playwright install chromium") > 0 &&
-      job.indexOf("npx playwright install chromium") < job.indexOf("npm test"));
     assert.doesNotMatch(job, /continue-on-error|\|\|\s*true|--test-name-pattern|--test-skip-pattern/);
   }
   verify(source);
@@ -265,7 +283,8 @@ test("Intel signature and native Notes regressions keep five complete real passe
   for (const changed of [job.replace("timeout-minutes: 35", "timeout-minutes: 20"),
     job.replace("for round in 1 2 3 4 5; do", "for round in 1; do"),
     job.replace("tests/desktop-bundle-native.test.ts tests/cognitive-notes-native-production.test.ts", "tests/desktop-bundle-native.test.ts"),
-    job.replace("npx playwright install chromium", "echo missing-browser"),
+    job.replace(macChromium, "run: echo missing-browser"),
+    job.replace(macPostgres, "run: echo missing-postgres"),
     job.replace("MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres", "MORPHZ_TEST_REQUIRED_CAPABILITIES: none")])
     assert.throws(() => verify(source.replace(job, changed)));
 });
@@ -275,8 +294,9 @@ test("Intel mounted resource and view regression keeps five complete passes and 
   const files = ["cognitive-document-view-mounted", "create-dialog-mounted", "exchange-reference-preparation-mounted", "object-annotations-mounted"];
   function verify(candidate) {
     const job = jobSource(candidate, "macos-mounted-resource-passes");
+    verifyIntelTestDependencies(job);
     assert.match(job, /runs-on: macos-26-intel/);
-    assert.match(job, /timeout-minutes: 20/);
+    assert.match(job, /^    timeout-minutes: 35$/m);
     assert.match(job, /fail-fast: false/);
     assert.match(job, /pass: \[1, 2, 3, 4, 5\]/);
     assert.doesNotMatch(job, /^    if:|continue-on-error/m);
@@ -284,7 +304,8 @@ test("Intel mounted resource and view regression keeps five complete passes and 
     assert.ok(step);
     assert.match(step, /set -euo pipefail/);
     assert.match(step, /MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres/);
-    assert.match(step, /MORPHZ_TEST_POSTGRES_BIN_DIR="\$\(brew --prefix postgresql@16\)\/bin" npm test -- --test-concurrency=1/);
+    assert.ok(step.includes('test -x "${MORPHZ_TEST_POSTGRES_BIN_DIR:?}/postgres"'));
+    assert.match(step, /npm test -- --test-concurrency=1/);
     assert.ok(step.includes('log="$RUNNER_TEMP/mounted-resource-pass-${{ matrix.pass }}.log"'));
     assert.ok(step.includes('MORPHZ_TEST_COVERAGE_LOG="$log"'));
     assert.match(step, /receipt\["unexpectedSkips"\] == \[\] and receipt\["optionalNotExecuted"\] == \[\]/);
@@ -293,7 +314,7 @@ test("Intel mounted resource and view regression keeps five complete passes and 
     assert.ok(step.includes('["failed", "cancelled", "skipped", "todo"]'));
     assert.doesNotMatch(step, /\|\s*tee/);
     for (const file of files) assert.ok(step.includes(`tests/${file}.test.ts \\\n`));
-    for (const prerequisite of ["npm ci --prefix ../dashboard", "node node_modules/electron/install.js", "brew install postgresql@16", "npx playwright install chromium"])
+    for (const prerequisite of ["npm ci --prefix ../dashboard", "node node_modules/electron/install.js"])
       assert.ok(job.indexOf(prerequisite) >= 0 && job.indexOf(prerequisite) < job.indexOf("npm test"));
     assert.doesNotMatch(step, /--test-name-pattern|--test-skip-pattern|--grep|--shard|--retries|continue-on-error|\bif:|\|\||\buntil\b/);
     const gate = jobSource(candidate, "macos-mounted-resource-regressions");
@@ -305,15 +326,16 @@ test("Intel mounted resource and view regression keeps five complete passes and 
   verify(source);
   const job = jobSource(source, "macos-mounted-resource-passes");
   for (const changed of [
-    job.replace("timeout-minutes: 20", "timeout-minutes: 10"),
-    job.replace("timeout-minutes: 20", "timeout-minutes: 360"),
+    job.replace("timeout-minutes: 35", "timeout-minutes: 10"),
+    job.replace("timeout-minutes: 35", "timeout-minutes: 360"),
     job.replace("pass: [1, 2, 3, 4, 5]", "pass: [1]"),
     job.replace("fail-fast: false", "fail-fast: true"),
     ...files.map(file => job.replace(`tests/${file}.test.ts \\\n`, "")),
     job.replace("set -euo pipefail", "set -eu"),
     job.replace("--test-concurrency=1", "--test-concurrency=1 --test-name-pattern=fast"),
     job.replace("npm ci --prefix ../dashboard", "echo missing-dashboard"),
-    job.replace("npx playwright install chromium", "echo missing-browser"),
+    job.replace(macChromium, "run: echo missing-browser"),
+    job.replace(macPostgres, "run: echo missing-postgres"),
     job.replace("MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres", "MORPHZ_TEST_REQUIRED_CAPABILITIES: none"),
     job.replace("MORPHZ_TEST_COVERAGE_LOG=", "OMITTED_LOG="),
     job.replace('> "$output" 2>&1', '| tee ignored.log'),
@@ -323,4 +345,21 @@ test("Intel mounted resource and view regression keeps five complete passes and 
     gate.replace("if: ${{ always() }}", "if: ${{ success() }}"),
     gate.replace('= "success"', '= "failure"'), gate.replace('run: test', 'run: echo')])
     assert.throws(() => verify(source.replace(gate, changed)));
+});
+
+test("Intel setup installs the pinned dependencies, never a broad or unchecked fallback", () => {
+  const browser = readFileSync(new URL("../../.github/actions/setup-macos-test-chromium/action.yml", import.meta.url), "utf8");
+  const postgres = readFileSync(new URL("../../.github/actions/setup-macos-test-postgres/action.yml", import.meta.url), "utf8");
+  const stage = readFileSync(new URL("../../scripts/setup-macos-test-postgres.sh", import.meta.url), "utf8");
+  assert.ok(browser.includes("macos-26-${{ runner.arch }}-${{ hashFiles('application/package-lock.json') }}"));
+  assert.match(browser, /run: npx --no-install playwright install chromium/);
+  assert.doesNotMatch(browser, /restore-keys:|--only-shell|--no-shell|cache-hit|continue-on-error/);
+  assert.ok(postgres.includes("Postgres-2.9.7-16.dmg"));
+  assert.doesNotMatch(postgres, /restore-keys:|cache-hit|continue-on-error/);
+  assert.match(stage, /digest=[0-9a-f]{64}\n/);
+  assert.match(stage, /shasum -a 256 --check --status/);
+  assert.ok(stage.indexOf('verify_image "$work/$asset"') < stage.indexOf("hdiutil attach"));
+  assert.match(stage, /hdiutil attach "[^"]+" -quiet -nobrowse -readonly/);
+  assert.match(stage, /for command in postgres initdb pg_ctl psql pg_dump pg_restore;/);
+  assert.match(stage, /MORPHZ_TEST_POSTGRES_BIN_DIR=%s\/bin/);
 });

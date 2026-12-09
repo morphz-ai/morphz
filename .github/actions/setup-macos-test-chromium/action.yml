@@ -1,0 +1,19 @@
+name: Prepare the locked Playwright Chromium on macOS
+description: Restore only the matching macOS Chromium artifacts and always run the lockfile's Playwright installer.
+runs:
+  using: composite
+  steps:
+    - name: Select this job's private browser cache
+      shell: bash
+      run: printf 'PLAYWRIGHT_BROWSERS_PATH=%s/morphz-ci-playwright\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+    - name: Restore the lockfile's browsers for this runner architecture
+      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+      with:
+        path: ${{ runner.temp }}/morphz-ci-playwright
+        key: morphz-ci-playwright-macos-26-${{ runner.arch }}-${{ hashFiles('application/package-lock.json') }}
+    - name: Require the pinned Chromium and headless browser
+      shell: bash
+      working-directory: ${{ github.workspace }}/application
+      run: npx --no-install playwright install chromium

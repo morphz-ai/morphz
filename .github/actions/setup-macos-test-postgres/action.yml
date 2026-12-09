@@ -1,0 +1,15 @@
+name: Prepare pinned PostgreSQL 16 for macOS fixtures
+description: Use the relocatable PostgreSQL tools from a checksum-pinned Postgres.app release, without starting a system service.
+runs:
+  using: composite
+  steps:
+    - name: Restore the exact PostgreSQL disk image
+      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+      with:
+        path: ${{ runner.temp }}/morphz-ci-postgres/Postgres-2.9.7-16.dmg
+        key: morphz-ci-postgres-macos-2.9.7-16-cdd4023c68cd
+    - name: Verify and stage PostgreSQL 16 in the runner temporary directory
+      shell: bash
+      run: bash "$GITHUB_WORKSPACE/scripts/setup-macos-test-postgres.sh"

@@ -625,7 +625,7 @@
   /* The expanded toggle shares the topbar's center but has its own slot. */
   .app:not(.sidebar-hidden) .sidebar-toggle {
     position: absolute;
-    right: calc(100% + var(--ui-space-4));
+    right: calc(100% + 16px);
     top: 50%;
     transform: translateY(-50%);
     z-index: 2;

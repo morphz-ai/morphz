@@ -62,6 +62,9 @@ on:
       - application/tests/create-dialog-mounted.test.ts
       - application/tests/exchange-reference-preparation-mounted.test.ts
       - application/tests/object-annotations-mounted.test.ts
+      - .github/actions/setup-macos-test-postgres/action.yml
+      - .github/actions/setup-macos-test-chromium/action.yml
+      - scripts/setup-macos-test-postgres.sh
   workflow_dispatch:
   workflow_call:
 
@@ -201,9 +204,9 @@ jobs:
   macos-mounted-resource-passes:
     name: Intel macOS mounted resource and view pass ${{ matrix.pass }}
     runs-on: macos-26-intel
-    # A historical cold pass measured 565830 ms; the current scope has 38
-    # cases. Keep all five passes and the same 5s/10s operation limits.
-    timeout-minutes: 20
+    # A cold Chromium acquisition exhausted the old 20-minute job before
+    # tests began. Bound setup independently without relaxing test assertions.
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -225,8 +228,10 @@ jobs:
       - run: npm ci
       - run: npm ci --prefix ../dashboard
       - run: node node_modules/electron/install.js
-      - run: brew install postgresql@16
-      - run: npx playwright install chromium
+      - uses: ./.github/actions/setup-macos-test-postgres
+        timeout-minutes: 8
+      - uses: ./.github/actions/setup-macos-test-chromium
+        timeout-minutes: 12
       - name: Require this complete mounted resource and view pass without retries
         shell: bash
         env:
@@ -238,8 +243,9 @@ jobs:
           # Preserve the original failing exit status AND expose bounded failure
           # detail in the job log; artifacts remain the complete evidence.
           trap 'status=$?; if [ "$status" -ne 0 ] && [ -f "$output" ]; then tail -c 65536 "$output"; fi; exit "$status"' EXIT
+          test -x "${MORPHZ_TEST_POSTGRES_BIN_DIR:?}/postgres"
           MORPHZ_TEST_COVERAGE_LOG="$log" \
-          MORPHZ_TEST_POSTGRES_BIN_DIR="$(brew --prefix postgresql@16)/bin" npm test -- --test-concurrency=1 \
+            npm test -- --test-concurrency=1 \
             tests/cognitive-document-view-mounted.test.ts \
             tests/create-dialog-mounted.test.ts \
             tests/exchange-reference-preparation-mounted.test.ts \
@@ -315,15 +321,18 @@ jobs:
       - run: npm ci
       - run: node node_modules/electron/install.js
       - run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
-      - run: brew install postgresql@16
-      - run: npx playwright install chromium
+      - uses: ./.github/actions/setup-macos-test-postgres
+        timeout-minutes: 8
+      - uses: ./.github/actions/setup-macos-test-chromium
+        timeout-minutes: 12
       - name: Require five complete signature and native Notes passes without retries
         env:
           MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres
         run: |
+          test -x "${MORPHZ_TEST_POSTGRES_BIN_DIR:?}/postgres"
           for round in 1 2 3 4 5; do
             printf 'Intel signature and native Notes pass %s/5\n' "$round"
-            MORPHZ_TEST_POSTGRES_BIN_DIR="$(brew --prefix postgresql@16)/bin" npm test -- --test-concurrency=1 tests/desktop-bundle-native.test.ts tests/cognitive-notes-native-production.test.ts
+            npm test -- --test-concurrency=1 tests/desktop-bundle-native.test.ts tests/cognitive-notes-native-production.test.ts
           done
       - uses: ./.github/actions/upload-ci-artifact
         if: failure() || cancelled()

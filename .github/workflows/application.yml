@@ -338,8 +338,10 @@ jobs:
         run: npm exec --offline -- tsx scripts/prepare-cognitive-author-dependencies.ts
       - run: node node_modules/electron/install.js
       - run: npm run build
-      - run: brew install postgresql@16
-      - run: npx playwright install chromium
+      - uses: ./.github/actions/setup-macos-test-postgres
+        timeout-minutes: 8
+      - uses: ./.github/actions/setup-macos-test-chromium
+        timeout-minutes: 12
       - name: Run complete Node shard with mandatory isolated PostgreSQL
         id: coverage
         env:
@@ -349,8 +351,8 @@ jobs:
           node ../scripts/observe-ci-resources.mjs &
           resource_observer=$!
           trap 'kill "$resource_observer" 2>/dev/null || true; wait "$resource_observer" 2>/dev/null || true' EXIT
+          test -x "${MORPHZ_TEST_POSTGRES_BIN_DIR:?}/postgres"
           MORPHZ_TEST_COVERAGE_LOG="$RUNNER_TEMP/mac-node-shard-${{ matrix.shard }}.log" \
-          MORPHZ_TEST_POSTGRES_BIN_DIR="$(brew --prefix postgresql@16)/bin" \
             npm test -- --test-concurrency=1 --test-shard=${{ matrix.shard }}/4
           python3 ../scripts/verify-application-node-shards.py capture \
             --log "$RUNNER_TEMP/mac-node-shard-${{ matrix.shard }}.log" \
@@ -391,13 +393,17 @@ jobs:
       # Download the pinned runtime before timed UI tests, not on first launch.
       - run: node node_modules/electron/install.js
       - run: npm run build
-      - run: brew install postgresql@16
-      - run: npx playwright install chromium
+      - uses: ./.github/actions/setup-macos-test-postgres
+        timeout-minutes: 8
+      - uses: ./.github/actions/setup-macos-test-chromium
+        timeout-minutes: 12
       - name: Require actual browser foreground and background receipt behavior
         env:
           MORPHZ_TEST_REQUIRED_CAPABILITIES: postgres,native-focus
           MORPHZ_TEST_NATIVE_FOCUS: "1"
-        run: MORPHZ_TEST_POSTGRES_BIN_DIR="$(brew --prefix postgresql@16)/bin" npm test -- tests/exchange-read-receipts-mounted.test.ts
+        run: |
+          test -x "${MORPHZ_TEST_POSTGRES_BIN_DIR:?}/postgres"
+          npm test -- tests/exchange-read-receipts-mounted.test.ts
       - run: npm run test:embedded
       - run: npm run test:platform-embedded-desktop
       - run: npm run test:platform-desktop
