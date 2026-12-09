@@ -355,9 +355,6 @@ export function ConnectionSettings({
               onChange={(event) => setToken(event.target.value)}
             />
           </Field>
-          <small className="muted">
-            使用本机运行服务提供的连接凭据，不是模型 API Key。
-          </small>
           <div className="dialog-actions">
             <Button
               type="button"
@@ -382,6 +379,9 @@ export function ConnectionSettings({
               {busy ? "验证中…" : "验证并连接"}
             </Button>
           </div>
+          <small className="muted">
+            使用本机运行服务提供的连接凭据，不是模型 API Key。
+          </small>
         </form>
       ) : (
         <div className="connection-actions mt-2.5">

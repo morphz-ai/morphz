@@ -572,6 +572,7 @@ export async function profileActualTransportFixture(
     Awaited<ReturnType<typeof openApplicationDomainsHost>> | undefined;
   let runtime: RuntimeBridge | undefined;
   let server: ReturnType<typeof createAppServer> | undefined;
+  const workspaceStreams = new Set<ServerResponse>();
   let embedded: LocalApplicationConnection | undefined;
   const sql = <T>(query: string, ...parameters: (string | number)[]): T[] => {
     const db = new DatabaseSync(databasePath, { readOnly: true });
@@ -626,6 +627,12 @@ export async function profileActualTransportFixture(
     // Keep the real Host's kernel-selected socket bound while the canonical
     // Runtime starts. Nothing probes, releases and later reclaims a port.
     server = createAppServer(store, hostOptions);
+    server.prependListener("request", (request, response) => {
+      if (request.url?.split("?", 1)[0] !== "/api/platform/workspace/stream")
+        return;
+      workspaceStreams.add(response);
+      response.once("close", () => workspaceStreams.delete(response));
+    });
     await new Promise<void>((done) => server!.listen(0, "127.0.0.1", done));
     const hostPort = (server.address() as { port: number }).port;
     const origin = `http://127.0.0.1:${hostPort}`;
@@ -869,6 +876,11 @@ export async function profileActualTransportFixture(
     const callOptions = { identityGeneration: boot.csrfToken };
     return {
       origin,
+      disconnectWorkspaceStreams() {
+        const connected = workspaceStreams.size;
+        for (const stream of workspaceStreams) stream.destroy();
+        return connected;
+      },
       requests,
       modelReplies,
       workspaceReadFailures,

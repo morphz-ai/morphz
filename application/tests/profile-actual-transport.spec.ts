@@ -333,6 +333,12 @@ function assertEmptyCustom(text: string) {
 test("历史复核持续竞争不伪装应用断线，真实资料仍可读取与保存且旧工作不冒充新鲜", async ({
   page,
 }, testInfo) => {
+  const projectId = randomUUID();
+  await fixture.client.call(
+    "projects.create",
+    { commandId: randomUUID(), projectId, title: "TEST History project" },
+    fixture.options,
+  );
   const initial = (await fixture.read()).agent;
   await fixture.update({
     subject: "agent",
@@ -369,6 +375,18 @@ test("历史复核持续竞争不伪装应用断线，真实资料仍可读取�
     editor.getByRole("slider", { name: "幽默程度", exact: true }),
   ).toHaveValue("5");
   moving = true;
+  // A real catalog invalidation starts the read without changing grants.
+  // Profile commits independently invalidate only the Profile owner.
+  await fixture.client.call(
+    "projects.rename",
+    {
+      commandId: randomUUID(),
+      projectId,
+      expectedRevision: 1,
+      title: "TEST History contention",
+    },
+    fixture.options,
+  );
   const human = (await fixture.read()).human;
   await fixture.update({
     subject: "human",
@@ -392,6 +410,16 @@ test("历史复核持续竞争不伪装应用断线，真实资料仍可读取�
     path: testInfo.outputPath("profile-history-contention-complete.png"),
   });
   moving = false;
+  await fixture.client.call(
+    "projects.rename",
+    {
+      commandId: randomUUID(),
+      projectId,
+      expectedRevision: 2,
+      title: "TEST Coherent history",
+    },
+    fixture.options,
+  );
   const changed = (await fixture.read()).human;
   await fixture.update({
     subject: "human",

@@ -281,7 +281,7 @@ test("Objects已打开批注栏消费真实外部提交，当前未发送草稿�
   expect(fixture.requests).toHaveLength(0);
 });
 
-test("前台恢复校验独立Profile；丢失一次真实SSE变化提示也不留旧资料", async ({
+test("SSE重连校验独立Profile；丢失一次真实变化提示也不留旧资料", async ({
   page,
 }) => {
   // Deliberately lose only a real notification event. The native EventSource
@@ -291,7 +291,7 @@ test("前台恢复校验独立Profile；丢失一次真实SSE变化提示也不�
     const NativeEventSource = window.EventSource;
     Reflect.set(window, "dropWorkspaceHints", false);
     Reflect.set(window, "droppedWorkspaceHints", 0);
-    Reflect.set(window, "forwardedWorkspaceResync", false);
+    Reflect.set(window, "forwardedWorkspaceResync", 0);
     window.EventSource = new Proxy(NativeEventSource, {
       construct(target, args, newTarget) {
         const stream = Reflect.construct(
@@ -308,7 +308,11 @@ test("前台恢复校验独立Profile；丢失一次真实SSE变化提示也不�
           stream.addEventListener("message", (event) => {
             const hint = JSON.parse(event.data);
             if (hint.reason === "resync")
-              Reflect.set(window, "forwardedWorkspaceResync", true);
+              Reflect.set(
+                window,
+                "forwardedWorkspaceResync",
+                Number(Reflect.get(window, "forwardedWorkspaceResync")) + 1,
+              );
             if (
               Reflect.get(window, "dropWorkspaceHints") &&
               hint.reason === "changed"
@@ -326,20 +330,18 @@ test("前台恢复校验独立Profile；丢失一次真实SSE变化提示也不�
       },
     });
   });
-  const name = await editor(page);
-  await page.waitForFunction(() =>
-    Reflect.get(window, "forwardedWorkspaceResync"),
-  );
-  // Complete an actual initial foreground read before suppressing changes;
-  // the baseline must not race an initial resync's deferred read.
-  const readyRead = page.waitForResponse(
+  const initialRead = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === "/api/profile" &&
       response.request().method() === "GET" &&
       response.ok(),
   );
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await (await readyRead).finished();
+  const name = await editor(page);
+  await (await initialRead).finished();
+  const baselineResync = await page.waitForFunction(
+    () => Reflect.get(window, "forwardedWorkspaceResync"),
+  );
+  const initialResyncs = await baselineResync.jsonValue();
   const initialName = await name.textContent();
   await page.evaluate(() => Reflect.set(window, "dropWorkspaceHints", true));
   const head = (await fixture.read()).agent;
@@ -348,7 +350,7 @@ test("前台恢复校验独立Profile；丢失一次真实SSE变化提示也不�
     commandId: randomUUID(),
     expectedRevision: head.revision,
     enabled: true,
-    data: { ...head.data, name: "TEST 前台恢复后的最新资料" },
+    data: { ...head.data, name: "TEST 重连后的最新资料" },
   });
   await expect
     .poll(() =>
@@ -356,7 +358,11 @@ test("前台恢复校验独立Profile；丢失一次真实SSE变化提示也不�
     )
     .toBeGreaterThan(0);
   await expect(name).toHaveText(initialName!);
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(name).toHaveText("TEST 前台恢复后的最新资料");
+  expect(fixture.disconnectWorkspaceStreams()).toBeGreaterThan(0);
+  await page.waitForFunction(
+    (before) => Number(Reflect.get(window, "forwardedWorkspaceResync")) > before,
+    Number(initialResyncs),
+  );
+  await expect(name).toHaveText("TEST 重连后的最新资料");
   expect(fixture.requests).toHaveLength(0);
 });

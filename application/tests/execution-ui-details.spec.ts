@@ -1277,18 +1277,43 @@ test("窄窗与200%缩放提示不被裁切，移开或滚动撤下提示、按�
   page,
 }) => {
   const f = await prepare(page);
+  await page.getByRole("button", { name: "隐藏侧边栏", exact: true }).click();
   await page.setViewportSize({ width: 760, height: 540 });
-  await page.evaluate(() => {
-    (document.querySelector(".app") as HTMLElement).style.zoom = "2";
+  await page.locator(".app").evaluate((node) => {
+    // The shell is viewport-height; emulate zoom without doubling the
+    // physical canvas, as in the other exchange-frame zoom tests.
+    (node as HTMLElement).style.zoom = "2";
+    (node as HTMLElement).style.height = "calc(100dvh / 2)";
   });
-  await f.card.scrollIntoViewIfNeeded();
-  const body = f.card.getByText("TEST 核对工作界面，不修改原件。", { exact: true });
-  await body.hover();
   const button = f.card.getByRole("button", { name: "补充要求", exact: true });
-  await button.hover();
-  // Hover first performs the actual target's scroll-into-view. Measure before
-  // the delayed hint opens, not before Playwright's automatic scrolling.
+  // At this height the message and its footer can initially straddle the
+  // clipped edge. Scroll the footer into view before entering the card.
+  await button.evaluate((node) => node.scrollIntoView({ block: "center" }));
+  const reveal = async () => {
+    const card = (await f.card.boundingBox())!;
+    const target = (await button.boundingBox())!;
+    const centerX = target.x + target.width / 2;
+    await page.mouse.move(
+      Math.min(card.x + card.width - 6, centerX),
+      card.y + card.height - 8,
+    );
+    await expect
+      .poll(() =>
+        button.evaluate((node) => {
+          const rect = node.getBoundingClientRect();
+          return node.contains(
+            document.elementFromPoint(
+              rect.x + rect.width / 2,
+              rect.y + rect.height / 2,
+            ),
+          );
+        }),
+      )
+      .toBe(true);
+    await page.mouse.move(centerX, target.y + target.height / 2);
+  };
   const before = await button.boundingBox();
+  await reveal();
   const tip = page.getByRole("tooltip");
   await expect(tip).toHaveText("补充要求");
   const box = (await tip.boundingBox())!;
@@ -1299,11 +1324,12 @@ test("窄窗与200%缩放提示不被裁切，移开或滚动撤下提示、按�
   expect(await button.boundingBox()).toEqual(before);
   await page.mouse.move(20, 200);
   await expect(tip).toHaveCount(0);
-  await body.hover();
-  await button.hover();
+  await reveal();
   await expect(tip).toBeVisible();
   await page.mouse.wheel(0, -120);
   await expect(tip).toHaveCount(0);
+  await expect(f.input).toHaveValue("TEST 未发送的原草稿");
+  expect(f.writes).toEqual([]);
 });
 
 test("根活动仅实际运行时有动效，等待、失败、结束及断线都按真实状态呈现", async ({

@@ -60,6 +60,7 @@ test("interface settings normalize absent and invalid stored values without chan
     ambientBackdrop: "solid",
     butterflyScale: 0.65,
   });
+  assert.equal(interfacePreferences({ ambientBackdrop: "stars" }).ambientBackdrop, "stars");
   assert.equal(interfacePreferences({ butterflyScale: 0.1 }).butterflyScale, 0.35);
   assert.equal(interfacePreferences({ butterflyScale: 3.0 }).butterflyScale, 1.6);
 });

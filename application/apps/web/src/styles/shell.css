@@ -823,7 +823,18 @@
     }
     .topbar .object-toolbar button {
       min-width: 32px;
-      padding-inline: 5px;
+      padding-inline: 6px;
+    }
+    .app .topbar .object-toolbar button[data-compact-doc-action] {
+      min-width: 32px;
+      width: 32px;
+      padding-inline: 0;
+    }
+    @media (pointer: coarse) {
+      .app .topbar .object-toolbar button[data-compact-doc-action] {
+        min-width: 44px;
+        width: 44px;
+      }
     }
     .topbar .object-toolbar .inline {
       gap: 2px;
@@ -2085,25 +2096,27 @@
     }
   }
 
-  /* macOS native vibrancy shell transparency & solid accessibility fallbacks */
-  :root[data-native-material="sidebar"]:where(
-      :not([data-reduced-transparency="true"]):not([data-native-contrast="more"])
-    )
-    :is(
-      .app:not([data-ambient-backdrop]),
-      .startup,
-      .connection-shell,
-      #root:has(> .connection-screen)
-    ) {
-    background: var(--studio-shell-native);
-  }
+  /* Only paint native vibrancy while neither accessibility channel requests solid surfaces. */
+  @media (not (prefers-reduced-transparency: reduce)) and (not (prefers-contrast: more)) {
+    :root[data-native-material="sidebar"]:where(
+        :not([data-reduced-transparency="true"]):not([data-native-contrast="more"])
+      )
+      :is(
+        .app:not([data-ambient-backdrop]),
+        .startup,
+        .connection-shell,
+        #root:has(> .connection-screen)
+      ) {
+      background: var(--studio-shell-native);
+    }
 
-  :root[data-native-material="sidebar"]:where(
-      :not([data-reduced-transparency="true"]):not([data-native-contrast="more"])
-    )
-    .app:not([data-ambient-backdrop])
-    :is(.sidebar, .workspace, .workspace > .workspace-inspector) {
-    background: transparent;
+    :root[data-native-material="sidebar"]:where(
+        :not([data-reduced-transparency="true"]):not([data-native-contrast="more"])
+      )
+      .app:not([data-ambient-backdrop])
+      :is(.sidebar, .workspace, .workspace > .workspace-inspector) {
+      background: transparent;
+    }
   }
 
   /* Optional Cosmos Butterfly Ambient Backdrop & Dark Frosted Glass Shell */

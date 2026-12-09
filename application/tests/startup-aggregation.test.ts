@@ -622,6 +622,7 @@ test("含对话历史与事项的全量 1-RTT 启动：消费 scopeHint、零冗
     assert.ok(peer.requests.length > reqCountBeforeBogus);
 
     // 5. Mid-bootstrap runtime sequence bump omits history/verified so client cannot skip verification.
+    sessionHeadCalls = 0;
     bumpSeqDuringRead = true;
     const drifted = (await local.call("platform.bootstrap", {
       includeStartup: true,

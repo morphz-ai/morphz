@@ -281,7 +281,7 @@ export function Reader(props: ReaderProps) {
               }}
             >
               <Plus />
-              {importing ? "正在导入…" : "导入读物"}
+              {importing ? "正在导入…" : "导入第一份读物"}
             </Button>
           </div>
         )}
@@ -447,12 +447,9 @@ function ReadingBook({
     new Map<string, { id: string; revision: number }>(),
   );
   const pendingMarkOps = useRef(
-    new Map<
-      string,
-      | { kind: "upsert"; mark: ReadingMark; sectionKey: string }
-      | { kind: "delete"; id: string; sectionKey: string }
-    >(),
+    new Map<string, { mark: ReadingMark; sectionKey: string }>(),
   );
+  const deletingMarks = useRef(new Set<string>());
   const prefsSaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -908,8 +905,7 @@ function ReadingBook({
     const byId = new Map(rows.map((mark) => [mark.id, mark]));
     for (const op of pendingMarkOps.current.values()) {
       if (sectionFilter && op.sectionKey !== sectionFilter) continue;
-      if (op.kind === "delete") byId.delete(op.id);
-      else byId.set(op.mark.id, op.mark);
+      byId.set(op.mark.id, op.mark);
     }
     return [...byId.values()];
   };
@@ -1670,7 +1666,6 @@ function ReadingBook({
       ...rows.filter((row) => row.id !== tempId),
     ];
     pendingMarkOps.current.set(tempId, {
-      kind: "upsert",
       mark: optimisticMark,
       sectionKey: location.sectionId,
     });
@@ -1774,6 +1769,9 @@ function ReadingBook({
     color = mark.color,
   ) {
     const previousMark = mark;
+    const selectionAtRequest = currentSelection.current;
+    if (deletingMarks.current.has(mark.id)) return;
+    if (action === "mark-remove") deletingMarks.current.add(mark.id);
     const optimisticMark: ReadingMark = {
       ...mark,
       revision: mark.revision + 1,
@@ -1781,42 +1779,24 @@ function ReadingBook({
       color,
       deletedAt: action === "mark-remove" ? new Date().toISOString() : null,
     };
-    const applyOptimistic = (rows: ReadingMark[]) =>
-      action === "mark-remove"
-        ? rows.filter((row) => row.id !== mark.id)
-        : rows.some((row) => row.id === mark.id)
+    if (action !== "mark-remove") {
+      const applyOptimistic = (rows: ReadingMark[]) =>
+        rows.some((row) => row.id === mark.id)
           ? rows.map((row) => (row.id === mark.id ? optimisticMark : row))
           : [optimisticMark, ...rows];
-    pendingMarkOps.current.set(
-      mark.id,
-      action === "mark-remove"
-        ? { kind: "delete", id: mark.id, sectionKey: mark.location.sectionId }
-        : {
-            kind: "upsert",
-            mark: optimisticMark,
-            sectionKey: mark.location.sectionId,
-          },
-    );
-    setVisibleMarks(applyOptimistic);
-    setMarks(applyOptimistic);
-    syncSectionMarkCache(mark.location.sectionId, applyOptimistic);
-    if (action === "mark-remove") setRemoved(mark);
-    else setRemoved(null);
-    setEditing(null);
-    if (
-      (action !== "mark-update" || color === mark.color) &&
-      currentSelection.current === selected
-    ) {
-      setSelected(null);
-      window.getSelection()?.removeAllRanges();
+      pendingMarkOps.current.set(mark.id, {
+        mark: optimisticMark,
+        sectionKey: mark.location.sectionId,
+      });
+      setVisibleMarks(applyOptimistic);
+      setMarks(applyOptimistic);
+      syncSectionMarkCache(mark.location.sectionId, applyOptimistic);
     }
+    setRemoved(null);
+    setEditing(null);
     setFeedback(
       action === "mark-remove"
-        ? mark.kind === "bookmark"
-          ? "书签已删除"
-          : mark.kind === "note"
-            ? "批注已删除"
-            : "高亮已取消"
+        ? ""
         : action === "mark-restore"
           ? "标注已恢复"
           : color !== mark.color
@@ -1881,17 +1861,35 @@ function ReadingBook({
           setVisibleMarks(applyConfirmed);
           setMarks(applyConfirmed);
           syncSectionMarkCache(mark.location.sectionId, applyConfirmed);
+          // A failed command must leave its original toolbar usable for a
+          // retry. A late receipt must not dismiss a newer selection.
+          if (
+            (action !== "mark-update" || color === mark.color) &&
+            selectionAtRequest !== null &&
+            currentSelection.current === selectionAtRequest
+          ) {
+            setSelected(null);
+            window.getSelection()?.removeAllRanges();
+          }
           if (action === "mark-remove") {
             setRemoved(confirmed ?? { ...previousMark, id: targetId, revision: receipt.revision });
+            setFeedback(
+              mark.kind === "bookmark"
+                ? "书签已删除"
+                : mark.kind === "note"
+                  ? "批注已删除"
+                  : "高亮已取消",
+            );
           }
         } catch (e) {
+          // Removal has no optimistic data write to undo. In particular, do
+          // not resurrect a newer remote deletion on an unknown outcome.
+          if (action === "mark-remove") {
+            onNotice((e as Error).message);
+            return;
+          }
           pendingMarkOps.current.delete(mark.id);
           const revert = (rows: ReadingMark[]) => {
-            if (action === "mark-remove") {
-              return rows.some((row) => row.id === targetId)
-                ? rows
-                : [{ ...previousMark, id: targetId, revision: expectedRevision }, ...rows];
-            }
             if (action === "mark-restore") {
               return rows.filter((row) => row.id !== targetId && row.id !== mark.id);
             }
@@ -1904,9 +1902,11 @@ function ReadingBook({
           setVisibleMarks(revert);
           setMarks(revert);
           syncSectionMarkCache(mark.location.sectionId, revert);
-          if (action === "mark-remove") setRemoved(null);
           onNotice((e as Error).message);
         }
+      })
+      .finally(() => {
+        deletingMarks.current.delete(mark.id);
       });
   }
   function setPrefs(next: ReadingPreferences) {

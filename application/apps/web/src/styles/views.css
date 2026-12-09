@@ -1924,10 +1924,10 @@ h3 {
   min-height: 24px;
   min-width: 0;
   margin: 0;
-  padding: 3px 9px;
-  border: 1px solid var(--studio-border);
-  border-radius: var(--radius-control);
-  background: var(--studio-card-glass);
+  padding: 2px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   color: color-mix(in srgb, var(--text-secondary) 20%, var(--ink));
   box-shadow: none;
   outline: none;
@@ -1935,9 +1935,6 @@ h3 {
   font-weight: 400;
   line-height: 1.5;
   text-align: left;
-  transition:
-    background var(--motion-feedback) ease,
-    border-color var(--motion-feedback) ease;
 }
 .message-resource-icon {
   display: inline-flex;
@@ -3387,6 +3384,11 @@ body:has(dialog[open]) .cognitive-application-frame {
   border-radius: 20px;
   font-size: 12px;
   padding: 6px 12px;
+}
+@media (max-width: 560px) {
+  .app .new-exchange {
+    bottom: 2px;
+  }
 }
 .composer-writing {
   width: 100%;
@@ -10954,10 +10956,12 @@ button.needs-input::before,
   gap: 8px;
   width: 100%;
   min-width: 0;
-  padding: 6px 10px;
-  border: 1px solid var(--studio-hairline);
-  border-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--studio-surface-subtle) 60%, transparent);
+  padding: 7px 8px;
+  border: 0;
+  border-left: 2px solid
+    color-mix(in srgb, var(--text-secondary) 45%, transparent);
+  border-radius: 4px;
+  background: transparent;
   --sent-quote-ink: color-mix(in srgb, var(--text-secondary) 50%, var(--ink));
   color: var(--sent-quote-ink);
   box-shadow: none;

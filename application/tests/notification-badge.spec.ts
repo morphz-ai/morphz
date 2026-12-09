@@ -29,22 +29,25 @@ test("通知角标固定高度、数字居中、零隐藏、大数封顶且不�
     for (const count of [1, 12, 1000, 0]) {
       unread = count;
       // Notification reads are event-driven, not polled. A changed fixture
-      // value alone is not a server invalidation or a foreground transition.
+      // value alone is not a server invalidation. Opening the real panel
+      // explicitly requests its snapshot even on a healthy connection.
       const reconciled = page.waitForResponse(
         (response) =>
           response.url().endsWith("/api/notifications") &&
           response.request().method() === "GET",
       );
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      const trigger = page.locator(".notification-trigger");
+      await trigger.click();
       await reconciled;
+      const panel = page.getByRole("dialog", { name: "通知", exact: true });
+      await panel.getByRole("button", { name: "关闭通知", exact: true }).click();
       await expect(
         page.getByRole("button", {
           name: count ? `通知，${count} 项未读` : "通知",
           exact: true,
         }),
       ).toBeVisible({ timeout: 5000 });
-      const trigger = page.locator(".notification-trigger"),
-        badge = trigger.locator(".notification-badge");
+      const badge = trigger.locator(".notification-badge");
       await expect(trigger).toHaveCSS("width", "32px");
       if (!count) {
         await expect(badge).toHaveCount(0);

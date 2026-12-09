@@ -492,6 +492,7 @@ export function ArtifactEditor({
               size="sm"
               className="secondary-action"
               aria-label="朗读对象"
+              data-compact-doc-action
               title="朗读"
               onClick={() => {
                 const full = contentText(shown.content),
@@ -514,6 +515,7 @@ export function ArtifactEditor({
             className="secondary-action"
             onClick={() => setHistory(artifact.revision)}
             aria-label="版本历史"
+              data-compact-doc-action
             title="版本历史"
             aria-expanded={history !== null}
           >
@@ -584,6 +586,7 @@ export function ArtifactEditor({
               size="sm"
               className="secondary-action"
               onClick={start}
+              data-compact-doc-action
               aria-label={
                 old
                   ? "编辑当前版本"
