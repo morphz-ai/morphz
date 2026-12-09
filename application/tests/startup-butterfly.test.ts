@@ -190,15 +190,17 @@ function Fixture() {
     return () => mq.removeEventListener("change", sync);
   }, []);
   const splashActive = useStartupSplashActive();
-  const cosmicBackdropActive =
-    prefs.ambientBackdrop === "cosmos" && prefs.appearance === "dark";
+  const ambientBackdropMode =
+    prefs.ambientBackdrop !== "solid" && prefs.appearance === "dark"
+      ? prefs.ambientBackdrop
+      : undefined;
   return (
     <>
       <div
         className="app"
         data-color-mode={prefs.appearance === "light" ? "light" : "dark"}
         data-appearance={prefs.appearance}
-        data-ambient-backdrop={cosmicBackdropActive ? "cosmos" : undefined}
+        data-ambient-backdrop={ambientBackdropMode}
         style={{ height: "100vh", display: "flex", flexDirection: "column" }}
       >
         <aside className="sidebar" style={{ width: 280 }}>
@@ -321,9 +323,10 @@ function Fixture() {
             onClose={() => setSettingsOpen(false)}
           />
         )}
-        {cosmicBackdropActive && (
+        {ambientBackdropMode && (
           <CosmicButterflyBackdrop
-            enabled={cosmicBackdropActive}
+            enabled
+            variant={ambientBackdropMode}
             reducedMotion={prefs.motion === "reduce" || systemReducedMotion}
             suspended={splashActive}
           />
@@ -566,20 +569,33 @@ test(
       assert.equal(Math.round(monitorBox?.width ?? 0), 18);
       assert.equal(Math.round(monitorBox?.height ?? 0), 18);
 
-      // 8. Optional Cosmos Butterfly Backdrop: default OFF, dark-only, reduced-motion safe, splash suspension & blur/focus
+      // 8. Ambient Backdrop: default "stars" (2D Canvas, zero WebGL), 3-way selector ("星空" / "星空蝴蝶" / "纯色"),
+      // dark-only, reduced-motion static starfield, splash suspension & blur/focus
       await page.emulateMedia({ reducedMotion: "no-preference" });
-      await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
-
-      // Open Appearance Settings and toggle "星空蝴蝶背景" ON while splash is suspended=false
-      await page.getByRole("button", { name: "打开外观设置" }).click();
-      const backdropSwitch = page.getByRole("switch", { name: "星空蝴蝶背景" });
-      await expect(backdropSwitch).not.toBeChecked();
-      await backdropSwitch.click();
-      await expect(backdropSwitch).toBeChecked();
-
       const backdrop = page.locator(".cosmic-backdrop");
       await expect(backdrop).toHaveCount(1);
-      await expect(backdrop).toHaveAttribute("data-motion", "active");
+      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-ready", "true");
+      await expect(backdrop).toHaveAttribute("data-reduced-motion", "false");
+      await expect(backdrop).toHaveAttribute("data-suspended", "false");
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
+      await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "stars");
+
+      // Open Appearance Settings and verify 3-way segmented control ("暗色背景")
+      await page.getByRole("button", { name: "打开外观设置" }).click();
+      const backdropGroup = page.locator('[role="group"][aria-label="暗色背景"]');
+      await expect(backdropGroup.getByRole("button", { name: "星空", exact: true })).toHaveAttribute("aria-pressed", "true");
+
+      // Switch to "纯色": removes backdrop cleanly
+      await backdropGroup.getByRole("button", { name: "纯色", exact: true }).click();
+      await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
+      await expect(page.locator(".app")).not.toHaveAttribute("data-ambient-backdrop", /.+/);
+
+      // Switch to "星空蝴蝶": mounts WebGL cosmos variant
+      await backdropGroup.getByRole("button", { name: "星空蝴蝶", exact: true }).click();
+      await expect(backdrop).toHaveCount(1);
+      await expect(backdrop).toHaveAttribute("data-variant", "cosmos");
+      await expect(backdrop).toHaveAttribute("data-reduced-motion", "false");
       await expect(backdrop).toHaveAttribute("data-suspended", "false");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
       await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "cosmos");
@@ -590,27 +606,28 @@ test(
         window.dispatchEvent(new Event("focus"));
       });
 
-      // Reduced motion keeps static nebula frosted look without mounting WebGL canvas
+      // Reduced motion keeps static starfield frosted look without running Three.js loop
       await page.emulateMedia({ reducedMotion: "reduce" });
-      await expect(backdrop).toHaveAttribute("data-motion", "reduced");
+      await expect(backdrop).toHaveAttribute("data-reduced-motion", "true");
       await expect(backdrop.locator(".cosmic-backdrop-nebula")).toHaveCount(1);
-      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(0);
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
       await page.emulateMedia({ reducedMotion: "no-preference" });
+      await expect(backdrop).toHaveAttribute("data-reduced-motion", "false");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
 
-      // Switching to light mode inside SettingsDialog cleanly hides .cosmic-backdrop, then switch back to dark
+      // Switching to light mode cleanly hides .cosmic-backdrop, then switching back to dark restores it
       await page.locator('[role="group"][aria-label="外观模式"]').getByRole("button", { name: "亮色" }).click();
       await expect(page.locator(".cosmic-backdrop")).toHaveCount(0);
-      await expect(page.locator(".app")).not.toHaveAttribute("data-ambient-backdrop", "cosmos");
+      await expect(page.locator(".app")).not.toHaveAttribute("data-ambient-backdrop", /.+/);
       await page.locator('[role="group"][aria-label="外观模式"]').getByRole("button", { name: "暗色" }).click();
       await expect(page.locator(".cosmic-backdrop")).toHaveCount(1);
       await expect(page.locator(".app")).toHaveAttribute("data-ambient-backdrop", "cosmos");
 
-      // Close SettingsDialog before clicking sidebar trigger buttons
+      // Close SettingsDialog before triggering splash overlay
       await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
       await expect(page.getByRole("dialog")).toHaveCount(0);
 
-      // Suspended while splash overlay is active (prevents concurrent WebGL context)
+      // Suspended while splash overlay is active (unmounts WebGL canvas so splash has sole WebGL context)
       await page.getByRole("button", { name: "模拟桌面云端即刻开屏" }).click();
       await expect(overlay).toHaveAttribute("data-phase", "visible", { timeout: 250 });
       await expect(backdrop).toHaveAttribute("data-suspended", "true");
@@ -620,6 +637,117 @@ test(
       await expect(backdrop).toHaveAttribute("data-suspended", "false");
       await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
 
+      // Switching live from "cosmos" (WebGL) back to "stars" (2D canvas) swaps canvas cleanly without context error
+      await page.getByRole("button", { name: "打开外观设置" }).click();
+      await backdropGroup.getByRole("button", { name: "星空", exact: true }).click();
+      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-ready", "true");
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
+
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await browser?.close().catch(() => {});
+      await server?.close().catch(() => {});
+      rmSync(cache, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "Default stars backdrop renders without requesting Three.js or butterfly WebGL engine",
+  { timeout: 120_000 },
+  async () => {
+    const executable = process.env.MORPHZ_TEST_BROWSER_EXECUTABLE;
+    assert.ok(
+      existsSync(executable || chromium.executablePath()),
+      "an installed test browser is required; no skip fallback",
+    );
+    const cache = mkdtempSync(join(tmpdir(), "morphz-stars-only-"));
+    let server: ViteDevServer | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createServer({
+        configFile: false,
+        css: { postcss: mountedAppPostcss() },
+        root: resolve("apps/web"),
+        cacheDir: cache,
+        logLevel: "error",
+        resolve: {
+          dedupe: ["react", "react-dom"],
+          alias: [
+            { find: /^react$/, replacement: resolve("node_modules/react/index.js") },
+            { find: /^react\/jsx-runtime$/, replacement: resolve("node_modules/react/jsx-runtime.js") },
+            { find: /^react\/jsx-dev-runtime$/, replacement: resolve("node_modules/react/jsx-dev-runtime.js") },
+          ],
+        },
+        optimizeDeps: {
+          entries: [resolve("apps/web/src/CosmicButterflyBackdrop.tsx")],
+          include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"],
+        },
+        plugins: [
+          {
+            name: "stars-zero-three-fixture",
+            resolveId(id) {
+              if (id === "/__stars-only.tsx") return "\0" + id;
+            },
+            load(id) {
+              if (id === "\0/__stars-only.tsx") {
+                return transformWithOxc(
+                  `
+                  import React from "react";
+                  import { createRoot } from "react-dom/client";
+                  import { CosmicButterflyBackdrop } from "/src/CosmicButterflyBackdrop.tsx";
+                  ${currentAppCSSImports()}
+                  createRoot(document.getElementById("root")).render(
+                    <div className="app" data-color-mode="dark" data-ambient-backdrop="stars" style={{ height: "100vh" }}>
+                      <CosmicButterflyBackdrop enabled variant="stars" reducedMotion={false} suspended={false} />
+                    </div>
+                  );
+                  `,
+                  id.slice(1),
+                );
+              }
+            },
+            configureServer(vite) {
+              vite.middlewares.use(async (req, res, next) => {
+                if (req.url?.split("?")[0] !== "/__stars-only") return next();
+                res.setHeader("Content-Type", "text/html");
+                res.end(
+                  await vite.transformIndexHtml(
+                    req.url!,
+                    '<!doctype html><html><head><base href="/"></head><body><div id="root"></div><script type="module" src="/__stars-only.tsx"></script></body></html>',
+                  ),
+                );
+              });
+            },
+          },
+          react(),
+        ],
+        server: { host: "127.0.0.1", port: 0, hmr: false, fs: { allow: [resolve("..")] } },
+      });
+      await server.listen();
+      const address = server.httpServer!.address();
+      assert.ok(address && typeof address !== "string");
+      browser = await chromium.launch({
+        headless: true,
+        executablePath: executable || undefined,
+      });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      const requestedUrls: string[] = [];
+      page.on("request", (req) => requestedUrls.push(req.url()));
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+
+      await page.goto(`http://127.0.0.1:${address.port}/__stars-only`);
+      const backdrop = page.locator(".cosmic-backdrop");
+      await expect(backdrop).toHaveAttribute("data-variant", "stars");
+      await expect(backdrop).toHaveAttribute("data-ready", "true", { timeout: 10_000 });
+      await expect(backdrop.locator(".cosmic-backdrop-canvas")).toHaveCount(1);
+
+      const threeRequests = requestedUrls.filter((u) =>
+        /(?:^|[/_.-])three(?:[/_.-]|$)|startup-butterfly-engine/i.test(u),
+      );
+      assert.deepEqual(threeRequests, [], `expected zero Three.js requests in stars mode, got ${threeRequests.join(", ")}`);
       assert.deepEqual(pageErrors, []);
     } finally {
       await browser?.close().catch(() => {});

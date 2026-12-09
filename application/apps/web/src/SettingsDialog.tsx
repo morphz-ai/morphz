@@ -26,7 +26,6 @@ import {
   DialogTitle,
   Select,
   Separator,
-  Switch,
 } from "./components/ui/index.js";
 
 export type SettingsSection =
@@ -214,27 +213,42 @@ export function SettingsDialog({
               </header>
               <AppearanceChoices prefs={prefs} onPreference={onPreference} />
               <Separator className="my-3" />
-              <div className="settings-row">
-                <span>
-                  星空蝴蝶背景
-                  <small>
-                    {prefs.appearance === "light"
-                      ? "仅在暗色模式下生效，切换至暗色后自动呈现。"
-                      : prefs.ambientBackdrop === "cosmos" &&
-                          prefs.motion === "reduce"
-                        ? "已开启减少动画，当前保留静态深空磨砂质感。"
-                        : "在界面底层呈现动态星空与蓝闪蝶，并启用半透明毛玻璃质感。"}
-                  </small>
-                </span>
-                <Switch
-                  aria-label="星空蝴蝶背景"
-                  checked={prefs.ambientBackdrop === "cosmos"}
-                  onChange={(event) =>
-                    onPreference({
-                      ambientBackdrop: event.target.checked ? "cosmos" : "off",
-                    })
-                  }
-                />
+              <div className="appearance-backdrop-group">
+                <p className="section-label">暗色背景</p>
+                <div
+                  className="mode-options"
+                  role="group"
+                  aria-label="暗色背景"
+                >
+                  {(
+                    [
+                      ["stars", "星空"],
+                      ["cosmos", "星空蝴蝶"],
+                      ["solid", "纯色"],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <Button
+                      unstyled
+                      key={value}
+                      type="button"
+                      aria-pressed={prefs.ambientBackdrop === value}
+                      onClick={() => onPreference({ ambientBackdrop: value })}
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                </div>
+                <p className="appearance-backdrop-hint">
+                  {prefs.appearance === "light"
+                    ? "仅在暗色模式下生效，切换至暗色后自动呈现。"
+                    : prefs.ambientBackdrop === "solid"
+                      ? "使用深色纯色背景，不启用半透明毛玻璃效果。"
+                      : prefs.motion === "reduce"
+                        ? "已开启减少动画，当前保留静态星空磨砂质感。"
+                        : prefs.ambientBackdrop === "cosmos"
+                          ? "在界面底层呈现 3D 动态星空与蓝闪蝶，并启用半透明毛玻璃质感。"
+                          : "在界面底层呈现深空星点与半透明毛玻璃质感。"}
+                </p>
               </div>
               <label className="settings-row">
                 <span>

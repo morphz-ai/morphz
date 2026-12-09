@@ -6,7 +6,7 @@ export type InterfacePreferences = {
   accent: "cyan" | "iris" | "coral" | "mono";
   textSize: "standard" | "large" | "larger";
   motion: "system" | "reduce";
-  ambientBackdrop: "off" | "cosmos";
+  ambientBackdrop: "stars" | "cosmos" | "solid";
   sendShortcut: "enter" | "mod-enter";
 };
 
@@ -29,7 +29,10 @@ export function interfacePreferences(value: unknown): InterfacePreferences {
         ? p.textSize
         : "standard",
     motion: p.motion === "reduce" ? "reduce" : "system",
-    ambientBackdrop: p.ambientBackdrop === "cosmos" ? "cosmos" : "off",
+    ambientBackdrop:
+      p.ambientBackdrop === "cosmos" || p.ambientBackdrop === "solid"
+        ? p.ambientBackdrop
+        : "stars",
     sendShortcut: p.sendShortcut === "mod-enter" ? "mod-enter" : "enter",
   };
 }

@@ -436,7 +436,7 @@
   --brand-mark-fill: var(--studio-accent);
 }
 
-.app[data-ambient-backdrop="cosmos"] {
+.app:is([data-ambient-backdrop="stars"], [data-ambient-backdrop="cosmos"]) {
   --studio-shell: rgba(9, 12, 19, 0.54);
   --studio-canvas: rgba(14, 18, 28, 0.58);
   --studio-surface: rgba(20, 26, 38, 0.54);

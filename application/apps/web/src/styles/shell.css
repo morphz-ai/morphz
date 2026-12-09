@@ -1677,7 +1677,7 @@
       :not([data-reduced-transparency="true"]):not([data-native-contrast="more"])
     )
     :is(
-      .app:not([data-ambient-backdrop="cosmos"]),
+      .app:not([data-ambient-backdrop]),
       .startup,
       .connection-shell,
       #root:has(> .connection-screen)
@@ -1688,7 +1688,7 @@
   :root[data-native-material="sidebar"]:where(
       :not([data-reduced-transparency="true"]):not([data-native-contrast="more"])
     )
-    .app:not([data-ambient-backdrop="cosmos"])
+    .app:not([data-ambient-backdrop])
     :is(.sidebar, .workspace, .workspace > .workspace-inspector) {
     background: transparent;
   }
@@ -1736,12 +1736,12 @@
     opacity: 1;
   }
 
-  .app[data-ambient-backdrop="cosmos"] {
+  .app[data-ambient-backdrop] {
     background: var(--studio-cosmos-void);
     isolation: isolate;
   }
 
-  .app[data-ambient-backdrop="cosmos"] > .sidebar {
+  .app[data-ambient-backdrop] > .sidebar {
     position: relative;
     z-index: 1;
     background: var(--studio-cosmos-sidebar-glass);
@@ -1750,20 +1750,20 @@
     border-right: 1px solid var(--studio-cosmos-glass-edge);
   }
 
-  .app[data-ambient-backdrop="cosmos"] > .workspace {
+  .app[data-ambient-backdrop] > .workspace {
     position: relative;
     z-index: 1;
     background: transparent;
   }
 
-  .app[data-ambient-backdrop="cosmos"] .workspace > .workspace-canvas {
+  .app[data-ambient-backdrop] .workspace > .workspace-canvas {
     background: var(--studio-cosmos-canvas-glass);
     -webkit-backdrop-filter: var(--studio-cosmos-canvas-blur);
     backdrop-filter: var(--studio-cosmos-canvas-blur);
     box-shadow: var(--studio-elevation-canvas), var(--studio-cosmos-canvas-rim);
   }
 
-  .app[data-ambient-backdrop="cosmos"]
+  .app[data-ambient-backdrop]
     :is(
       .workspace-canvas > .topbar,
       .workspace-canvas > .workspace-body,
@@ -1775,22 +1775,22 @@
     background: transparent;
   }
 
-  .app[data-ambient-backdrop="cosmos"]
+  .app[data-ambient-backdrop]
     .primary-panel[data-interaction="recent"]
     .exchange-panel
     > .conversation,
-  .app[data-ambient-backdrop="cosmos"] .exchange-panel > .conversation {
+  .app[data-ambient-backdrop] .exchange-panel > .conversation {
     background: var(--studio-surface-glass);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
 
-  .app[data-ambient-backdrop="cosmos"] .composer {
+  .app[data-ambient-backdrop] .composer {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
 
-  .app[data-ambient-backdrop="cosmos"] .workspace > .workspace-inspector {
+  .app[data-ambient-backdrop] .workspace > .workspace-inspector {
     background: var(--studio-cosmos-sidebar-glass);
     -webkit-backdrop-filter: var(--studio-cosmos-shell-blur);
     backdrop-filter: var(--studio-cosmos-shell-blur);
@@ -1810,7 +1810,7 @@
   }
 
   :root:is([data-reduced-transparency="true"], [data-native-contrast="more"])
-    .app[data-ambient-backdrop="cosmos"]
+    .app[data-ambient-backdrop]
     :is(.sidebar, .workspace-inspector) {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -1818,7 +1818,7 @@
   }
 
   :root:is([data-reduced-transparency="true"], [data-native-contrast="more"])
-    .app[data-ambient-backdrop="cosmos"]
+    .app[data-ambient-backdrop]
     .workspace > .workspace-canvas {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -1831,13 +1831,13 @@
     .app .cosmic-backdrop {
       display: none;
     }
-    .app[data-ambient-backdrop="cosmos"]
+    .app[data-ambient-backdrop]
       :is(.sidebar, .workspace-inspector) {
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
       background: var(--studio-shell);
     }
-    .app[data-ambient-backdrop="cosmos"]
+    .app[data-ambient-backdrop]
       .workspace > .workspace-canvas {
       -webkit-backdrop-filter: none;
       backdrop-filter: none;

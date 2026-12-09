@@ -12,7 +12,7 @@ test("interface settings normalize absent and invalid stored values without chan
     accent: "cyan",
     textSize: "standard",
     motion: "system",
-    ambientBackdrop: "off",
+    ambientBackdrop: "stars",
     sendShortcut: "enter",
   };
   for (const stored of [
@@ -24,9 +24,10 @@ test("interface settings normalize absent and invalid stored values without chan
       appearance: "invalid",
       textSize: 99,
       motion: true,
-      ambientBackdrop: "stars",
+      ambientBackdrop: "off",
       sendShortcut: "auto",
     },
+    { ambientBackdrop: "aurora" },
     { ambientBackdrop: true },
     { ambientBackdrop: 123 },
   ])
@@ -50,6 +51,10 @@ test("interface settings normalize absent and invalid stored values without chan
       sendShortcut: "mod-enter",
     },
   );
+  assert.deepEqual(interfacePreferences({ ambientBackdrop: "solid" }), {
+    ...defaults,
+    ambientBackdrop: "solid",
+  });
 });
 
 test("ordinary submission interrupts; only explicit Alt Enter is parallel and guards still apply", () => {

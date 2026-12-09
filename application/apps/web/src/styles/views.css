@@ -4494,6 +4494,18 @@ summary:focus-visible {
   border-color: color-mix(in srgb, var(--accent) 32%, transparent);
   font-weight: 600;
 }
+.appearance-settings .appearance-backdrop-group {
+  margin-bottom: 10px;
+}
+.appearance-settings .appearance-backdrop-group .mode-options {
+  margin-bottom: 6px;
+}
+.appearance-settings .appearance-backdrop-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--studio-ink-secondary);
+}
 @media (pointer: coarse) {
   .app .appearance-settings :is(.mode-options, .color-options) button {
     min-height: 44px;

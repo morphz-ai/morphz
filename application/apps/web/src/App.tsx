@@ -2794,11 +2794,13 @@ function WorkspaceApp({
   const isBrowserWorkspace =
     applicationWorkspaceOpen &&
     activeInstance?.applicationId === browserApplication.id;
-  const cosmicBackdropActive =
-    prefs.ambientBackdrop === "cosmos" &&
+  const ambientBackdropMode =
+    prefs.ambientBackdrop !== "solid" &&
     effectiveDark &&
     !ambientEnv.transparencyBlocked &&
-    !isBrowserWorkspace;
+    !isBrowserWorkspace
+      ? prefs.ambientBackdrop
+      : undefined;
   useLayoutEffect(() => {
     document.documentElement.dataset.appMotion = prefs.motion;
     window.dispatchEvent(new Event("morphz:motion-preference-changed"));
@@ -3481,7 +3483,7 @@ function WorkspaceApp({
       data-accent={prefs.accent}
       style={{ "--sidebar-width": `${leftSidebar.width}px` } as CSSProperties}
       data-appearance={prefs.appearance}
-      data-ambient-backdrop={cosmicBackdropActive ? "cosmos" : undefined}
+      data-ambient-backdrop={ambientBackdropMode}
       data-text-size={prefs.textSize}
       data-desktop={
         /Electron\//.test(navigator.userAgent) && mac ? "mac" : undefined
@@ -5478,9 +5480,10 @@ function WorkspaceApp({
           onQuote={prepareSearchQuote}
         />
       )}
-      {cosmicBackdropActive && (
+      {ambientBackdropMode && (
         <CosmicButterflyBackdrop
-          enabled={cosmicBackdropActive}
+          enabled
+          variant={ambientBackdropMode}
           reducedMotion={
             prefs.motion === "reduce" || ambientEnv.systemReducedMotion
           }
