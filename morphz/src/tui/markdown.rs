@@ -225,7 +225,10 @@ impl Renderer {
                     table.push_cell_fragment(&text.replace(['\r', '\n', '\t'], " "));
                 }
                 Event::InlineMath(math) if table.in_cell => {
-                    table.push_cell_fragment(&format!("${}$", math.replace(['\r', '\n', '\t'], " ")));
+                    table.push_cell_fragment(&format!(
+                        "${}$",
+                        math.replace(['\r', '\n', '\t'], " ")
+                    ));
                 }
                 Event::Html(html) | Event::InlineHtml(html) if table.in_cell => {
                     table.push_cell_fragment(&html.replace(['\r', '\n', '\t'], " "));
@@ -613,11 +616,7 @@ impl Renderer {
                     row.iter()
                         .enumerate()
                         .map(|(idx, cell)| {
-                            let key = table
-                                .header
-                                .get(idx)
-                                .map(String::as_str)
-                                .unwrap_or("col");
+                            let key = table.header.get(idx).map(String::as_str).unwrap_or("col");
                             format!("{key}: {cell}")
                         })
                         .collect::<Vec<_>>()
@@ -696,12 +695,7 @@ impl Renderer {
         self.lines.push(Line::from(top));
 
         if !table.header.is_empty() {
-            let line = self.format_table_row(
-                &table.header,
-                &widths,
-                &table.alignments,
-                true,
-            );
+            let line = self.format_table_row(&table.header, &widths, &table.alignments, true);
             self.lines.push(line);
             if !table.rows.is_empty() {
                 let mut mid = self.block_prefix_spans(false);
@@ -1010,7 +1004,24 @@ fn highlight_code_line(
     );
     let is_hash_comment_lang = matches!(
         lang_lower.as_deref(),
-        Some("python" | "py" | "bash" | "sh" | "zsh" | "shell" | "yaml" | "yml" | "toml" | "ini" | "ruby" | "rb" | "perl" | "pl" | "r" | "makefile")
+        Some(
+            "python"
+                | "py"
+                | "bash"
+                | "sh"
+                | "zsh"
+                | "shell"
+                | "yaml"
+                | "yml"
+                | "toml"
+                | "ini"
+                | "ruby"
+                | "rb"
+                | "perl"
+                | "pl"
+                | "r"
+                | "makefile"
+        )
     );
     let is_rust = matches!(lang_lower.as_deref(), Some("rust" | "rs"));
     let is_slash_comment_lang =
@@ -1076,10 +1087,9 @@ fn highlight_code_line(
             }
             if let Some(first) = after_quote.chars().next() {
                 if first.is_ascii_alphabetic() || first == '_' {
-                    let end = 1
-                        + after_quote
-                            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                            .unwrap_or(after_quote.len());
+                    let end = 1 + after_quote
+                        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .unwrap_or(after_quote.len());
                     spans.push(Span::styled(
                         rest[..end].to_string(),
                         Style::default().fg(theme.brand_soft),
@@ -1113,8 +1123,7 @@ fn highlight_code_line(
             }
             let slice = &rest[..end];
             let after_str = rest[end..].trim_start();
-            let color = if is_config && (after_str.starts_with(':') || after_str.starts_with('='))
-            {
+            let color = if is_config && (after_str.starts_with(':') || after_str.starts_with('=')) {
                 theme.brand_soft
             } else {
                 theme.success
@@ -1167,8 +1176,7 @@ fn highlight_code_line(
             .char_indices()
             .find(|(offset, c)| {
                 *offset > 0
-                    && (c.is_ascii_alphanumeric()
-                        || matches!(c, '_' | '"' | '\'' | '/' | '#'))
+                    && (c.is_ascii_alphanumeric() || matches!(c, '_' | '"' | '\'' | '/' | '#'))
             })
             .map(|(offset, _)| offset)
             .unwrap_or(rest.len());
@@ -1402,7 +1410,9 @@ mod tests {
                 UnicodeWidthStr::width(s.as_str())
             })
             .collect();
-        assert!(table_widths.iter().all(|w| *w == table_widths[0] && *w <= 60));
+        assert!(table_widths
+            .iter()
+            .all(|w| *w == table_widths[0] && *w <= 60));
 
         let narrow = render(
             "| VeryLongColumnHeaderName | AnotherLongHeaderName |\n| --- | --- |\n| 非常长的一段中文说明内容测试截断 | second-value |",
@@ -1418,7 +1428,11 @@ mod tests {
     #[test]
     fn renders_heading_hierarchy_and_inline_code_surfaces() {
         let theme = Theme::for_appearance(TuiTheme::Cyan, TerminalAppearance::Dark);
-        let lines = render("# Title\n\n## Section\n\n### Subsection\n\nUse `cargo test`.", theme, 60);
+        let lines = render(
+            "# Title\n\n## Section\n\n### Subsection\n\nUse `cargo test`.",
+            theme,
+            60,
+        );
         let output = text(&lines);
         assert!(output.contains("Title\n─────"));
         assert!(output.contains("Section"));
@@ -1464,7 +1478,11 @@ mod tests {
     #[test]
     fn renders_code_blocks_with_language_header_diff_and_keyword_colors() {
         let theme = Theme::for_appearance(TuiTheme::Cyan, TerminalAppearance::Dark);
-        let rust_lines = render("```rust\n// comment\nfn main() {\n    let msg = \"ok\";\n}\n```", theme, 60);
+        let rust_lines = render(
+            "```rust\n// comment\nfn main() {\n    let msg = \"ok\";\n}\n```",
+            theme,
+            60,
+        );
         let rust_text = text(&rust_lines);
         assert!(rust_text.contains("╭─ rust "));
         assert!(rust_text.contains("╰───"));
@@ -1482,7 +1500,11 @@ mod tests {
             .expect("comment span");
         assert_eq!(comment.style.fg, Some(theme.text_muted));
 
-        let diff_lines = render("```diff\n@@ -1,2 +1,2 @@\n-old_line();\n+new_line();\n```", theme, 60);
+        let diff_lines = render(
+            "```diff\n@@ -1,2 +1,2 @@\n-old_line();\n+new_line();\n```",
+            theme,
+            60,
+        );
         let removed = diff_lines
             .iter()
             .flat_map(|l| &l.spans)
@@ -1611,7 +1633,9 @@ mod tests {
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();
         assert!(
-            block_text.iter().any(|l| l.starts_with("• ") && l.contains("rust")),
+            block_text
+                .iter()
+                .any(|l| l.starts_with("• ") && l.contains("rust")),
             "expected list bullet on first block header line: {block_text:?}"
         );
         assert!(block_text.iter().any(|l| l.contains("let x = 1;")));
@@ -1633,10 +1657,9 @@ mod tests {
 
         let bash_lines = render("```bash\ncurl https://example.com\n```", theme, 80);
         assert!(
-            !bash_lines
-                .iter()
-                .flat_map(|l| &l.spans)
-                .any(|s| s.content.contains("//example.com") && s.style.fg == Some(theme.text_muted)),
+            !bash_lines.iter().flat_map(|l| &l.spans).any(
+                |s| s.content.contains("//example.com") && s.style.fg == Some(theme.text_muted)
+            ),
             "bash URL after `//` must not be highlighted as a comment"
         );
 
@@ -1651,10 +1674,9 @@ mod tests {
 
         let plain_lines = render("```\nhttps://example.com\n```", theme, 80);
         assert!(
-            !plain_lines
-                .iter()
-                .flat_map(|l| &l.spans)
-                .any(|s| s.content.contains("//example.com") && s.style.fg == Some(theme.text_muted)),
+            !plain_lines.iter().flat_map(|l| &l.spans).any(
+                |s| s.content.contains("//example.com") && s.style.fg == Some(theme.text_muted)
+            ),
             "untagged code block URL must not be highlighted as a `//` comment"
         );
     }
@@ -1714,15 +1736,24 @@ mod tests {
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();
-        let top = ord_lines.iter().find(|l| l.contains('┌')).expect("table top");
-        let mid = ord_lines.iter().find(|l| l.contains('│')).expect("table row");
+        let top = ord_lines
+            .iter()
+            .find(|l| l.contains('┌'))
+            .expect("table top");
+        let mid = ord_lines
+            .iter()
+            .find(|l| l.contains('│'))
+            .expect("table row");
         assert_eq!(
             top.find('┌').map(|i| display_width(&top[..i])),
             mid.find('│').map(|i| display_width(&mid[..i])),
             "ordered list table header and rows must align vertically: {ord_lines:?}"
         );
         for l in &ord_lines {
-            assert!(display_width(l) <= 32, "ordered table overflowed width: {l:?}");
+            assert!(
+                display_width(l) <= 32,
+                "ordered table overflowed width: {l:?}"
+            );
         }
 
         // 2) List item with blockquote keeps outer bullet then quote bar.
@@ -1741,7 +1772,11 @@ mod tests {
         );
 
         // 3) Tight list followed by HTML block must break onto a new line.
-        let html_list = render("- Summary\n  <details>\n  hi\n  </details>\n\nNext", theme, 40);
+        let html_list = render(
+            "- Summary\n  <details>\n  hi\n  </details>\n\nNext",
+            theme,
+            40,
+        );
         let html_lines: Vec<String> = html_list
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
@@ -1755,25 +1790,44 @@ mod tests {
         let long_lang = render("```rust,no_run,should_panic,extra_long\nx\n```", theme, 16);
         for l in &long_lang {
             let s: String = l.spans.iter().map(|sp| sp.content.as_ref()).collect();
-            assert!(display_width(&s) <= 16, "code header overflowed width 16: {s:?}");
+            assert!(
+                display_width(&s) <= 16,
+                "code header overflowed width 16: {s:?}"
+            );
         }
         let narrow_quoted = render("> > > | Col |\n> > > | --- |\n> > > | Value |\n", theme, 10);
         for l in &narrow_quoted {
             let s: String = l.spans.iter().map(|sp| sp.content.as_ref()).collect();
-            assert!(display_width(&s) <= 10, "narrow nested table exceeded width 10: {s:?}");
+            assert!(
+                display_width(&s) <= 10,
+                "narrow nested table exceeded width 10: {s:?}"
+            );
         }
 
         // 5) Inline tabs expand, dakuten tables align cleanly, and autolinks do not duplicate URL.
         let inline_tab = text(&render("`a\tb`", theme, 40));
-        assert!(inline_tab.contains("a    b"), "inline tab should expand: {inline_tab:?}");
+        assert!(
+            inline_tab.contains("a    b"),
+            "inline tab should expand: {inline_tab:?}"
+        );
 
         let dakuten_table = render("| K | V |\n| - | - |\n| ｶﾞ | ok |\n", theme, 30);
         let d_widths: Vec<usize> = dakuten_table
             .iter()
             .filter(|l| !l.spans.iter().all(|s| s.content.is_empty()))
-            .map(|l| display_width(&l.spans.iter().map(|s| s.content.as_ref()).collect::<String>()))
+            .map(|l| {
+                display_width(
+                    &l.spans
+                        .iter()
+                        .map(|s| s.content.as_ref())
+                        .collect::<String>(),
+                )
+            })
             .collect();
-        assert!(d_widths.windows(2).all(|w| w[0] == w[1]), "dakuten table misaligned: {d_widths:?}");
+        assert!(
+            d_widths.windows(2).all(|w| w[0] == w[1]),
+            "dakuten table misaligned: {d_widths:?}"
+        );
 
         let autolink = text(&render("<https://example.com>", theme, 80));
         assert_eq!(autolink.matches("https://example.com").count(), 1);
@@ -1792,7 +1846,11 @@ mod tests {
             "empty leading block must not emit a leading blank line: {leading_empty_quote:?}"
         );
 
-        let same_url = text(&render("[https://example.com](https://example.com)", theme, 80));
+        let same_url = text(&render(
+            "[https://example.com](https://example.com)",
+            theme,
+            80,
+        ));
         assert_eq!(same_url.matches("https://example.com").count(), 1);
 
         let titled = text(&render("[Docs](https://example.com)", theme, 80));

@@ -2789,7 +2789,9 @@ fn chat_posture_prompt_and_protocol_preserve_memory_contracts_and_morph_primitiv
 #[test]
 fn round7_stamp_response_annotation_route_sets_visibility_and_thread_kind() {
     let mut public_route = crate::orchestrator::orchestrator::ActivationRoute {
-        return_binding: crate::session_io::response::ReturnBinding::new("thread-1", 2, "act-1", false),
+        return_binding: crate::session_io::response::ReturnBinding::new(
+            "thread-1", 2, "act-1", false,
+        ),
         native_calls_allowed: true,
         thread_id: "thread-1".to_string(),
         thread_generation: 2,
@@ -2816,7 +2818,9 @@ fn round7_stamp_response_annotation_route_sets_visibility_and_thread_kind() {
         &public_route,
     );
     assert_eq!(
-        public_payload.get("thread_kind").and_then(serde_json::Value::as_str),
+        public_payload
+            .get("thread_kind")
+            .and_then(serde_json::Value::as_str),
         Some("dialogue_turn")
     );
     assert_eq!(
@@ -2834,7 +2838,9 @@ fn round7_stamp_response_annotation_route_sets_visibility_and_thread_kind() {
         &public_route,
     );
     assert_eq!(
-        internal_payload.get("thread_kind").and_then(serde_json::Value::as_str),
+        internal_payload
+            .get("thread_kind")
+            .and_then(serde_json::Value::as_str),
         Some("execution")
     );
     assert_eq!(

@@ -413,10 +413,7 @@ impl EdgeApprovalCoordinator {
                 if let Some(escalation_event) = self
                     .store
                     .query(crate::memory::QueryFilter {
-                        event_id: Some(format!(
-                            "approval_escalated_{}_pending_human",
-                            approval.id
-                        )),
+                        event_id: Some(format!("approval_escalated_{}_pending_human", approval.id)),
                         ..crate::memory::QueryFilter::default()
                     })
                     .await?

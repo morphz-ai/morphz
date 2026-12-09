@@ -1093,7 +1093,10 @@ async fn automatic_approval_failure_is_durably_escalated_once_for_human_review()
     ));
     let mismatched_human = new_approval_request(&auto_job, ApprovalStatus::PendingHuman);
     assert!(matches!(
-        store.ensure_approval_request(mismatched_human).await.unwrap(),
+        store
+            .ensure_approval_request(mismatched_human)
+            .await
+            .unwrap(),
         ApprovalMutation::Conflict { .. }
     ));
 }
@@ -4502,9 +4505,13 @@ async fn round7_park_running_job_for_edge_approval_checks_immutable_match_on_rep
     let store = SqliteStore::new(tmp_file.path().to_str().unwrap())
         .await
         .unwrap();
-    let job_input =
-        seed_execution_job_input(&store, "edge-immutable-replay", false, ExecutionRetrySafety::Idempotent)
-            .await;
+    let job_input = seed_execution_job_input(
+        &store,
+        "edge-immutable-replay",
+        false,
+        ExecutionRetrySafety::Idempotent,
+    )
+    .await;
     let job = store.create_execution_job(job_input.clone()).await.unwrap();
     let claimed = match store
         .claim_execution_job(
@@ -4545,7 +4552,10 @@ async fn round7_park_running_job_for_edge_approval_checks_immutable_match_on_rep
         )
         .await
         .unwrap();
-    assert!(matches!(replayed, ExecutionApprovalMutation::Existing { .. }));
+    assert!(matches!(
+        replayed,
+        ExecutionApprovalMutation::Existing { .. }
+    ));
 
     // Replay with mutated justification must return Conflict rather than reusing the WaitingApproval fast path.
     let mut conflicting_approval = approval;

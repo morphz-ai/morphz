@@ -134,16 +134,11 @@ impl EmbeddedShell {
             .spawn(move || {
                 let mut buffer = vec![0_u8; 16 * 1024];
                 #[cfg(unix)]
-                if let (Some(mut pty_file), Some(wake_stream)) =
-                    (fallback_reader.take(), wake_rx)
-                {
+                if let (Some(mut pty_file), Some(wake_stream)) = (fallback_reader.take(), wake_rx) {
                     use std::os::fd::AsFd;
                     loop {
                         let mut fds = [
-                            nix::poll::PollFd::new(
-                                pty_file.as_fd(),
-                                nix::poll::PollFlags::POLLIN,
-                            ),
+                            nix::poll::PollFd::new(pty_file.as_fd(), nix::poll::PollFlags::POLLIN),
                             nix::poll::PollFd::new(
                                 wake_stream.as_fd(),
                                 nix::poll::PollFlags::POLLIN,
@@ -157,10 +152,7 @@ impl EmbeddedShell {
                                 break;
                             }
                         }
-                        if fds[1]
-                            .revents()
-                            .is_some_and(|flags| !flags.is_empty())
-                        {
+                        if fds[1].revents().is_some_and(|flags| !flags.is_empty()) {
                             break;
                         }
                         match pty_file.read(&mut buffer) {
@@ -430,10 +422,9 @@ impl EmbeddedShell {
             self.resize_error = None;
             return;
         }
-        if self
-            .resize_backoff
-            .is_some_and(|(target, at)| target == (rows, cols) && at.elapsed() < RESIZE_RETRY_BACKOFF)
-        {
+        if self.resize_backoff.is_some_and(|(target, at)| {
+            target == (rows, cols) && at.elapsed() < RESIZE_RETRY_BACKOFF
+        }) {
             return;
         }
         match self.master.resize(pty_size(rows, cols)) {
@@ -474,7 +465,8 @@ impl EmbeddedShell {
                     " "
                 };
                 let at_right_edge = col.saturating_add(1) >= area.width;
-                let symbol = sanitize_shell_cell_symbol(raw_symbol, source.is_wide(), at_right_edge);
+                let symbol =
+                    sanitize_shell_cell_symbol(raw_symbol, source.is_wide(), at_right_edge);
                 target
                     .set_symbol(symbol.as_ref())
                     .set_style(cell_style(source, theme));
@@ -842,7 +834,11 @@ fn csi_tilde_or_cursor(
         )
         .into_bytes()
     } else if matches!(final_byte, b'H' | b'F') {
-        vec![0x1b, if application_cursor { b'O' } else { b'[' }, final_byte]
+        vec![
+            0x1b,
+            if application_cursor { b'O' } else { b'[' },
+            final_byte,
+        ]
     } else {
         csi_tilde(number, modifiers).into_bytes()
     }
@@ -927,10 +923,7 @@ fn shell_footer_widget(
             &[
                 ("Ctrl+]", locale.text("hide", "返回")),
                 ("exit", locale.text("close", "关闭")),
-                (
-                    locale.text("wheel", "滚轮"),
-                    locale.text("history", "历史"),
-                ),
+                (locale.text("wheel", "滚轮"), locale.text("history", "历史")),
             ],
             &theme,
             theme.surface_elevated,
@@ -943,7 +936,11 @@ fn shell_footer_widget(
 
 fn collect_split_wide_rows(screen: &vt100::Screen, old_rows: u16, split_col: u16) -> Vec<u16> {
     (0..old_rows)
-        .filter(|&row| screen.cell(row, split_col).is_some_and(vt100::Cell::is_wide))
+        .filter(|&row| {
+            screen
+                .cell(row, split_col)
+                .is_some_and(vt100::Cell::is_wide)
+        })
         .collect()
 }
 
@@ -1037,7 +1034,7 @@ mod tests {
                 .buffer()
                 .content()
                 .iter()
-                .filter(|cell| !cell.skip)
+                .filter(|cell| cell.diff_option != ratatui::buffer::CellDiffOption::Skip)
                 .map(|cell| cell.symbol())
                 .collect::<String>()
                 .chars()
@@ -1161,11 +1158,18 @@ mod tests {
         assert_eq!(control_byte('1'), None);
 
         assert_eq!(
-            key_bytes(KeyEvent::new(KeyCode::Backspace, KeyModifiers::CONTROL), false),
+            key_bytes(
+                KeyEvent::new(KeyCode::Backspace, KeyModifiers::CONTROL),
+                false
+            ),
             vec![0x08]
         );
         assert!(
-            key_bytes(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::CONTROL), false).is_empty(),
+            key_bytes(
+                KeyEvent::new(KeyCode::Char('1'), KeyModifiers::CONTROL),
+                false
+            )
+            .is_empty(),
             "unsupported Ctrl+1 must not emit literal '1'"
         );
         assert_eq!(
@@ -1181,8 +1185,14 @@ mod tests {
         assert_eq!(sanitize_shell_cell_symbol("中", true, false).as_ref(), "中");
         assert_eq!(sanitize_shell_cell_symbol("中", true, true).as_ref(), "?");
         assert_eq!(sanitize_shell_cell_symbol("中", false, false).as_ref(), "?");
-        assert_eq!(sanitize_shell_cell_symbol("ｶ\u{ff9e}", false, false).as_ref(), "ｶ");
-        assert_eq!(sanitize_shell_cell_symbol("a中", false, false).as_ref(), "a");
+        assert_eq!(
+            sanitize_shell_cell_symbol("ｶ\u{ff9e}", false, false).as_ref(),
+            "ｶ"
+        );
+        assert_eq!(
+            sanitize_shell_cell_symbol("a中", false, false).as_ref(),
+            "a"
+        );
 
         // Verify wide-continuation cell clearing prevents ghost glyphs after wide CJK chars.
         let mut parser = vt100::Parser::new(4, 12, 0);
@@ -1195,8 +1205,14 @@ mod tests {
     #[test]
     fn round4_dakuten_width_bracketed_paste_sanitization_and_resize_isolation() {
         // U+FF9E/U+FF9F match ratatui CellWidth (+1) so single-cell or right-edge cells strip safely.
-        assert_eq!(sanitize_shell_cell_symbol("ｶ\u{FF9E}", false, false).as_ref(), "ｶ");
-        assert_eq!(sanitize_shell_cell_symbol("中\u{FF9E}", true, false).as_ref(), "中");
+        assert_eq!(
+            sanitize_shell_cell_symbol("ｶ\u{FF9E}", false, false).as_ref(),
+            "ｶ"
+        );
+        assert_eq!(
+            sanitize_shell_cell_symbol("中\u{FF9E}", true, false).as_ref(),
+            "中"
+        );
         assert_eq!(sanitize_shell_cell_symbol("⚠️", true, false).as_ref(), "⚠️");
         assert_eq!(sanitize_shell_cell_symbol("⚠️", false, true).as_ref(), "⚠");
 
@@ -1209,8 +1225,8 @@ mod tests {
 
     #[test]
     fn round5_shell_drop_unblocks_full_output_channel_and_resize_clears_stale_error() {
-        let mut shell = EmbeddedShell::spawn(Path::new(env!("CARGO_MANIFEST_DIR")))
-            .expect("spawn shell");
+        let mut shell =
+            EmbeddedShell::spawn(Path::new(env!("CARGO_MANIFEST_DIR"))).expect("spawn shell");
         shell.resize_error = Some("stale resize error".to_string());
         shell.resize_backoff = Some(((INITIAL_ROWS, INITIAL_COLS), Instant::now()));
         shell.resize(INITIAL_ROWS, INITIAL_COLS);
@@ -1218,7 +1234,9 @@ mod tests {
         assert!(shell.resize_backoff.is_none());
 
         // Flood output without polling so the reader thread fills `output_rx` and blocks on `send`.
-        shell.write_input(b"i=0; while [ $i -lt 400 ]; do echo MORPHZ_FLOOD_LINE_$i; i=$((i+1)); done\n");
+        shell.write_input(
+            b"i=0; while [ $i -lt 400 ]; do echo MORPHZ_FLOOD_LINE_$i; i=$((i+1)); done\n",
+        );
         std::thread::sleep(Duration::from_millis(80));
         let (done_tx, done_rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -1233,8 +1251,8 @@ mod tests {
 
     #[test]
     fn round6_shell_min_cols_clamp_and_fatal_io_error_preserved_on_write() {
-        let mut shell = EmbeddedShell::spawn(Path::new(env!("CARGO_MANIFEST_DIR")))
-            .expect("spawn shell");
+        let mut shell =
+            EmbeddedShell::spawn(Path::new(env!("CARGO_MANIFEST_DIR"))).expect("spawn shell");
         // Resizing to 1 column must clamp to at least 2 so 2-cell wide chars cannot panic vt100.
         shell.resize(4, 1);
         assert!(shell.size.1 >= 2);
@@ -1259,7 +1277,7 @@ mod tests {
         parser.screen_mut().set_scrollback(1);
         assert_eq!(parser.screen().scrollback(), 1);
 
-        // Shrink to 9 columns (cuts right across '中' at col 8): must not panic on subsequent ER/ED/writes.
+        // Shrink through a double-width character; subsequent erase and write operations must not panic.
         resize_parser_safely(&mut parser, 4, 9);
         assert_eq!(parser.screen().size(), (4, 9));
         assert_eq!(parser.screen().scrollback(), 1);

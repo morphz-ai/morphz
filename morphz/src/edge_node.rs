@@ -440,7 +440,10 @@ impl EdgeGatewayClient {
         *self.connection.write().await = None;
     }
 
-    pub async fn verify_credentials(&self, credentials: &EdgeNodeCredentials) -> EdgeCredentialCheck {
+    pub async fn verify_credentials(
+        &self,
+        credentials: &EdgeNodeCredentials,
+    ) -> EdgeCredentialCheck {
         match self.perform_connect(credentials).await {
             Ok(_) => EdgeCredentialCheck::Valid,
             Err(error) => {
@@ -480,10 +483,8 @@ impl EdgeGatewayClient {
             "/api/edge/nodes/{}/heartbeat",
             credentials.node_id
         ));
-        self.send_authorized_json(credentials, true, || {
-            self.http.post(&url).json(&command)
-        })
-        .await
+        self.send_authorized_json(credentials, true, || self.http.post(&url).json(&command))
+            .await
     }
 
     pub async fn rotate_device_key(
@@ -1296,24 +1297,12 @@ async fn decode_response<T: DeserializeOwned>(
 fn is_revoked_node_response(
     status: StatusCode,
     error_code: Option<&str>,
-    detail: &str,
     is_node_lifecycle: bool,
 ) -> bool {
-    if matches!(
+    matches!(
         error_code,
         Some("edge_node_route_not_found" | "edge_node_revoked")
-    ) {
-        return true;
-    }
-    let lower = detail.to_ascii_lowercase();
-    if detail.contains("已撤销")
-        || detail.contains("不存在或已撤销")
-        || lower.contains("node revoked")
-        || lower.contains("execution node not found")
-    {
-        return true;
-    }
-    is_node_lifecycle && (status == StatusCode::NOT_FOUND || status == StatusCode::FORBIDDEN)
+    ) || (is_node_lifecycle && matches!(status, StatusCode::NOT_FOUND | StatusCode::FORBIDDEN))
 }
 
 async fn decode_response_with_scope<T: DeserializeOwned>(
@@ -1327,24 +1316,28 @@ async fn decode_response_with_scope<T: DeserializeOwned>(
             return Err(Box::new(EdgeRuntimeSleeping));
         }
         let parsed = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
-        let error_code = parsed
-            .as_ref()
-            .and_then(|value| value.get("error"))
-            .and_then(serde_json::Value::as_str);
+        let error = parsed.as_ref().and_then(|value| value.get("error"));
+        let error_code = error.and_then(|value| {
+            value
+                .as_str()
+                .or_else(|| value.get("code").and_then(serde_json::Value::as_str))
+        });
         let detail = parsed
             .as_ref()
-            .and_then(|value| {
-                value
-                    .get("message")
-                    .or_else(|| value.get("error"))
+            .and_then(|value| value.get("message"))
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                error
+                    .and_then(|value| value.get("message"))
                     .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
             })
+            .or(error_code)
+            .map(str::to_string)
             .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned());
         if status == StatusCode::UNAUTHORIZED {
             return Err(Box::new(EdgeAuthUnauthorized { detail }));
         }
-        if is_revoked_node_response(status, error_code, &detail, is_node_lifecycle) {
+        if is_revoked_node_response(status, error_code, is_node_lifecycle) {
             return Err(Box::new(EdgeNodeRevoked { detail }));
         }
         if matches!(
@@ -2948,6 +2941,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn edge_revocation_uses_error_codes_and_node_scope_not_display_copy() {
+        for (status, body, node_lifecycle, revoked) in [
+            (404, r#"{"error":"edge_node_route_not_found"}"#, false, true),
+            (
+                403,
+                r#"{"error":{"code":"edge_node_revoked","message":"Device retired"}}"#,
+                false,
+                true,
+            ),
+            (
+                404,
+                r#"{"error":{"code":"not_found","message":"Execution Node 不存在或已撤销"}}"#,
+                true,
+                true,
+            ),
+            (403, r#"{"error":{"code":"forbidden"}}"#, true, true),
+            (
+                404,
+                r#"{"error":{"code":"not_found","message":"Target not found"}}"#,
+                false,
+                false,
+            ),
+            (
+                503,
+                r#"{"message":"Last known state: node revoked"}"#,
+                true,
+                false,
+            ),
+        ] {
+            let response = reqwest::Response::from(
+                axum::http::Response::builder()
+                    .status(status)
+                    .body(body)
+                    .unwrap(),
+            );
+            let error = decode_response_with_scope::<serde_json::Value>(response, node_lifecycle)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<EdgeNodeRevoked>().is_some(),
+                revoked,
+                "{status}, node lifecycle: {node_lifecycle}: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn node_revoked_404_stops_worker_and_401_clears_cached_token_with_retry() {
         let identity = generate_device_identity().unwrap();
         let credentials = EdgeNodeCredentials {
@@ -3131,7 +3171,13 @@ mod tests {
             finished_at: None,
         };
         let finished = client
-            .finish_command(&creds, &cmd, EdgeCommandStatus::Succeeded, Some("ok".to_string()), None)
+            .finish_command(
+                &creds,
+                &cmd,
+                EdgeCommandStatus::Succeeded,
+                Some("ok".to_string()),
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(finished.status, EdgeCommandStatus::Succeeded);
@@ -3140,7 +3186,10 @@ mod tests {
         // Revoked 404 challenge classifies as EdgeCredentialCheck::Revoked and EdgeNodeRevoked.
         client.clear_connection().await;
         let check = client.verify_credentials(&creds).await;
-        assert!(matches!(check, EdgeCredentialCheck::Revoked(_)), "got {check:?}");
+        assert!(
+            matches!(check, EdgeCredentialCheck::Revoked(_)),
+            "got {check:?}"
+        );
 
         server.abort();
     }

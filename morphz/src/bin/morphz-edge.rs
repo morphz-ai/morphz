@@ -915,9 +915,7 @@ fn render_macos_launch_agent_plist(
     let env_block = if env_entries.is_empty() {
         String::new()
     } else {
-        format!(
-            "  <key>EnvironmentVariables</key>\n  <dict>\n{env_entries}  </dict>\n"
-        )
+        format!("  <key>EnvironmentVariables</key>\n  <dict>\n{env_entries}  </dict>\n")
     };
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -962,9 +960,7 @@ fn linux_systemd_unit_path() -> Result<PathBuf, AppError> {
     let config_dir = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
-        })
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .ok_or("cannot locate user systemd config directory")?;
     Ok(config_dir
         .join("systemd")
@@ -1004,7 +1000,10 @@ fn render_linux_systemd_unit(exe: &Path, receipt_path: &Path) -> Result<String, 
             let trimmed = value.trim();
             if !trimmed.is_empty() {
                 let assignment = format!("{key}={trimmed}");
-                env_lines.push_str(&format!("Environment={}\n", systemd_quote_str(&assignment)?));
+                env_lines.push_str(&format!(
+                    "Environment={}\n",
+                    systemd_quote_str(&assignment)?
+                ));
             }
         }
     }
@@ -1103,7 +1102,8 @@ fn spawn_pidfile_service(exe: &Path, receipt_path: &Path) -> Result<(), AppError
 
 fn service_install(receipt_path: &Path) -> Result<(), AppError> {
     let exe = morphz_edge_executable()?;
-    let canonical_receipt = std::fs::canonicalize(receipt_path).unwrap_or_else(|_| receipt_path.to_path_buf());
+    let canonical_receipt =
+        std::fs::canonicalize(receipt_path).unwrap_or_else(|_| receipt_path.to_path_buf());
     #[cfg(target_os = "macos")]
     {
         let plist_path = macos_launch_agent_plist_path()?;
@@ -1134,7 +1134,10 @@ fn service_install(receipt_path: &Path) -> Result<(), AppError> {
             if let Some(parent) = unit_path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(&unit_path, render_linux_systemd_unit(&exe, &canonical_receipt)?)?;
+            std::fs::write(
+                &unit_path,
+                render_linux_systemd_unit(&exe, &canonical_receipt)?,
+            )?;
             run_checked_status("systemctl", &["--user", "daemon-reload"])?;
             run_checked_status(
                 "systemctl",
@@ -1151,7 +1154,10 @@ fn service_install(receipt_path: &Path) -> Result<(), AppError> {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (exe, canonical_receipt);
-        Err("service install is only supported on macOS and Linux; use 'morphz-edge run' instead".into())
+        Err(
+            "service install is only supported on macOS and Linux; use 'morphz-edge run' instead"
+                .into(),
+        )
     }
 }
 
@@ -1235,7 +1241,10 @@ fn service_restart() -> Result<(), AppError> {
     {
         let plist_path = macos_launch_agent_plist_path()?;
         if !plist_path.exists() {
-            return Err("morphz-edge service is not installed; run 'morphz-edge service install' first".into());
+            return Err(
+                "morphz-edge service is not installed; run 'morphz-edge service install' first"
+                    .into(),
+            );
         }
         let uid = current_unix_uid()?;
         let service_target = format!("gui/{uid}/{MACOS_LAUNCH_AGENT_LABEL}");

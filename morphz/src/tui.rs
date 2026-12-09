@@ -824,7 +824,8 @@ impl Composer {
         let next_row = if delta.is_negative() {
             row.saturating_sub(delta.unsigned_abs())
         } else {
-            row.saturating_add(delta as usize).min(line_starts.len() - 1)
+            row.saturating_add(delta as usize)
+                .min(line_starts.len() - 1)
         };
         if next_row == row {
             return;
@@ -1810,11 +1811,9 @@ impl UiState {
             return false;
         }
         if let Some(id) = source_id.as_deref() {
-            if self
-                .entries
-                .iter()
-                .any(|entry| entry.kind == EntryKind::User && entry.source_id.as_deref() == Some(id))
-            {
+            if self.entries.iter().any(|entry| {
+                entry.kind == EntryKind::User && entry.source_id.as_deref() == Some(id)
+            }) {
                 return false;
             }
         }
@@ -2026,7 +2025,7 @@ impl UiState {
                 self.retryable_attempt_ids.remove(&attempt_id);
                 self.settled_attempt_ids.insert(attempt_id.clone());
                 self.upsert_reasoning_summary(
-                    &attempt_id,
+                    attempt_id,
                     &attempt.reasoning_summary,
                     &attempt.thread_kind,
                 );
@@ -2665,9 +2664,7 @@ impl UiState {
                     "continued" => {
                         self.resolve_exact_live_attempt(&event);
                         self.busy = true;
-                        self.status = self
-                            .tr("continuing response", "正在续接响应")
-                            .to_string();
+                        self.status = self.tr("continuing response", "正在续接响应").to_string();
                     }
                     "protocol_invalid" | "safety_refusal" => {
                         self.clear_exact_live_attempt(&event);
@@ -2985,7 +2982,9 @@ impl UiState {
         let attempt = self
             .live_attempts
             .entry(attempt_id.to_string())
-            .or_insert_with(|| LiveAttempt::new(activation_id.to_string(), thread_kind.to_string()));
+            .or_insert_with(|| {
+                LiveAttempt::new(activation_id.to_string(), thread_kind.to_string())
+            });
         if attempt.thread_id.is_none() {
             attempt.thread_id = thread_id
                 .filter(|value| !value.is_empty())
@@ -3022,7 +3021,8 @@ impl UiState {
             ModelStreamEvent::Started => {
                 self.resolve_completed_attempts_for(activation_id, thread_id, attempt_id);
                 self.busy = true;
-                let mut attempt = LiveAttempt::new(activation_id.to_string(), thread_kind.to_string());
+                let mut attempt =
+                    LiveAttempt::new(activation_id.to_string(), thread_kind.to_string());
                 attempt.thread_id = thread_id
                     .filter(|value| !value.is_empty())
                     .map(ToString::to_string);
@@ -3324,7 +3324,8 @@ impl UiState {
                     } else {
                         spans.push(Span::styled(
                             "● ",
-                            Style::default().fg(task_status_color(item.status.as_str(), &self.theme)),
+                            Style::default()
+                                .fg(task_status_color(item.status.as_str(), &self.theme)),
                         ));
                     }
                     spans.extend([
@@ -3951,9 +3952,7 @@ impl UiState {
         let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
         let visual_lines = paragraph.line_count(inner.width);
         let viewport = usize::from(inner.height);
-        let max_scroll = visual_lines
-            .saturating_sub(viewport)
-            .min(u16::MAX as usize) as u16;
+        let max_scroll = visual_lines.saturating_sub(viewport).min(u16::MAX as usize) as u16;
         self.view_scroll = self.view_scroll.min(max_scroll);
         frame.render_widget(paragraph.scroll((self.view_scroll, 0)), inner);
         if max_scroll > 0 && inner.width > 0 && inner.height > 0 {
@@ -4338,10 +4337,7 @@ impl UiState {
             } else {
                 spans.push(Span::styled(
                     "● ",
-                    Style::default().fg(task_status_color(
-                        activation.status.as_str(),
-                        &self.theme,
-                    )),
+                    Style::default().fg(task_status_color(activation.status.as_str(), &self.theme)),
                 ));
             }
             let status_label = localized_runtime_status(self.locale, activation.status.as_str());
@@ -4368,10 +4364,7 @@ impl UiState {
                 ),
                 Span::styled(
                     format!("  {status_label}"),
-                    Style::default().fg(task_status_color(
-                        activation.status.as_str(),
-                        &self.theme,
-                    )),
+                    Style::default().fg(task_status_color(activation.status.as_str(), &self.theme)),
                 ),
             ]);
             lines.push(pad_line_to_width(spans, row_width, row_bg));
@@ -4632,7 +4625,11 @@ impl UiState {
                         Span::styled("  ·  ", Style::default().fg(self.theme.border_strong)),
                         Span::styled(
                             if self.locale.is_chinese() {
-                                format!("{} 帧 · r{} · ", view.state.frames.len(), view.state.version)
+                                format!(
+                                    "{} 帧 · r{} · ",
+                                    view.state.frames.len(),
+                                    view.state.version
+                                )
                             } else {
                                 format!(
                                     "{} frames · r{} · ",
@@ -4826,9 +4823,7 @@ impl UiState {
             let paragraph = Paragraph::new(right_lines).wrap(Wrap { trim: false });
             let visual_lines = paragraph.line_count(right_inner.width);
             let viewport = usize::from(right_inner.height);
-            let max_scroll = visual_lines
-                .saturating_sub(viewport)
-                .min(u16::MAX as usize) as u16;
+            let max_scroll = visual_lines.saturating_sub(viewport).min(u16::MAX as usize) as u16;
             self.view_scroll = self.view_scroll.min(max_scroll);
             frame.render_widget(paragraph.scroll((self.view_scroll, 0)), right_inner);
             if max_scroll > 0 {
@@ -5135,7 +5130,7 @@ impl UiState {
         } else {
             ((view.pressure.estimated_tokens as u128 * meter_width as u128)
                 / view.pressure.hard_limit as u128)
-            .min(meter_width as u128) as usize
+                .min(meter_width as u128) as usize
         };
         let empty = meter_width.saturating_sub(filled);
         lines.push(Line::from(""));
@@ -5153,7 +5148,10 @@ impl UiState {
                 Style::default().fg(self.theme.border_subtle),
             ),
             Span::styled(
-                format!("  {}", localized_pressure(self.locale, &view.pressure.level)),
+                format!(
+                    "  {}",
+                    localized_pressure(self.locale, &view.pressure.level)
+                ),
                 Style::default()
                     .fg(pressure_color(&view.pressure.level, &self.theme))
                     .add_modifier(Modifier::BOLD),
@@ -5438,9 +5436,14 @@ impl UiState {
                 ("Ctrl+P", self.tr("Control", "控制")),
                 ("?", self.tr("Help", "帮助")),
             ];
-            let right_two =
-                join_key_hints(&hint_pairs, &self.theme, self.theme.surface_subtle, false, false)
-                    .spans;
+            let right_two = join_key_hints(
+                &hint_pairs,
+                &self.theme,
+                self.theme.surface_subtle,
+                false,
+                false,
+            )
+            .spans;
             let right_two_w = spans_display_width(&right_two);
             let reserved_left = UnicodeWidthStr::width(session_label)
                 + 2
@@ -5550,32 +5553,27 @@ impl UiState {
         }
         let status = self.status.trim();
         match status {
-            "queued" | "已排队" => self
-                .tr("Queued…", "已排队，等待执行…")
-                .to_string(),
+            "queued" | "已排队" => self.tr("Queued…", "已排队，等待执行…").to_string(),
             "thinking" | "正在思考" => {
                 if has_streaming_text {
-                    self.tr("Generating response…", "正在生成回复…")
-                        .to_string()
+                    self.tr("Generating response…", "正在生成回复…").to_string()
                 } else {
                     self.tr("Thinking…", "正在思考…").to_string()
                 }
             }
-            "model reasoning" | "模型正在思考" => self
-                .tr("Reasoning…", "模型正在思考…")
-                .to_string(),
-            "running tools" | "正在执行工具" => self
-                .tr("Running tools…", "正在执行工具…")
-                .to_string(),
+            "model reasoning" | "模型正在思考" => {
+                self.tr("Reasoning…", "模型正在思考…").to_string()
+            }
+            "running tools" | "正在执行工具" => {
+                self.tr("Running tools…", "正在执行工具…").to_string()
+            }
             "processing results" | "正在处理结果" => self
                 .tr("Processing results…", "正在处理结果，继续推理…")
                 .to_string(),
-            "processing response" | "正在处理响应" => self
-                .tr("Processing response…", "正在处理响应…")
-                .to_string(),
-            "running" | "执行中" => self
-                .tr("Working…", "仍在执行中…")
-                .to_string(),
+            "processing response" | "正在处理响应" => {
+                self.tr("Processing response…", "正在处理响应…").to_string()
+            }
+            "running" | "执行中" => self.tr("Working…", "仍在执行中…").to_string(),
             "execution evaluating" | "执行正在求值" => self
                 .tr("Evaluating execution…", "执行正在求值…")
                 .to_string(),
@@ -5642,10 +5640,9 @@ impl UiState {
             EntryKind::Coordination => ("↔ ", self.theme.brand_soft, self.theme.text_secondary),
             EntryKind::System => ("· ", self.theme.text_muted, self.theme.text_muted),
             EntryKind::Error => ("✗ ", self.theme.error, self.theme.error),
-            EntryKind::User
-            | EntryKind::Reasoning
-            | EntryKind::Assistant
-            | EntryKind::Tool => unreachable!(),
+            EntryKind::User | EntryKind::Reasoning | EntryKind::Assistant | EntryKind::Tool => {
+                unreachable!()
+            }
         };
         let mut lines = Vec::new();
         for (index, body_line) in entry.body.lines().enumerate() {
@@ -5675,8 +5672,9 @@ impl UiState {
             .iter()
             .rposition(|entry| entry.kind == EntryKind::User);
         for (entry_index, entry) in self.entries.iter().enumerate() {
-            let rail_animated =
-                entry.kind == EntryKind::User && self.busy && latest_user_entry == Some(entry_index);
+            let rail_animated = entry.kind == EntryKind::User
+                && self.busy
+                && latest_user_entry == Some(entry_index);
             lines.extend(self.entry_lines(entry, width, rail_animated));
         }
         let mut has_streaming_text = false;
@@ -5842,9 +5840,8 @@ impl UiState {
                     Some((head, tail)) => (head, Some(tail)),
                     None => (cleaned, None),
                 };
-                let (verb, title, suffix) = if let Some((v, t)) = headline
-                    .split_once(' ')
-                    .filter(|(v, _)| {
+                let (verb, title, suffix) = if let Some((v, t)) =
+                    headline.split_once(' ').filter(|(v, _)| {
                         matches!(
                             *v,
                             "Using" | "Used" | "Failed" | "正在使用" | "已使用" | "调用" | "失败"
@@ -6069,7 +6066,9 @@ impl UiState {
             let busy_dispatch_hint = if self.locale.is_chinese() {
                 format!(" {PARALLEL_ENTER_KEY_LABEL} 并发 · {FOLLOWUP_ENTER_KEY_LABEL} 跟进 ")
             } else {
-                format!(" {PARALLEL_ENTER_KEY_LABEL} parallel · {FOLLOWUP_ENTER_KEY_LABEL} follow-up ")
+                format!(
+                    " {PARALLEL_ENTER_KEY_LABEL} parallel · {FOLLOWUP_ENTER_KEY_LABEL} follow-up "
+                )
             };
             composer_block = composer_block.title_bottom(Line::from(Span::styled(
                 busy_dispatch_hint,
@@ -6139,10 +6138,7 @@ impl UiState {
                                 .fg(prompt_color)
                                 .add_modifier(Modifier::BOLD),
                         ),
-                        Span::styled(
-                            visible_slice,
-                            Style::default().fg(self.theme.text_primary),
-                        ),
+                        Span::styled(visible_slice, Style::default().fg(self.theme.text_primary)),
                     ])
                 })
                 .collect::<Vec<_>>()
@@ -6350,7 +6346,10 @@ impl UiState {
                     .alignment(Alignment::Center),
                 columns[1],
             );
-            frame.render_widget(Paragraph::new(hints).alignment(Alignment::Right), columns[2]);
+            frame.render_widget(
+                Paragraph::new(hints).alignment(Alignment::Right),
+                columns[2],
+            );
         } else {
             let right_col = (right_w as u16).min(inner.width / 2);
             let columns = Layout::default()
@@ -6358,7 +6357,10 @@ impl UiState {
                 .constraints([Constraint::Min(1), Constraint::Length(right_col)])
                 .split(inner);
             frame.render_widget(Paragraph::new(Line::from(state)), columns[0]);
-            frame.render_widget(Paragraph::new(hints).alignment(Alignment::Right), columns[1]);
+            frame.render_widget(
+                Paragraph::new(hints).alignment(Alignment::Right),
+                columns[1],
+            );
         }
     }
 
@@ -6411,17 +6413,20 @@ impl UiState {
             }
             Line::from(spans)
         };
-        let two_col_line =
-            |left: (&str, &str), right: (&str, &str), col_w: usize, theme: &Theme| -> Line<'static> {
-                let mut spans = vec![Span::raw("  ")];
-                let left_spans = key_hint_spans(left.0, left.1, theme);
-                let left_w = spans_display_width(&left_spans);
-                spans.extend(left_spans);
-                let gap = col_w.saturating_sub(left_w).max(2);
-                spans.push(Span::raw(" ".repeat(gap)));
-                spans.extend(key_hint_spans(right.0, right.1, theme));
-                Line::from(spans)
-            };
+        let two_col_line = |left: (&str, &str),
+                            right: (&str, &str),
+                            col_w: usize,
+                            theme: &Theme|
+         -> Line<'static> {
+            let mut spans = vec![Span::raw("  ")];
+            let left_spans = key_hint_spans(left.0, left.1, theme);
+            let left_w = spans_display_width(&left_spans);
+            spans.extend(left_spans);
+            let gap = col_w.saturating_sub(left_w).max(2);
+            spans.push(Span::raw(" ".repeat(gap)));
+            spans.extend(key_hint_spans(right.0, right.1, theme));
+            Line::from(spans)
+        };
 
         let nav_pairs = if self.locale.is_chinese() {
             vec![
@@ -6527,7 +6532,10 @@ impl UiState {
                 Style::default().fg(self.theme.text_muted),
             )),
             Line::from(""),
-            section(self.tr("Control plane & shell", "控制面与终端"), &self.theme),
+            section(
+                self.tr("Control plane & shell", "控制面与终端"),
+                &self.theme,
+            ),
             Line::from(Span::styled(
                 self.tr(
                     "  Ctrl+P searches & runs actions; / in Composer is always message text.",
@@ -6549,8 +6557,13 @@ impl UiState {
             )),
         ]);
 
-        self.help_scroll =
-            render_scrollable_modal_content(frame, inner, help_lines, self.help_scroll, &self.theme);
+        self.help_scroll = render_scrollable_modal_content(
+            frame,
+            inner,
+            help_lines,
+            self.help_scroll,
+            &self.theme,
+        );
     }
 
     fn render_objectives(&mut self, frame: &mut Frame<'_>, area: Rect) {
@@ -6598,7 +6611,7 @@ impl UiState {
         } else {
             let ordered = ordered_objectives(&self.objectives, &self.session_id);
             let total_objectives = ordered.len();
-            let divider_w = usize::from(inner.width.saturating_sub(2)).min(56).max(16);
+            let divider_w = usize::from(inner.width.saturating_sub(2)).clamp(16, 56);
             for (index, objective) in ordered.into_iter().enumerate() {
                 let status = localized_objective_status(self.locale, objective.status);
                 let status_color = objective_status_color(objective.status, &self.theme);
@@ -6706,8 +6719,13 @@ impl UiState {
                 }
             }
         }
-        self.objective_scroll =
-            render_scrollable_modal_content(frame, inner, lines, self.objective_scroll, &self.theme);
+        self.objective_scroll = render_scrollable_modal_content(
+            frame,
+            inner,
+            lines,
+            self.objective_scroll,
+            &self.theme,
+        );
     }
 
     fn render_control(&self, frame: &mut Frame<'_>, area: Rect, show_cursor: bool) {
@@ -6826,9 +6844,7 @@ impl UiState {
                     .unwrap_or(0);
                 let cmd_text = format!("  {}", item.command);
                 let cmd_w = UnicodeWidthStr::width(cmd_text.as_str());
-                let max_label_w = row_w
-                    .saturating_sub(2 + shortcut_w + cmd_w + 1)
-                    .max(8);
+                let max_label_w = row_w.saturating_sub(2 + shortcut_w + cmd_w + 1).max(8);
                 let label_text = truncate_display_width(&item.label, max_label_w);
                 let mut headline = vec![
                     Span::styled(
@@ -6895,7 +6911,12 @@ impl UiState {
                 .min(u16::MAX as usize) as u16;
             render_slim_scrollbar(
                 frame,
-                Rect::new(rows[2].right().saturating_sub(1), rows[2].y, 1, rows[2].height),
+                Rect::new(
+                    rows[2].right().saturating_sub(1),
+                    rows[2].y,
+                    1,
+                    rows[2].height,
+                ),
                 scroll.min(u16::MAX as usize) as u16,
                 max_scroll,
                 visible_items,
@@ -7217,7 +7238,10 @@ impl UiState {
                         .bg(self.theme.keycap_bg)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!(" {label}"), Style::default().fg(self.theme.text_primary)),
+                Span::styled(
+                    format!(" {label}"),
+                    Style::default().fg(self.theme.text_primary),
+                ),
             ]
         };
         let mut action_spans = Vec::new();
@@ -8441,7 +8465,8 @@ fn apply_tui_runtime_event(state: &mut UiState, event: RuntimeEvent) -> TuiRefre
     state.on_runtime_event(event);
     TuiRefreshFlags {
         refresh_context: refresh_session || refresh_context,
-        refresh_delegations: refresh_delegations || (state.active_view == UiView::Tasks && (refresh_session || refresh_context)),
+        refresh_delegations: refresh_delegations
+            || (state.active_view == UiView::Tasks && (refresh_session || refresh_context)),
         sync_approval,
     }
 }
@@ -8709,42 +8734,44 @@ async fn execute_control_action(
                 }
             }
         }
-        ControlAction::ShowDelegations => match query_tui_context_delegations(runtime, &state.context_id).await {
-            Ok(delegations) => {
-                state.delegations.clone_from(&delegations);
-                let body = if delegations.is_empty() {
-                    state
-                        .tr("There are no subagent delegations.", "当前没有子代理委派。")
-                        .to_string()
-                } else {
-                    delegations
-                        .iter()
-                        .map(|delegation| {
-                            format!(
-                                "{}  [{}]\n  {}",
-                                delegation.id,
-                                localized_delegation_status(state.locale, &delegation.status),
-                                delegation.task.replace('\n', " ")
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n\n")
-                };
-                let title = if state.locale.is_chinese() {
-                    format!("子代理委派 · {}", delegations.len())
-                } else {
-                    format!("Delegations · {}", delegations.len())
-                };
-                state.show_info_panel(title, body);
+        ControlAction::ShowDelegations => {
+            match query_tui_context_delegations(runtime, &state.context_id).await {
+                Ok(delegations) => {
+                    state.delegations.clone_from(&delegations);
+                    let body = if delegations.is_empty() {
+                        state
+                            .tr("There are no subagent delegations.", "当前没有子代理委派。")
+                            .to_string()
+                    } else {
+                        delegations
+                            .iter()
+                            .map(|delegation| {
+                                format!(
+                                    "{}  [{}]\n  {}",
+                                    delegation.id,
+                                    localized_delegation_status(state.locale, &delegation.status),
+                                    delegation.task.replace('\n', " ")
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n\n")
+                    };
+                    let title = if state.locale.is_chinese() {
+                        format!("子代理委派 · {}", delegations.len())
+                    } else {
+                        format!("Delegations · {}", delegations.len())
+                    };
+                    state.show_info_panel(title, body);
+                }
+                Err(error) => {
+                    state.status = if state.locale.is_chinese() {
+                        format!("读取委派失败：{error}")
+                    } else {
+                        format!("Could not read delegations: {error}")
+                    };
+                }
             }
-            Err(error) => {
-                state.status = if state.locale.is_chinese() {
-                    format!("读取委派失败：{error}")
-                } else {
-                    format!("Could not read delegations: {error}")
-                };
-            }
-        },
+        }
         ControlAction::InspectContext => match session.inspect_context_view().await {
             Ok(view) => {
                 let body = view.sexpr.clone();
@@ -8994,7 +9021,9 @@ async fn switch_tui_session(
 }
 
 async fn sync_session_pending_approval(runtime: &MorphzRuntime, state: &mut UiState) {
-    let principal_id = MorphzSdk::new(runtime.clone()).default_principal().principal_id;
+    let principal_id = MorphzSdk::new(runtime.clone())
+        .default_principal()
+        .principal_id;
     let authority = ApprovalDecisionAuthority {
         principal_id,
         session_id: state.session_id.clone(),
@@ -9003,7 +9032,10 @@ async fn sync_session_pending_approval(runtime: &MorphzRuntime, state: &mut UiSt
         cursor: None,
         limit: Some(1),
     };
-    if let Ok(page) = runtime.session_pending_approvals_page(&authority, &query).await {
+    if let Ok(page) = runtime
+        .session_pending_approvals_page(&authority, &query)
+        .await
+    {
         if let Some(first) = page.approvals.first() {
             state.auto_reviewing_approvals.remove(&first.id);
             let same_approval = state
@@ -9181,10 +9213,9 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
             return UiAction::None;
         }
         return match key.code {
-            KeyCode::Char('1')
-            | KeyCode::Char('１')
-            | KeyCode::Char('y')
-            | KeyCode::Char('Y') => UiAction::Approve(TuiApprovalChoice::Once),
+            KeyCode::Char('1') | KeyCode::Char('１') | KeyCode::Char('y') | KeyCode::Char('Y') => {
+                UiAction::Approve(TuiApprovalChoice::Once)
+            }
             KeyCode::Char('t') | KeyCode::Char('T')
                 if approval.allows_scope(ApprovalScope::Thread) =>
             {
@@ -9238,8 +9269,7 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
     }
     if state.show_help {
         match key.code {
-            KeyCode::Esc | _ if !is_repeat && (key.code == KeyCode::Esc || is_shortcuts_key(key)) =>
-            {
+            code if !is_repeat && (code == KeyCode::Esc || is_shortcuts_key(key)) => {
                 state.show_help = false;
                 state.help_scroll = 0;
             }
@@ -9505,7 +9535,9 @@ fn key_action(state: &mut UiState, key: KeyEvent) -> UiAction {
         KeyCode::Enter if !is_repeat => {
             return submit_composer(state, None);
         }
-        KeyCode::Char('j') | KeyCode::Char('J') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+        KeyCode::Char('j') | KeyCode::Char('J')
+            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+        {
             state.composer.insert('\n')
         }
         KeyCode::Char(character)
@@ -9808,9 +9840,7 @@ fn render_scrollable_modal_content(
         inner.width.max(1)
     };
     let visual_lines = paragraph.line_count(text_w);
-    let max_scroll = visual_lines
-        .saturating_sub(viewport)
-        .min(u16::MAX as usize) as u16;
+    let max_scroll = visual_lines.saturating_sub(viewport).min(u16::MAX as usize) as u16;
     let clamped_scroll = requested_scroll.min(max_scroll);
     frame.render_widget(
         paragraph
@@ -9867,9 +9897,7 @@ fn localized_trigger_kind(locale: Locale, trigger_kind: &str) -> String {
         "chat/tool_output" => Some(locale.text("Tool result continuation", "工具结果续接推理")),
         "chat/user_message" => Some(locale.text("User message turn", "用户消息处理")),
         "chat/steering" => Some(locale.text("Steering update", "实时引导处理")),
-        "runtime/tool_calls_selected" => {
-            Some(locale.text("Tool call execution", "工具调用执行"))
-        }
+        "runtime/tool_calls_selected" => Some(locale.text("Tool call execution", "工具调用执行")),
         "runtime/approval_decision" => {
             Some(locale.text("Resuming after approval", "审批后恢复执行"))
         }
@@ -10013,7 +10041,10 @@ fn format_io_state_error(
     if failed {
         Some(
             locale
-                .text("Session IO operation did not complete.", "会话输出投递未完成。")
+                .text(
+                    "Session IO operation did not complete.",
+                    "会话输出投递未完成。",
+                )
                 .to_string(),
         )
     } else {
@@ -10806,10 +10837,7 @@ pub(super) fn modal_rect(
     let target_h = ((u32::from(area.height) * u32::from(percent_y)) / 100) as u16;
     let avail_w = area.width.saturating_sub(2).max(1);
     let avail_h = area.height.saturating_sub(2).max(1);
-    let width = target_w
-        .min(max_width)
-        .min(avail_w)
-        .max(1.min(area.width));
+    let width = target_w.min(max_width).min(avail_w).max(1.min(area.width));
     let height = target_h
         .min(max_height)
         .min(avail_h)
@@ -12742,7 +12770,7 @@ mod tests {
             .chunks(width)
             .map(|row| {
                 row.iter()
-                    .filter(|cell| !cell.skip)
+                    .filter(|cell| cell.diff_option != ratatui::buffer::CellDiffOption::Skip)
                     .map(|cell| cell.symbol())
                     .collect::<String>()
                     .trim_end()
@@ -12766,8 +12794,14 @@ mod tests {
             EntryKind::Assistant,
             "### 契约检查进度\n\n| 适配器 | 流式边界 | 状态 |\n| :--- | :--- | ---: |\n| OpenAI | `TextDelta` / `Completed` | 已通过 |\n| Anthropic | `ContentBlockStop` | 待补充 |\n\n```diff\n@@ -12,2 +12,3 @@\n-old_stream_check();\n+verify_stream_end();\n+assert!(events.is_empty());\n```",
         );
-        state.push_tool("已完成执行命令  ·  沙箱执行  ·  退出码 0\n   cargo test -p morphz --lib tui", "");
-        state.push_tool("正在使用 搜索工作区\n   stream_runtime_event  位于  morphz/src", "");
+        state.push_tool(
+            "已完成执行命令  ·  沙箱执行  ·  退出码 0\n   cargo test -p morphz --lib tui",
+            "",
+        );
+        state.push_tool(
+            "正在使用 搜索工作区\n   stream_runtime_event  位于  morphz/src",
+            "",
+        );
         state.on_runtime_event(stream_runtime_event(
             "attempt-thinking",
             "work-thinking",
@@ -12789,7 +12823,8 @@ mod tests {
         let height = 32usize;
         let dump = |title: &str, state: &mut UiState| {
             println!("=== {title} ===");
-            let mut terminal = Terminal::new(TestBackend::new(width as u16, height as u16)).unwrap();
+            let mut terminal =
+                Terminal::new(TestBackend::new(width as u16, height as u16)).unwrap();
             terminal.draw(|frame| state.render(frame)).unwrap();
             for row in format_buffer_rows(terminal.backend().buffer()) {
                 println!("{row}");
@@ -13411,10 +13446,7 @@ mod tests {
     fn tool_activity_tree_renders_localized_status_icons_and_connectors() {
         let mut state = test_state(Composer::new());
         state.locale = Locale::SimplifiedChinese;
-        let running = state.tool_activity_lines(
-            "调用 执行命令\n   cargo test\n   需要审批",
-            None,
-        );
+        let running = state.tool_activity_lines("调用 执行命令\n   cargo test\n   需要审批", None);
         assert_eq!(running[0].spans[0].content, "▸ ");
         assert_eq!(running[0].spans[0].style.fg, Some(state.theme.tool));
         assert_eq!(running[1].spans[0].content, "  ⎿ ");
@@ -13470,7 +13502,7 @@ mod tests {
             .buffer()
             .content()
             .iter()
-            .filter(|cell| !cell.skip)
+            .filter(|cell| cell.diff_option != ratatui::buffer::CellDiffOption::Skip)
             .map(|cell| cell.symbol())
             .collect::<String>()
             .chars()
@@ -13515,11 +13547,7 @@ mod tests {
             assert_reset_bg(&mut terminal, &mut state);
             state.show_sessions = false;
 
-            state.pending_approval = Some(PendingApproval::simple(
-                "appr-1",
-                "Run command",
-                "once",
-            ));
+            state.pending_approval = Some(PendingApproval::simple("appr-1", "Run command", "once"));
             assert_reset_bg(&mut terminal, &mut state);
         }
     }
@@ -13598,7 +13626,7 @@ mod tests {
         assert!(!during_exec_eval.contains("hidden execution draft"));
         assert!(state.busy);
 
-        // Completed exec task_status should not duplicate "已完成" alongside "已完成执行命令".
+        // The localized execution summary already conveys completion; do not add a second status label.
         let dedup = format_tool_result(
             &serde_json::json!({
                 "tool_name": "exec",
@@ -13787,7 +13815,9 @@ mod tests {
         auto_state.permission_mode = PermissionMode::AutoReview;
         auto_state.on_runtime_event(approval_req_event());
         assert!(auto_state.pending_approval.is_none());
-        assert!(auto_state.auto_reviewing_approvals.contains_key(approval_id));
+        assert!(auto_state
+            .auto_reviewing_approvals
+            .contains_key(approval_id));
         assert_eq!(auto_state.status, "正在自动审批权限");
         assert!(transcript_text(&auto_state).contains("正在自动审批权限…"));
 
@@ -13838,7 +13868,10 @@ mod tests {
         assert_eq!(pending.capabilities, vec!["写入 /private/tmp".to_string()]);
         assert!(pending.escalated_note.is_some());
         assert!(matches!(
-            key_action(&mut auto_state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            key_action(
+                &mut auto_state,
+                KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+            ),
             UiAction::Approve(TuiApprovalChoice::Deny)
         ));
         assert!(matches!(
@@ -13915,29 +13948,30 @@ mod tests {
             .await
             .unwrap();
         let mut view = session.inspect_context_view().await.unwrap();
-        view.active_activations.push(crate::memory::ThreadActivationRecord {
-            id: "act_live_1".to_string(),
-            revision: 1,
-            generation: 1,
-            agent_id: "agent-default".to_string(),
-            context_id: "context-default".to_string(),
-            session_id: "s".to_string(),
-            initiating_principal_id: None,
-            trigger_event_id: "ev_1".to_string(),
-            trigger_sequence: 1,
-            trigger_kind: "chat/tool_output".to_string(),
-            parent_activation_id: None,
-            root_turn_id: "turn_1".to_string(),
-            context_snapshot_version: None,
-            model_alias: None,
-            reasoning_effort: None,
-            status: crate::memory::ThreadActivationStatus::Running,
-            claimed_by: None,
-            lease_expires_at: None,
-            dialogue_lane_released_at: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        });
+        view.active_activations
+            .push(crate::memory::ThreadActivationRecord {
+                id: "act_live_1".to_string(),
+                revision: 1,
+                generation: 1,
+                agent_id: "agent-default".to_string(),
+                context_id: "context-default".to_string(),
+                session_id: "s".to_string(),
+                initiating_principal_id: None,
+                trigger_event_id: "ev_1".to_string(),
+                trigger_sequence: 1,
+                trigger_kind: "chat/tool_output".to_string(),
+                parent_activation_id: None,
+                root_turn_id: "turn_1".to_string(),
+                context_snapshot_version: None,
+                model_alias: None,
+                reasoning_effort: None,
+                status: crate::memory::ThreadActivationStatus::Running,
+                claimed_by: None,
+                lease_expires_at: None,
+                dialogue_lane_released_at: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            });
         view.state.frames.push(crate::context_state::ContextFrame {
             id: "frame_alpha".to_string(),
             body: r#"(frame (subject "Morphz") (goal "Studio TUI"))"#.to_string(),
@@ -14104,10 +14138,12 @@ mod tests {
         let mut state = test_state(Composer::new());
         state.locale = Locale::SimplifiedChinese;
         state.set_theme(TuiTheme::Cyan);
-        let long_body = std::iter::once("  1. read\njob_1  [运行中]\n  cargo test\n  2026-12-10 00:50:00".to_string())
-            .chain((2..=30).map(|idx| format!("  {idx}. custom_tool_{idx}")))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let long_body = std::iter::once(
+            "  1. read\njob_1  [运行中]\n  cargo test\n  2026-12-10 00:50:00".to_string(),
+        )
+        .chain((2..=30).map(|idx| format!("  {idx}. custom_tool_{idx}")))
+        .collect::<Vec<_>>()
+        .join("\n");
         state.show_info_panel("可用工具 · 30", long_body);
         state.info_scroll = 999;
 
@@ -14443,15 +14479,24 @@ mod tests {
         assert!(!screen.contains("[s]"));
 
         assert!(matches!(
-            key_action(&mut state, KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE)),
+            key_action(
+                &mut state,
+                KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE)
+            ),
             UiAction::None
         ));
         assert!(matches!(
-            key_action(&mut state, KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE)),
+            key_action(
+                &mut state,
+                KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE)
+            ),
             UiAction::None
         ));
         assert!(matches!(
-            key_action(&mut state, KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE)),
+            key_action(
+                &mut state,
+                KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE)
+            ),
             UiAction::Approve(TuiApprovalChoice::Thread)
         ));
 
@@ -14577,7 +14622,10 @@ mod tests {
 
         // ALT and SUPER modified chars do not leak into Composer.
         let before = state.composer.text();
-        key_action(&mut state, KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+        key_action(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT),
+        );
         key_action(
             &mut state,
             KeyEvent::new(KeyCode::Char('c'), KeyModifiers::SUPER),
@@ -14642,7 +14690,11 @@ mod tests {
             .clone(),
         );
         other_session.sequence = Some(99);
-        assert!(!accept_live_runtime_event(&mut recent, &state, &other_session));
+        assert!(!accept_live_runtime_event(
+            &mut recent,
+            &state,
+            &other_session
+        ));
         assert!(!recent.ids.contains("evt-other"));
 
         // Ephemeral streaming chunk (`sequence == None`) must not fill/evict `recent`.
@@ -14662,7 +14714,11 @@ mod tests {
             .unwrap()
             .clone(),
         );
-        assert!(accept_live_runtime_event(&mut recent, &state, &stream_chunk));
+        assert!(accept_live_runtime_event(
+            &mut recent,
+            &state,
+            &stream_chunk
+        ));
         assert!(!recent.ids.contains("chunk-1"));
 
         // Durable event for active session deduplicates via `recent`.
@@ -14676,7 +14732,11 @@ mod tests {
 
         // Switching to `other-session` later can still ingest `evt-other`.
         state.session_id = "other-session".to_string();
-        assert!(accept_live_runtime_event(&mut recent, &state, &other_session));
+        assert!(accept_live_runtime_event(
+            &mut recent,
+            &state,
+            &other_session
+        ));
 
         // Pagination helper continues only on full page with cursor progress.
         assert!(durable_delta_has_more(
@@ -14794,11 +14854,8 @@ mod tests {
         let mut state = test_state(Composer::new());
         state.busy = true;
         let esc_press = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
-        let esc_repeat = KeyEvent::new_with_kind(
-            KeyCode::Esc,
-            KeyModifiers::NONE,
-            KeyEventKind::Repeat,
-        );
+        let esc_repeat =
+            KeyEvent::new_with_kind(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Repeat);
         assert!(matches!(key_action(&mut state, esc_press), UiAction::None));
         assert!(state.cancel_confirmation_armed);
         assert!(matches!(key_action(&mut state, esc_repeat), UiAction::None));
@@ -14810,12 +14867,12 @@ mod tests {
 
         // 2. Approval decisions ignore key repeat.
         state.pending_approval = Some(PendingApproval::simple("a1", "Run check", "once"));
-        let approve_repeat = KeyEvent::new_with_kind(
-            KeyCode::Char('1'),
-            KeyModifiers::NONE,
-            KeyEventKind::Repeat,
-        );
-        assert!(matches!(key_action(&mut state, approve_repeat), UiAction::None));
+        let approve_repeat =
+            KeyEvent::new_with_kind(KeyCode::Char('1'), KeyModifiers::NONE, KeyEventKind::Repeat);
+        assert!(matches!(
+            key_action(&mut state, approve_repeat),
+            UiAction::None
+        ));
         state.pending_approval = None;
 
         // 3. View toggle ignores repeat, while Composer char/backspace repeat still works.
@@ -14824,14 +14881,14 @@ mod tests {
             KeyModifiers::CONTROL,
             KeyEventKind::Repeat,
         );
-        assert!(matches!(key_action(&mut state, ctrl_t_repeat), UiAction::None));
+        assert!(matches!(
+            key_action(&mut state, ctrl_t_repeat),
+            UiAction::None
+        ));
         assert_eq!(state.active_view, UiView::Conversation);
 
-        let a_repeat = KeyEvent::new_with_kind(
-            KeyCode::Char('a'),
-            KeyModifiers::NONE,
-            KeyEventKind::Repeat,
-        );
+        let a_repeat =
+            KeyEvent::new_with_kind(KeyCode::Char('a'), KeyModifiers::NONE, KeyEventKind::Repeat);
         key_action(&mut state, a_repeat);
         key_action(&mut state, a_repeat);
         assert_eq!(state.composer.text(), "aa");
@@ -14846,8 +14903,8 @@ mod tests {
         let mut state = test_state(Composer::new());
         // At width 14: content margin=1 => box width=12; border(2)+padding(2) => inner.x=3, inner.width=8;
         // prefix "❯ "=2 => text_cols=6.
-        // "一二三四五六" has cursor_col=12 => scroll_x=7 (odd!) => skips 4 CJK chars (8 cols), leaving "五六" (4 cols).
-        // Cursor sits at x = inner.x(3) + prefix(2) + (12 - 8) = 9, right after "五六".
+        // A cursor at column 12 scrolls past four double-width characters, not half a character at column 7.
+        // The cursor follows the two visible characters: inner.x(3) + prefix(2) + (12 - 8) = 9.
         state.composer.insert_str("一二三四五六");
         let mut narrow = Terminal::new(TestBackend::new(14, 16)).unwrap();
         narrow.draw(|frame| state.render(frame)).unwrap();
@@ -14925,15 +14982,24 @@ mod tests {
         state.pending_approval = Some(PendingApproval::simple("app-r3", long_text, "thread"));
 
         assert!(matches!(
-            key_action(&mut state, KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)),
+            key_action(
+                &mut state,
+                KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)
+            ),
             UiAction::None
         ));
         assert!(matches!(
-            key_action(&mut state, KeyEvent::new(KeyCode::Char('o'), KeyModifiers::ALT)),
+            key_action(
+                &mut state,
+                KeyEvent::new(KeyCode::Char('o'), KeyModifiers::ALT)
+            ),
             UiAction::None
         ));
         assert!(matches!(
-            key_action(&mut state, KeyEvent::new(KeyCode::Char('s'), KeyModifiers::SUPER)),
+            key_action(
+                &mut state,
+                KeyEvent::new(KeyCode::Char('s'), KeyModifiers::SUPER)
+            ),
             UiAction::None
         ));
         assert_eq!(state.approval_scroll, 0);
@@ -14950,7 +15016,10 @@ mod tests {
 
         state.pending_approval = Some(PendingApproval::simple("app-ok", "Allow?", "thread"));
         assert!(matches!(
-            key_action(&mut state, KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE)),
+            key_action(
+                &mut state,
+                KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE)
+            ),
             UiAction::Approve(TuiApprovalChoice::Thread)
         ));
     }
@@ -15108,7 +15177,8 @@ mod tests {
         assert!(state
             .entries
             .iter()
-            .any(|e| matches!(e.kind, EntryKind::Error) && e.body.contains("provider failed cleanly")));
+            .any(|e| matches!(e.kind, EntryKind::Error)
+                && e.body.contains("provider failed cleanly")));
 
         // pending_approval keeps busy = true even without live attempts.
         state.live_attempts.clear();
@@ -15141,7 +15211,10 @@ mod tests {
 
         // CapsLock uppercase Ctrl+O opens Objectives.
         assert!(matches!(
-            key_action(&mut state, KeyEvent::new(KeyCode::Char('O'), KeyModifiers::CONTROL)),
+            key_action(
+                &mut state,
+                KeyEvent::new(KeyCode::Char('O'), KeyModifiers::CONTROL)
+            ),
             UiAction::ExecuteControl(ControlAction::ShowObjectives)
         ));
         state.close_nonapproval_overlays();
@@ -15149,7 +15222,10 @@ mod tests {
         // `?` opens Help when focus is Content.
         state.focus = UiFocus::Content;
         assert!(matches!(
-            key_action(&mut state, KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE)),
+            key_action(
+                &mut state,
+                KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE)
+            ),
             UiAction::ExecuteControl(ControlAction::ShowHelp)
         ));
         state.close_nonapproval_overlays();
@@ -15158,11 +15234,17 @@ mod tests {
         let prev_mode = state.permission_mode;
         assert_eq!(prev_mode, PermissionMode::AutoReview);
         state.keyboard_enhancement_enabled = true;
-        let _ = key_action(&mut state, KeyEvent::new(KeyCode::Char('ß'), KeyModifiers::NONE));
+        let _ = key_action(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('ß'), KeyModifiers::NONE),
+        );
         assert_eq!(state.permission_mode, prev_mode);
         state.keyboard_enhancement_enabled = false;
         assert!(matches!(
-            key_action(&mut state, KeyEvent::new(KeyCode::Char('ß'), KeyModifiers::NONE)),
+            key_action(
+                &mut state,
+                KeyEvent::new(KeyCode::Char('ß'), KeyModifiers::NONE)
+            ),
             UiAction::ExecuteControl(ControlAction::SetPermissionMode(
                 PermissionMode::RequestApproval
             ))
@@ -15182,7 +15264,10 @@ mod tests {
         state.set_active_view(UiView::Tasks);
         state.objectives = vec![test_objective()];
         state.focus = UiFocus::Content;
-        let _ = key_action(&mut state, KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        let _ = key_action(
+            &mut state,
+            KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+        );
         assert!(state.view_scroll > 0);
 
         // Display slicing must preserve trailing 2-col wide char inside max_width = 2.
@@ -15197,13 +15282,15 @@ mod tests {
 
         // 1) Durable event arriving via live EventBus with `sequence == None` must enter `recent`
         // so the subsequent DB durable read with `sequence == Some(seq)` does NOT duplicate it.
-        let mut live_reply = terminal_runtime_event("chat/reply", "act-live", "act-live", "hello once");
+        let mut live_reply =
+            terminal_runtime_event("chat/reply", "act-live", "act-live", "hello once");
         live_reply.id = "evt-live-1".to_string();
         live_reply.sequence = None;
         assert!(accept_live_runtime_event(&mut recent, &state, &live_reply));
         assert!(!recent.insert("evt-live-1".to_string()));
         // Ephemeral model_stream still bypasses `recent`.
-        let ephemeral = stream_runtime_event("att-e", "act-e", "dialogue_turn", ModelStreamEvent::Started);
+        let ephemeral =
+            stream_runtime_event("att-e", "act-e", "dialogue_turn", ModelStreamEvent::Started);
         assert!(accept_live_runtime_event(&mut recent, &state, &ephemeral));
         assert!(!recent.ids.contains(&ephemeral.id));
 
@@ -15369,7 +15456,10 @@ mod tests {
     #[test]
     fn round4_scroll_slice_composer_graphemes_custom_approval_and_cancel_arm_regressions() {
         // 1) `slice_display_window_with_offset` must return empty string for short lines under scroll_x > len.
-        assert_eq!(slice_display_window_with_offset("hello", 51, 50), (String::new(), 5));
+        assert_eq!(
+            slice_display_window_with_offset("hello", 51, 50),
+            (String::new(), 5)
+        );
 
         // 2) Composer grapheme cluster editing and display column tracking.
         let mut composer = Composer::new();
@@ -15419,7 +15509,10 @@ mod tests {
         state.busy = true;
         let _ = key_action(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(state.cancel_confirmation_armed);
-        let _ = key_action(&mut state, KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        let _ = key_action(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        );
         assert!(!state.cancel_confirmation_armed);
     }
 
@@ -15451,7 +15544,10 @@ mod tests {
             .unwrap()
             .clone(),
         ));
-        assert!(state.live_attempts.get("att-empty").is_some_and(|a| a.completed));
+        assert!(state
+            .live_attempts
+            .get("att-empty")
+            .is_some_and(|a| a.completed));
         state.on_model_stream_with_thread(
             "att-next",
             "act-empty",
@@ -15558,7 +15654,10 @@ mod tests {
             },
         );
         assert_eq!(
-            state.live_attempts.get("att-retry-2").map(|a| a.text.as_str()),
+            state
+                .live_attempts
+                .get("att-retry-2")
+                .map(|a| a.text.as_str()),
             Some("second")
         );
         state.live_attempts.clear();
@@ -15567,18 +15666,27 @@ mod tests {
         state.busy = false;
         state.status = "ready".into();
         for (topic, extra) in [
-            ("chat/progress", serde_json::json!({"text": "hidden progress"})),
+            (
+                "chat/progress",
+                serde_json::json!({"text": "hidden progress"}),
+            ),
             (
                 "runtime/model_attempt_state",
                 serde_json::json!({"terminal": true, "state": "failed"}),
             ),
             ("runtime/response_protocol_error", serde_json::json!({})),
-            ("runtime/provider_wait", serde_json::json!({"retry_after_secs": 5})),
+            (
+                "runtime/provider_wait",
+                serde_json::json!({"retry_after_secs": 5}),
+            ),
             ("plan/infer_result", serde_json::json!({})),
         ] {
             let mut obj = extra.as_object().unwrap().clone();
             obj.insert("session_id".into(), serde_json::json!("s"));
-            obj.insert("model_output_visibility".into(), serde_json::json!("internal"));
+            obj.insert(
+                "model_output_visibility".into(),
+                serde_json::json!("internal"),
+            );
             let flags = apply_tui_runtime_event(
                 &mut state,
                 RuntimeEvent::new(
@@ -15619,7 +15727,8 @@ mod tests {
         state.show_control = true;
         let backend = ratatui::backend::TestBackend::new(80, 24);
         let mut term = ratatui::Terminal::new(backend).unwrap();
-        term.draw(|f| state.render_with_composer_cursor(f, true)).unwrap();
+        term.draw(|f| state.render_with_composer_cursor(f, true))
+            .unwrap();
         // Cursor should NOT be placed inside the Control search bar row when approval modal is active.
         let pos = term.backend().cursor_position();
         assert_eq!((pos.x, pos.y), (0, 0));
@@ -15633,15 +15742,27 @@ mod tests {
         state.status = "running".into();
         let before_entries = state.entries.len();
         for (topic, extra) in [
-            ("chat/assistant_call", serde_json::json!({"thread_kind": "execution", "tool_calls": []})),
-            ("chat/no_reply", serde_json::json!({"active_background_tasks": 0})),
-            ("chat/runtime_error", serde_json::json!({"error": "internal fail"})),
+            (
+                "chat/assistant_call",
+                serde_json::json!({"thread_kind": "execution", "tool_calls": []}),
+            ),
+            (
+                "chat/no_reply",
+                serde_json::json!({"active_background_tasks": 0}),
+            ),
+            (
+                "chat/runtime_error",
+                serde_json::json!({"error": "internal fail"}),
+            ),
             ("chat/reply", serde_json::json!({"text": "internal reply"})),
             ("runtime/thread_waiting", serde_json::json!({})),
         ] {
             let mut payload = extra.as_object().unwrap().clone();
             payload.insert("session_id".into(), serde_json::json!("s"));
-            payload.insert("model_output_visibility".into(), serde_json::json!("internal"));
+            payload.insert(
+                "model_output_visibility".into(),
+                serde_json::json!("internal"),
+            );
             let flags = apply_tui_runtime_event(
                 &mut state,
                 RuntimeEvent::new(
@@ -15662,7 +15783,13 @@ mod tests {
         // after `context_limit` / `runtime_persistence` and unlocks only on durable `queued`/`streaming`.
         for retry_state in ["context_limit", "runtime_persistence"] {
             let aid = format!("act-r6-{retry_state}");
-            state.on_model_stream_with_thread(&aid, &aid, None, "dialogue_turn", ModelStreamEvent::Started);
+            state.on_model_stream_with_thread(
+                &aid,
+                &aid,
+                None,
+                "dialogue_turn",
+                ModelStreamEvent::Started,
+            );
             state.on_runtime_event(RuntimeEvent::new(
                 format!("evt-{retry_state}"),
                 "Runtime".into(),
@@ -15680,13 +15807,21 @@ mod tests {
                 .clone(),
             ));
             // Stale Started + TextDelta before durable queued/streaming must be dropped.
-            state.on_model_stream_with_thread(&aid, &aid, None, "dialogue_turn", ModelStreamEvent::Started);
             state.on_model_stream_with_thread(
                 &aid,
                 &aid,
                 None,
                 "dialogue_turn",
-                ModelStreamEvent::TextDelta { text: "stale".into() },
+                ModelStreamEvent::Started,
+            );
+            state.on_model_stream_with_thread(
+                &aid,
+                &aid,
+                None,
+                "dialogue_turn",
+                ModelStreamEvent::TextDelta {
+                    text: "stale".into(),
+                },
             );
             assert!(!state.live_attempts.contains_key(&aid));
             // Durable `runtime/model_attempt_state(state="streaming", terminal=false)` unlocks streaming
@@ -15712,7 +15847,9 @@ mod tests {
                 &aid,
                 None,
                 "dialogue_turn",
-                ModelStreamEvent::TextDelta { text: "recovered".into() },
+                ModelStreamEvent::TextDelta {
+                    text: "recovered".into(),
+                },
             );
             assert_eq!(
                 state.live_attempts.get(&aid).map(|a| a.text.as_str()),
@@ -15723,7 +15860,10 @@ mod tests {
 
         // 3) `provider_wait` must not clobber foreground status while `busy` is true.
         state.busy = true;
-        state.live_attempts.insert("fg".into(), LiveAttempt::new("fg".into(), "dialogue_turn".into()));
+        state.live_attempts.insert(
+            "fg".into(),
+            LiveAttempt::new("fg".into(), "dialogue_turn".into()),
+        );
         state.status = "approval required".into();
         state.on_runtime_event(RuntimeEvent::new(
             "evt-wait-busy".into(),
@@ -15747,7 +15887,8 @@ mod tests {
         for (w, h) in [(4, 5), (0, 0)] {
             let backend = ratatui::backend::TestBackend::new(w, h);
             let mut term = ratatui::Terminal::new(backend).unwrap();
-            term.draw(|f| narrow.render_with_composer_cursor(f, true)).unwrap();
+            term.draw(|f| narrow.render_with_composer_cursor(f, true))
+                .unwrap();
             let pos = term.backend().cursor_position();
             assert_eq!((pos.x, pos.y), (0, 0), "unexpected cursor on {w}x{h}");
         }
@@ -15760,7 +15901,8 @@ mod tests {
         let first = DurableRetryBackoff::initial_at(base);
         assert_eq!(first.delay, std::time::Duration::from_millis(100));
         assert_eq!(first.deadline, base + std::time::Duration::from_millis(100));
-        let second = DurableRetryBackoff::next_at(Some(first), base + std::time::Duration::from_millis(80));
+        let second =
+            DurableRetryBackoff::next_at(Some(first), base + std::time::Duration::from_millis(80));
         assert_eq!(second.delay, std::time::Duration::from_millis(200));
         let mut cur = second;
         for _ in 0..8 {
@@ -15774,7 +15916,10 @@ mod tests {
         for i in 0..(TUI_RECENT_EVENT_ID_CAPACITY + 25) {
             state.retryable_attempt_ids.insert(format!("bounded-{i}"));
         }
-        assert_eq!(state.retryable_attempt_ids.ids.len(), TUI_RECENT_EVENT_ID_CAPACITY);
+        assert_eq!(
+            state.retryable_attempt_ids.ids.len(),
+            TUI_RECENT_EVENT_ID_CAPACITY
+        );
         assert!(!state.retryable_attempt_ids.contains("bounded-0"));
 
         state.ingest_history(&RuntimeEvent::new(
@@ -15850,7 +15995,11 @@ mod tests {
             .unwrap()
             .clone(),
         );
-        assert!(!accept_live_runtime_event(&mut recent, &state, &internal_evt));
+        assert!(!accept_live_runtime_event(
+            &mut recent,
+            &state,
+            &internal_evt
+        ));
         assert!(!recent.contains("evt-internal-skip"));
 
         let approval_evt = RuntimeEvent::new(
@@ -15866,7 +16015,11 @@ mod tests {
             .unwrap()
             .clone(),
         );
-        assert!(accept_live_runtime_event(&mut recent, &state, &approval_evt));
+        assert!(accept_live_runtime_event(
+            &mut recent,
+            &state,
+            &approval_evt
+        ));
         assert!(recent.contains("evt-internal-approval-keep"));
 
         // 4) Cancelling a `plan_infer` child thread tags `model_output_visibility == "internal"`
@@ -15899,14 +16052,21 @@ mod tests {
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         };
-        let cancel_evt = crate::memory::thread_cancellation_event(&plan_thread, "cancelled", "Runtime");
+        let cancel_evt =
+            crate::memory::thread_cancellation_event(&plan_thread, "cancelled", "Runtime");
         assert_eq!(
-            cancel_evt.payload.get("model_output_visibility").and_then(Value::as_str),
+            cancel_evt
+                .payload
+                .get("model_output_visibility")
+                .and_then(Value::as_str),
             Some("internal")
         );
         assert!(!accept_live_runtime_event(&mut recent, &state, &cancel_evt));
         state.on_runtime_event(cancel_evt);
-        assert!(state.busy, "plan_infer thread cancellation must not clear parent busy");
+        assert!(
+            state.busy,
+            "plan_infer thread cancellation must not clear parent busy"
+        );
         assert_eq!(state.status, "running");
     }
 }

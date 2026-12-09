@@ -12,7 +12,7 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `@alloc/quick-lru 5.3.0` | `MIT` | L107 |
 | `@aws-sdk/checksums 3.1001.1` | `Apache-2.0` | L024 |
 | `@aws-sdk/client-s3 3.1141.0` | `Apache-2.0` | L119 |
-| `@aws-sdk/core 3.978.1` | `Apache-2.0` | L138 |
+| `@aws-sdk/core 3.978.1` | `Apache-2.0` | L139 |
 | `@aws-sdk/credential-provider-env 3.972.72` | `Apache-2.0` | L119 |
 | `@aws-sdk/credential-provider-http 3.972.74` | `Apache-2.0` | L111 |
 | `@aws-sdk/credential-provider-ini 3.973.17` | `Apache-2.0` | L119 |
@@ -28,7 +28,7 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `@aws-sdk/types 3.974.6` | `Apache-2.0` | L119 |
 | `@aws-sdk/xml-builder 3.972.41` | `Apache-2.0` | L119 |
 | `@aws/lambda-invoke-store 0.3.0` | `Apache-2.0` | L067 |
-| `@emnapi/runtime 1.11.3` | `MIT` | L141 |
+| `@emnapi/runtime 1.11.3` | `MIT` | L142 |
 | `@floating-ui/core 1.8.0` | `MIT` | L054 |
 | `@floating-ui/utils 0.2.12` | `MIT` | L054 |
 | `@img/colour 1.1.0` | `MIT` | L122 |
@@ -46,13 +46,13 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `@img/sharp-libvips-linuxmusl-arm64 1.3.4` | `LGPL-3.0-or-later` | L028, L095, L113 |
 | `@img/sharp-libvips-linuxmusl-x64 1.3.4` | `LGPL-3.0-or-later` | L028, L095, L113 |
 | `@img/sharp-linux-arm 0.35.5` | `Apache-2.0` | L050, L085 |
-| `@img/sharp-linux-arm64 0.35.5` | `Apache-2.0` | L085, L142 |
+| `@img/sharp-linux-arm64 0.35.5` | `Apache-2.0` | L085, L143 |
 | `@img/sharp-linux-ppc64 0.35.5` | `Apache-2.0` | L085, L133 |
 | `@img/sharp-linux-riscv64 0.35.5` | `Apache-2.0` | L058, L085 |
 | `@img/sharp-linux-s390x 0.35.5` | `Apache-2.0` | L036, L085 |
 | `@img/sharp-linux-x64 0.35.5` | `Apache-2.0` | L037, L085 |
 | `@img/sharp-linuxmusl-arm64 0.35.5` | `Apache-2.0` | L085, L104 |
-| `@img/sharp-linuxmusl-x64 0.35.5` | `Apache-2.0` | L085, L149 |
+| `@img/sharp-linuxmusl-x64 0.35.5` | `Apache-2.0` | L085, L150 |
 | `@img/sharp-wasm32 0.35.5` | `Apache-2.0 AND LGPL-3.0-or-later AND MIT` | L014, L028, L041, L085, L092, L113 |
 | `@img/sharp-webcontainers-wasm32 0.35.5` | `Apache-2.0` | L084, L085 |
 | `@img/sharp-win32-arm64 0.35.5` | `Apache-2.0 AND LGPL-3.0-or-later` | L028, L085, L108, L113 |
@@ -91,32 +91,32 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `@smithy/node-http-handler 4.12.1` | `Apache-2.0` | L119 |
 | `@smithy/signature-v4 5.7.4` | `Apache-2.0` | L119 |
 | `@smithy/types 4.19.0` | `Apache-2.0` | L024 |
-| `@tailwindcss/node 4.2.1` | `MIT` | L150 |
-| `@tailwindcss/oxide 4.2.1` | `MIT` | L150 |
-| `@tailwindcss/oxide-android-arm64 4.2.1` | `MIT` | L150 |
-| `@tailwindcss/oxide-darwin-arm64 4.2.1` | `MIT` | L150 |
-| `@tailwindcss/oxide-darwin-x64 4.2.1` | `MIT` | L150 |
-| `@tailwindcss/oxide-freebsd-x64 4.2.1` | `MIT` | L150 |
-| `@tailwindcss/oxide-linux-arm-gnueabihf 4.2.1` | `MIT` | L150 |
-| `@tailwindcss/oxide-linux-arm64-gnu 4.2.1` | `MIT` | L150 |
-| `@tailwindcss/oxide-linux-arm64-musl 4.2.1` | `MIT` | L150 |
-| `@tailwindcss/oxide-linux-x64-gnu 4.2.1` | `MIT` | L150 |
-| `@tailwindcss/oxide-linux-x64-musl 4.2.1` | `MIT` | L150 |
-| `@tailwindcss/oxide-wasm32-wasi 4.2.1` | `MIT` | L005, L064, L141 |
-| `@tailwindcss/oxide-win32-arm64-msvc 4.2.1` | `MIT` | L150 |
-| `@tailwindcss/oxide-win32-x64-msvc 4.2.1` | `MIT` | L150 |
-| `@tailwindcss/postcss 4.2.1` | `MIT` | L150 |
+| `@tailwindcss/node 4.2.1` | `MIT` | L151 |
+| `@tailwindcss/oxide 4.2.1` | `MIT` | L151 |
+| `@tailwindcss/oxide-android-arm64 4.2.1` | `MIT` | L151 |
+| `@tailwindcss/oxide-darwin-arm64 4.2.1` | `MIT` | L151 |
+| `@tailwindcss/oxide-darwin-x64 4.2.1` | `MIT` | L151 |
+| `@tailwindcss/oxide-freebsd-x64 4.2.1` | `MIT` | L151 |
+| `@tailwindcss/oxide-linux-arm-gnueabihf 4.2.1` | `MIT` | L151 |
+| `@tailwindcss/oxide-linux-arm64-gnu 4.2.1` | `MIT` | L151 |
+| `@tailwindcss/oxide-linux-arm64-musl 4.2.1` | `MIT` | L151 |
+| `@tailwindcss/oxide-linux-x64-gnu 4.2.1` | `MIT` | L151 |
+| `@tailwindcss/oxide-linux-x64-musl 4.2.1` | `MIT` | L151 |
+| `@tailwindcss/oxide-wasm32-wasi 4.2.1` | `MIT` | L005, L064, L142 |
+| `@tailwindcss/oxide-win32-arm64-msvc 4.2.1` | `MIT` | L151 |
+| `@tailwindcss/oxide-win32-x64-msvc 4.2.1` | `MIT` | L151 |
+| `@tailwindcss/postcss 4.2.1` | `MIT` | L151 |
 | `@techstark/opencv-js 4.10.0-release.1` | `Apache-2.0` | L018 |
-| `@types/debug 4.1.13` | `MIT` | L153 |
-| `@types/estree 1.0.9` | `MIT` | L153 |
-| `@types/estree-jsx 1.0.5` | `MIT` | L153 |
-| `@types/hast 3.0.5` | `MIT` | L153 |
-| `@types/mdast 4.0.4` | `MIT` | L153 |
-| `@types/ms 2.1.0` | `MIT` | L153 |
-| `@types/node 24.13.3` | `MIT` | L153 |
-| `@types/react 19.2.18` | `MIT` | L153 |
-| `@types/unist 2.0.11` | `MIT` | L153 |
-| `@types/unist 3.0.3` | `MIT` | L153 |
+| `@types/debug 4.1.13` | `MIT` | L154 |
+| `@types/estree 1.0.9` | `MIT` | L154 |
+| `@types/estree-jsx 1.0.5` | `MIT` | L154 |
+| `@types/hast 3.0.5` | `MIT` | L154 |
+| `@types/mdast 4.0.4` | `MIT` | L154 |
+| `@types/ms 2.1.0` | `MIT` | L154 |
+| `@types/node 24.13.3` | `MIT` | L154 |
+| `@types/react 19.2.18` | `MIT` | L154 |
+| `@types/unist 2.0.11` | `MIT` | L154 |
+| `@types/unist 3.0.3` | `MIT` | L154 |
 | `@ungap/structured-clone 1.4.0` | `ISC` | L017 |
 | `@xmldom/xmldom 0.8.15` | `MIT` | L049 |
 | `@xmldom/xmldom 0.9.12` | `MIT` | L049 |
@@ -140,11 +140,11 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `csstype 3.2.3` | `MIT` | L052 |
 | `dayjs 1.11.23` | `MIT` | L009 |
 | `debug 4.4.3` | `MIT` | L121 |
-| `decode-named-character-reference 1.3.0` | `MIT` | L137 |
+| `decode-named-character-reference 1.3.0` | `MIT` | L138 |
 | `dequal 2.0.3` | `MIT` | L114 |
 | `detect-libc 2.1.2` | `Apache-2.0` | L055 |
 | `devlop 1.1.0` | `MIT` | L012 |
-| `dingbat-to-unicode 1.0.2` | `BSD-2-Clause` | L144 |
+| `dingbat-to-unicode 1.0.2` | `BSD-2-Clause` | L145 |
 | `dom-serializer 3.1.1` | `MIT` | L082 |
 | `domelementtype 3.0.0` | `BSD-2-Clause` | L004 |
 | `domhandler 6.0.1` | `BSD-2-Clause` | L004 |
@@ -161,13 +161,13 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `get-east-asian-width 1.6.0` | `MIT` | L008 |
 | `graceful-fs 4.2.11` | `ISC` | L061 |
 | `guid-typescript 1.0.9` | `ISC` | L068 |
-| `hast-util-to-html 9.0.5` | `MIT` | L137 |
-| `hast-util-to-jsx-runtime 2.3.6` | `MIT` | L137 |
+| `hast-util-to-html 9.0.5` | `MIT` | L138 |
+| `hast-util-to-jsx-runtime 2.3.6` | `MIT` | L138 |
 | `hast-util-whitespace 3.0.0` | `MIT` | L120 |
 | `html-url-attributes 3.0.1` | `MIT` | L022 |
 | `html-void-elements 3.0.0` | `MIT` | L120 |
 | `htmlparser2 12.0.0` | `MIT` | L070 |
-| `immediate 3.0.6` | `MIT` | L143 |
+| `immediate 3.0.6` | `MIT` | L144 |
 | `inherits 2.0.4` | `ISC` | L030 |
 | `inline-style-parser 0.2.7` | `MIT` | L083 |
 | `is-alphabetical 2.0.1` | `MIT` | L120 |
@@ -177,7 +177,7 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `is-plain-obj 4.1.0` | `MIT` | L008 |
 | `is-plain-object 5.1.0` | `MIT` | L007 |
 | `isarray 1.0.0` | `MIT` | L127 |
-| `jiti 2.7.0` | `MIT` | L146 |
+| `jiti 2.7.0` | `MIT` | L147 |
 | `js-yaml 4.3.2` | `MIT` | L099 |
 | `jszip 3.10.2` | `(MIT OR GPL-3.0-or-later)` | L048 |
 | `launder 1.7.2` | `MIT` | L106 |
@@ -198,15 +198,15 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `long 5.3.2` | `Apache-2.0` | L018 |
 | `longest-streak 3.1.0` | `MIT` | L038 |
 | `lop 0.4.2` | `BSD-2-Clause` | L080 |
-| `lucide-react 1.42.0` | `ISC` | L139 |
+| `lucide-react 1.42.0` | `ISC` | L140 |
 | `magic-string 0.30.21` | `MIT` | L109 |
 | `mammoth 1.12.3` | `BSD-2-Clause` | L080 |
-| `markdown-table 3.0.4` | `MIT` | L137 |
-| `mdast-util-find-and-replace 3.0.2` | `MIT` | L137 |
-| `mdast-util-from-markdown 2.0.3` | `MIT` | L137 |
-| `mdast-util-gfm 3.1.0` | `MIT` | L137 |
+| `markdown-table 3.0.4` | `MIT` | L138 |
+| `mdast-util-find-and-replace 3.0.2` | `MIT` | L138 |
+| `mdast-util-from-markdown 2.0.3` | `MIT` | L138 |
+| `mdast-util-gfm 3.1.0` | `MIT` | L138 |
 | `mdast-util-gfm-autolink-literal 2.0.1` | `MIT` | L006 |
-| `mdast-util-gfm-footnote 2.1.0` | `MIT` | L137 |
+| `mdast-util-gfm-footnote 2.1.0` | `MIT` | L138 |
 | `mdast-util-gfm-strikethrough 2.0.0` | `MIT` | L006 |
 | `mdast-util-gfm-table 2.0.0` | `MIT` | L006 |
 | `mdast-util-gfm-task-list-item 2.0.0` | `MIT` | L006 |
@@ -215,43 +215,43 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `mdast-util-mdxjs-esm 2.0.1` | `MIT` | L006 |
 | `mdast-util-phrasing 4.1.0` | `MIT` | L128 |
 | `mdast-util-to-hast 13.2.1` | `MIT` | L120 |
-| `mdast-util-to-markdown 2.1.2` | `MIT` | L137 |
+| `mdast-util-to-markdown 2.1.2` | `MIT` | L138 |
 | `mdast-util-to-markdown-cjk-friendly 1.0.0` | `MIT` | L089 |
 | `mdast-util-to-string 4.0.0` | `MIT` | L103 |
-| `micromark 4.0.2` | `MIT` | L137 |
-| `micromark-core-commonmark 2.0.3` | `MIT` | L137 |
+| `micromark 4.0.2` | `MIT` | L138 |
+| `micromark-core-commonmark 2.0.3` | `MIT` | L138 |
 | `micromark-extension-cjk-friendly 2.0.1` | `MIT` | L102 |
 | `micromark-extension-cjk-friendly-util 3.0.1` | `MIT` | L035 |
 | `micromark-extension-gfm 3.0.0` | `MIT` | L006 |
 | `micromark-extension-gfm-autolink-literal 2.1.0` | `MIT` | L006 |
 | `micromark-extension-gfm-footnote 2.1.0` | `MIT` | L043 |
 | `micromark-extension-gfm-strikethrough 2.1.0` | `MIT` | L006 |
-| `micromark-extension-gfm-table 2.1.1` | `MIT` | L137 |
+| `micromark-extension-gfm-table 2.1.1` | `MIT` | L138 |
 | `micromark-extension-gfm-tagfilter 2.0.0` | `MIT` | L006 |
 | `micromark-extension-gfm-task-list-item 2.1.0` | `MIT` | L006 |
-| `micromark-factory-destination 2.0.1` | `MIT` | L137 |
-| `micromark-factory-label 2.0.1` | `MIT` | L137 |
-| `micromark-factory-space 2.0.1` | `MIT` | L137 |
-| `micromark-factory-title 2.0.1` | `MIT` | L137 |
-| `micromark-factory-whitespace 2.0.1` | `MIT` | L137 |
-| `micromark-util-character 2.1.1` | `MIT` | L137 |
-| `micromark-util-chunked 2.0.1` | `MIT` | L137 |
-| `micromark-util-classify-character 2.0.1` | `MIT` | L137 |
-| `micromark-util-combine-extensions 2.0.1` | `MIT` | L137 |
-| `micromark-util-decode-numeric-character-reference 2.0.2` | `MIT` | L137 |
-| `micromark-util-decode-string 2.0.1` | `MIT` | L137 |
-| `micromark-util-encode 2.0.1` | `MIT` | L137 |
-| `micromark-util-html-tag-name 2.0.1` | `MIT` | L137 |
-| `micromark-util-normalize-identifier 2.0.1` | `MIT` | L137 |
-| `micromark-util-resolve-all 2.0.1` | `MIT` | L137 |
-| `micromark-util-sanitize-uri 2.0.1` | `MIT` | L137 |
-| `micromark-util-subtokenize 2.1.0` | `MIT` | L137 |
-| `micromark-util-symbol 2.0.1` | `MIT` | L137 |
-| `micromark-util-types 2.0.2` | `MIT` | L137 |
+| `micromark-factory-destination 2.0.1` | `MIT` | L138 |
+| `micromark-factory-label 2.0.1` | `MIT` | L138 |
+| `micromark-factory-space 2.0.1` | `MIT` | L138 |
+| `micromark-factory-title 2.0.1` | `MIT` | L138 |
+| `micromark-factory-whitespace 2.0.1` | `MIT` | L138 |
+| `micromark-util-character 2.1.1` | `MIT` | L138 |
+| `micromark-util-chunked 2.0.1` | `MIT` | L138 |
+| `micromark-util-classify-character 2.0.1` | `MIT` | L138 |
+| `micromark-util-combine-extensions 2.0.1` | `MIT` | L138 |
+| `micromark-util-decode-numeric-character-reference 2.0.2` | `MIT` | L138 |
+| `micromark-util-decode-string 2.0.1` | `MIT` | L138 |
+| `micromark-util-encode 2.0.1` | `MIT` | L138 |
+| `micromark-util-html-tag-name 2.0.1` | `MIT` | L138 |
+| `micromark-util-normalize-identifier 2.0.1` | `MIT` | L138 |
+| `micromark-util-resolve-all 2.0.1` | `MIT` | L138 |
+| `micromark-util-sanitize-uri 2.0.1` | `MIT` | L138 |
+| `micromark-util-subtokenize 2.1.0` | `MIT` | L138 |
+| `micromark-util-symbol 2.0.1` | `MIT` | L138 |
+| `micromark-util-types 2.0.2` | `MIT` | L138 |
 | `ms 2.1.3` | `MIT` | L134 |
 | `nanoid 3.3.18` | `MIT` | L026 |
-| `onnxruntime-common 1.30.0` | `MIT` | L135 |
-| `onnxruntime-web 1.30.0` | `MIT` | L098, L135 |
+| `onnxruntime-common 1.30.0` | `MIT` | L136 |
+| `onnxruntime-web 1.30.0` | `MIT` | L098, L136 |
 | `option 0.2.4` | `BSD-2-Clause` | L080 |
 | `pako 1.0.11` | `(MIT AND Zlib)` | L081 |
 | `parse-entities 4.0.2` | `MIT` | L105 |
@@ -268,14 +268,14 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `pg-protocol 1.16.0` | `MIT` | L090 |
 | `pg-types 2.2.0` | `MIT` | L127 |
 | `pgpass 1.0.5` | `MIT` | L127 |
-| `picocolors 1.1.1` | `ISC` | L148 |
+| `picocolors 1.1.1` | `ISC` | L149 |
 | `platform 1.3.6` | `MIT` | L059 |
 | `postcss 8.5.28` | `MIT` | L088 |
 | `postgres-array 2.0.0` | `MIT` | L062 |
 | `postgres-bytea 1.0.1` | `MIT` | L062 |
 | `postgres-date 1.0.7` | `MIT` | L062 |
 | `postgres-interval 1.2.0` | `MIT` | L062 |
-| `process-nextick-args 2.0.1` | `MIT` | L140 |
+| `process-nextick-args 2.0.1` | `MIT` | L141 |
 | `property-information 7.2.0` | `MIT` | L105 |
 | `protobufjs 7.6.6` | `BSD-3-Clause` | L063 |
 | `react 19.2.8` | `MIT` | L112 |
@@ -283,15 +283,15 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `react-markdown 10.1.0` | `MIT` | L096 |
 | `readable-stream 2.3.8` | `MIT` | L040 |
 | `remark-cjk-friendly 2.3.1` | `MIT` | L089 |
-| `remark-gfm 4.0.1` | `MIT` | L137 |
-| `remark-parse 11.0.0` | `MIT` | L147 |
-| `remark-rehype 11.1.2` | `MIT` | L137 |
-| `remark-stringify 11.0.0` | `MIT` | L147 |
+| `remark-gfm 4.0.1` | `MIT` | L138 |
+| `remark-parse 11.0.0` | `MIT` | L148 |
+| `remark-rehype 11.1.2` | `MIT` | L138 |
+| `remark-stringify 11.0.0` | `MIT` | L148 |
 | `safe-buffer 5.1.2` | `MIT` | L126 |
 | `sanitize-html 2.18.1` | `MIT` | L069 |
 | `scheduler 0.27.0` | `MIT` | L112 |
 | `semver 7.8.5` | `ISC` | L003 |
-| `setimmediate 1.0.5` | `MIT` | L136 |
+| `setimmediate 1.0.5` | `MIT` | L137 |
 | `sharp 0.35.5` | `Apache-2.0` | L085 |
 | `source-map-js 1.2.2` | `BSD-3-Clause` | L057 |
 | `space-separated-tokens 2.0.2` | `MIT` | L120 |
@@ -301,29 +301,30 @@ This bundle covers locked production npm dependencies and the Electron package u
 | `style-to-js 1.1.21` | `MIT` | L100 |
 | `style-to-object 1.0.14` | `MIT` | L015 |
 | `tailwind-merge 3.7.3` | `MIT` | L094 |
-| `tailwindcss 4.2.1` | `MIT` | L150 |
+| `tailwindcss 4.2.1` | `MIT` | L151 |
 | `tapable 2.3.6` | `MIT` | L025 |
+| `three 0.187.0` | `MIT` | L135 |
 | `trim-lines 3.0.1` | `MIT` | L038 |
 | `trough 2.2.0` | `MIT` | L129 |
 | `tslib 2.8.1` | `0BSD` | L005, L064 |
 | `uc.micro 3.0.0` | `MIT` | L132 |
 | `underscore 1.13.8` | `MIT` | L033 |
-| `undici-types 7.18.2` | `MIT` | L151 |
+| `undici-types 7.18.2` | `MIT` | L152 |
 | `unified 11.0.5` | `MIT` | L130 |
 | `unist-util-is 6.0.1` | `MIT` | L087 |
 | `unist-util-position 5.0.0` | `MIT` | L103 |
 | `unist-util-stringify-position 4.0.0` | `MIT` | L120 |
 | `unist-util-visit 5.1.0` | `MIT` | L103 |
 | `unist-util-visit-parents 6.0.2` | `MIT` | L120 |
-| `util-deprecate 1.0.2` | `MIT` | L152 |
+| `util-deprecate 1.0.2` | `MIT` | L153 |
 | `vfile 6.0.3` | `MIT` | L130 |
 | `vfile-location 5.0.3` | `MIT` | L120 |
-| `vfile-message 4.0.3` | `MIT` | L137 |
+| `vfile-message 4.0.3` | `MIT` | L138 |
 | `ws 8.23.1` | `MIT` | L065 |
 | `xmlbuilder 10.1.1` | `MIT` | L053 |
 | `xtend 4.0.2` | `MIT` | L046 |
 | `yauzl 3.4.0` | `MIT` | L123 |
-| `zod 4.6.6` | `MIT` | L145 |
+| `zod 4.6.6` | `MIT` | L146 |
 | `zwitch 2.0.4` | `MIT` | L120 |
 
 ## License texts
@@ -15595,6 +15596,34 @@ SOFTWARE.
 
 ### L135
 
+Applies to: `three 0.187.0`
+
+~~~~text
+The MIT License
+
+Copyright © 2010-2026 three.js authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+~~~~
+
+### L136
+
 Applies to: `onnxruntime-common 1.30.0`, `onnxruntime-web 1.30.0`
 
 ~~~~text
@@ -15621,7 +15650,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L136
+### L137
 
 Applies to: `setimmediate 1.0.5`
 
@@ -15648,7 +15677,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L137
+### L138
 
 Applies to: `decode-named-character-reference 1.3.0`, `hast-util-to-html 9.0.5`, `hast-util-to-jsx-runtime 2.3.6`, `markdown-table 3.0.4`, `mdast-util-find-and-replace 3.0.2`, `mdast-util-from-markdown 2.0.3`, `mdast-util-gfm 3.1.0`, `mdast-util-gfm-footnote 2.1.0`, `mdast-util-to-markdown 2.1.2`, `micromark 4.0.2`, `micromark-core-commonmark 2.0.3`, `micromark-extension-gfm-table 2.1.1`, `micromark-factory-destination 2.0.1`, `micromark-factory-label 2.0.1`, `micromark-factory-space 2.0.1`, `micromark-factory-title 2.0.1`, `micromark-factory-whitespace 2.0.1`, `micromark-util-character 2.1.1`, `micromark-util-chunked 2.0.1`, `micromark-util-classify-character 2.0.1`, `micromark-util-combine-extensions 2.0.1`, `micromark-util-decode-numeric-character-reference 2.0.2`, `micromark-util-decode-string 2.0.1`, `micromark-util-encode 2.0.1`, `micromark-util-html-tag-name 2.0.1`, `micromark-util-normalize-identifier 2.0.1`, `micromark-util-resolve-all 2.0.1`, `micromark-util-sanitize-uri 2.0.1`, `micromark-util-subtokenize 2.1.0`, `micromark-util-symbol 2.0.1`, `micromark-util-types 2.0.2`, `remark-gfm 4.0.1`, `remark-rehype 11.1.2`, `vfile-message 4.0.3`
 
@@ -15677,7 +15706,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L138
+### L139
 
 Applies to: `@aws-sdk/core 3.978.1`
 
@@ -15885,7 +15914,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-### L139
+### L140
 
 Applies to: `lucide-react 1.42.0`
 
@@ -15935,7 +15964,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L140
+### L141
 
 Applies to: `process-nextick-args 2.0.1`
 
@@ -15961,7 +15990,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.**
 ~~~~
 
-### L141
+### L142
 
 Applies to: `@emnapi/runtime 1.11.3`, `@tailwindcss/oxide-wasm32-wasi 4.2.1`
 
@@ -15989,7 +16018,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L142
+### L143
 
 Applies to: `@img/sharp-linux-arm64 0.35.5`
 
@@ -16014,7 +16043,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L143
+### L144
 
 Applies to: `immediate 3.0.6`
 
@@ -16041,7 +16070,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L144
+### L145
 
 Applies to: `dingbat-to-unicode 1.0.2`
 
@@ -16070,7 +16099,7 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### L145
+### L146
 
 Applies to: `zod 4.6.6`
 
@@ -16098,7 +16127,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L146
+### L147
 
 Applies to: `jiti 2.7.0`
 
@@ -16126,7 +16155,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L147
+### L148
 
 Applies to: `remark-parse 11.0.0`, `remark-stringify 11.0.0`
 
@@ -16154,7 +16183,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-### L148
+### L149
 
 Applies to: `picocolors 1.1.1`
 
@@ -16176,7 +16205,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ~~~~
 
-### L149
+### L150
 
 Applies to: `@img/sharp-linuxmusl-x64 0.35.5`
 
@@ -16201,7 +16230,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### L150
+### L151
 
 Applies to: `@tailwindcss/node 4.2.1`, `@tailwindcss/oxide 4.2.1`, `@tailwindcss/oxide-android-arm64 4.2.1`, `@tailwindcss/oxide-darwin-arm64 4.2.1`, `@tailwindcss/oxide-darwin-x64 4.2.1`, `@tailwindcss/oxide-freebsd-x64 4.2.1`, `@tailwindcss/oxide-linux-arm-gnueabihf 4.2.1`, `@tailwindcss/oxide-linux-arm64-gnu 4.2.1`, `@tailwindcss/oxide-linux-arm64-musl 4.2.1`, `@tailwindcss/oxide-linux-x64-gnu 4.2.1`, `@tailwindcss/oxide-linux-x64-musl 4.2.1`, `@tailwindcss/oxide-win32-arm64-msvc 4.2.1`, `@tailwindcss/oxide-win32-x64-msvc 4.2.1`, `@tailwindcss/postcss 4.2.1`, `tailwindcss 4.2.1`
 
@@ -16229,7 +16258,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L151
+### L152
 
 Applies to: `undici-types 7.18.2`
 
@@ -16257,7 +16286,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### L152
+### L153
 
 Applies to: `util-deprecate 1.0.2`
 
@@ -16288,7 +16317,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### L153
+### L154
 
 Applies to: `@types/debug 4.1.13`, `@types/estree 1.0.9`, `@types/estree-jsx 1.0.5`, `@types/hast 3.0.5`, `@types/mdast 4.0.4`, `@types/ms 2.1.0`, `@types/node 24.13.3`, `@types/react 19.2.18`, `@types/unist 2.0.11`, `@types/unist 3.0.3`
 

@@ -108,10 +108,7 @@ impl tracing_subscriber::fmt::time::FormatTime for LocalRfc3339Time {
     }
 }
 
-fn init_logging(
-    log_level: Option<&str>,
-    silence_stderr_by_default: bool,
-) -> Result<(), AppError> {
+fn init_logging(log_level: Option<&str>, silence_stderr_by_default: bool) -> Result<(), AppError> {
     let filter = match log_level {
         Some(level) => EnvFilter::try_new(level)?,
         None => EnvFilter::try_from_default_env()
@@ -248,7 +245,10 @@ async fn main() -> Result<(), AppError> {
             .map_err(|error| format!("无法切换工作目录到 '{cwd}': {error}"))?;
     }
     let silence_stderr_by_default = tui_mode && invocation.command_path() != ["setup"];
-    init_logging(option_value(&invocation, "log-level"), silence_stderr_by_default)?;
+    init_logging(
+        option_value(&invocation, "log-level"),
+        silence_stderr_by_default,
+    )?;
 
     if let Some(path) = host_env_path {
         if let Err(error) = config::load_env(&path.to_string_lossy()) {
@@ -467,8 +467,14 @@ async fn main() -> Result<(), AppError> {
     if let Some(account_id) = setup_oauth_account.as_deref() {
         STDERR_LOGS_SILENCED.store(false, Ordering::SeqCst);
         let locale = app_config.ui.language.resolve();
-        return start_provider_account_login_for(&runtime, account_id, false, locale, setup_shutdown)
-            .await;
+        return start_provider_account_login_for(
+            &runtime,
+            account_id,
+            false,
+            locale,
+            setup_shutdown,
+        )
+        .await;
     }
 
     dispatch_runtime_command(
@@ -2309,7 +2315,13 @@ fn selected_provider_id<'a>(
         })
         .or_else(|| {
             (app_config.provider_instances.len() == 1)
-                .then(|| app_config.provider_instances.keys().next().map(String::as_str))
+                .then(|| {
+                    app_config
+                        .provider_instances
+                        .keys()
+                        .next()
+                        .map(String::as_str)
+                })
                 .flatten()
         })
         .or_else(|| {
@@ -2467,8 +2479,11 @@ async fn test_provider(
     if app_config.provider_instances.contains_key(provider_id) {
         let sdk = MorphzSdk::new(runtime.clone());
         let snapshot = sdk.provider_control_snapshot().await?;
-        let (route_id, pinned_account) = select_provider_test_target(&snapshot, provider_id, &app_config.llm.model)?;
-        let diagnostic = sdk.diagnose_model_route(&route_id, pinned_account.as_deref()).await?;
+        let (route_id, pinned_account) =
+            select_provider_test_target(&snapshot, provider_id, &app_config.llm.model)?;
+        let diagnostic = sdk
+            .diagnose_model_route(&route_id, pinned_account.as_deref())
+            .await?;
         print_model_route_diagnostic(invocation, &diagnostic)?;
         return Ok(());
     }
@@ -2814,10 +2829,7 @@ impl OAuthStdinReader {
                                 break;
                             }
                         }
-                        if fds[1]
-                            .revents()
-                            .is_some_and(|flags| !flags.is_empty())
-                        {
+                        if fds[1].revents().is_some_and(|flags| !flags.is_empty()) {
                             break;
                         }
                         let Some(revents) = fds[0].revents() else {
@@ -4933,8 +4945,10 @@ async fn monitor_objective(
         let grace_wait = async {
             match terminal_observed_at {
                 Some(observed_at) => {
-                    tokio::time::sleep(TERMINAL_DELIVERY_GRACE.saturating_sub(observed_at.elapsed()))
-                        .await;
+                    tokio::time::sleep(
+                        TERMINAL_DELIVERY_GRACE.saturating_sub(observed_at.elapsed()),
+                    )
+                    .await;
                 }
                 None => std::future::pending::<()>().await,
             }
@@ -7501,7 +7515,9 @@ mod tests {
     #[test]
     fn round5_job_pagination_diagnostics_client_route_aliases_and_oauth_stdin_drop() {
         let parser = morphz_command_line_parser();
-        assert!(parser.parse(["job", "--cursor", "c1", "--limit", "10"]).is_ok());
+        assert!(parser
+            .parse(["job", "--cursor", "c1", "--limit", "10"])
+            .is_ok());
         assert!(parser
             .parse(["job", "list", "--cursor", "c2", "--limit", "25"])
             .is_ok());
@@ -7587,14 +7603,7 @@ mod tests {
 
         let complete_code = parser
             .parse([
-                "provider",
-                "account",
-                "complete",
-                "login-1",
-                "--code",
-                "c123",
-                "--state",
-                "s456",
+                "provider", "account", "complete", "login-1", "--code", "c123", "--state", "s456",
             ])
             .unwrap();
         assert_eq!(super::option_value(&complete_code, "code"), Some("c123"));
@@ -7635,7 +7644,10 @@ mod tests {
         );
         missing_cred.llm.model = "gpt-5".to_string();
         let (doc_status, doc_summary) = super::doctor_provider_summary(&missing_cred);
-        assert_eq!(doc_status, "error", "expected doctor error, got {doc_summary}");
+        assert_eq!(
+            doc_status, "error",
+            "expected doctor error, got {doc_summary}"
+        );
 
         // Legacy `morphz provider test anthropic --model m` must not fail client startup without llm.provider.
         let mut legacy = AppConfig::default();
@@ -7648,7 +7660,13 @@ mod tests {
             },
         );
         let probe_inv = parser
-            .parse(["provider", "test", "anthropic", "--model", "claude-sonnet-4-5"])
+            .parse([
+                "provider",
+                "test",
+                "anthropic",
+                "--model",
+                "claude-sonnet-4-5",
+            ])
             .unwrap();
         assert!(super::build_client_for_mode(&probe_inv, &legacy, false, false).is_ok());
 
@@ -7659,7 +7677,9 @@ mod tests {
             let (read_fd, write_fd) = nix::unistd::pipe().unwrap();
             let mut writer = std::fs::File::from(write_fd);
             let mut reader = super::OAuthStdinReader::spawn_from_fd(read_fd);
-            writer.write_all(b"first\nsecond\nhalf-without-newline").unwrap();
+            writer
+                .write_all(b"first\nsecond\nhalf-without-newline")
+                .unwrap();
             writer.flush().unwrap();
             assert_eq!(reader.next_line().await.unwrap().as_deref(), Some("first"));
             assert_eq!(reader.next_line().await.unwrap().as_deref(), Some("second"));
@@ -7670,7 +7690,9 @@ mod tests {
                 let _ = done_tx.send(());
             });
             assert!(
-                done_rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok(),
+                done_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .is_ok(),
                 "OAuthStdinReader::drop deadlocked on unterminated stdin bytes"
             );
             drop(writer);
@@ -7797,14 +7819,18 @@ mod tests {
         // Process-env-only check would fail without SecretStore; runtime doctor must succeed.
         assert_eq!(super::doctor_provider_summary(&config).0, "error");
         let db_path = workspace.path().join("doctor-runtime.sqlite");
-        let runtime = MorphzRuntime::builder(config.clone(), Arc::new(OfflineClient) as Arc<dyn Client>)
-            .database_path(db_path.to_string_lossy())
-            .secret_store(Arc::clone(&secret_store))
-            .build()
-            .await
-            .unwrap();
+        let runtime =
+            MorphzRuntime::builder(config.clone(), Arc::new(OfflineClient) as Arc<dyn Client>)
+                .database_path(db_path.to_string_lossy())
+                .secret_store(Arc::clone(&secret_store))
+                .build()
+                .await
+                .unwrap();
         let (status, summary) = super::doctor_provider_summary_for_runtime(&runtime, &config).await;
-        assert_eq!(status, "ok", "runtime doctor failed with SecretStore: {summary}");
+        assert_eq!(
+            status, "ok",
+            "runtime doctor failed with SecretStore: {summary}"
+        );
 
         // Disable primary account in DB -> still `ok` via backup account; disable both -> `error`.
         runtime
@@ -7857,9 +7883,17 @@ mod tests {
         assert!(!monitor.evaluate(false, t0, grace));
         // Final turn arrives and objective transitions to stopped without a new delivery yet -> wait grace.
         assert!(!monitor.evaluate(true, t0 + std::time::Duration::from_millis(50), grace));
-        assert!(monitor.evaluate(true, t0 + grace + std::time::Duration::from_millis(50), grace));
+        assert!(monitor.evaluate(
+            true,
+            t0 + grace + std::time::Duration::from_millis(50),
+            grace
+        ));
         // Delivery right as objective reaches stopped exits immediately.
         monitor.record_terminal_delivery();
-        assert!(monitor.evaluate(true, t0 + grace + std::time::Duration::from_millis(60), grace));
+        assert!(monitor.evaluate(
+            true,
+            t0 + grace + std::time::Duration::from_millis(60),
+            grace
+        ));
     }
 }

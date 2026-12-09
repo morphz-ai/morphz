@@ -1305,7 +1305,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let cred_path = directory.path().join("credentials.json");
 
-        let missing = verify_edge_credentials(&cred_path, None, true).await.unwrap();
+        let missing = verify_edge_credentials(&cred_path, None, true)
+            .await
+            .unwrap();
         assert_eq!(missing.status, "missing");
 
         let identity = generate_device_identity().unwrap();
@@ -1318,9 +1320,10 @@ mod tests {
         };
         legacy_creds.save(&cred_path).unwrap();
 
-        let mismatch = verify_edge_credentials(&cred_path, Some("https://other.example/edge"), true)
-            .await
-            .unwrap();
+        let mismatch =
+            verify_edge_credentials(&cred_path, Some("https://other.example/edge"), true)
+                .await
+                .unwrap();
         assert_eq!(mismatch.status, "server_mismatch");
 
         let mode = Arc::new(Mutex::new("valid".to_string()));
@@ -1374,13 +1377,23 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
         // Verify legacy URL migration from cloud.morphz.ai -> morphz.cloud
-        let migrated_check = verify_edge_credentials(&cred_path, Some("https://morphz.cloud/edge"), true)
-            .await
-            .unwrap();
-        assert_eq!(migrated_check.migrated_from.as_deref(), Some("https://cloud.morphz.ai/edge"));
-        assert_eq!(migrated_check.server_url.as_deref(), Some("https://morphz.cloud/edge"));
+        let migrated_check =
+            verify_edge_credentials(&cred_path, Some("https://morphz.cloud/edge"), true)
+                .await
+                .unwrap();
+        assert_eq!(
+            migrated_check.migrated_from.as_deref(),
+            Some("https://cloud.morphz.ai/edge")
+        );
+        assert_eq!(
+            migrated_check.server_url.as_deref(),
+            Some("https://morphz.cloud/edge")
+        );
         let saved_after_migration = EdgeNodeCredentials::load(&cred_path).unwrap();
-        assert_eq!(saved_after_migration.server_url, "https://morphz.cloud/edge");
+        assert_eq!(
+            saved_after_migration.server_url,
+            "https://morphz.cloud/edge"
+        );
 
         // Point credentials to the local test server to verify valid / sleeping / revoked states.
         let local_creds = EdgeNodeCredentials {
@@ -1395,11 +1408,15 @@ mod tests {
         assert_eq!(valid.status, "valid");
 
         *mode.lock().await = "sleeping".to_string();
-        let sleeping = verify_edge_credentials(&cred_path, None, false).await.unwrap();
+        let sleeping = verify_edge_credentials(&cred_path, None, false)
+            .await
+            .unwrap();
         assert_eq!(sleeping.status, "sleeping");
 
         *mode.lock().await = "revoked".to_string();
-        let revoked = verify_edge_credentials(&cred_path, None, false).await.unwrap();
+        let revoked = verify_edge_credentials(&cred_path, None, false)
+            .await
+            .unwrap();
         assert_eq!(revoked.status, "revoked");
 
         server.abort();

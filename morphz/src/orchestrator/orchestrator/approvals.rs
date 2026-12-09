@@ -466,7 +466,10 @@ pub(crate) fn build_approval_request_event(
         .unwrap_or("thread");
     let mut payload = serde_json::Map::from_iter([
         ("approval_id".to_string(), json!(approval.id)),
-        ("status".to_string(), json!(approval.pending_status.as_str())),
+        (
+            "status".to_string(),
+            json!(approval.pending_status.as_str()),
+        ),
         ("job_id".to_string(), json!(meta.job_id)),
         ("request_digest".to_string(), json!(approval.request_digest)),
         ("policy_digest".to_string(), json!(approval.policy_digest)),

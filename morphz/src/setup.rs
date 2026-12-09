@@ -314,10 +314,10 @@ impl SetupTerminal {
                 _ = wait_hup => "SIGHUP",
                 _ = wait_int => "SIGINT",
             };
-            return Err(Box::new(SetupTerminated {
+            Err(Box::new(SetupTerminated {
                 message: locale.text("Setup terminated", "设置已终止"),
                 signal,
-            }));
+            }))
         }
         #[cfg(not(unix))]
         std::future::pending().await
@@ -360,25 +360,25 @@ impl SetupTerminal {
             };
             tokio::select! {
                 _ = wait_term => {
-                    return Err(Box::new(SetupTerminated {
+                    Err(Box::new(SetupTerminated {
                         message: locale.text("Setup terminated", "设置已终止"),
                         signal: "SIGTERM",
-                    }));
+                    }) as SetupError)
                 }
                 _ = wait_hup => {
-                    return Err(Box::new(SetupTerminated {
+                    Err(Box::new(SetupTerminated {
                         message: locale.text("Setup terminated", "设置已终止"),
                         signal: "SIGHUP",
-                    }));
+                    }) as SetupError)
                 }
                 _ = wait_int => {
-                    return Err(Box::new(SetupTerminated {
+                    Err(Box::new(SetupTerminated {
                         message: locale.text("Setup terminated", "设置已终止"),
                         signal: "SIGINT",
-                    }));
+                    }) as SetupError)
                 }
                 maybe_event = events.next() => {
-                    return maybe_event
+                    maybe_event
                         .ok_or_else(|| {
                             locale
                                 .text(
@@ -387,7 +387,7 @@ impl SetupTerminal {
                                 )
                                 .to_string()
                         })?
-                        .map_err(Into::into);
+                        .map_err(Into::into)
                 }
             }
         }
@@ -756,14 +756,17 @@ impl ChoiceSelection {
             KeyCode::PageDown => self.selected = (self.selected + 5).min(last),
             KeyCode::Char('/')
                 if !self.searching
-                    && !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+                    && !key.modifiers.intersects(
+                        KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                    ) =>
             {
                 self.searching = true
             }
             KeyCode::Backspace if self.searching => {
-                if let Some(last) = crate::tui::grapheme_clusters(&self.query).into_iter().last() {
+                if let Some(last) = crate::tui::grapheme_clusters(&self.query)
+                    .into_iter()
+                    .last()
+                {
                     let len = last.len();
                     let new_len = self.query.len().saturating_sub(len);
                     self.query.truncate(new_len);
@@ -780,16 +783,16 @@ impl ChoiceSelection {
                 self.selected = 0;
             }
             KeyCode::Char('k')
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+                if !key.modifiers.intersects(
+                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                ) =>
             {
                 self.selected = self.selected.checked_sub(1).unwrap_or(last)
             }
             KeyCode::Char('j')
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
+                if !key.modifiers.intersects(
+                    KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                ) =>
             {
                 self.selected = if self.selected >= last {
                     0
@@ -1058,10 +1061,7 @@ fn render_setup_page(frame: &mut Frame<'_>, page: SetupPage<'_>) -> u16 {
             .line_count(content[1].width)
             .saturating_sub(usize::from(content[1].height));
         clamped_scroll = page.scroll.min(max_scroll.min(u16::MAX as usize) as u16);
-        frame.render_widget(
-            paragraph.scroll((clamped_scroll, 0)),
-            content[1],
-        );
+        frame.render_widget(paragraph.scroll((clamped_scroll, 0)), content[1]);
     }
     frame.render_widget(
         Paragraph::new(page.footer)
@@ -1459,42 +1459,42 @@ pub async fn run_interactive_setup_with_theme(
                 verification_message,
             )
         } else {
-        let provider = ProviderConfig {
-            protocol,
-            base_url: base_url.clone(),
-            credential: credential.as_ref().map(|_| credential_id.clone()),
-            ..ProviderConfig::default()
-        };
-        let probe_config = AppConfig::default();
-        let probe_key = pending_key.as_ref().map(|key| key.to_string()).or_else(|| {
-            credential
-                .as_ref()
-                .filter(|c| c.source == CredentialSource::Env)
-                .and_then(|c| c.name.as_deref())
-                .and_then(|name| std::env::var(name).ok())
-        });
-        let catalog_client = ProtocolClient::new(
-            &provider,
-            String::new(),
-            probe_key.clone(),
-            &probe_config.llm,
-        )?;
-        ui.step = 4;
-        let catalog_result = ui
-            .wait_for(
-                locale.text("Discovering models", "发现模型"),
-                &format!("{} · {}", provider_id, protocol.as_str()),
-                locale.text("Reading the model catalog", "正在读取模型目录"),
-                catalog_client.list_models(),
-                std::time::Duration::from_secs(45),
-            )
-            .await?;
-        let (models, catalog_error) = match catalog_result {
-            Ok(models) => (models, None),
-            Err(error) => (Vec::new(), Some(error.to_string())),
-        };
-        if let Some(error) = catalog_error {
-            ui.acknowledge(
+            let provider = ProviderConfig {
+                protocol,
+                base_url: base_url.clone(),
+                credential: credential.as_ref().map(|_| credential_id.clone()),
+                ..ProviderConfig::default()
+            };
+            let probe_config = AppConfig::default();
+            let probe_key = pending_key.as_ref().map(|key| key.to_string()).or_else(|| {
+                credential
+                    .as_ref()
+                    .filter(|c| c.source == CredentialSource::Env)
+                    .and_then(|c| c.name.as_deref())
+                    .and_then(|name| std::env::var(name).ok())
+            });
+            let catalog_client = ProtocolClient::new(
+                &provider,
+                String::new(),
+                probe_key.clone(),
+                &probe_config.llm,
+            )?;
+            ui.step = 4;
+            let catalog_result = ui
+                .wait_for(
+                    locale.text("Discovering models", "发现模型"),
+                    &format!("{} · {}", provider_id, protocol.as_str()),
+                    locale.text("Reading the model catalog", "正在读取模型目录"),
+                    catalog_client.list_models(),
+                    std::time::Duration::from_secs(45),
+                )
+                .await?;
+            let (models, catalog_error) = match catalog_result {
+                Ok(models) => (models, None),
+                Err(error) => (Vec::new(), Some(error.to_string())),
+            };
+            if let Some(error) = catalog_error {
+                ui.acknowledge(
                 locale.text("Model catalog unavailable", "模型目录不可用"),
                 locale.text(
                     "You can still enter a model ID manually.",
@@ -1508,84 +1508,84 @@ pub async fn run_interactive_setup_with_theme(
                 ui.theme.warning,
             )
             .await?;
-        }
-        let model = select_model(&mut ui, &models).await?;
-        let probe_client =
-            ProtocolClient::new(&provider, model.clone(), probe_key, &probe_config.llm)?;
-
-        ui.step = 5;
-        let test_choice = ui
-            .choose(
-                locale.text("Connection check", "连接检查"),
-                locale.text(
-                    "A check sends two small model requests and may consume quota.",
-                    "检查会发起两次小型模型请求，可能消耗额度。",
-                ),
-                &[
-                    Choice::new(
-                        locale.text("Verify now", "立即验证"),
-                        locale.text(
-                            "Check streamed text and tool calls",
-                            "检查流式文本和工具调用",
-                        ),
-                    ),
-                    Choice::new(
-                        locale.text("Skip verification", "跳过验证"),
-                        locale.text(
-                            "Save an explicitly unverified configuration",
-                            "保存配置，但不标记为已验证",
-                        ),
-                    ),
-                ],
-                0,
-            )
-            .await?;
-        let verification = if test_choice == 0 {
-            ui.wait_for(
-                locale.text("Verifying capabilities", "验证能力"),
-                &format!("{} · {}", provider_id, model),
-                locale.text(
-                    "Checking streamed text and tool calls",
-                    "正在检查流式文本与工具调用",
-                ),
-                probe_protocol_client(
-                    &provider_id,
-                    &provider,
-                    &probe_client,
-                    models.clone(),
-                    None,
-                    Some(models.contains(&model)),
-                ),
-                std::time::Duration::from_secs(90),
-            )
-            .await?
-        } else {
-            Err(locale
-                .text("Connection verification was skipped.", "已跳过连接验证。")
-                .into())
-        };
-        let (verified, review_msg, saved_msg) = match verification {
-            Err(_) if test_choice != 0 => {
-                let msg = locale
-                    .text(
-                        "Verification skipped. This configuration has not been tested.",
-                        "已跳过验证，此配置尚未经过连接测试。",
-                    )
-                    .to_string();
-                (false, msg.clone(), msg)
             }
-            Ok(probe) if probe.completion_stream_verified && probe.tool_call_verified => {
-                let msg = locale
+            let model = select_model(&mut ui, &models).await?;
+            let probe_client =
+                ProtocolClient::new(&provider, model.clone(), probe_key, &probe_config.llm)?;
+
+            ui.step = 5;
+            let test_choice = ui
+                .choose(
+                    locale.text("Connection check", "连接检查"),
+                    locale.text(
+                        "A check sends two small model requests and may consume quota.",
+                        "检查会发起两次小型模型请求，可能消耗额度。",
+                    ),
+                    &[
+                        Choice::new(
+                            locale.text("Verify now", "立即验证"),
+                            locale.text(
+                                "Check streamed text and tool calls",
+                                "检查流式文本和工具调用",
+                            ),
+                        ),
+                        Choice::new(
+                            locale.text("Skip verification", "跳过验证"),
+                            locale.text(
+                                "Save an explicitly unverified configuration",
+                                "保存配置，但不标记为已验证",
+                            ),
+                        ),
+                    ],
+                    0,
+                )
+                .await?;
+            let verification = if test_choice == 0 {
+                ui.wait_for(
+                    locale.text("Verifying capabilities", "验证能力"),
+                    &format!("{} · {}", provider_id, model),
+                    locale.text(
+                        "Checking streamed text and tool calls",
+                        "正在检查流式文本与工具调用",
+                    ),
+                    probe_protocol_client(
+                        &provider_id,
+                        &provider,
+                        &probe_client,
+                        models.clone(),
+                        None,
+                        Some(models.contains(&model)),
+                    ),
+                    std::time::Duration::from_secs(90),
+                )
+                .await?
+            } else {
+                Err(locale
+                    .text("Connection verification was skipped.", "已跳过连接验证。")
+                    .into())
+            };
+            let (verified, review_msg, saved_msg) = match verification {
+                Err(_) if test_choice != 0 => {
+                    let msg = locale
+                        .text(
+                            "Verification skipped. This configuration has not been tested.",
+                            "已跳过验证，此配置尚未经过连接测试。",
+                        )
+                        .to_string();
+                    (false, msg.clone(), msg)
+                }
+                Ok(probe) if probe.completion_stream_verified && probe.tool_call_verified => {
+                    let msg = locale
                     .text(
                         "Provider connected. Streamed text and tool-call handshakes both passed.",
                         "模型服务商连接成功，流式文本与工具调用握手均已通过。",
                     )
                     .to_string();
-                (true, msg.clone(), msg)
-            }
-            Ok(probe) => {
-                let (review, saved) = if locale.is_chinese() {
-                    (
+                    (true, msg.clone(), msg)
+                }
+                Ok(probe) => {
+                    let (review, saved) = if locale.is_chinese() {
+                        (
                         format!(
                             "模型服务商可以访问，但能力握手不完整。\n\n流式文本={}\n工具调用={}\n\n如果选择保存，可使用 `morphz model route test {model}` 复查。",
                             probe.completion_stream_verified, probe.tool_call_verified
@@ -1595,8 +1595,8 @@ pub async fn run_interactive_setup_with_theme(
                             probe.completion_stream_verified, probe.tool_call_verified
                         ),
                     )
-                } else {
-                    (
+                    } else {
+                        (
                         format!(
                             "The provider is reachable, but capability verification is incomplete.\n\nstream={}\ntool_call={}\n\nIf you save this configuration, run `morphz model route test {model}` to retry.",
                             probe.completion_stream_verified, probe.tool_call_verified
@@ -1606,12 +1606,12 @@ pub async fn run_interactive_setup_with_theme(
                             probe.completion_stream_verified, probe.tool_call_verified
                         ),
                     )
-                };
-                (false, review, saved)
-            }
-            Err(error) => {
-                let (review, saved) = if locale.is_chinese() {
-                    (
+                    };
+                    (false, review, saved)
+                }
+                Err(error) => {
+                    let (review, saved) = if locale.is_chinese() {
+                        (
                         format!(
                             "能力握手失败：\n\n{error}\n\n如果选择保存，可使用 `morphz model route test {model}` 复查。"
                         ),
@@ -1619,8 +1619,8 @@ pub async fn run_interactive_setup_with_theme(
                             "配置已保存，但此前能力握手失败：\n\n{error}\n\n可使用 `morphz model route test {model}` 复查。"
                         ),
                     )
-                } else {
-                    (
+                    } else {
+                        (
                         format!(
                             "Capability verification failed:\n\n{error}\n\nIf you save this configuration, run `morphz model route test {model}` to retry."
                         ),
@@ -1628,12 +1628,12 @@ pub async fn run_interactive_setup_with_theme(
                             "Configuration saved; previous capability verification failed:\n\n{error}\n\nRun `morphz model route test {model}` to retry."
                         ),
                     )
-                };
-                (false, review, saved)
-            }
+                    };
+                    (false, review, saved)
+                }
+            };
+            (model.clone(), model, verified, review_msg, saved_msg)
         };
-        (model.clone(), model, verified, review_msg, saved_msg)
-    };
     let account_id = if oauth_adapter.is_some() {
         format!("{provider_id}-default")
     } else if credential

@@ -133,7 +133,9 @@ async fn approval_request_recovery_restores_occurrence_without_hiding_content_co
 
     // Legacy row without `"status"` must match a reconstructed request event with `"status": "pending_auto"`.
     let mut with_status = reconstructed.clone();
-    with_status.payload.insert("status".into(), json!("pending_auto"));
+    with_status
+        .payload
+        .insert("status".into(), json!("pending_auto"));
     let restored_legacy = super::restore_approval_request_event(&restarted, with_status)
         .await
         .unwrap();
@@ -142,16 +144,23 @@ async fn approval_request_recovery_restores_occurrence_without_hiding_content_co
     // Persisted `"pending_human"` status (e.g. after escalation) must be preserved when recovery reconstructs `"pending_auto"`.
     let mut escalated_orig = original.clone();
     escalated_orig.id = "approval_requested_escalated_r5".into();
-    escalated_orig.payload.insert("status".into(), json!("pending_human"));
+    escalated_orig
+        .payload
+        .insert("status".into(), json!("pending_human"));
     restarted.append(escalated_orig.clone()).await.unwrap();
     let mut escalated_recon = escalated_orig.clone();
     escalated_recon.timestamp = chrono::Utc::now();
-    escalated_recon.payload.insert("status".into(), json!("pending_auto"));
+    escalated_recon
+        .payload
+        .insert("status".into(), json!("pending_auto"));
     let restored_escalated = super::restore_approval_request_event(&restarted, escalated_recon)
         .await
         .unwrap();
     assert_eq!(
-        restored_escalated.payload.get("status").and_then(|v| v.as_str()),
+        restored_escalated
+            .payload
+            .get("status")
+            .and_then(|v| v.as_str()),
         Some("pending_human")
     );
 }

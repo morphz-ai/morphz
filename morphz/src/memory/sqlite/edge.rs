@@ -173,7 +173,7 @@ impl EdgeExecutionStore for SqliteStore {
             || challenge.nonce_hash.trim().is_empty()
             || challenge.expires_at <= Utc::now()
         {
-            return Err("Execution Node challenge 参数无效".into());
+            return Err("Execution Node challenge is invalid".into());
         }
         let inserted = sqlx::query(
             r#"INSERT INTO execution_node_challenges
@@ -191,7 +191,7 @@ impl EdgeExecutionStore for SqliteStore {
         .execute(&self.pool)
         .await?;
         if inserted.rows_affected() != 1 {
-            return Err("Execution Node 不存在或已撤销".into());
+            return Err("Execution Node does not exist or has been revoked".into());
         }
         Ok(())
     }
