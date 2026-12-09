@@ -44,9 +44,15 @@ const COLD_START_ERROR_CODES = new Set([
   "cloud_runtime_unavailable",
   "edge_runtime_sleeping",
   "runtime_not_ready",
+  "workspace_not_ready",
+  "workspace_not_running",
+  "workspace_admission_unavailable",
+  "workspace_service_unavailable",
   "workspace_unavailable",
+  "workspace_response_lost",
   "runtime_response_lost",
   "startup_timeout",
+  "storage_busy",
 ]);
 
 export function isColdStartErrorCode(code?: string): boolean {

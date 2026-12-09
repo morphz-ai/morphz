@@ -1930,7 +1930,8 @@ export function useWorkspace() {
           setError("云端工作空间正在唤醒中，正在自动重试…");
         } else if (e instanceof RequestError) {
           const transientHttpCode =
-            !e.code && (e.status === 502 || e.status === 503 || e.status === 504)
+            (!e.code || e.code === "remote_error") &&
+            (e.status === 502 || e.status === 503 || e.status === 504)
               ? "workspace_unavailable"
               : (e.code ?? "");
           setErrorCode(transientHttpCode);

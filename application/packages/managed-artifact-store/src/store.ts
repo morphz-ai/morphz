@@ -668,6 +668,7 @@ export class ManagedArtifactStore {
       return pending;
     }
     const client = await this.backend.pool.connect();
+    let rollbackFailed = false;
     try {
       const beginSql = readOnly
         ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
@@ -679,10 +680,14 @@ export class ManagedArtifactStore {
       await client.query("COMMIT");
       return result;
     } catch (error) {
-      await client.query("ROLLBACK");
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        rollbackFailed = true;
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(rollbackFailed);
     }
   }
 

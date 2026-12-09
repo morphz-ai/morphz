@@ -230,6 +230,7 @@ export class BrowserStore {
       return pending;
     }
     const client = await this.backend.pool.connect();
+    let rollbackFailed = false;
     try {
       const beginSql = readOnly ? "BEGIN READ ONLY" : "BEGIN";
       await client.query(
@@ -242,10 +243,14 @@ export class BrowserStore {
       publishSqlCommit(q, this.sqlChanges);
       return result;
     } catch (error) {
-      await client.query("ROLLBACK");
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        rollbackFailed = true;
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(rollbackFailed);
     }
   }
 

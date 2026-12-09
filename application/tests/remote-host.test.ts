@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { RemoteApplicationConnection } from "../apps/desktop/remote-host.js";
 import { embeddedResources } from "../apps/desktop/application-host.js";
 import { createAppServer } from "../apps/service/src/http.js";
+import { applicationFailure } from "../packages/application/src/application.js";
 import { WorkspaceStore } from "../packages/application/src/store.js";
 import { IdentityCenter } from "../packages/application/src/identity.js";
 import { localAccess } from "../packages/core/src/model.js";
@@ -469,4 +470,165 @@ test("远端桥接受 discussion-replies 订阅且不触发网络请求或 ZodEr
   } finally {
     remote.close();
   }
+});
+
+test("远端传输异常不再误报为本地 storage_error，且保留服务端冷启动错误码并支持 GET 重试", async () => {
+  const originalConsoleError = console.error;
+  const logged: string[] = [];
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map((item) => String(item)).join(" "));
+  };
+  try {
+    // 1. platform.bootstrap encountering a transport failure returns 503 workspace_unavailable
+    const bootstrapFailRemote = new RemoteApplicationConnection(
+      "https://fixture.invalid",
+      async () => {
+        throw new TypeError(
+          "net::ERR_HTTP2_PROTOCOL_ERROR https://secret:token@fixture.invalid/path?secret=1",
+        );
+      },
+    );
+    try {
+      const reply = await bootstrapFailRemote.invoke({
+        id: randomUUID(),
+        method: "platform.bootstrap",
+      });
+      assert.equal(reply.ok, false);
+      if (!reply.ok) {
+        assert.equal(reply.error.status, 503);
+        assert.equal(reply.error.code, "workspace_unavailable");
+        assert.notEqual(reply.error.code, "storage_error");
+        assert.doesNotMatch(reply.error.message, /保存失败/);
+      }
+      assert.ok(
+        logged.some(
+          (line) =>
+            line.includes("[remote-host] platform.bootstrap transport failure") &&
+            line.includes("[url]") &&
+            !line.includes("secret=1"),
+        ),
+      );
+    } finally {
+      bootstrapFailRemote.close();
+    }
+
+    // 2. Non-bootstrap method encountering a transport failure returns 503 unavailable (unknown outcome)
+    const mutationFailRemote = new RemoteApplicationConnection(
+      "https://fixture.invalid",
+      async (input) => {
+        if (String(input).endsWith("/api/platform/bootstrap")) {
+          return Response.json({ csrfToken: "gen-1" });
+        }
+        throw new TypeError("fetch failed");
+      },
+    );
+    try {
+      const boot = (await mutationFailRemote.call("platform.bootstrap")) as {
+        csrfToken: string;
+      };
+      const reply = await mutationFailRemote.invoke({
+        id: randomUUID(),
+        method: "projects.create",
+        params: { commandId: randomUUID(), projectId: "proj-1", title: "测试" },
+        identityGeneration: boot.csrfToken,
+      });
+      assert.equal(reply.ok, false);
+      if (!reply.ok) {
+        assert.equal(reply.error.status, 503);
+        assert.equal(reply.error.code, "unavailable");
+        assert.match(reply.error.message, /尚未确认.*保留草稿/);
+      }
+    } finally {
+      mutationFailRemote.close();
+    }
+
+    // 3. Server 503 workspace_not_ready and 502 workspace_response_lost preserve exact code and trigger 1 GET retry
+    let attempts = 0;
+    const coldStartRemote = new RemoteApplicationConnection(
+      "https://fixture.invalid",
+      async () => {
+        attempts += 1;
+        return Response.json(
+          { error: attempts === 1 ? "workspace_not_ready" : "workspace_response_lost" },
+          { status: attempts === 1 ? 503 : 502 },
+        );
+      },
+    );
+    try {
+      const reply = await coldStartRemote.invoke({
+        id: randomUUID(),
+        method: "platform.bootstrap",
+      });
+      assert.equal(attempts, 2, "idempotent GET retries once on transient cloud 503");
+      assert.equal(reply.ok, false);
+      if (!reply.ok) {
+        assert.equal(reply.error.status, 502);
+        assert.equal(reply.error.code, "workspace_response_lost");
+        assert.match(reply.error.message, /云端工作空间正在唤醒中/);
+      }
+      await assert.rejects(
+        coldStartRemote.call("platform.bootstrap"),
+        (error: unknown) =>
+          error instanceof ApplicationRequestError &&
+          error.status === 502 &&
+          error.code === "workspace_response_lost",
+      );
+    } finally {
+      coldStartRemote.close();
+    }
+
+    // 4. Genuine server 500 storage_error is preserved as 500 storage_error
+    const server500Remote = new RemoteApplicationConnection(
+      "https://fixture.invalid",
+      async () =>
+        Response.json(
+          {
+            code: "storage_error",
+            message: "保存失败。内容尚未确认写入，请保留草稿后重试。",
+          },
+          { status: 500 },
+        ),
+    );
+    try {
+      const reply = await server500Remote.invoke({
+        id: randomUUID(),
+        method: "platform.bootstrap",
+      });
+      assert.equal(reply.ok, false);
+      if (!reply.ok) {
+        assert.equal(reply.error.status, 500);
+        assert.equal(reply.error.code, "storage_error");
+      }
+    } finally {
+      server500Remote.close();
+    }
+  } finally {
+    console.error = originalConsoleError;
+  }
+});
+
+test("applicationFailure 将 PostgreSQL 连接池容量错误映射为 503 storage_busy 且不泄露敏感细节", () => {
+  const poolCodeError = Object.assign(
+    new Error("postgresql://secret_user:secret_pass@db.internal:5432/morphz rejected"),
+    { code: "53300" },
+  );
+  const sessionModeError = new Error(
+    "MaxClientsInSessionMode: max clients reached for secret_tenant_schema",
+  );
+  const timeoutError = new Error(
+    "timeout exceeded when trying to connect to postgresql://secret:token@host/db",
+  );
+  const genericError = new Error("unexpected disk I/O failure");
+
+  for (const err of [poolCodeError, sessionModeError, timeoutError]) {
+    const mapped = applicationFailure(err);
+    assert.equal(mapped.status, 503);
+    assert.equal(mapped.code, "storage_busy");
+    assert.equal(mapped.message, "云端存储连接繁忙，请保留草稿后重试。");
+    assert.equal(JSON.stringify(mapped).includes("secret"), false);
+  }
+
+  const fallback = applicationFailure(genericError);
+  assert.equal(fallback.status, 500);
+  assert.equal(fallback.code, "storage_error");
 });

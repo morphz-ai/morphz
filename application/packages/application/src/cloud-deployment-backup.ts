@@ -743,15 +743,20 @@ export async function restoreCloudApplicationStorage(options: {
   });
   try {
     const client = await dependencyPool.connect();
+    let rollbackFailed = false;
     try {
       await client.query("BEGIN");
       await initializeObjectsPostgresDependencies(postgresQuery(client));
       await client.query("COMMIT");
     } catch (error) {
-      await client.query("ROLLBACK");
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        rollbackFailed = true;
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(rollbackFailed);
     }
   } finally {
     await dependencyPool.end();

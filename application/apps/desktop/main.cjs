@@ -448,6 +448,17 @@ else {
       const sessionFetch = (input, init) =>
         appSession.fetch(input, { ...init, credentials: "include" });
 
+      const cloudNetworkSession = session.fromPartition("morphz-cloud-network", {
+        cache: false,
+      });
+      const cloudFetch = (input, init) =>
+        cloudNetworkSession.fetch(input, {
+          ...init,
+          credentials: "omit",
+          cache: "no-store",
+          bypassCustomProtocolHandlers: true,
+        });
+
       const clearWorkspaceOriginCookies = async (origin) => {
         if (!origin || !appSession?.cookies) return;
         try {
@@ -477,7 +488,7 @@ else {
         connection = { mode: "cloud", url: cloudSession.workspaceOrigin };
         initialTarget = await createRemoteConnection(
           cloudSession.workspaceOrigin,
-          cloudSession.createAuthedFetch(sessionFetch, activeCloudAccountId),
+          cloudSession.createAuthedFetch(cloudFetch, activeCloudAccountId),
         );
       } else {
         connection = { mode: "local", directory: localDirectory };
@@ -531,6 +542,16 @@ else {
 
           if (targetMode === "cloud") {
             await cloudEdgeManager.stopForAccountSwitch();
+            const nextRemote = await createRemoteConnection(
+              cloudSession.workspaceOrigin,
+              cloudSession.createAuthedFetch(cloudFetch, targetAccountId),
+            );
+            if (previousHost) {
+              await previousHost.close();
+            } else if (previousTarget && previousTarget !== nextRemote) {
+              await previousTarget.close();
+            }
+            await cloudNetworkSession.closeAllConnections?.().catch(() => {});
             await clearWorkspaceOriginCookies(cloudSession.workspaceOrigin);
             cloudSession.setMode(
               "cloud",
@@ -538,18 +559,9 @@ else {
               targetAccountId,
             );
             activeCloudAccountId = targetAccountId;
-            const nextRemote = await createRemoteConnection(
-              cloudSession.workspaceOrigin,
-              cloudSession.createAuthedFetch(sessionFetch, targetAccountId),
-            );
             application.replace(nextRemote);
             host = null;
             connection = { mode: "cloud", url: cloudSession.workspaceOrigin };
-            if (previousHost) {
-              await previousHost.close();
-            } else if (previousTarget && previousTarget !== nextRemote) {
-              await previousTarget.close();
-            }
             if (reload && window && !window.isDestroyed()) {
               await window.loadURL(uiURL + "/");
               window.webContents.navigationHistory.clear();
@@ -569,16 +581,17 @@ else {
               .catch(() => {});
           } else {
             await cloudEdgeManager.stopForAccountSwitch();
-            await clearWorkspaceOriginCookies(cloudSession.workspaceOrigin);
-            activeCloudAccountId = null;
             const nextHost =
               previousHost ?? (await openLocalHost(localDirectory));
-            application.replace(nextHost.connection);
-            host = nextHost;
-            connection = { mode: "local", directory: localDirectory };
             if (!previousHost && previousTarget && previousTarget !== nextHost.connection) {
               await previousTarget.close();
             }
+            await cloudNetworkSession.closeAllConnections?.().catch(() => {});
+            await clearWorkspaceOriginCookies(cloudSession.workspaceOrigin);
+            activeCloudAccountId = null;
+            application.replace(nextHost.connection);
+            host = nextHost;
+            connection = { mode: "local", directory: localDirectory };
             cloudSession.setMode("local", cloudEdgeManager.getEdgeState());
             if (reload && window && !window.isDestroyed()) {
               await window.loadURL(uiURL + "/");

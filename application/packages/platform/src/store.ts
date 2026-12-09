@@ -2929,6 +2929,7 @@ export class PlatformStore {
       return pending;
     }
     const client = await this.backend.pool.connect();
+    let rollbackFailed = false;
     try {
       // A read can join authorization, project metadata and membership in
       // several statements. Keep them on one snapshot so a concurrent
@@ -2947,10 +2948,14 @@ export class PlatformStore {
       publishSqlCommit(q, this.sqlChanges);
       return result;
     } catch (error) {
-      await client.query("ROLLBACK");
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        rollbackFailed = true;
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(rollbackFailed);
     }
   }
 

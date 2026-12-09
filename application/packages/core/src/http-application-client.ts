@@ -59,6 +59,21 @@ const contentPathId = (value: unknown) => {
   return encodeURIComponent(value);
 };
 
+const transientCloudErrorCodes = new Set([
+  "runtime_parking",
+  "cloud_runtime_unavailable",
+  "edge_runtime_sleeping",
+  "runtime_not_ready",
+  "workspace_not_ready",
+  "workspace_not_running",
+  "workspace_admission_unavailable",
+  "workspace_service_unavailable",
+  "workspace_unavailable",
+  "workspace_response_lost",
+  "runtime_response_lost",
+  "storage_busy",
+]);
+
 async function parseApplicationFailure(response: Response): Promise<{
   message: string;
   code: string | undefined;
@@ -88,11 +103,7 @@ async function parseApplicationFailure(response: Response): Promise<{
       message = nestedError.message;
     }
   } catch {}
-  if (
-    code === "runtime_parking" ||
-    code === "cloud_runtime_unavailable" ||
-    code === "edge_runtime_sleeping"
-  ) {
+  if (code && transientCloudErrorCodes.has(code)) {
     message = "云端工作空间正在唤醒中，请稍候重试。";
   }
   return { message, code };
@@ -1083,18 +1094,14 @@ export class HttpApplicationClient {
       });
       if (
         !response.ok &&
-        response.status === 503 &&
+        (response.status === 502 || response.status === 503) &&
         verb === "GET" &&
         !guarded &&
         !options.signal?.aborted &&
         epoch === this.epoch
       ) {
         const probe = await parseApplicationFailure(response.clone());
-        if (
-          probe.code === "runtime_parking" ||
-          probe.code === "cloud_runtime_unavailable" ||
-          probe.code === "edge_runtime_sleeping"
-        ) {
+        if (probe.code && transientCloudErrorCodes.has(probe.code)) {
           await waitAbortable(1200, options.signal);
           if (epoch === this.epoch && !options.signal?.aborted) {
             response = await this.request(this.origin + path, {

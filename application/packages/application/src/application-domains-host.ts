@@ -155,6 +155,7 @@ async function postgresApplicationBindings(
       max: 1,
     });
     let client: PoolClient | undefined;
+    let rollbackFailed = false;
     try {
       client = await pool.connect();
       await client.query("BEGIN");
@@ -195,10 +196,16 @@ async function postgresApplicationBindings(
       bindings[kind] = binding.binding_id;
       await client.query("COMMIT");
     } catch (error) {
-      if (client) await client.query("ROLLBACK");
+      if (client) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          rollbackFailed = true;
+        }
+      }
       throw error;
     } finally {
-      client?.release();
+      client?.release(rollbackFailed);
       await pool.end();
     }
   }

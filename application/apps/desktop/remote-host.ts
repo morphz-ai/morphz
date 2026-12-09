@@ -156,7 +156,7 @@ export class RemoteApplicationConnection {
         throw new ApplicationRequestError(
           reply.error.status,
           reply.error.message,
-          cognitive || view ? reply.error.code : undefined,
+          reply.error.code,
           reply.error.commandId,
         );
       return reply.value;
@@ -168,12 +168,12 @@ export class RemoteApplicationConnection {
     let id: string | undefined;
     let changingIdentity = false;
     let commandId: string | undefined;
-    let cognitive = false;
+    let requestMethod: ApplicationMethod | undefined;
     try {
       const request = requestSchema.parse(raw);
+      requestMethod = request.method;
       const route = cognitiveAppApplicationRoute(request.method);
       const view = cognitiveAppViewApplicationRoute(request.method);
-      cognitive = route !== null || view !== null;
       if (route) {
         try {
           request.params = parseCognitiveAppRequest(
@@ -244,22 +244,55 @@ export class RemoteApplicationConnection {
       if (["login", "logout"].includes(request.method)) this.invalidate();
       return { ok: true, value: result };
     } catch (error) {
-      const failure =
-        id && this.requests.get(id)?.signal.aborted
-          ? {
-              status: 408,
-              code: "cancelled",
-              message: "请求已取消；已提交的操作不会回滚。",
-            }
-          : error instanceof ApplicationRequestError
+      let failure;
+      if (id && this.requests.get(id)?.signal.aborted) {
+        failure = {
+          status: 408,
+          code: "cancelled",
+          message: "请求已取消；已提交的操作不会回滚。",
+        };
+      } else if (error instanceof ApplicationRequestError) {
+        if (error.status >= 500) {
+          console.error(
+            `[remote-host] ${requestMethod ?? "unknown"} remote ${error.status}:`,
+            error.code ?? "remote_error",
+          );
+        }
+        failure = {
+          status: error.status,
+          code: error.code ?? "remote_error",
+          message: error.message,
+        };
+      } else if (
+        error instanceof z.ZodError ||
+        error instanceof SyntaxError ||
+        error instanceof URIError
+      ) {
+        failure = applicationFailure(error);
+      } else {
+        const rawMessage =
+          error instanceof Error ? error.message : String(error ?? "unknown");
+        const safeMessage = rawMessage
+          .replace(/https?:\/\/\S+/gi, "[url]")
+          .slice(0, 200);
+        console.error(
+          `[remote-host] ${requestMethod ?? "unknown"} transport failure (${error instanceof Error ? error.name : typeof error}):`,
+          safeMessage,
+        );
+        failure =
+          requestMethod === "platform.bootstrap"
             ? {
-                status: error.status,
-                code: cognitive
-                  ? (error.code ?? "remote_error")
-                  : "remote_error",
-                message: error.message,
+                status: 503,
+                code: "workspace_unavailable",
+                message: "无法连接远端工作空间，请稍候重试。",
               }
-            : applicationFailure(error);
+            : {
+                status: 503,
+                code: "unavailable",
+                message:
+                  "远端连接中断，操作结果尚未确认；请保留草稿并核对后重试。",
+              };
+      }
       return {
         ok: false,
         error: {

@@ -616,6 +616,7 @@ export class ScriptStudioStore {
       return pending;
     }
     const client = await this.backend.pool.connect();
+    let rollbackFailed = false;
     try {
       const beginSql = readOnly
         ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
@@ -630,10 +631,14 @@ export class ScriptStudioStore {
       publishSqlCommit(q, this.sqlChanges);
       return value;
     } catch (error) {
-      await client.query("ROLLBACK");
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        rollbackFailed = true;
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(rollbackFailed);
     }
   }
 

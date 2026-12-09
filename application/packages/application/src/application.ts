@@ -298,6 +298,22 @@ export type ApplicationOptions = {
 export class ApplicationUnavailable extends Error {
   readonly status = 503;
 }
+function isPostgresPoolCapacityError(error: unknown): boolean {
+  if (
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "53300"
+  ) {
+    return true;
+  }
+  return (
+    error instanceof Error &&
+    /MaxClientsInSessionMode|too many clients already|timeout exceeded when trying to connect/i.test(
+      error.message,
+    )
+  );
+}
 export function applicationFailure(error: unknown): ApplicationFailure {
   if (error instanceof RuntimeInputAdmissionUnconfirmed)
     return {
@@ -367,6 +383,12 @@ export function applicationFailure(error: unknown): ApplicationFailure {
     error instanceof URIError
   )
     return { status: 400, code: "invalid", message: "请求格式无效。" };
+  if (isPostgresPoolCapacityError(error))
+    return {
+      status: 503,
+      code: "storage_busy",
+      message: "云端存储连接繁忙，请保留草稿后重试。",
+    };
   return {
     status: 500,
     code: "storage_error",

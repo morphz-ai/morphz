@@ -6,7 +6,10 @@ import {
   startupScopeKey,
   writeStartupScopeHint,
 } from "../apps/web/src/startup-preload-hint.js";
-import { startStartupPreload } from "../apps/web/src/startup-preload.js";
+import {
+  isColdStartErrorCode,
+  startStartupPreload,
+} from "../apps/web/src/startup-preload.js";
 import {
   RequestError as ApplicationRequestError,
   applicationCall,
@@ -214,4 +217,26 @@ test("profileStartupCache and sessionEvaluationStartupCache survive same-scope h
   assert.equal(syncWorkspaceCacheScope("center-1:human-1:csrf-2:1"), true);
   assert.equal(profileStartupCache.size, 0);
   assert.equal(sessionEvaluationStartupCache.size, 0);
+});
+
+test("isColdStartErrorCode covers all cloud durable-host and worker transient codes", () => {
+  for (const code of [
+    "runtime_parking",
+    "cloud_runtime_unavailable",
+    "edge_runtime_sleeping",
+    "runtime_not_ready",
+    "workspace_not_ready",
+    "workspace_not_running",
+    "workspace_admission_unavailable",
+    "workspace_service_unavailable",
+    "workspace_unavailable",
+    "workspace_response_lost",
+    "runtime_response_lost",
+    "startup_timeout",
+    "storage_busy",
+  ]) {
+    assert.equal(isColdStartErrorCode(code), true, `expected cold-start code: ${code}`);
+  }
+  assert.equal(isColdStartErrorCode("storage_error"), false);
+  assert.equal(isColdStartErrorCode("unauthorized"), false);
 });

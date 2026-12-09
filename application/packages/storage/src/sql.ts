@@ -21,6 +21,15 @@ export function postgresPoolMax(defaultMax = 10): number {
   return defaultMax;
 }
 
+export function postgresPoolIdleTimeoutMs(defaultMs = 30_000): number {
+  const raw = process.env.MORPHZ_APP_PG_IDLE_TIMEOUT_MS?.trim();
+  if (!raw) return defaultMs;
+  const parsed = Number(raw);
+  if (Number.isInteger(parsed) && parsed >= 5_000 && parsed <= 300_000)
+    return parsed;
+  return defaultMs;
+}
+
 export type SharedPostgresPool = {
   pool: Pool;
   release(): Promise<void>;
@@ -36,13 +45,14 @@ export function acquireSharedPostgresPool(
   defaultMax = 10,
 ): SharedPostgresPool {
   const max = postgresPoolMax(defaultMax);
-  const key = `${connectionString}\0${max}`;
+  const idleTimeoutMillis = postgresPoolIdleTimeoutMs();
+  const key = `${connectionString}\0${max}\0${idleTimeoutMillis}`;
   let entry = sharedPostgresPools.get(key);
   if (!entry) {
     const pool = new Pool({
       connectionString,
       max,
-      idleTimeoutMillis: 300_000,
+      idleTimeoutMillis,
       connectionTimeoutMillis: 10_000,
       keepAlive: true,
       keepAliveInitialDelayMillis: 10_000,
